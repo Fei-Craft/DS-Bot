@@ -822,7 +822,7 @@ function browserBridge() {
       create: (botId, tabId, url) => ipcRenderer.invoke('ds-bot:browser-view-create', String(botId), String(tabId), typeof url === 'string' ? url : undefined),
       sync: botId => ipcRenderer.invoke('ds-bot:browser-view-sync', String(botId)),
       place: (tabId, rect, visible) => ipcRenderer.invoke('ds-bot:browser-view-place', String(tabId), rect, visible === true),
-      navigate: (botId, tabId, url) => ipcRenderer.invoke('ds-bot:browser-view-navigate', String(botId), String(tabId), String(url)),
+      navigate: (botId, tabId, url, downloadFallback) => ipcRenderer.invoke('ds-bot:browser-view-navigate', String(botId), String(tabId), String(url), downloadFallback === true),
       command: (botId, tabId, command) => ipcRenderer.invoke('ds-bot:browser-view-command', String(botId), String(tabId), String(command)),
       focus: (botId, tabId) => ipcRenderer.invoke('ds-bot:browser-view-focus', String(botId), String(tabId)),
       read: (botId, tabId, script) => ipcRenderer.invoke('ds-bot:browser-view-read', String(botId), String(tabId), String(script)),

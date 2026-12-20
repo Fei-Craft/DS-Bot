@@ -503,6 +503,7 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   const closed = []
   let receive
   let failNext = null
+  let downloadNext = false
   const doc = { body: { append() {} }, createElement: () => ({ style: {}, isConnected: true, append() {}, remove() {} }) }
   const bridge = {
     views: {
@@ -514,8 +515,9 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
       },
       async create(botId, tabId) { created.push({ botId, tabId }); return tabId },
       async place() {},
-      async navigate() {
+      async navigate(_botId, _tabId, _url, downloadFallback) {
         if (failNext) throw new Error(failNext)
+        if (downloadNext && downloadFallback === true) return 'download-canceled'
         return undefined
       },
       async command() {},
@@ -565,11 +567,24 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   assert.equal(closed.length, 1)
 
   failNext = 'ERR_BLOCKED_BY_CLIENT'
-  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/'), {
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true), {
     ok: false,
     error: 'ERR_BLOCKED_BY_CLIENT',
   })
   assert.equal(closed.length, 2)
+
+  failNext = 'ERR_ABORTED'
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true), {
+    ok: false,
+    error: 'ERR_ABORTED',
+  })
+  failNext = null
+  downloadNext = true
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true), {
+    ok: false,
+    fallback: true,
+  })
+  assert.equal(closed.length, 4)
 
   // Metadata-blocked URL fails before even creating a tab.
   assert.equal(await ctl.actions.browserOpenUrl('a', 'http://169.254.169.254/latest/meta-data'), false)

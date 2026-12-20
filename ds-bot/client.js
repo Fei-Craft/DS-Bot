@@ -39726,8 +39726,8 @@ function createAppViewProxy(bridge3, botId, tabId) {
     canGoForward() {
       return state.canGoForward;
     },
-    loadURL(url) {
-      return bridge3.views.navigate(botId, tabId, url);
+    loadURL(url, downloadFallback) {
+      return bridge3.views.navigate(botId, tabId, url, downloadFallback);
     },
     executeJavaScript(script) {
       return bridge3.views.read(botId, tabId, script);
@@ -40188,7 +40188,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, downloadFallback) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
@@ -40200,7 +40200,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     publish2(tabId, { url, loading: true, error: null });
     persist(owner.get(tabId));
     if (entry.appView) {
-      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url, downloadFallback)).then((result) => {
+        if (result === "download-canceled") return result;
         if (result === false) {
           if (views.get(tabId) === entry && entry.navSeq === seq) {
             publish2(tabId, { loading: false, error: "Could not open that page." });
@@ -40209,13 +40210,14 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         }
         return true;
       }, (error) => {
-        if (isAbortedNavError(error)) return true;
+        if (!downloadFallback && isAbortedNavError(error)) return true;
         const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
         if (views.get(tabId) === entry && entry.navSeq === seq) {
           publish2(tabId, { loading: false, error: message });
         }
         return false;
       });
+      if (downloadFallback) return nav;
       let timer3;
       try {
         return await Promise.race([
@@ -41780,7 +41782,7 @@ function createBrowserController({
       } : null
     });
   }
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, downloadFallback) {
     const inst = ensureBrowsers();
     if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
@@ -41804,28 +41806,29 @@ function createBrowserController({
       try {
         browsers = await inst.ready();
       } catch (error) {
-        return { ok: false, fallback: true, error: error instanceof Error ? error.message : String(error) };
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
     if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
     browsers.ensureTabs(target.ownerId);
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
-    if (!tabId) return { ok: false, fallback: true, error: "Could not open a browser tab." };
-    let opened = false;
+    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    let opened;
     let navError;
     try {
-      opened = await browsers.navigate(tabId, resolved) === true;
-      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error;
+      opened = await browsers.navigate(tabId, resolved, downloadFallback);
+      if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error;
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error);
     }
-    if (!opened) {
+    if (opened !== true) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {
       });
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
+      if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
       return { ok: false, error: navError || "Could not open that page." };
     }
     if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
@@ -123897,12 +123900,15 @@ function isAppHost(url, origin) {
   return name === hostName(base) || LOOPBACK2.has(name) || name.endsWith(".localhost") || name.startsWith("127.");
 }
 var credentialFree = (url) => url.username === "" && url.password === "";
+function isBlockedSidebarAddress(url, origin) {
+  return !credentialFree(url) || isAppHost(url, origin) || isMetadataHost(url.hostname);
+}
 function sidebarLinkUrl(raw, origin) {
   if (!URL.canParse(origin) || typeof raw !== "string" || /[\u0000-\u001f\u007f]/u.test(raw)) return null;
   const text = raw.trim();
   if (!/^https?:\/\//iu.test(text) || !URL.canParse(text)) return null;
   const url = new URL(text);
-  return credentialFree(url) && !isAppHost(url, origin) && !MENTION_HOSTS.has(hostName(url)) && !isMetadataHost(url.hostname) ? url.href : null;
+  return !MENTION_HOSTS.has(hostName(url)) && !isBlockedSidebarAddress(url, origin) ? url.href : null;
 }
 function isLoopbackIpv4(host) {
   const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);

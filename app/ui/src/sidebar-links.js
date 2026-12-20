@@ -1,7 +1,7 @@
 // Sidebar link routing for the standalone desktop app: the native link menu's owner
 // context and the chat transcript's plain-left-click default.
 // Loaded on demand from sidebar-link-ui.js so this module stays out of the eager bundle.
-import { isLocalPreviewUrl, sidebarLinkUrl } from 'ds-bot/sidebar-link-url'
+import { isBlockedSidebarAddress, isLocalPreviewUrl, sidebarLinkUrl } from 'ds-bot/sidebar-link-url'
 import { desktopChatLinkOpeningAvailable, readChatLinkOpening } from '../../../ds-bot/src/client/chat-link-pref.js'
 
 export { sidebarLinkUrl }
@@ -36,19 +36,31 @@ function clickedMarkdownHref(event) {
   return anchor?.closest?.('.md_markdown') ? (anchor.getAttribute?.('href') ?? anchor.href) : null
 }
 
-function openSidebarLink(actions, botId, url, allowFallback) {
+async function openSidebarLink(actions, botId, url, allowFallback) {
   try {
-    void Promise.resolve(actions.browserOpenUrlResult(botId, url)).then(result => {
-      if (allowFallback && result?.fallback === true) actions.openExternalUrl?.(url)
-    }).catch(() => {})
-  } catch { /* ignore */ }
+    const result = await actions.browserOpenUrlResult(botId, url, allowFallback)
+    if (result?.ok) return
+    if (allowFallback && result?.fallback === true && actions.openExternalUrl) {
+      await actions.openExternalUrl(url)
+    } else {
+      actions.reportError?.(new Error(result?.error || 'Could not open that page.'), 'sidebar-link')
+    }
+  } catch (error) {
+    actions.reportError?.(error, 'sidebar-link')
+  }
 }
 
 /** Route a plain unmodified left click on a chat Markdown/inline-code link. */
 export function interceptChatLinkClick(event, { botId, actions, origin, preference = readChatLinkOpening() } = {}) {
   if (preference !== 'sidebar' || !botId || typeof actions?.browserOpenUrlResult !== 'function') return false
-  const url = sidebarLinkUrl(clickedMarkdownHref(event), origin)
-  if (!url) return false
+  const href = clickedMarkdownHref(event)
+  const url = sidebarLinkUrl(href, origin)
+  if (!url) {
+    if (!/^https?:\/\//iu.test(href?.trim()) || !URL.canParse(href) || !isBlockedSidebarAddress(new URL(href), origin)) return false
+    event.preventDefault()
+    actions.reportError?.(new Error('This address is not allowed.'), 'sidebar-link')
+    return true
+  }
   event.preventDefault()
   openSidebarLink(actions, botId, url, true)
   return true
@@ -125,7 +137,7 @@ export function bindSidebarLinkBridge({ bridge, getContext, getOrigin, actions }
     if (getContext?.() !== botId) return
     const safe = sidebarLinkUrl(url, getOrigin?.())
     if (!safe) return
-    openSidebarLink(actions, botId, safe, false)
+    openSidebarLink(actions, botId, safe, true)
   })
   return typeof off === 'function' ? off : () => {}
 }

@@ -114,10 +114,11 @@ const DOC = [
 ].join('\n')
 
 function actionsWith(overrides = {}) {
-  const calls = { opened: [], external: [] }
+  const calls = { opened: [], external: [], errors: [] }
   const actions = {
     browserOpenUrlResult: (botId, url) => { calls.opened.push([botId, url]); return Promise.resolve({ ok: true }) },
     openExternalUrl: (url) => { calls.external.push(url) },
+    reportError: (error, where) => { calls.errors.push([error.message, where]) },
     ...overrides,
   }
   return { actions, calls }
@@ -146,7 +147,7 @@ test('chat markdown and inline-code links route plain left clicks to the sidebar
     assert.deepEqual(calls.opened.at(-1), ['b1', 'https://example.com/page'])
     assert.equal(calls.external.length, 0, 'successful sidebar opens do not fall back externally')
 
-    // Mentions, mailto, hash anchors and credentialed URLs are never taken over.
+    // Mentions, mailto and hash anchors are never taken over.
     const mention = anchorByHref(view.container, 'https://bots.local/b1')
     if (mention) assert.equal(click(mention), false, 'mention link stays for mention handling')
     const mail = anchorByHref(view.container, 'mailto:team@example.com')
@@ -156,7 +157,7 @@ test('chat markdown and inline-code links route plain left clicks to the sidebar
     assert.ok(hash)
     assert.equal(click(hash), false, 'in-page anchor stays native')
     const cred = [...view.container.querySelectorAll('a')].find(a => String(a.getAttribute('href') ?? '').includes('localhost:5173/admin'))
-    if (cred) assert.equal(click(cred), false, 'credentialed URL is not taken over')
+    if (cred) assert.equal(click(cred), true, 'credentialed URL is blocked instead of opening outside')
     assert.equal(calls.opened.length, 3)
     assert.equal(calls.external.length, 0)
   } finally {
@@ -256,14 +257,21 @@ test('links outside markdown bodies and invalid contexts stay native', async () 
   }
 })
 
-test('only failures explicitly safe to retry externally fall back', async () => {
-  for (const [browserOpenUrlResult, expected] of [
-    [() => Promise.resolve({ ok: false, fallback: true }), ['https://example.com/page']],
-    [() => Promise.resolve({ ok: false, error: 'ERR_BLOCKED_BY_CLIENT' }), []],
-    [() => Promise.reject(new Error('navigation failed')), []],
-    [() => { throw new Error('bridge failed') }, []],
+test('explicit sidebar opens fall back only for downloads and report other failures', async () => {
+  const url = 'https://example.com/page'
+  for (const [result, expected, error] of [
+    [() => Promise.resolve({ ok: false, fallback: true }), [url]],
+    [() => Promise.resolve({ ok: false, error: 'ERR_BLOCKED_BY_CLIENT' }), [], 'ERR_BLOCKED_BY_CLIENT'],
+    [() => Promise.resolve({ ok: false, error: 'ERR_CONNECTION_REFUSED' }), [], 'ERR_CONNECTION_REFUSED'],
+    [() => Promise.reject(new Error('navigation failed')), [], 'navigation failed'],
+    [() => { throw new Error('bridge failed') }, [], 'bridge failed'],
   ]) {
-    const { actions, calls } = actionsWith({ browserOpenUrlResult })
+    const { actions, calls } = actionsWith({
+      browserOpenUrlResult: (botId, href, downloadFallback) => {
+        assert.deepEqual([botId, href, downloadFallback], ['b1', url, true])
+        return result()
+      },
+    })
     const view = mounted()
     view.render(h(ChatFlow, { botId: 'b1', actions, origin: ORIGIN, preference: 'sidebar' },
       h(MarkdownText, { text: '[site](https://example.com/page)', labels })))
@@ -272,6 +280,18 @@ test('only failures explicitly safe to retry externally fall back', async () => 
       assert.equal(click(anchor), true)
       await tick()
       assert.deepEqual(calls.external, expected)
+      assert.deepEqual(calls.errors, error ? [[error, 'sidebar-link']] : [])
+      let listener
+      bindSidebarLinkBridge({
+        bridge: { onOpenSidebarLink(fn) { listener = fn } },
+        getContext: () => 'b1',
+        getOrigin: () => ORIGIN,
+        actions,
+      })
+      listener({ botId: 'b1', url })
+      await tick()
+      assert.deepEqual(calls.external, [...expected, ...expected])
+      assert.deepEqual(calls.errors, error ? [[error, 'sidebar-link'], [error, 'sidebar-link']] : [])
     } finally {
       view.unmount()
     }
@@ -310,11 +330,15 @@ test('unsafe URLs are never routed to the sidebar or its external fallback', asy
   assert.equal(sidebarLinkUrl('https://example.com/'), null)
 
   const { actions, calls } = actionsWith()
-  const event = makeEvent('http://user:pass@example.com/x')
-  assert.equal(interceptChatLinkClick(event, { botId: 'b1', actions, origin: ORIGIN, preference: 'sidebar' }), false)
+  for (const href of ['http://user:pass@example.com/x', 'http://169.254.169.254/', 'http://127.0.0.1:4123/']) {
+    const event = makeEvent(href)
+    assert.equal(interceptChatLinkClick(event, { botId: 'b1', actions, origin: ORIGIN, preference: 'sidebar' }), true)
+    assert.equal(event.defaultPrevented, true, 'a policy-rejected URL never reaches native navigation')
+  }
   await tick()
   assert.equal(calls.opened.length, 0)
   assert.equal(calls.external.length, 0, 'a security-rejected URL never borrows the failure fallback')
+  assert.deepEqual(calls.errors, Array.from({ length: 3 }, () => ['This address is not allowed.', 'sidebar-link']))
 })
 
 function makeEvent(href, init = {}) {

@@ -201,6 +201,47 @@ test('CDP relay rejects invalid paths and Origin headers', async t => {
   await closed(badPath)
 })
 
+test('only a canceled download matching an opted-in navigation permits fallback', async t => {
+  const { manager, handlers, views } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'A' })
+  const contents = views[0].webContents
+  const url = 'https://example.com/release'
+  const abort = Object.assign(new Error('ERR_ABORTED'), { code: 'ERR_ABORTED' })
+  let prevented = 0
+  const emitDownload = chain => handlers.get('bot:a')(
+    { preventDefault() { prevented += 1 } }, { getURLChain: () => chain }, contents,
+  )
+  for (const chain of [
+    [url, 'https://example.org/release.zip'],
+    ['https://example.com/unrelated.zip'],
+    [url, 'http://169.254.169.254/'],
+    null,
+  ]) {
+    contents.loadURL = async () => {
+      if (chain) emitDownload(chain)
+      throw abort
+    }
+    const nav = manager.operate('a', 'navigate', { tabId: 'A', url: url + '#download', downloadFallback: true })
+    if (chain?.[1] === 'https://example.org/release.zip') assert.equal(await nav, 'download-canceled')
+    else await assert.rejects(nav, /ERR_ABORTED/u)
+  }
+  contents.loadURL = async () => {
+    emitDownload([url])
+    throw abort
+  }
+  await assert.rejects(manager.operate('a', 'navigate', { tabId: 'A', url }), /ERR_ABORTED/u)
+  contents.loadURL = async () => {
+    setImmediate(() => emitDownload([url]))
+    throw abort
+  }
+  assert.equal(await manager.operate('a', 'navigate', { tabId: 'A', url, downloadFallback: true }), 'download-canceled')
+  await assert.rejects(manager.operate('a', 'navigate', {
+    tabId: 'A', url: 'http://169.254.169.254/', downloadFallback: true,
+  }), /This address is not allowed/u)
+  assert.equal(prevented, 5)
+})
+
 test('CDP download behavior saves to the Bot path and emits download events', async t => {
   const { manager, handlers, views } = fixture()
   t.after(() => manager.dispose())

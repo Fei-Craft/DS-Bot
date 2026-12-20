@@ -1243,7 +1243,7 @@ export function createBrowserController({
     })
   }
 
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, downloadFallback) {
     const inst = ensureBrowsers()
     if (!inst || typeof botId !== 'string' || botId === '') return { ok: false, error: 'This Bot has no browser panel here.' }
     // Callers may hold a Session id (a chat row) rather than the Bot id.
@@ -1275,29 +1275,28 @@ export function createBrowserController({
       try {
         browsers = await inst.ready()
       } catch (error) {
-        return { ok: false, fallback: true, error: error instanceof Error ? error.message : String(error) }
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
     }
     if (!browsers || !targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
     browsers.ensureTabs(target.ownerId)
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null
     const tabId = browsers.openTab(target.ownerId)
-    if (!tabId) return { ok: false, fallback: true, error: 'Could not open a browser tab.' }
-    let opened = false
+    if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
+    let opened
     let navError
     try {
-      opened = (await browsers.navigate(tabId, resolved)) === true
-      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error
+      opened = await browsers.navigate(tabId, resolved, downloadFallback)
+      if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error)
     }
-    if (!opened) {
+    if (opened !== true) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {})
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive)
       }
-      // Electron and the proxy can report policy denials as ordinary load failures.
-      // Only failures known to have occurred before navigation may fall back externally.
+      if (downloadFallback && opened === 'download-canceled') return { ok: false, fallback: true }
       return { ok: false, error: navError || 'Could not open that page.' }
     }
     if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }

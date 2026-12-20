@@ -89,7 +89,7 @@ export function createAppViewProxy(bridge, botId, tabId) {
     isLoading() { return state.loading },
     canGoBack() { return state.canGoBack },
     canGoForward() { return state.canGoForward },
-    loadURL(url) { return bridge.views.navigate(botId, tabId, url) },
+    loadURL(url, downloadFallback) { return bridge.views.navigate(botId, tabId, url, downloadFallback) },
     executeJavaScript(script) { return bridge.views.read(botId, tabId, script) },
     setPreview(options) { return bridge.views.preview?.(botId, tabId, options) },
     goBack() { return bridge.views.command(botId, tabId, 'back') },
@@ -585,7 +585,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return typeof error.message === 'string' && error.message.includes('ERR_ABORTED')
   }
 
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, downloadFallback) {
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
       publish(tabId, { error: url === null ? 'Only http and https addresses open here.' : BLOCKED })
@@ -604,8 +604,9 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     // false instead of claiming success and leaving the tab stuck loading.
     if (entry.appView) {
       const nav = Promise.resolve()
-        .then(() => entry.element.loadURL(url))
+        .then(() => entry.element.loadURL(url, downloadFallback))
         .then((result) => {
+          if (result === 'download-canceled') return result
           if (result === false) {
             if (views.get(tabId) === entry && entry.navSeq === seq) {
               publish(tabId, { loading: false, error: 'Could not open that page.' })
@@ -614,13 +615,14 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
           }
           return true
         }, (error) => {
-          if (isAbortedNavError(error)) return true
+          if (!downloadFallback && isAbortedNavError(error)) return true
           const message = error instanceof Error && error.message ? error.message : String(error || 'Could not open that page.')
           if (views.get(tabId) === entry && entry.navSeq === seq) {
             publish(tabId, { loading: false, error: message })
           }
           return false
         })
+      if (downloadFallback) return nav
       let timer
       try {
         return await Promise.race([

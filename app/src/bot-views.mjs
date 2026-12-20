@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFil
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { allowedNavigation } from './bot-browser.mjs'
@@ -144,7 +145,7 @@ export class BotViews {
     }
   }
 
-  create(botId, { url = 'about:blank', createdByBot = false, openerId, tabId: requestedTabId, activate = true } = {}) {
+  create(botId, { url = 'about:blank', createdByBot = false, openerId, tabId: requestedTabId, activate = true, downloadFallback = false } = {}) {
     const tabId = requestedTabId ?? randomUUID()
     const existing = this.#views.get(tabId)
     if (existing) {
@@ -206,6 +207,7 @@ export class BotViews {
       if (client.autoAttach) client.attach(entry)
     }
     contents.on('did-navigate', () => {
+      entry.downloadNavigation = undefined
       if (contents.getURL()) entry.fallbackTitle = ''
       if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
       if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
@@ -310,8 +312,7 @@ export class BotViews {
     })
     if (activate) this.#active.set(botId, tabId)
     entry.initialLoading = wasDormant && url !== 'about:blank'
-    let rawLoad
-    try { rawLoad = Promise.resolve(contents.loadURL(url)) } catch (error) { rawLoad = Promise.reject(error) }
+    const rawLoad = this.#loadUrl(entry, url, downloadFallback)
     entry.rawInitialLoad = rawLoad
     entry.initialLoad = rawLoad.then(
       () => {
@@ -331,13 +332,23 @@ export class BotViews {
   }
 
   #download(entry, event, item) {
-    if (entry.downloadPath === undefined || entry.sessions.size === 0) {
+    const cancel = () => {
+      const navigation = entry.downloadNavigation
+      if (navigation) {
+        const chain = item.getURLChain?.()
+        if (chain?.[0]?.split('#')[0] === navigation.url && chain.every(url => allowedNavigation(url, this.#origin()))) {
+          navigation.cancelled()
+        }
+      }
       event.preventDefault()
+    }
+    if (entry.downloadPath === undefined || entry.sessions.size === 0) {
+      cancel()
       return
     }
     const downloadPath = this.#allowedDownloadPath(entry.botId, entry.downloadPath)
     if (downloadPath === undefined) {
-      event.preventDefault()
+      cancel()
       return
     }
     try {
@@ -359,7 +370,30 @@ export class BotViews {
         if (state !== 'completed') void rm(savePath, { force: true }).catch(() => {})
       })
     } catch {
-      event.preventDefault()
+      cancel()
+    }
+  }
+
+  async #loadUrl(entry, url, downloadFallback) {
+    entry.downloadNavigation = undefined
+    if (!downloadFallback) return entry.view.webContents.loadURL(url)
+    let cancelled
+    const download = new Promise(resolve => { cancelled = () => resolve('download-canceled') })
+    const navigation = { url: new URL(url).href.split('#')[0], cancelled }
+    entry.downloadNavigation = navigation
+    try {
+      try {
+        return await entry.view.webContents.loadURL(url)
+      } catch (error) {
+        // An attachment can abort loadURL before its will-download event arrives.
+        if (error?.code === 'ERR_ABORTED' || error?.errno === -3) {
+          const result = await Promise.race([download, delay(500, undefined, { ref: false })])
+          if (result) return result
+        }
+        throw error
+      }
+    } finally {
+      if (entry.downloadNavigation === navigation) entry.downloadNavigation = undefined
     }
   }
 
@@ -444,7 +478,7 @@ export class BotViews {
         if (action === 'navigate') {
           const url = String(payload.url)
           if (!allowedNavigation(url, this.#origin())) throw new Error('This address is not allowed')
-          entry = this.create(botId, { tabId: dormant.tabId, url, createdByBot: dormant.createdByBot, activate: false })
+          entry = this.create(botId, { tabId: dormant.tabId, url, createdByBot: dormant.createdByBot, activate: false, downloadFallback: payload.downloadFallback === true })
           this.#touch(entry)
           entry.busy += 1
           try {
@@ -469,7 +503,7 @@ export class BotViews {
         case 'navigate': {
           const url = String(payload.url)
           if (!allowedNavigation(url, this.#origin())) throw new Error('This address is not allowed')
-          return await contents.loadURL(url)
+          return await this.#loadUrl(entry, url, payload.downloadFallback === true)
         }
         case 'command':
           if (payload.command === 'back' && contents.canGoBack()) contents.goBack()

@@ -14,12 +14,16 @@ export function isAppHost(url, origin) {
 
 export const credentialFree = url => url.username === '' && url.password === ''
 
+export function isBlockedSidebarAddress(url, origin) {
+  return !credentialFree(url) || isAppHost(url, origin) || isMetadataHost(url.hostname)
+}
+
 export function sidebarLinkUrl(raw, origin) {
   if (!URL.canParse(origin) || typeof raw !== 'string' || /[\u0000-\u001f\u007f]/u.test(raw)) return null
   const text = raw.trim()
   if (!/^https?:\/\//iu.test(text) || !URL.canParse(text)) return null
   const url = new URL(text)
-  return credentialFree(url) && !isAppHost(url, origin) && !MENTION_HOSTS.has(hostName(url)) && !isMetadataHost(url.hostname)
+  return !MENTION_HOSTS.has(hostName(url)) && !isBlockedSidebarAddress(url, origin)
     ? url.href : null
 }
 
