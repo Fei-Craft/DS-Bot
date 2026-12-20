@@ -88,11 +88,7 @@ export const SignInIcon = lineIcon(['M11.5 3H14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-
 export const PaperclipIcon = lineIcon(['M15.5 9.5l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l6.1-6.1a2.25 2.25 0 0 1 3.2 3.2l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.5-5.5'])
 // Region capture viewfinder: four corner brackets with a subtle center crosshair.
 export const ScreenshotIcon = lineIcon([
-  'M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2',
-  'M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2',
-  'M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2',
-  'M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2',
-  'M10 7.75v4.5M7.75 10h4.5',
+  'M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2M10 7.75v4.5M7.75 10h4.5',
 ])
 // A few text lines: the card that holds a pasted text.
 export const TextIcon = lineIcon(['M4 5h12', 'M4 8.5h12', 'M4 12h9', 'M4 15.5h6'])

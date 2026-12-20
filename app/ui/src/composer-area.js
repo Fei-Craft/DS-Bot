@@ -1,7 +1,7 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { ComposerPlus, ComposerVoice, captureResultToFile } from '../../../ds-bot/src/client/composer.js'
+import { ComposerPlus, ComposerVoice, runScreenCapture } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -85,8 +85,6 @@ function normalizeAttachmentMediaType(file) {
   }
   return ''
 }
-
-export { captureResultToFile }
 
 function isTransientUploadFailure(error, signal) {
   if (!error || signal?.aborted) return false
@@ -1439,38 +1437,13 @@ export const Composer = memo(function Composer({
     if (event.target) event.target.value = ''
   }
 
-  const captureScreenshot = useCallback(async () => {
+  const captureScreenshot = useCallback(() => {
     if (disabled) return
-    const capture = typeof window !== 'undefined' ? window.dsBotApp?.captureScreen : null
-    if (typeof capture !== 'function') return
-    try {
-      const result = await capture({
-        labels: {
-          instruction: t('Drag to select a region · Esc to cancel'),
-          cancel: t('Cancel'),
-          confirm: t('Confirm'),
-        },
-      })
-      if (!result || result.canceled || result.busy) {
-        field.current?.focus?.({ preventScroll: true })
-        return
-      }
-      if (!result.ok) {
-        if (result.error === 'permission-denied') {
-          setError(t('Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.'))
-        } else {
-          setError(t('Couldn’t capture screen'))
-        }
-        field.current?.focus?.({ preventScroll: true })
-        return
-      }
-      const file = captureResultToFile(result)
-      if (file) addFiles([file])
-      field.current?.focus?.({ preventScroll: true })
-    } catch {
-      setError(t('Couldn’t capture screen'))
-      field.current?.focus?.({ preventScroll: true })
-    }
+    return runScreenCapture({
+      onFile: file => addFiles([file]),
+      onError: setError,
+      onFinally: () => field.current?.focus?.({ preventScroll: true }),
+    })
   }, [disabled, addFiles])
 
   const onPaste = (event) => {

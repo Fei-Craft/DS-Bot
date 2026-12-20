@@ -29546,6 +29546,71 @@ var init_read_page = __esm({
   }
 });
 
+// src/client/screen-capture-client.js
+var screen_capture_client_exports = {};
+__export(screen_capture_client_exports, {
+  captureResultToFile: () => captureResultToFile,
+  runScreenCapture: () => runScreenCapture
+});
+function captureResultToFile(result) {
+  if (!result || result.ok !== true || typeof File !== "function") return null;
+  let bytes = null;
+  if (result.bytes instanceof Uint8Array) {
+    bytes = result.bytes;
+  } else if (result.bytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(result.bytes);
+  } else if (ArrayBuffer.isView(result.bytes)) {
+    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength);
+  } else if (typeof result.base64 === "string" && result.base64 !== "" && typeof atob === "function") {
+    const bin = atob(result.base64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  }
+  if (!bytes || bytes.length === 0) return null;
+  const name = typeof result.name === "string" && result.name.trim() !== "" ? result.name.trim() : "screenshot.png";
+  const type = typeof result.mime === "string" && result.mime.trim() !== "" ? result.mime.trim() : "image/png";
+  return new File([bytes], name, { type });
+}
+async function runScreenCapture({ onFile, fileInput, onError, onFinally } = {}) {
+  const capture = typeof window !== "undefined" ? window.dsBotApp?.captureScreen : null;
+  if (typeof capture !== "function") return;
+  try {
+    const result = await capture({
+      labels: {
+        instruction: t("Drag to select a region · Esc to cancel"),
+        cancel: t("Cancel"),
+        confirm: t("Confirm")
+      }
+    });
+    if (!result || result.canceled || result.busy) return;
+    if (!result.ok) {
+      onError?.(result.error === "permission-denied" ? t("Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.") : t("Couldn’t capture screen"));
+      return;
+    }
+    const file = captureResultToFile(result);
+    if (!file) return;
+    if (typeof onFile === "function") {
+      onFile(file);
+    } else if (typeof fileInput === "function" && typeof DataTransfer === "function") {
+      const input = fileInput();
+      if (!input) return;
+      const dt2 = new DataTransfer();
+      dt2.items.add(file);
+      input.files = dt2.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  } catch {
+    onError?.(t("Couldn’t capture screen"));
+  } finally {
+    onFinally?.();
+  }
+}
+var init_screen_capture_client = __esm({
+  "src/client/screen-capture-client.js"() {
+    init_i18n();
+  }
+});
+
 // src/shared/new-part-syntax.js
 function parseNewPartLine(line) {
   const trimmed2 = String(line ?? "").trim();
@@ -46832,11 +46897,7 @@ var SignOutIcon = lineIcon(["M8.5 17H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5", "M10 
 var SignInIcon = lineIcon(["M11.5 3H14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2.5", "M3.5 10H10", "M7 7l3 3-3 3"]);
 var PaperclipIcon = lineIcon(["M15.5 9.5l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l6.1-6.1a2.25 2.25 0 0 1 3.2 3.2l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.5-5.5"]);
 var ScreenshotIcon = lineIcon([
-  "M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2",
-  "M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2",
-  "M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2",
-  "M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2",
-  "M10 7.75v4.5M7.75 10h4.5"
+  "M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2M10 7.75v4.5M7.75 10h4.5"
 ]);
 var TextIcon = lineIcon(["M4 5h12", "M4 8.5h12", "M4 12h9", "M4 15.5h6"]);
 var ClockIcon = lineIcon(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 6.5V10l2.5 1.5"]);
@@ -116110,25 +116171,7 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function captureResultToFile(result) {
-  if (!result || result.ok !== true || typeof File !== "function") return null;
-  let bytes = null;
-  if (result.bytes instanceof Uint8Array) {
-    bytes = result.bytes;
-  } else if (result.bytes instanceof ArrayBuffer) {
-    bytes = new Uint8Array(result.bytes);
-  } else if (ArrayBuffer.isView(result.bytes)) {
-    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength);
-  } else if (typeof result.base64 === "string" && result.base64 !== "" && typeof atob === "function") {
-    const bin = atob(result.base64);
-    bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  }
-  if (!bytes || bytes.length === 0) return null;
-  const name = typeof result.name === "string" && result.name.trim() !== "" ? result.name.trim() : "screenshot.png";
-  const type = typeof result.mime === "string" && result.mime.trim() !== "" ? result.mime.trim() : "image/png";
-  return new File([bytes], name, { type });
-}
+var runScreenCapture2 = (...args) => Promise.resolve().then(() => (init_screen_capture_client(), screen_capture_client_exports)).then((m) => m.runScreenCapture(...args));
 function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
@@ -116211,14 +116254,16 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   }, [shown, open, tick]);
   if (sessionId === void 0 || target === void 0) return null;
   const fileInput = () => button.current?.closest("[data-bt-composer]")?.querySelector("input[type=file]");
-  const canCaptureScreen = () => typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function";
   const toggle = () => {
     if (open) {
       setOpen(null);
       return;
     }
     const hasFiles = Boolean(fileInput());
-    setOpen({ files: hasFiles, screenshot: (hasFiles || typeof onCaptureScreen === "function") && canCaptureScreen() });
+    setOpen({
+      files: hasFiles,
+      screenshot: (hasFiles || typeof onCaptureScreen === "function") && typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function"
+    });
   };
   const attach = () => {
     setOpen(null);
@@ -116230,30 +116275,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
       onCaptureScreen();
       return;
     }
-    const capture = typeof window !== "undefined" ? window.dsBotApp?.captureScreen : null;
-    if (typeof capture !== "function") return;
-    void Promise.resolve(capture({
-      labels: {
-        instruction: t("Drag to select a region · Esc to cancel"),
-        cancel: t("Cancel"),
-        confirm: t("Confirm")
-      }
-    })).then((result) => {
-      if (!result || result.canceled || result.busy) return;
-      if (!result.ok) {
-        actions.notice?.(result.error === "permission-denied" ? t("Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.") : t("Couldn’t capture screen"), { tone: "warn" });
-        return;
-      }
-      const input = fileInput();
-      const file = captureResultToFile(result);
-      if (!input || !file || typeof DataTransfer !== "function") return;
-      const dt2 = new DataTransfer();
-      dt2.items.add(file);
-      input.files = dt2.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    }).catch(() => {
-      actions.notice?.(t("Couldn’t capture screen"), { tone: "warn" });
-    });
+    void runScreenCapture2({ fileInput, onError: (m) => actions.notice?.(m, { tone: "warn" }) });
   };
   const schedule = () => {
     setOpen(null);

@@ -7,7 +7,7 @@ import { build } from 'esbuild'
 const entryCode = `
   export { ComposerPlus } from '../ds-bot/src/client/composer.js'
   export { AgentComposerPlus } from './ui/src/composer-rails.js'
-  export { captureResultToFile } from './ui/src/composer-area.js'
+  export { captureResultToFile } from '../ds-bot/src/client/screen-capture-client.js'
 `
 
 const { outputFiles } = await build({
