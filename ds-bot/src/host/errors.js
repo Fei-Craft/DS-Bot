@@ -24,3 +24,21 @@ export function errorCode(error) {
   if (isSessionObservationAbort(error)) return 'bot/unavailable'
   return isInternalError(error) ? 'bot/internal' : 'bot/refused'
 }
+
+export const WRITE_LEASE_LOSS_CODES = new Set([
+  'ELOCKLOST',
+  'bot/read-only',
+  'coordination/readonly',
+  'coordination/closed',
+  'plugin/disposed',
+])
+
+export function isWriteLeaseLossError(error) {
+  return WRITE_LEASE_LOSS_CODES.has(error?.code)
+}
+
+export function warnPersistenceError(rt, operation, error, { disposed = false } = {}) {
+  if (disposed || isWriteLeaseLossError(error)) return false
+  rt?.warn?.('ds-bot: %s failed: %s', operation, error?.message ?? error)
+  return true
+}
