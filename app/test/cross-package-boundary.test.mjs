@@ -71,6 +71,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/group-search.js',
   'ds-bot/src/client/group-settings.js',
   'ds-bot/src/client/handoff-card.js',
+  'ds-bot/src/client/header-spend-popover.js',
   'ds-bot/src/client/header.js',
   'ds-bot/src/client/i18n.js',
   'ds-bot/src/client/icons.js',

@@ -1345,10 +1345,16 @@ function handleIpc() {
   // does not mean a reply in another conversation has been seen.
   const notifications = createNotifications({ Notification, systemPreferences, platform: process.platform, log: logs })
   ipcMain.handle(IPC.notifyStatus, (event) => (fromWindow(event) ? notifications.status() : 'unsupported'))
+  const VALID_SETTINGS_PAGES = new Set([
+    'overview', 'account', 'general', 'shortcuts', 'appearance',
+    'models', 'providers', 'local-agents', 'team',
+    'plugins', 'connectors', 'connect', 'im', 'phone', 'api',
+    'tools', 'usage', 'about',
+  ])
   ipcMain.handle(IPC.notify, (event, notice) => {
     if (!fromWindow(event)) return false
     const sessionId = typeof notice?.sessionId === 'string' ? notice.sessionId : undefined
-    const settingsPage = typeof notice?.settingsPage === 'string' && notice.settingsPage !== '' ? notice.settingsPage.slice(0, 64) : undefined
+    const settingsPage = typeof notice?.settingsPage === 'string' && VALID_SETTINGS_PAGES.has(notice.settingsPage) ? notice.settingsPage : undefined
     return notifications.show({ title: String(notice?.title ?? ''), body: String(notice?.body ?? '') }, {
       open: () => {
         toFront(mainWindow)

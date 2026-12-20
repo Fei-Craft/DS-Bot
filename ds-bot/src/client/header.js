@@ -74,11 +74,6 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0)
   const partialUnpriced = data.unpricedCount > 0 && !allUnpriced
   const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend)
-  const pillLabel = allUnpriced
-    ? t('Unpriced')
-    : data.localShare > 0
-      ? `${spendText} · ${t('{pct}% local', { pct: data.localShare })}`
-      : spendText
   const budget = data.dailyBudget
   const budgetTone = budget?.exceeded ? 'danger' : budget?.warned ? 'warn' : 'ok'
   const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? 'warn' : data.localShare > 0 ? 'local' : 'cloud'
@@ -96,7 +91,12 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
       onClick: () => setOpen(v => !v),
     },
       h('span', { className: 'bt-spend-dot', 'data-tone': dotTone, 'aria-hidden': true }),
-      h('span', { className: 'bt-spend-text' }, pillLabel),
+      h('span', { className: 'bt-spend-text' },
+        allUnpriced
+          ? t('Unpriced')
+          : data.localShare > 0
+            ? h(Fragment, null, spendText, h('span', { className: 'bt-spend-local-part' }, ` · ${t('{pct}% local', { pct: data.localShare })}`))
+            : spendText),
       h('span', { className: 'bt-spend-chev', 'aria-hidden': true }, h(SpendChevron))),
     open
       ? h(HeaderSpendPopover, {

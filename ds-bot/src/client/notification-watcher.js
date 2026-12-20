@@ -81,13 +81,21 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     }
   }, [])
 
-  const lastBudgetDay = useRef(null)
+  const BUDGET_SEEN_KEY = 'ds-bot:budget-alert-seen'
+  const lastBudgetKey = useRef((() => {
+    try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(BUDGET_SEEN_KEY) } catch { return null }
+  })())
   const dispatchBudgetAlert = (alert) => {
     if (!alert || typeof alert !== 'object') return
     const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
-    if (!day || lastBudgetDay.current === day) return
+    if (!day) return
+    const level = alert.level === 'exceeded' ? 'exceeded' : 'warn'
+    const key = `${day}:${level}`
+    if (lastBudgetKey.current === key) return
+    if (lastBudgetKey.current === `${day}:exceeded` && level === 'warn') return
     if (enabledRef.current !== true) return
-    lastBudgetDay.current = day
+    lastBudgetKey.current = key
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
     const copy = budgetNoticeText(alert)
     const shell = bridge()
     if (typeof shell?.notify === 'function') {

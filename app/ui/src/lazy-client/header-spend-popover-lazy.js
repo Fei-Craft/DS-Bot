@@ -4,8 +4,8 @@ import { createElement as h, Suspense } from 'react'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
-  () => import('../../../../ds-bot/src/client/usage-page.js'),
-  'usage-page',
+  () => import('../../../../ds-bot/src/client/header-spend-popover.js'),
+  'header-spend-popover',
 )
 
 const LazyHeaderSpendPopover = createRetryableLazy(loadMod, m => m.HeaderSpendPopover)

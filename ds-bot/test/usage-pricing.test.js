@@ -194,3 +194,59 @@ test('summarize computes cost mode totals, local avoided savings, and unpriced m
   assert.equal(legacy.total.cost, undefined)
   assert.deepEqual(Object.keys(legacy.total).sort(), ['cacheRead', 'calls', 'input', 'output', 'total'])
 })
+
+test('matchDefaultPricing never mis-matches distinct model variants via broad prefix matching', () => {
+  // o3-pro ($20/$80) must NOT match o3 ($2/$8)
+  const o3Pro = matchDefaultPricing('openai/o3-pro')
+  assert.ok(o3Pro)
+  assert.equal(o3Pro.id, 'openai/o3-pro')
+  assert.equal(o3Pro.rates.input, 20)
+  assert.equal(o3Pro.rates.output, 80)
+
+  // Distilled / third-party / specialized audio & tts variants must NOT inherit base chat prices
+  assert.equal(matchDefaultPricing('together/deepseek-r1-distill-llama-70b'), null)
+  assert.equal(matchDefaultPricing('openai/gpt-4o-audio-preview'), null)
+  assert.equal(matchDefaultPricing('openai/gpt-4o-mini-tts'), null)
+  assert.equal(matchDefaultPricing('openai/gpt-4o-realtime-preview'), null)
+
+  // Explicit date snapshots still match their base model
+  const datedGpt4o = matchDefaultPricing('openai/gpt-4o-2024-11-20')
+  assert.ok(datedGpt4o)
+  assert.equal(datedGpt4o.id, 'openai/gpt-4o')
+})
+
+test('resolveModelPricing exempts local agent CLIs, subscription plans, and custom LAN/loopback endpoints from cloud spend', () => {
+  const cli = resolveModelPricing('local-claude-code/claude-sonnet-4', {})
+  assert.equal(cli.local, true)
+  assert.equal(cli.source, 'local-agent')
+  assert.equal(calculateTokenCost({ input: 1_000_000, output: 100_000 }, cli).cost, 0)
+
+  const codex = resolveModelPricing('codex/gpt-5', {})
+  assert.equal(codex.local, true)
+  assert.equal(codex.source, 'local-agent')
+
+  const chatgptPlan = resolveModelPricing('openai-chatgpt/gpt-4o', {})
+  assert.equal(chatgptPlan.subscription, true)
+  assert.equal(chatgptPlan.source, 'subscription')
+  assert.equal(calculateTokenCost({ input: 1_000_000, output: 100_000 }, chatgptPlan).cost, 0)
+
+  const xaiPlan = resolveModelPricing('xai-plan/grok-4', {})
+  assert.equal(xaiPlan.subscription, true)
+  assert.equal(xaiPlan.source, 'subscription')
+
+  // Custom-named local providers & LAN/loopback baseURL
+  assert.equal(isLocalProvider('home-ollama'), true)
+  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://192.168.1.42:11434/v1' }), true)
+  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://127.0.0.1:8080/v1' }), true)
+  assert.equal(isLocalProvider('my-cloud', { baseURL: 'https://api.example.com/v1' }), false)
+
+  const lanModel = resolveModelPricing('my-mac/qwen3-32b', {}, { baseURL: 'http://192.168.1.42:11434/v1' })
+  assert.equal(lanModel.local, true)
+  assert.equal(lanModel.source, 'local')
+
+  // Budget timezone validation
+  const budgetWithTz = normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'Asia/Shanghai' })
+  assert.equal(budgetWithTz.timeZone, 'Asia/Shanghai')
+  const budgetBadTz = normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'Not/A_Zone' })
+  assert.equal(budgetBadTz.timeZone, undefined)
+})

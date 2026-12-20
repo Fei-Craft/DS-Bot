@@ -46212,9 +46212,9 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-spend-pill:hover,.bt-spend-pill[aria-expanded=true]{background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-accent) 30%,transparent);color:var(--bt-accent)}
 .bt-spend-pill:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-spend-dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--bt-accent)}
-.bt-spend-dot[data-tone=local]{background:var(--bt-ink-green)}
-.bt-spend-dot[data-tone=warn]{background:var(--bt-star)}
-.bt-spend-chev{display:inline-flex;align-items:center;transition:transform .16s ease}
+.bt-spend-dot[data-tone=local]{background:var(--bt-green)}
+.bt-spend-dot[data-tone=warn]{background:var(--bt-warn)}
+.bt-spend-chev{display:inline-flex;align-items:center;transition:${spring(SPRING_SHAPE, "transform")}}
 .bt-spend-pill[aria-expanded=true] .bt-spend-chev{transform:rotate(180deg)}
 .bt-spend-pop{position:absolute;top:calc(100% + 8px);right:0;width:336px;max-width:calc(100vw - 24px);border-radius:16px;border:1px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-glass-shadow);overflow:hidden;text-align:left}
 .bt-spend-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--bt-line)}
@@ -46223,8 +46223,8 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-spend-summary{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--bt-line)}
 .bt-spend-tile{padding:12px 14px;min-width:0}
 .bt-spend-tile+.bt-spend-tile{border-left:1px solid var(--bt-line)}
-.bt-spend-tile-local{background:color-mix(in srgb,var(--bt-ink-green) 8%,transparent)}
-.bt-spend-tile-local .bt-spend-val{color:var(--bt-ink-green)}
+.bt-spend-tile-local{background:color-mix(in srgb,var(--bt-green) 8%,transparent)}
+.bt-spend-tile-local .bt-spend-val{color:var(--bt-green)}
 .bt-spend-val{font-size:20px;line-height:26px;font-weight:600;color:var(--bt-ink);font-variant-numeric:tabular-nums}
 .bt-spend-sub{margin-top:2px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-spend-models{display:flex;flex-direction:column;padding:6px 14px;max-height:220px;overflow-y:auto}
@@ -46232,11 +46232,11 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-spend-row+.bt-spend-row{border-top:1px solid var(--bt-line)}
 .bt-spend-row-who{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .bt-spend-row-ico{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;flex:none;background:var(--bt-hover);color:var(--bt-ink-2);font-size:10px;font-weight:600}
-.bt-spend-row-ico[data-local]{background:color-mix(in srgb,var(--bt-ink-green) 16%,transparent);color:var(--bt-ink-green)}
+.bt-spend-row-ico[data-local]{background:color-mix(in srgb,var(--bt-green) 16%,transparent);color:var(--bt-green)}
 .bt-spend-row-name{color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-spend-row-amt{flex:none;color:var(--bt-ink);font-variant-numeric:tabular-nums;font-weight:500}
-.bt-spend-row-local{flex:none;color:var(--bt-ink-green);font-variant-numeric:tabular-nums;font-weight:500}
-.bt-spend-badge-warn{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-star) 18%,transparent);color:var(--bt-star);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
+.bt-spend-row-local{flex:none;color:var(--bt-green);font-variant-numeric:tabular-nums;font-weight:500}
+.bt-spend-badge-warn{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
 .bt-spend-foot{padding:10px 14px;background:var(--bt-hover);border-top:1px solid var(--bt-line);display:flex;flex-direction:column;gap:6px}
 .bt-spend-foot-line{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:16px}
 .bt-spend-budget-txt{color:var(--bt-ink-3);font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -46244,9 +46244,10 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-spend-link:hover{text-decoration:underline}
 .bt-spend-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
 .bt-spend-bar{height:5px;border-radius:999px;background:var(--bt-line-2);overflow:hidden}
-.bt-spend-bar-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:width .3s ease}
-.bt-spend-bar[data-tone=warn] .bt-spend-bar-fill{background:var(--bt-star)}
+.bt-spend-bar-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:${spring(SPRING_SHAPE, "width")}}
+.bt-spend-bar[data-tone=warn] .bt-spend-bar-fill{background:var(--bt-warn)}
 .bt-spend-bar[data-tone=danger] .bt-spend-bar-fill{background:var(--bt-danger)}
+@media (max-width:640px){.bt-spend-local-part{display:none}.bt-spend-pill{padding:0 8px}}
 .bt-gs-body{position:relative;flex:1;min-height:220px;max-height:min(420px,54vh);overflow-y:auto;padding:6px 8px;box-sizing:border-box}
 .bt-gs-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:9px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
 .bt-gs-row:hover,.bt-gs-row:focus-visible{background:var(--bt-hover)}
@@ -46591,7 +46592,7 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
 @media (prefers-reduced-motion:reduce){:root{--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}}
 /* Windows: one backdrop-filter on the page turns all of its ClearType text to grayscale, which reads as blurry. */
 body[data-bt-effects=reduced],body[data-bt-effects=off],body[data-bt-os=windows]{--dsw-menu-backdrop-filter:none;--dsw-mask-blur:none;--dsw-specific-menu:var(--bt-main);--dsw-menu-surface-fill:var(--bt-main);--bt-glass-bg:var(--bt-card);--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-spend-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 /* Blurring the composer backdrop can make the chat flicker during button hover. */
 body :is([data-bt-composer],.bt-to-bottom){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-bcard-x{background:var(--bt-main)}
@@ -103804,7 +103805,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
 }
 
 // src/shared/usage-pricing.js
-var DEFAULT_PRICING_UPDATED_AT = "2026-06-01";
+var DEFAULT_PRICING_UPDATED_AT = "2026-12-01";
 var MAX_USAGE_PRICING_ENTRIES = 200;
 var DEFAULT_BUDGET_WARN_AT = 80;
 var ZERO_RATES = Object.freeze({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
@@ -103813,11 +103814,13 @@ var DEFAULT_MODEL_PRICING = Object.freeze([
   { id: "deepseek/deepseek-reasoner", label: "DeepSeek R1", match: ["deepseek-reasoner", "deepseek-r1"], rates: { input: 0.55, cacheRead: 0.14, cacheWrite: 0.55, output: 2.19 } },
   { id: "deepseek/deepseek-chat", label: "DeepSeek V3", match: ["deepseek-chat", "deepseek-v3"], rates: { input: 0.27, cacheRead: 0.07, cacheWrite: 0.27, output: 1.1 } },
   // Anthropic
-  { id: "anthropic/claude-opus-4", label: "Claude Opus 4", match: ["claude-opus-4", "claude-4-opus", "claude-3-opus", "claude-3.5-opus"], rates: { input: 15, cacheRead: 1.5, cacheWrite: 18.75, output: 75 } },
-  { id: "anthropic/claude-3.7-sonnet", label: "Claude 3.7 Sonnet", match: ["claude-sonnet-4", "claude-4-sonnet", "claude-3-7-sonnet", "claude-3.7-sonnet", "claude-3-5-sonnet", "claude-3.5-sonnet"], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
-  { id: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku", match: ["claude-haiku-4", "claude-4-haiku", "claude-3-5-haiku", "claude-3.5-haiku"], rates: { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 } },
+  { id: "anthropic/claude-opus-4", label: "Claude Opus 4", match: ["claude-opus-4-1", "claude-opus-4.1", "claude-opus-4", "claude-4-opus", "claude-3-opus"], rates: { input: 15, cacheRead: 1.5, cacheWrite: 18.75, output: 75 } },
+  { id: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4", match: ["claude-sonnet-4-5", "claude-sonnet-4.5", "claude-sonnet-4", "claude-4-sonnet"], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
+  { id: "anthropic/claude-3.7-sonnet", label: "Claude 3.7 Sonnet", match: ["claude-3-7-sonnet", "claude-3.7-sonnet", "claude-3-5-sonnet", "claude-3.5-sonnet"], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
+  { id: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku", match: ["claude-haiku-4-5", "claude-haiku-4.5", "claude-haiku-4", "claude-4-haiku", "claude-3-5-haiku", "claude-3.5-haiku"], rates: { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 } },
   { id: "anthropic/claude-3-haiku", label: "Claude 3 Haiku", match: ["claude-3-haiku"], rates: { input: 0.25, cacheRead: 0.03, cacheWrite: 0.3, output: 1.25 } },
   // OpenAI
+  { id: "openai/o3-pro", label: "o3-pro", match: ["o3-pro"], rates: { input: 20, cacheRead: 5, cacheWrite: 20, output: 80 } },
   { id: "openai/gpt-4.1-nano", label: "GPT-4.1 nano", match: ["gpt-4.1-nano"], rates: { input: 0.1, cacheRead: 0.025, cacheWrite: 0.1, output: 0.4 } },
   { id: "openai/gpt-4.1-mini", label: "GPT-4.1 mini", match: ["gpt-4.1-mini"], rates: { input: 0.4, cacheRead: 0.1, cacheWrite: 0.4, output: 1.6 } },
   { id: "openai/gpt-4.1", label: "GPT-4.1", match: ["gpt-4.1"], rates: { input: 2, cacheRead: 0.5, cacheWrite: 2, output: 8 } },
@@ -103851,19 +103854,101 @@ var LOCAL_PROVIDERS = /* @__PURE__ */ new Set([
   "sglang",
   "exo"
 ]);
+var LOCAL_ENGINE_TOKEN_RE = /(?:^|[-_.:/])(ollama|lmstudio|lm-studio|llamacpp|llama\.cpp|llamafile|vllm|mlx|koboldcpp|sglang|exo)(?:$|[-_.:/])/i;
+var LOCAL_AGENT_PROVIDERS = /* @__PURE__ */ new Set([
+  "claude-code",
+  "codex-cli",
+  "codex",
+  "cursor-cli",
+  "copilot-cli",
+  "gemini-cli",
+  "antigravity",
+  "agy",
+  "devin-cli"
+]);
+var SUBSCRIPTION_PROVIDERS = /* @__PURE__ */ new Set([
+  "openai-chatgpt",
+  "chatgpt",
+  "xai-plan",
+  "github-copilot",
+  "opencode-go",
+  "stepfun-plan",
+  "stepfun-plan-cn",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-sgp",
+  "xiaomi-token-plan-ams",
+  "minimax-token-plan",
+  "minimax-token-plan-cn",
+  "kimi-coding",
+  "kimi-coding-global",
+  "zai",
+  "zai-coding-cn",
+  "qwen-token-plan",
+  "qwen-token-plan-cn",
+  "qwen-token-plan-individual",
+  "qwen-token-plan-individual-cn",
+  "volcengine-coding-cn",
+  "byteplus-coding"
+]);
+var SNAPSHOT_DASH_SUFFIX_RE = /^(?:\d{3,4}(?:-?\d{2}){0,2}|latest|v\d+(?:\.\d+)?(?::\d+)?)$/;
+var SNAPSHOT_AT_SUFFIX_RE = /^\d{6,8}$/;
 var FORBIDDEN_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 var finiteRate = (value) => {
   const num2 = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
   return Number.isFinite(num2) && num2 >= 0 && num2 <= 1e5 ? num2 : null;
 };
-function isLocalProvider(provider) {
+function isPrivateIpv4(host) {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => /^\d{1,3}$/.test(p) ? Number(p) : -1);
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b2] = nums;
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 192 && b2 === 168) return true;
+  if (a === 169 && b2 === 254) return true;
+  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+  return false;
+}
+function isLocalBaseUrl(baseUrl) {
+  if (typeof baseUrl !== "string" || baseUrl.trim() === "") return false;
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (isPrivateIpv4(host)) return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+  if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) return true;
+  return false;
+}
+function isLocalAgentProvider(provider, meta = {}) {
+  if (meta?.isLocalAgent === true) return true;
+  if (typeof provider !== "string" || provider.trim() === "") return false;
+  const clean = provider.trim().toLowerCase();
+  const base = clean.includes("@") ? clean.slice(0, clean.indexOf("@")) : clean;
+  if (base.startsWith("local-") && base !== "local-llm") return true;
+  return LOCAL_AGENT_PROVIDERS.has(base);
+}
+function isSubscriptionProvider(provider, meta = {}) {
+  if (meta?.billing === "subscription" || meta?.billing === "token-plan") return true;
+  if (typeof provider !== "string" || provider.trim() === "") return false;
+  const clean = provider.trim().toLowerCase();
+  const base = clean.includes("@") ? clean.slice(0, clean.indexOf("@")) : clean;
+  return SUBSCRIPTION_PROVIDERS.has(base);
+}
+function isLocalProvider(provider, meta = {}) {
+  if (meta?.local === true) return true;
+  if (isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true;
   if (typeof provider !== "string" || provider.trim() === "") return false;
   const clean = provider.trim().toLowerCase();
   if (LOCAL_PROVIDERS.has(clean)) return true;
   for (const token of LOCAL_PROVIDERS) {
     if (clean.startsWith(`${token}:`) || clean.startsWith(`${token}-`) || clean.startsWith(`${token}/`)) return true;
   }
-  return false;
+  return LOCAL_ENGINE_TOKEN_RE.test(clean);
 }
 function normalizeModelName(modelKey, meta = {}) {
   const raw = typeof meta?.model === "string" && meta.model.trim() !== "" ? meta.model : typeof modelKey === "string" ? modelKey.includes("/") ? modelKey.slice(modelKey.indexOf("/") + 1) : modelKey : "";
@@ -103874,13 +103959,25 @@ function providerOfKey(modelKey, meta = {}) {
   if (typeof modelKey === "string" && modelKey.includes("/")) return modelKey.slice(0, modelKey.indexOf("/")).trim();
   return "";
 }
+function matchesPattern(candidate, pattern) {
+  if (candidate === pattern) return true;
+  if (candidate.startsWith(`${pattern}-`)) {
+    return SNAPSHOT_DASH_SUFFIX_RE.test(candidate.slice(pattern.length + 1));
+  }
+  if (candidate.startsWith(`${pattern}@`)) {
+    return SNAPSHOT_AT_SUFFIX_RE.test(candidate.slice(pattern.length + 1));
+  }
+  return false;
+}
 function matchDefaultPricing(modelKey, meta = {}) {
   const normalized2 = normalizeModelName(modelKey, meta);
   if (normalized2 === "") return null;
+  const slash = normalized2.lastIndexOf("/");
+  const bare3 = slash >= 0 ? normalized2.slice(slash + 1) : normalized2;
   for (const entry of DEFAULT_MODEL_PRICING) {
     if (entry.id === modelKey) return entry;
     for (const pattern of entry.match) {
-      if (normalized2 === pattern || normalized2.startsWith(`${pattern}-`) || normalized2.startsWith(`${pattern}@`) || normalized2.includes(`/${pattern}`)) {
+      if (matchesPattern(normalized2, pattern) || bare3 !== normalized2 && matchesPattern(bare3, pattern)) {
         return entry;
       }
     }
@@ -103918,6 +104015,7 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       return {
         priced: true,
         local: true,
+        billing: "local",
         source: "custom",
         rates: ZERO_RATES,
         referenceModel: typeof custom.referenceModel === "string" && custom.referenceModel.trim() !== "" ? custom.referenceModel.trim() : null,
@@ -103930,6 +104028,7 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       return {
         priced: true,
         local: false,
+        billing: "api",
         source: "custom",
         rates,
         referenceModel: null,
@@ -103939,10 +104038,36 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
     }
   }
   const provider = providerOfKey(key, meta);
-  if (isLocalProvider(provider)) {
+  if (isLocalAgentProvider(provider, meta)) {
     return {
       priced: true,
       local: true,
+      billing: "local-agent",
+      source: "local-agent",
+      rates: ZERO_RATES,
+      referenceModel: null,
+      referenceRates: null,
+      updatedAt: null
+    };
+  }
+  if (isSubscriptionProvider(provider, meta)) {
+    return {
+      priced: true,
+      local: false,
+      subscription: true,
+      billing: "subscription",
+      source: "subscription",
+      rates: ZERO_RATES,
+      referenceModel: null,
+      referenceRates: null,
+      updatedAt: null
+    };
+  }
+  if (isLocalProvider(provider, meta)) {
+    return {
+      priced: true,
+      local: true,
+      billing: "local",
       source: "local",
       rates: ZERO_RATES,
       referenceModel: null,
@@ -103955,6 +104080,7 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
     return {
       priced: true,
       local: false,
+      billing: "api",
       source: "default",
       rates: matched.rates,
       referenceModel: null,
@@ -103965,6 +104091,7 @@ function resolveModelPricing(modelKey, customTable = null, meta = {}) {
   return {
     priced: false,
     local: false,
+    billing: "api",
     source: "unpriced",
     rates: null,
     referenceModel: null,
@@ -104084,11 +104211,23 @@ function normalizeUsageBudget(raw) {
   if (!Number.isInteger(warnAt) || warnAt < 1 || warnAt > 100) {
     throw new Error("Daily budget warning threshold must be between 1 and 100");
   }
+  let timeZone;
+  if (typeof raw.timeZone === "string" && raw.timeZone.trim() !== "") {
+    const candidate = raw.timeZone.trim();
+    if (candidate.length <= 64) {
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+        timeZone = candidate;
+      } catch {
+      }
+    }
+  }
   return {
     enabled,
     unit,
     limit: unit === "tokens" ? Math.round(limitNum) : Math.round(limitNum * 1e4) / 1e4,
-    warnAt
+    warnAt,
+    ...timeZone ? { timeZone } : {}
   };
 }
 
@@ -105679,14 +105818,15 @@ var SHORTCUTS_PAGE_CSS = `
 var import_react105 = require("react");
 init_i18n();
 function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {
+  const modelsRef = (0, import_react105.useRef)(null);
   const budgetUsedText = budget?.unit === "tokens" ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0);
   const budgetLimitText = budget?.unit === "tokens" ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0);
   const models2 = data.models ?? [];
+  useScrollFade(modelsRef, { axis: "y", active: models2.length > 0, syncKey: models2.length });
   const hasCustom = models2.some((entry) => entry.source === "custom");
   const updatedDates = models2.map((entry) => entry.updatedAt).filter((date) => typeof date === "string" && date !== "").sort();
   const pricingUpdatedAt = updatedDates.at(-1) ?? DEFAULT_PRICING_UPDATED_AT;
-  const pricingSource = hasCustom ? t("Custom") : t("Default");
-  const pricingCaption = `${t("Estimated from model pricing")} · ${pricingSource} (${pricingUpdatedAt})`;
+  const pricingCaption = allUnpriced && !hasCustom ? `${t("Estimated from model pricing")} · ${t("Unpriced")}` : `${t("Estimated from model pricing")} · ${hasCustom ? t("Custom") : t("Default")} (${pricingUpdatedAt})`;
   return (0, import_react105.createElement)(
     Dialog,
     {
@@ -105720,7 +105860,7 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
     ),
     (0, import_react105.createElement)(
       "div",
-      { className: "bt-spend-models" },
+      { ref: modelsRef, className: "bt-spend-models" },
       models2.map((entry) => {
         const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: "model" });
         const logo = providerId ? (0, import_react105.createElement)(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: "model", size: 13 }) : null;
@@ -106500,7 +106640,8 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
   const [rowErr, setRowErr] = (0, import_react106.useState)("");
   const sig = `${model.key}:${resolved.source}:${resolved.local}:${resolved.rates?.input}:${resolved.rates?.cacheRead}:${resolved.rates?.cacheWrite}:${resolved.rates?.output}:${resolved.referenceModel ?? ""}`;
   const prevSig = (0, import_react106.useRef)(sig);
-  if (prevSig.current !== sig) {
+  (0, import_react106.useEffect)(() => {
+    if (prevSig.current === sig) return;
     prevSig.current = sig;
     setLocal(resolved.local === true);
     setInput(rateText(resolved.rates?.input ?? ""));
@@ -106509,7 +106650,7 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
     setOutput(rateText(resolved.rates?.output ?? ""));
     setRefModel(resolved.referenceModel ?? "");
     setRowErr("");
-  }
+  }, [sig]);
   const refOptions = (0, import_react106.useMemo)(() => [
     { value: "", label: t("No cloud reference") },
     ...CLOUD_REFERENCE_MODELS.map((item) => ({ value: item.id, label: item.label }))
@@ -106661,28 +106802,43 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const initialWarn = savedBudget?.warnAt ?? DEFAULT_BUDGET_WARN_AT;
   const [enabled, setEnabled] = (0, import_react106.useState)(initialEnabled);
   const [unit, setUnit] = (0, import_react106.useState)(initialUnit);
-  const [limitText, setLimitText] = (0, import_react106.useState)(() => String(initialLimit));
+  const [drafts2, setDrafts] = (0, import_react106.useState)(() => ({
+    usd: initialUnit === "usd" ? String(initialLimit) : "10",
+    tokens: initialUnit === "tokens" ? String(initialLimit) : "1000000"
+  }));
   const [warnText, setWarnText] = (0, import_react106.useState)(() => String(initialWarn));
   const [saving, setSaving] = (0, import_react106.useState)(false);
   const [err, setErr] = (0, import_react106.useState)("");
   const sig = `${initialEnabled}:${initialUnit}:${initialLimit}:${initialWarn}`;
   const prevSig = (0, import_react106.useRef)(sig);
-  if (prevSig.current !== sig) {
+  (0, import_react106.useEffect)(() => {
+    if (prevSig.current === sig) return;
     prevSig.current = sig;
     setEnabled(initialEnabled);
     setUnit(initialUnit);
-    setLimitText(String(initialLimit));
+    setDrafts((prev) => ({ ...prev, [initialUnit]: String(initialLimit) }));
     setWarnText(String(initialWarn));
     setErr("");
-  }
-  const used = unit === "tokens" ? status?.usedTokens ?? 0 : status?.usedUsd ?? 0;
-  const numericLimit = Number(limitText);
-  const activeLimit = enabled && Number.isFinite(numericLimit) && numericLimit > 0 ? numericLimit : status?.limit ?? 0;
-  const pct = activeLimit > 0 ? Math.round(used / activeLimit * 100) : 0;
+  }, [sig]);
+  const limitText = drafts2[unit];
+  const setLimitText = (value) => {
+    setDrafts((prev) => ({ ...prev, [unit]: value }));
+  };
+  const savedUnit = savedBudget?.unit === "tokens" ? "tokens" : "usd";
+  const savedLimit = savedBudget?.enabled === true && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : status?.enabled && status.limit > 0 ? status.limit : 0;
+  const savedWarn = savedBudget?.warnAt ?? status?.warnAt ?? DEFAULT_BUDGET_WARN_AT;
+  const used = savedUnit === "tokens" ? status?.usedTokens ?? 0 : status?.usedUsd ?? 0;
+  const pct = savedLimit > 0 ? Math.round(used / savedLimit * 100) : 0;
   const clampedPct = Math.min(100, Math.max(0, pct));
-  const warnNum = Number(warnText) || DEFAULT_BUDGET_WARN_AT;
-  const tone = pct >= 100 ? "danger" : pct >= warnNum ? "warn" : "ok";
-  const formatAmount = (value) => unit === "tokens" ? compact(value) : formatUsd(value);
+  const tone = pct >= 100 ? "danger" : pct >= savedWarn ? "warn" : "ok";
+  const formatAmount = (value) => savedUnit === "tokens" ? compact(value) : formatUsd(value);
+  const browserTimeZone = () => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      return void 0;
+    }
+  };
   const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText, onFailure) => {
     setErr("");
     const limitVal = Number(nextLimit);
@@ -106699,11 +106855,13 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     }
     setSaving(true);
     try {
+      const tz = browserTimeZone();
       await onSave({
         enabled: nextEnabled,
         unit: nextUnit,
         limit: Number.isFinite(limitVal) && limitVal > 0 ? limitVal : 0,
-        warnAt: warnVal
+        warnAt: warnVal,
+        ...tz ? { timeZone: tz } : {}
       });
     } catch (failure) {
       onFailure?.();
@@ -106727,11 +106885,11 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         "h3",
         null,
         t("Daily budget"),
-        enabled && activeLimit > 0 ? (0, import_react106.createElement)("span", { className: "bt-us-budget-summary" }, `${formatAmount(used)} / ${formatAmount(activeLimit)} (${pct}%)`) : (0, import_react106.createElement)("span", null, t("Notify once per day when usage crosses threshold"))
+        savedBudget?.enabled === true && savedLimit > 0 ? (0, import_react106.createElement)("span", { className: "bt-us-budget-summary" }, `${formatAmount(used)} / ${formatAmount(savedLimit)} (${pct}%)`) : (0, import_react106.createElement)("span", null, t("Notify once per day when usage crosses threshold"))
       ),
       (0, import_react106.createElement)(Switch, { label: t("Daily budget"), on: enabled, disabled: readOnly || saving, onChange: toggle })
     ),
-    enabled && activeLimit > 0 ? (0, import_react106.createElement)(
+    savedBudget?.enabled === true && savedLimit > 0 ? (0, import_react106.createElement)(
       "div",
       { className: "bt-us-budget-meter", "data-tone": tone, role: "progressbar", "aria-valuenow": Math.min(100, pct), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": t("Daily budget") },
       (0, import_react106.createElement)("div", { className: "bt-us-budget-fill", style: { width: `${clampedPct}%` } })
@@ -106742,11 +106900,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
       (0, import_react106.createElement)(Tabs, {
         label: t("Budget unit"),
         value: unit,
-        onChange: (nextUnit) => {
-          setUnit(nextUnit);
-          if (nextUnit === "tokens" && Number(limitText) < 1e3) setLimitText("1000000");
-          if (nextUnit === "usd" && Number(limitText) > 1e4) setLimitText("10");
-        },
+        onChange: setUnit,
         options: [["usd", t("USD")], ["tokens", t("Tokens")]]
       }),
       (0, import_react106.createElement)(
@@ -106812,25 +106966,21 @@ function UsagePage({ roster, actions, focusId }) {
     if (focusId === "pricing") setEditingPricing(true);
   }, [focusId]);
   const savedPricing = roster?.prefs?.usagePricing ?? null;
-  const prevSavedPricing = (0, import_react106.useRef)(savedPricing);
-  if (prevSavedPricing.current !== savedPricing) {
-    prevSavedPricing.current = savedPricing;
-    if (localPricing !== null) setLocalPricing(null);
-  }
+  (0, import_react106.useEffect)(() => {
+    setLocalPricing(null);
+  }, [savedPricing]);
   const pricing = localPricing ?? savedPricing;
   const savedBudget = roster?.prefs?.usageBudget ?? null;
-  const prevSavedBudget = (0, import_react106.useRef)(savedBudget);
-  if (prevSavedBudget.current !== savedBudget) {
-    prevSavedBudget.current = savedBudget;
-    if (localBudget !== null) setLocalBudget(null);
-  }
+  (0, import_react106.useEffect)(() => {
+    setLocalBudget(null);
+  }, [savedBudget]);
   const budgetConfig = localBudget ?? savedBudget;
   const saveModelPricing = async (modelKey, entry) => {
     if (typeof actionsRef.current?.setPrefs === "function") {
       await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } });
     }
     setLocalPricing((prev) => {
-      const next = { ...prev ?? savedPricing ?? {} };
+      const next = { ...prev ?? savedPricing };
       if (entry === null) delete next[modelKey];
       else next[modelKey] = entry;
       return next;
@@ -107391,9 +107541,9 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-empty b{margin-top:6px;font-size:15px;font-weight:600;color:var(--bt-ink)}
 .bt-us-stat-badges{display:inline-flex;align-items:center;gap:6px;min-width:0}
 .bt-us-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
-.bt-us-badge-warn{background:color-mix(in srgb,var(--bt-star) 18%,transparent);color:var(--bt-star)}
-.bt-us-badge-local{background:color-mix(in srgb,var(--bt-ink-green) 16%,transparent);color:var(--bt-ink-green)}
-.bt-us-saved{color:var(--bt-ink-green);font-weight:500}
+.bt-us-badge-warn{background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn)}
+.bt-us-badge-local{background:color-mix(in srgb,var(--bt-green) 16%,transparent);color:var(--bt-green)}
+.bt-us-saved{color:var(--bt-green);font-weight:500}
 .bt-us-price-list{display:flex;flex-direction:column;gap:10px}
 .bt-us-price-row{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:12px;background:var(--bt-hover)}
 .bt-us-price-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -107410,8 +107560,8 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-field-err{font-size:12px;color:var(--bt-danger)}
 .bt-us-budget-summary{font-variant-numeric:tabular-nums}
 .bt-us-budget-meter{height:6px;border-radius:999px;background:var(--bt-hover);overflow:hidden}
-.bt-us-budget-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:width .35s ease}
-.bt-us-budget-meter[data-tone=warn] .bt-us-budget-fill{background:var(--bt-star)}
+.bt-us-budget-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:${spring(SPRING_SHAPE, "width")}}
+.bt-us-budget-meter[data-tone=warn] .bt-us-budget-fill{background:var(--bt-warn)}
 .bt-us-budget-meter[data-tone=danger] .bt-us-budget-fill{background:var(--bt-danger)}
 .bt-us-budget-form{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}
 .bt-us-budget-form .bt-us-rate-field{flex:1 1 120px}
@@ -109977,13 +110127,28 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       if (typeof offSettings === "function") offSettings();
     };
   }, []);
-  const lastBudgetDay = (0, import_react111.useRef)(null);
+  const BUDGET_SEEN_KEY = "ds-bot:budget-alert-seen";
+  const lastBudgetKey = (0, import_react111.useRef)((() => {
+    try {
+      return typeof localStorage === "undefined" ? null : localStorage.getItem(BUDGET_SEEN_KEY);
+    } catch {
+      return null;
+    }
+  })());
   const dispatchBudgetAlert = (alert) => {
     if (!alert || typeof alert !== "object") return;
     const day = typeof alert.day === "string" && alert.day !== "" ? alert.day : null;
-    if (!day || lastBudgetDay.current === day) return;
+    if (!day) return;
+    const level = alert.level === "exceeded" ? "exceeded" : "warn";
+    const key = `${day}:${level}`;
+    if (lastBudgetKey.current === key) return;
+    if (lastBudgetKey.current === `${day}:exceeded` && level === "warn") return;
     if (enabledRef.current !== true) return;
-    lastBudgetDay.current = day;
+    lastBudgetKey.current = key;
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(BUDGET_SEEN_KEY, key);
+    } catch {
+    }
     const copy2 = budgetNoticeText(alert);
     const shell = bridge();
     if (typeof shell?.notify === "function") {
@@ -115888,7 +116053,6 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0);
   const partialUnpriced = data.unpricedCount > 0 && !allUnpriced;
   const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend);
-  const pillLabel = allUnpriced ? t("Unpriced") : data.localShare > 0 ? `${spendText} · ${t("{pct}% local", { pct: data.localShare })}` : spendText;
   const budget = data.dailyBudget;
   const budgetTone = budget?.exceeded ? "danger" : budget?.warned ? "warn" : "ok";
   const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? "warn" : data.localShare > 0 ? "local" : "cloud";
@@ -115909,7 +116073,11 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
         onClick: () => setOpen((v) => !v)
       },
       (0, import_react124.createElement)("span", { className: "bt-spend-dot", "data-tone": dotTone, "aria-hidden": true }),
-      (0, import_react124.createElement)("span", { className: "bt-spend-text" }, pillLabel),
+      (0, import_react124.createElement)(
+        "span",
+        { className: "bt-spend-text" },
+        allUnpriced ? t("Unpriced") : data.localShare > 0 ? (0, import_react124.createElement)(import_react124.Fragment, null, spendText, (0, import_react124.createElement)("span", { className: "bt-spend-local-part" }, ` · ${t("{pct}% local", { pct: data.localShare })}`)) : spendText
+      ),
       (0, import_react124.createElement)("span", { className: "bt-spend-chev", "aria-hidden": true }, (0, import_react124.createElement)(SpendChevron))
     ),
     open ? (0, import_react124.createElement)(HeaderSpendPopover, {

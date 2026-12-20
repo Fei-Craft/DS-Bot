@@ -2,24 +2,28 @@
 // Kept pure and dependency-free so both host (Node) and client (browser/Electron)
 // compute identical estimated cloud spend, local token share, and avoided local cost.
 
-export const DEFAULT_PRICING_UPDATED_AT = '2026-06-01'
+export const DEFAULT_PRICING_UPDATED_AT = '2026-12-01'
 export const MAX_USAGE_PRICING_ENTRIES = 200
 export const DEFAULT_BUDGET_WARN_AT = 80
 
 export const ZERO_RATES = Object.freeze({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
 
 // Public list prices in USD per 1M tokens. Ordered from more specific patterns to
-// broader ones so e.g. `gpt-4o-mini` matches before `gpt-4o`.
+// broader ones. Only exact model IDs or explicit date/version snapshots match so
+// distinct variants (e.g. o3-pro vs o3, deepseek-r1-distill-* vs deepseek-r1,
+// gpt-4o-audio-preview vs gpt-4o) never silently inherit another model's rate.
 export const DEFAULT_MODEL_PRICING = Object.freeze([
   // DeepSeek
   { id: 'deepseek/deepseek-reasoner', label: 'DeepSeek R1', match: ['deepseek-reasoner', 'deepseek-r1'], rates: { input: 0.55, cacheRead: 0.14, cacheWrite: 0.55, output: 2.19 } },
   { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3', match: ['deepseek-chat', 'deepseek-v3'], rates: { input: 0.27, cacheRead: 0.07, cacheWrite: 0.27, output: 1.1 } },
   // Anthropic
-  { id: 'anthropic/claude-opus-4', label: 'Claude Opus 4', match: ['claude-opus-4', 'claude-4-opus', 'claude-3-opus', 'claude-3.5-opus'], rates: { input: 15, cacheRead: 1.5, cacheWrite: 18.75, output: 75 } },
-  { id: 'anthropic/claude-3.7-sonnet', label: 'Claude 3.7 Sonnet', match: ['claude-sonnet-4', 'claude-4-sonnet', 'claude-3-7-sonnet', 'claude-3.7-sonnet', 'claude-3-5-sonnet', 'claude-3.5-sonnet'], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
-  { id: 'anthropic/claude-3.5-haiku', label: 'Claude 3.5 Haiku', match: ['claude-haiku-4', 'claude-4-haiku', 'claude-3-5-haiku', 'claude-3.5-haiku'], rates: { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 } },
+  { id: 'anthropic/claude-opus-4', label: 'Claude Opus 4', match: ['claude-opus-4-1', 'claude-opus-4.1', 'claude-opus-4', 'claude-4-opus', 'claude-3-opus'], rates: { input: 15, cacheRead: 1.5, cacheWrite: 18.75, output: 75 } },
+  { id: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4', match: ['claude-sonnet-4-5', 'claude-sonnet-4.5', 'claude-sonnet-4', 'claude-4-sonnet'], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
+  { id: 'anthropic/claude-3.7-sonnet', label: 'Claude 3.7 Sonnet', match: ['claude-3-7-sonnet', 'claude-3.7-sonnet', 'claude-3-5-sonnet', 'claude-3.5-sonnet'], rates: { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 } },
+  { id: 'anthropic/claude-3.5-haiku', label: 'Claude 3.5 Haiku', match: ['claude-haiku-4-5', 'claude-haiku-4.5', 'claude-haiku-4', 'claude-4-haiku', 'claude-3-5-haiku', 'claude-3.5-haiku'], rates: { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 } },
   { id: 'anthropic/claude-3-haiku', label: 'Claude 3 Haiku', match: ['claude-3-haiku'], rates: { input: 0.25, cacheRead: 0.03, cacheWrite: 0.3, output: 1.25 } },
   // OpenAI
+  { id: 'openai/o3-pro', label: 'o3-pro', match: ['o3-pro'], rates: { input: 20, cacheRead: 5, cacheWrite: 20, output: 80 } },
   { id: 'openai/gpt-4.1-nano', label: 'GPT-4.1 nano', match: ['gpt-4.1-nano'], rates: { input: 0.1, cacheRead: 0.025, cacheWrite: 0.1, output: 0.4 } },
   { id: 'openai/gpt-4.1-mini', label: 'GPT-4.1 mini', match: ['gpt-4.1-mini'], rates: { input: 0.4, cacheRead: 0.1, cacheWrite: 0.4, output: 1.6 } },
   { id: 'openai/gpt-4.1', label: 'GPT-4.1', match: ['gpt-4.1'], rates: { input: 2, cacheRead: 0.5, cacheWrite: 2, output: 8 } },
@@ -56,6 +60,51 @@ const LOCAL_PROVIDERS = new Set([
   'exo',
 ])
 
+const LOCAL_ENGINE_TOKEN_RE = /(?:^|[-_.:/])(ollama|lmstudio|lm-studio|llamacpp|llama\.cpp|llamafile|vllm|mlx|koboldcpp|sglang|exo)(?:$|[-_.:/])/i
+
+const LOCAL_AGENT_PROVIDERS = new Set([
+  'claude-code',
+  'codex-cli',
+  'codex',
+  'cursor-cli',
+  'copilot-cli',
+  'gemini-cli',
+  'antigravity',
+  'agy',
+  'devin-cli',
+])
+
+const SUBSCRIPTION_PROVIDERS = new Set([
+  'openai-chatgpt',
+  'chatgpt',
+  'xai-plan',
+  'github-copilot',
+  'opencode-go',
+  'stepfun-plan',
+  'stepfun-plan-cn',
+  'xiaomi-token-plan-cn',
+  'xiaomi-token-plan-sgp',
+  'xiaomi-token-plan-ams',
+  'minimax-token-plan',
+  'minimax-token-plan-cn',
+  'kimi-coding',
+  'kimi-coding-global',
+  'zai',
+  'zai-coding-cn',
+  'qwen-token-plan',
+  'qwen-token-plan-cn',
+  'qwen-token-plan-individual',
+  'qwen-token-plan-individual-cn',
+  'volcengine-coding-cn',
+  'byteplus-coding',
+])
+
+// Only date/version snapshot suffixes (e.g. -2024-11-20, -20241022, -001, -latest, -v1:0)
+// inherit the base model's default price. Variant suffixes (-pro, -distill-*, -audio-preview,
+// -tts, -realtime-preview, -mini, -nano) are intentionally excluded.
+const SNAPSHOT_DASH_SUFFIX_RE = /^(?:\d{3,4}(?:-?\d{2}){0,2}|latest|v\d+(?:\.\d+)?(?::\d+)?)$/
+const SNAPSHOT_AT_SUFFIX_RE = /^\d{6,8}$/
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const finiteRate = (value) => {
@@ -63,14 +112,58 @@ const finiteRate = (value) => {
   return Number.isFinite(num) && num >= 0 && num <= 100_000 ? num : null
 }
 
-export function isLocalProvider(provider) {
+function isPrivateIpv4(host) {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map(p => (/^\d{1,3}$/.test(p) ? Number(p) : -1))
+  if (nums.some(n => n < 0 || n > 255)) return false
+  const [a, b] = nums
+  if (a === 127 || a === 10 || a === 0) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  return false
+}
+
+export function isLocalBaseUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || baseUrl.trim() === '') return false
+  let url
+  try { url = new URL(baseUrl) } catch { return false }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
+  if (isPrivateIpv4(host)) return true
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+  if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) return true
+  return false
+}
+
+export function isLocalAgentProvider(provider, meta = {}) {
+  if (meta?.isLocalAgent === true) return true
+  if (typeof provider !== 'string' || provider.trim() === '') return false
+  const clean = provider.trim().toLowerCase()
+  const base = clean.includes('@') ? clean.slice(0, clean.indexOf('@')) : clean
+  if (base.startsWith('local-') && base !== 'local-llm') return true
+  return LOCAL_AGENT_PROVIDERS.has(base)
+}
+
+export function isSubscriptionProvider(provider, meta = {}) {
+  if (meta?.billing === 'subscription' || meta?.billing === 'token-plan') return true
+  if (typeof provider !== 'string' || provider.trim() === '') return false
+  const clean = provider.trim().toLowerCase()
+  const base = clean.includes('@') ? clean.slice(0, clean.indexOf('@')) : clean
+  return SUBSCRIPTION_PROVIDERS.has(base)
+}
+
+export function isLocalProvider(provider, meta = {}) {
+  if (meta?.local === true) return true
+  if (isLocalBaseUrl(meta?.baseUrl ?? meta?.baseURL)) return true
   if (typeof provider !== 'string' || provider.trim() === '') return false
   const clean = provider.trim().toLowerCase()
   if (LOCAL_PROVIDERS.has(clean)) return true
   for (const token of LOCAL_PROVIDERS) {
     if (clean.startsWith(`${token}:`) || clean.startsWith(`${token}-`) || clean.startsWith(`${token}/`)) return true
   }
-  return false
+  return LOCAL_ENGINE_TOKEN_RE.test(clean)
 }
 
 function normalizeModelName(modelKey, meta = {}) {
@@ -88,13 +181,26 @@ function providerOfKey(modelKey, meta = {}) {
   return ''
 }
 
+function matchesPattern(candidate, pattern) {
+  if (candidate === pattern) return true
+  if (candidate.startsWith(`${pattern}-`)) {
+    return SNAPSHOT_DASH_SUFFIX_RE.test(candidate.slice(pattern.length + 1))
+  }
+  if (candidate.startsWith(`${pattern}@`)) {
+    return SNAPSHOT_AT_SUFFIX_RE.test(candidate.slice(pattern.length + 1))
+  }
+  return false
+}
+
 export function matchDefaultPricing(modelKey, meta = {}) {
   const normalized = normalizeModelName(modelKey, meta)
   if (normalized === '') return null
+  const slash = normalized.lastIndexOf('/')
+  const bare = slash >= 0 ? normalized.slice(slash + 1) : normalized
   for (const entry of DEFAULT_MODEL_PRICING) {
     if (entry.id === modelKey) return entry
     for (const pattern of entry.match) {
-      if (normalized === pattern || normalized.startsWith(`${pattern}-`) || normalized.startsWith(`${pattern}@`) || normalized.includes(`/${pattern}`)) {
+      if (matchesPattern(normalized, pattern) || (bare !== normalized && matchesPattern(bare, pattern))) {
         return entry
       }
     }
@@ -137,6 +243,7 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       return {
         priced: true,
         local: true,
+        billing: 'local',
         source: 'custom',
         rates: ZERO_RATES,
         referenceModel: typeof custom.referenceModel === 'string' && custom.referenceModel.trim() !== '' ? custom.referenceModel.trim() : null,
@@ -149,6 +256,7 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
       return {
         priced: true,
         local: false,
+        billing: 'api',
         source: 'custom',
         rates,
         referenceModel: null,
@@ -158,10 +266,36 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
     }
   }
   const provider = providerOfKey(key, meta)
-  if (isLocalProvider(provider)) {
+  if (isLocalAgentProvider(provider, meta)) {
     return {
       priced: true,
       local: true,
+      billing: 'local-agent',
+      source: 'local-agent',
+      rates: ZERO_RATES,
+      referenceModel: null,
+      referenceRates: null,
+      updatedAt: null,
+    }
+  }
+  if (isSubscriptionProvider(provider, meta)) {
+    return {
+      priced: true,
+      local: false,
+      subscription: true,
+      billing: 'subscription',
+      source: 'subscription',
+      rates: ZERO_RATES,
+      referenceModel: null,
+      referenceRates: null,
+      updatedAt: null,
+    }
+  }
+  if (isLocalProvider(provider, meta)) {
+    return {
+      priced: true,
+      local: true,
+      billing: 'local',
       source: 'local',
       rates: ZERO_RATES,
       referenceModel: null,
@@ -174,6 +308,7 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
     return {
       priced: true,
       local: false,
+      billing: 'api',
       source: 'default',
       rates: matched.rates,
       referenceModel: null,
@@ -184,6 +319,7 @@ export function resolveModelPricing(modelKey, customTable = null, meta = {}) {
   return {
     priced: false,
     local: false,
+    billing: 'api',
     source: 'unpriced',
     rates: null,
     referenceModel: null,
@@ -313,10 +449,21 @@ export function normalizeUsageBudget(raw) {
   if (!Number.isInteger(warnAt) || warnAt < 1 || warnAt > 100) {
     throw new Error('Daily budget warning threshold must be between 1 and 100')
   }
+  let timeZone
+  if (typeof raw.timeZone === 'string' && raw.timeZone.trim() !== '') {
+    const candidate = raw.timeZone.trim()
+    if (candidate.length <= 64) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: candidate })
+        timeZone = candidate
+      } catch { /* ignore invalid IANA zone */ }
+    }
+  }
   return {
     enabled,
     unit,
     limit: unit === 'tokens' ? Math.round(limitNum) : Math.round(limitNum * 10000) / 10000,
     warnAt,
+    ...(timeZone ? { timeZone } : {}),
   }
 }

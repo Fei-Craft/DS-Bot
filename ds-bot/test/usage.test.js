@@ -1780,5 +1780,74 @@ test('sqliteLedger.groupsForSessions queries only requested session ids and aggr
   assert.ok(multi.some(r => r.provider === 'ollama' && r.input === 500 && r.calls === 2))
   assert.ok(!multi.some(r => r.provider === 'openai'))
   assert.deepEqual(book.groupsForSessions(new Set()), [])
+
+  // Verify additive slot index exists on call_slots for daily budget range queries
+  const checkDb = new DatabaseSync(join(home, 'usage.sqlite'))
+  t.after(() => checkDb.close())
+  const indexes = checkDb.prepare("PRAGMA index_list('call_slots')").all()
+  assert.ok(indexes.some(idx => idx.name === 'call_slots_slot'))
+})
+
+test('daily budget alerts persist state and fire both warn (80%) and exceeded (100%) once per day', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-levels-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const host = startWithPersistence(home, { sessions: {} })
+  const alerts = []
+  host.rt.publishFeed = (event, payload) => {
+    if (event === 'usage-budget-alert') alerts.push(payload)
+  }
+  host.rt.state.prefs = {
+    usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' },
+  }
+
+  // $4.50 = 90% (>= 80% warnAt, < 100% limit) -> emits 'warn'
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 1_000_000, outputTokens: 100_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].level, 'warn')
+  assert.equal(host.rt.state.prefs.usageBudgetAlert?.level, 'warn')
+
+  // Additional $0.15 -> $4.65 = 93% (still warn) -> deduplicated
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 50_000, outputTokens: 0 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 1)
+
+  // Additional $0.60 -> $5.25 = 105% (>= 100% limit) -> emits 'exceeded'
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 200_000, outputTokens: 0 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 2)
+  assert.equal(alerts[1].level, 'exceeded')
+  assert.equal(host.rt.state.prefs.usageBudgetAlert?.level, 'exceeded')
+
+  // Further usage after exceeded -> deduplicated
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 100_000, outputTokens: 0 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 2)
+
+  await host.ctx.dispose()
 })
 

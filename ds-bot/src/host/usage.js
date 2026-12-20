@@ -17,9 +17,10 @@ import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
+import { PROVIDER_DIRECTORY_META } from './provider-presets.js'
 import { serviceOf } from './services.js'
 import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
-import { calculateTokenCost, resolveModelPricing } from '../shared/usage-pricing.js'
+import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -373,6 +374,7 @@ export function sqliteLedger(DatabaseSync, path) {
             DROP TRIGGER IF EXISTS calls_replace;
             DROP TABLE IF EXISTS call_slots;
             CREATE TABLE call_slots (session TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session, provider, model, kind, slot)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot, provider, model);
             INSERT INTO call_slots SELECT session, provider, model, kind, time / ${SLOT_MS}, SUM(input), SUM(cache_read), SUM(cache_write), SUM(output), SUM(calls) FROM calls GROUP BY session, provider, model, kind, time / ${SLOT_MS};
             CREATE TRIGGER calls_insert AFTER INSERT ON calls BEGIN ${add} END;
             CREATE TRIGGER calls_delete AFTER DELETE ON calls BEGIN ${remove('old')} END;
@@ -387,6 +389,8 @@ export function sqliteLedger(DatabaseSync, path) {
         throw error
       }
     }
+    // Additive v5-compatible index so daily budget slot-range queries avoid full table scans.
+    db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot, provider, model)')
     const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, calls) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropLogged = db.prepare('DELETE FROM calls WHERE session = ? AND live = 0')
     const getMark = db.prepare('SELECT through, fold, sealed, listed, revision FROM marks WHERE session = ?')
@@ -677,6 +681,8 @@ export function install(rt) {
       disposed = true
       for (const timer of turnSyncTimers.values()) clearTimeout(timer)
       turnSyncTimers.clear()
+      for (const timer of usageUpdatedTimers.values()) clearTimeout(timer)
+      usageUpdatedTimers.clear()
       turnSyncing.clear()
       turnSyncPending.clear()
       turnSyncAbort.abort()
@@ -1287,7 +1293,17 @@ export function install(rt) {
       if (!modelIndex.has(key)) {
         modelIndex.set(key, models.length)
         const entry = catalog.find(item => item.ref === key)
-        models.push({ key, provider, model, name: entry?.name ?? model, ...(entry?.providerName ? { providerName: entry.providerName } : {}) })
+        const pMeta = providerMetaOf(provider)
+        models.push({
+          key,
+          provider,
+          model,
+          name: entry?.name ?? model,
+          ...(entry?.providerName ? { providerName: entry.providerName } : {}),
+          ...(pMeta.billing ? { billing: pMeta.billing } : {}),
+          ...(pMeta.isLocalAgent ? { isLocalAgent: true } : {}),
+          ...(pMeta.local ? { local: true } : {}),
+        })
       }
       return modelIndex.get(key)
     }
@@ -1327,25 +1343,60 @@ export function install(rt) {
     }
   }
 
-  let lastBudgetAlertDay = null
+  const usageUpdateDebounceMs = Number.isSafeInteger(rt.config?.usageUpdateDebounceMs) && rt.config.usageUpdateDebounceMs >= 0
+    ? rt.config.usageUpdateDebounceMs
+    : 300
+  const usageUpdatedTimers = new Map()
+  let lastBudgetAlertState = null
   let lastBudgetAlert = null
   let budgetCheckPending = false
 
+  const providerMetaOf = (provider) => {
+    if (typeof provider !== 'string' || provider === '') return {}
+    const isLocalAgent = rt.isLocalAgentRoute?.(provider) === true || isLocalAgentRoute(provider)
+    const preset = PROVIDER_DIRECTORY_META[provider]
+    let baseURL
+    try {
+      baseURL = ctx.config?.get?.('llm')?.providers?.[provider]?.baseURL
+        ?? ctx.config?.get?.('llm')?.providers?.[provider]?.baseUrl
+    } catch { /* config unavailable */ }
+    const local = isLocalBaseUrl(baseURL)
+    return {
+      ...(isLocalAgent ? { isLocalAgent: true } : {}),
+      ...(preset?.billing ? { billing: preset.billing } : {}),
+      ...(baseURL ? { baseURL } : {}),
+      ...(local ? { local: true } : {}),
+    }
+  }
+
+  const storedBudgetAlertState = () => {
+    const saved = state.prefs?.usageBudgetAlert
+    if (saved && typeof saved === 'object' && typeof saved.day === 'string' && (saved.level === 'warn' || saved.level === 'exceeded')) {
+      return saved
+    }
+    return lastBudgetAlertState
+  }
+
   const resetBudgetAlert = () => {
-    lastBudgetAlertDay = null
+    lastBudgetAlertState = null
     lastBudgetAlert = null
+    if (state.prefs && typeof state.prefs === 'object') delete state.prefs.usageBudgetAlert
   }
 
   const currentBudgetAlert = () => {
     if (!lastBudgetAlert) return null
-    const todayKey = hourKeys(undefined)(Date.now()).slice(0, 10)
+    const tz = typeof state.prefs?.usageBudget?.timeZone === 'string' ? state.prefs.usageBudget.timeZone : undefined
+    const todayKey = hourKeys(tz)(Date.now()).slice(0, 10)
     return lastBudgetAlert.day === todayKey ? lastBudgetAlert : null
   }
 
   function computeDailyBudget(book, { timeZone, emit = false } = {}) {
     const budget = state.prefs?.usageBudget
     const nowMs = Date.now()
-    const hourOf = hourKeys(typeof timeZone === 'string' ? timeZone : undefined)
+    const effectiveTz = typeof timeZone === 'string' && timeZone !== ''
+      ? timeZone
+      : (typeof budget?.timeZone === 'string' && budget.timeZone !== '' ? budget.timeZone : undefined)
+    const hourOf = hourKeys(effectiveTz)
     const todayKey = hourOf(nowMs).slice(0, 10)
     const enabled = budget?.enabled === true && Number.isFinite(budget?.limit) && budget.limit > 0
     const unit = budget?.unit === 'tokens' ? 'tokens' : 'usd'
@@ -1363,7 +1414,7 @@ export function install(rt) {
       const total = (tokens.input || 0) + (tokens.cacheRead || 0) + (tokens.cacheWrite || 0) + (tokens.output || 0)
       usedTokens += total
       const key = `${provider}/${model}`
-      const pricing = resolveModelPricing(key, customPricing, { provider, model })
+      const pricing = resolveModelPricing(key, customPricing, { provider, model, ...providerMetaOf(provider) })
       const calc = calculateTokenCost(tokens, pricing)
       if (calc.cost !== null) usedUsd += calc.cost
       else unpricedTokens += total
@@ -1384,10 +1435,21 @@ export function install(rt) {
     const pct = limit > 0 ? Math.round((used / limit) * 100) : 0
     const warned = enabled && pct >= warnAt
     const exceeded = enabled && used >= limit
-    if (emit && warned && lastBudgetAlertDay !== todayKey) {
-      lastBudgetAlertDay = todayKey
+    const level = exceeded ? 'exceeded' : warned ? 'warn' : null
+    const prev = storedBudgetAlertState()
+    const prevSameDay = prev?.day === todayKey
+    const prevLevel = prevSameDay ? prev.level : null
+    const shouldEmit = emit && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
+    if (shouldEmit) {
+      const nextState = { day: todayKey, level }
+      lastBudgetAlertState = nextState
+      if (state.prefs && typeof state.prefs === 'object') {
+        state.prefs.usageBudgetAlert = nextState
+        try { void Promise.resolve(rt.save?.()).catch(() => {}) } catch { /* non-blocking */ }
+      }
       lastBudgetAlert = {
         day: todayKey,
+        level,
         unit,
         used,
         limit,
@@ -1399,6 +1461,8 @@ export function install(rt) {
       }
       try { rt.publishFeed?.('usage-budget-alert', lastBudgetAlert) } catch { /* non-blocking */ }
     }
+    const activeAlert = storedBudgetAlertState()
+    const alertedToday = activeAlert?.day === todayKey
     return {
       day: todayKey,
       enabled,
@@ -1412,15 +1476,32 @@ export function install(rt) {
       pct,
       warned,
       exceeded,
-      alertedToday: lastBudgetAlertDay === todayKey,
+      alertedToday,
+      alertLevel: alertedToday ? activeAlert.level : null,
+      ...(effectiveTz ? { timeZone: effectiveTz } : {}),
     }
+  }
+
+  function scheduleUsageUpdated(sessionId) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return
+    if (usageUpdateDebounceMs === 0) {
+      try { rt.publishFeed?.('usage-updated', { sessionId }) } catch { /* non-blocking */ }
+      return
+    }
+    if (usageUpdatedTimers.has(sessionId)) return
+    const timer = setTimeout(() => {
+      usageUpdatedTimers.delete(sessionId)
+      if (disposed) return
+      try { rt.publishFeed?.('usage-updated', { sessionId }) } catch { /* non-blocking */ }
+    }, usageUpdateDebounceMs)
+    timer.unref?.()
+    usageUpdatedTimers.set(sessionId, timer)
   }
 
   function scheduleBudgetCheck(sessionId) {
     if (disposed) return
-    if (typeof sessionId === 'string' && sessionId !== '') {
-      try { rt.publishFeed?.('usage-updated', { sessionId }) } catch { /* non-blocking */ }
-    }
+    scheduleUsageUpdated(sessionId)
+    if (state.prefs?.usageBudget?.enabled !== true) return
     if (budgetCheckPending) return
     budgetCheckPending = true
     queueMicrotask(() => {
@@ -1542,7 +1623,7 @@ export function install(rt) {
     const models = []
     for (const entry of byModel.values()) {
       const tokens = entry.input + entry.cacheRead + entry.cacheWrite + entry.output
-      const pricing = resolveModelPricing(entry.key, customPricing, entry)
+      const pricing = resolveModelPricing(entry.key, customPricing, { ...entry, ...providerMetaOf(entry.provider) })
       const calc = calculateTokenCost(entry, pricing)
       calls += entry.calls
       totalTokens += tokens

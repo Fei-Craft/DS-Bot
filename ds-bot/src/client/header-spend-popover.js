@@ -1,21 +1,25 @@
 // Anchored breakdown popover for HeaderSpendPill.
 // Kept separate from header.js so the desktop cold-start bundle does not eagerly
 // pull provider-logo-data.js (~92 KiB) and usage-data.js/usage-pricing.js (~24 KiB).
-import { createElement as h } from 'react'
+import { createElement as h, useRef } from 'react'
 import { Dialog } from './ui/dialog.js'
+import { useScrollFade } from './ui/scroll-fade.js'
 import { ProviderLogo, matchProviderId } from './provider-logos.js'
 import { DEFAULT_PRICING_UPDATED_AT, compact, formatUsd } from './usage-data.js'
 import { t } from './i18n.js'
 
 export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {
+  const modelsRef = useRef(null)
   const budgetUsedText = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
   const budgetLimitText = budget?.unit === 'tokens' ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0)
   const models = data.models ?? []
+  useScrollFade(modelsRef, { axis: 'y', active: models.length > 0, syncKey: models.length })
   const hasCustom = models.some(entry => entry.source === 'custom')
   const updatedDates = models.map(entry => entry.updatedAt).filter(date => typeof date === 'string' && date !== '').sort()
   const pricingUpdatedAt = updatedDates.at(-1) ?? DEFAULT_PRICING_UPDATED_AT
-  const pricingSource = hasCustom ? t('Custom') : t('Default')
-  const pricingCaption = `${t('Estimated from model pricing')} · ${pricingSource} (${pricingUpdatedAt})`
+  const pricingCaption = allUnpriced && !hasCustom
+    ? `${t('Estimated from model pricing')} · ${t('Unpriced')}`
+    : `${t('Estimated from model pricing')} · ${hasCustom ? t('Custom') : t('Default')} (${pricingUpdatedAt})`
 
   return h(Dialog, {
     variant: 'anchored',
@@ -34,7 +38,7 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
       h('div', { className: 'bt-spend-tile bt-spend-tile-local' },
         h('div', { className: 'bt-spend-val' }, data.avoidedCost > 0 ? formatUsd(data.avoidedCost) : '—'),
         h('div', { className: 'bt-spend-sub' }, t('Local avoided')))),
-    h('div', { className: 'bt-spend-models' },
+    h('div', { ref: modelsRef, className: 'bt-spend-models' },
       models.map((entry) => {
         const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model' })
         const logo = providerId ? h(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model', size: 13 }) : null

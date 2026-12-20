@@ -4,7 +4,7 @@ import { GRADIENTS, INKS, isHex, paintCss } from './inks.js'
 import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon, SlidersIcon } from './icons.js'
-import { reducedMotion, useGlide } from './motion.js'
+import { SPRING_SHAPE, reducedMotion, spring, useGlide } from './motion.js'
 import { dateLocale, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
@@ -634,7 +634,8 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
   const [rowErr, setRowErr] = useState('')
   const sig = `${model.key}:${resolved.source}:${resolved.local}:${resolved.rates?.input}:${resolved.rates?.cacheRead}:${resolved.rates?.cacheWrite}:${resolved.rates?.output}:${resolved.referenceModel ?? ''}`
   const prevSig = useRef(sig)
-  if (prevSig.current !== sig) {
+  useEffect(() => {
+    if (prevSig.current === sig) return
     prevSig.current = sig
     setLocal(resolved.local === true)
     setInput(rateText(resolved.rates?.input ?? ''))
@@ -643,7 +644,7 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
     setOutput(rateText(resolved.rates?.output ?? ''))
     setRefModel(resolved.referenceModel ?? '')
     setRowErr('')
-  }
+  }, [sig])
   const refOptions = useMemo(() => [
     { value: '', label: t('No cloud reference') },
     ...CLOUD_REFERENCE_MODELS.map(item => ({ value: item.id, label: item.label })),
@@ -774,28 +775,40 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const initialWarn = savedBudget?.warnAt ?? DEFAULT_BUDGET_WARN_AT
   const [enabled, setEnabled] = useState(initialEnabled)
   const [unit, setUnit] = useState(initialUnit)
-  const [limitText, setLimitText] = useState(() => String(initialLimit))
+  const [drafts, setDrafts] = useState(() => ({
+    usd: initialUnit === 'usd' ? String(initialLimit) : '10',
+    tokens: initialUnit === 'tokens' ? String(initialLimit) : '1000000',
+  }))
   const [warnText, setWarnText] = useState(() => String(initialWarn))
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const sig = `${initialEnabled}:${initialUnit}:${initialLimit}:${initialWarn}`
   const prevSig = useRef(sig)
-  if (prevSig.current !== sig) {
+  useEffect(() => {
+    if (prevSig.current === sig) return
     prevSig.current = sig
     setEnabled(initialEnabled)
     setUnit(initialUnit)
-    setLimitText(String(initialLimit))
+    setDrafts(prev => ({ ...prev, [initialUnit]: String(initialLimit) }))
     setWarnText(String(initialWarn))
     setErr('')
-  }
-  const used = unit === 'tokens' ? (status?.usedTokens ?? 0) : (status?.usedUsd ?? 0)
-  const numericLimit = Number(limitText)
-  const activeLimit = enabled && Number.isFinite(numericLimit) && numericLimit > 0 ? numericLimit : (status?.limit ?? 0)
-  const pct = activeLimit > 0 ? Math.round((used / activeLimit) * 100) : 0
+  }, [sig])
+  const limitText = drafts[unit]
+  const setLimitText = (value) => { setDrafts(prev => ({ ...prev, [unit]: value })) }
+  // Progress bar always reflects the persisted budget configuration rather than unsaved draft edits.
+  const savedUnit = savedBudget?.unit === 'tokens' ? 'tokens' : 'usd'
+  const savedLimit = savedBudget?.enabled === true && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0
+    ? savedBudget.limit
+    : (status?.enabled && status.limit > 0 ? status.limit : 0)
+  const savedWarn = savedBudget?.warnAt ?? status?.warnAt ?? DEFAULT_BUDGET_WARN_AT
+  const used = savedUnit === 'tokens' ? (status?.usedTokens ?? 0) : (status?.usedUsd ?? 0)
+  const pct = savedLimit > 0 ? Math.round((used / savedLimit) * 100) : 0
   const clampedPct = Math.min(100, Math.max(0, pct))
-  const warnNum = Number(warnText) || DEFAULT_BUDGET_WARN_AT
-  const tone = pct >= 100 ? 'danger' : pct >= warnNum ? 'warn' : 'ok'
-  const formatAmount = value => (unit === 'tokens' ? compact(value) : formatUsd(value))
+  const tone = pct >= 100 ? 'danger' : pct >= savedWarn ? 'warn' : 'ok'
+  const formatAmount = value => (savedUnit === 'tokens' ? compact(value) : formatUsd(value))
+  const browserTimeZone = () => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return undefined }
+  }
   const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText, onFailure) => {
     setErr('')
     const limitVal = Number(nextLimit)
@@ -812,11 +825,13 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     }
     setSaving(true)
     try {
+      const tz = browserTimeZone()
       await onSave({
         enabled: nextEnabled,
         unit: nextUnit,
         limit: Number.isFinite(limitVal) && limitVal > 0 ? limitVal : 0,
         warnAt: warnVal,
+        ...(tz ? { timeZone: tz } : {}),
       })
     } catch (failure) {
       onFailure?.()
@@ -833,11 +848,11 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   return h('section', { className: 'bt-us-card bt-us-budget', style: { '--i': 0 } },
     h('div', { className: 'bt-us-card-head' },
       h('h3', null, t('Daily budget'),
-        enabled && activeLimit > 0
-          ? h('span', { className: 'bt-us-budget-summary' }, `${formatAmount(used)} / ${formatAmount(activeLimit)} (${pct}%)`)
+        savedBudget?.enabled === true && savedLimit > 0
+          ? h('span', { className: 'bt-us-budget-summary' }, `${formatAmount(used)} / ${formatAmount(savedLimit)} (${pct}%)`)
           : h('span', null, t('Notify once per day when usage crosses threshold'))),
       h(Switch, { label: t('Daily budget'), on: enabled, disabled: readOnly || saving, onChange: toggle })),
-    enabled && activeLimit > 0
+    savedBudget?.enabled === true && savedLimit > 0
       ? h('div', { className: 'bt-us-budget-meter', 'data-tone': tone, role: 'progressbar', 'aria-valuenow': Math.min(100, pct), 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': t('Daily budget') },
           h('div', { className: 'bt-us-budget-fill', style: { width: `${clampedPct}%` } }))
       : null,
@@ -846,11 +861,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
           h(Tabs, {
             label: t('Budget unit'),
             value: unit,
-            onChange: (nextUnit) => {
-              setUnit(nextUnit)
-              if (nextUnit === 'tokens' && Number(limitText) < 1000) setLimitText('1000000')
-              if (nextUnit === 'usd' && Number(limitText) > 10000) setLimitText('10')
-            },
+            onChange: setUnit,
             options: [['usd', t('USD')], ['tokens', t('Tokens')]],
           }),
           h('label', { className: 'bt-us-rate-field' },
@@ -910,25 +921,17 @@ export function UsagePage({ roster, actions, focusId }) {
     if (focusId === 'pricing') setEditingPricing(true)
   }, [focusId])
   const savedPricing = roster?.prefs?.usagePricing ?? null
-  const prevSavedPricing = useRef(savedPricing)
-  if (prevSavedPricing.current !== savedPricing) {
-    prevSavedPricing.current = savedPricing
-    if (localPricing !== null) setLocalPricing(null)
-  }
+  useEffect(() => { setLocalPricing(null) }, [savedPricing])
   const pricing = localPricing ?? savedPricing
   const savedBudget = roster?.prefs?.usageBudget ?? null
-  const prevSavedBudget = useRef(savedBudget)
-  if (prevSavedBudget.current !== savedBudget) {
-    prevSavedBudget.current = savedBudget
-    if (localBudget !== null) setLocalBudget(null)
-  }
+  useEffect(() => { setLocalBudget(null) }, [savedBudget])
   const budgetConfig = localBudget ?? savedBudget
   const saveModelPricing = async (modelKey, entry) => {
     if (typeof actionsRef.current?.setPrefs === 'function') {
       await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } })
     }
     setLocalPricing((prev) => {
-      const next = { ...(prev ?? savedPricing ?? {}) }
+      const next = { ...(prev ?? savedPricing) }
       if (entry === null) delete next[modelKey]
       else next[modelKey] = entry
       return next
@@ -1465,9 +1468,9 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-empty b{margin-top:6px;font-size:15px;font-weight:600;color:var(--bt-ink)}
 .bt-us-stat-badges{display:inline-flex;align-items:center;gap:6px;min-width:0}
 .bt-us-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
-.bt-us-badge-warn{background:color-mix(in srgb,var(--bt-star) 18%,transparent);color:var(--bt-star)}
-.bt-us-badge-local{background:color-mix(in srgb,var(--bt-ink-green) 16%,transparent);color:var(--bt-ink-green)}
-.bt-us-saved{color:var(--bt-ink-green);font-weight:500}
+.bt-us-badge-warn{background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn)}
+.bt-us-badge-local{background:color-mix(in srgb,var(--bt-green) 16%,transparent);color:var(--bt-green)}
+.bt-us-saved{color:var(--bt-green);font-weight:500}
 .bt-us-price-list{display:flex;flex-direction:column;gap:10px}
 .bt-us-price-row{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:12px;background:var(--bt-hover)}
 .bt-us-price-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -1484,8 +1487,8 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-field-err{font-size:12px;color:var(--bt-danger)}
 .bt-us-budget-summary{font-variant-numeric:tabular-nums}
 .bt-us-budget-meter{height:6px;border-radius:999px;background:var(--bt-hover);overflow:hidden}
-.bt-us-budget-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:width .35s ease}
-.bt-us-budget-meter[data-tone=warn] .bt-us-budget-fill{background:var(--bt-star)}
+.bt-us-budget-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:${spring(SPRING_SHAPE, 'width')}}
+.bt-us-budget-meter[data-tone=warn] .bt-us-budget-fill{background:var(--bt-warn)}
 .bt-us-budget-meter[data-tone=danger] .bt-us-budget-fill{background:var(--bt-danger)}
 .bt-us-budget-form{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}
 .bt-us-budget-form .bt-us-rate-field{flex:1 1 120px}
