@@ -62,13 +62,82 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
   const byUrl = new Map()
   // Map<url, Map<key, entry>> so multiple keys sharing one URL keep independent deferred ownership.
   const deferred = new Map()
+  // Bounded per-key generation history survives eviction/delete so stale async completions
+  // cannot roll back either live cache entries or revision-scoped dimension provenance.
+  const keyGenerations = new Map()
+  const invalidationWatermarks = new Map()
+  const deferredKeyCounts = new Map()
+  const invalidationListeners = new Map()
+  const MAX_KEY_GEN_ENTRIES = 2048
+  let tombstoneCount = 0
+  let nextGen = 0
   let totalBytes = 0
+
+  const urlFingerprint = (url) => {
+    if (typeof url !== 'string' || !url.startsWith('data:')) return url
+    // Hash data URLs so generation history never pins multi-megabyte base64 strings past eviction.
+    let h1 = 0x811c9dc5
+    let h2 = 0x9e3779b9
+    for (let i = 0; i < url.length; i += 1) {
+      const c = url.charCodeAt(i)
+      h1 = Math.imul(h1 ^ c, 0x01000193)
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b)
+    }
+    return `d:${url.length}:${h1 >>> 0}:${h2 >>> 0}`
+  }
+
+  const touchKeyGen = (key) => {
+    const entry = keyGenerations.get(key)
+    if (!entry) return
+    keyGenerations.delete(key)
+    keyGenerations.set(key, entry)
+  }
+
+  const pruneKeyGenerations = (protectedKey) => {
+    // Active invalidation tombstones (fp === null) are never pruned so a late cold-load
+    // response captured at reqGen=0 can never resurrect a revoked key.
+    if (keyGenerations.size - entries.size - tombstoneCount <= MAX_KEY_GEN_ENTRIES) return
+    let unpinned = 0
+    for (const [candidate, record] of keyGenerations) {
+      if (record.fp !== null && !entries.has(candidate) && !deferredKeyCounts.has(candidate)) unpinned += 1
+    }
+    if (unpinned <= MAX_KEY_GEN_ENTRIES) return
+    for (const [candidate, record] of keyGenerations) {
+      if (unpinned <= MAX_KEY_GEN_ENTRIES) break
+      if (candidate === protectedKey || record.fp === null) continue
+      if (entries.has(candidate) || deferredKeyCounts.has(candidate)) continue
+      keyGenerations.delete(candidate)
+      unpinned -= 1
+    }
+  }
+
+  const bumpKeyGen = (key, url, rev) => {
+    const fp = urlFingerprint(url)
+    const prev = keyGenerations.get(key)
+    if (prev && prev.fp === fp && prev.rev === rev) {
+      keyGenerations.delete(key)
+      keyGenerations.set(key, prev)
+      return prev.gen
+    }
+    const gen = ++nextGen
+    const lastInvalidatedGen = prev?.lastInvalidatedGen ?? 0
+    if (prev) {
+      if (prev.fp === null) tombstoneCount -= 1
+      keyGenerations.delete(key)
+    }
+    keyGenerations.set(key, { gen, fp, rev, lastInvalidatedGen })
+    pruneKeyGenerations(key)
+    return gen
+  }
 
   const touch = (k, e) => { entries.delete(k); entries.set(k, e) }
   const addDeferred = (entry) => {
     let bucket = deferred.get(entry.url)
     if (!bucket) { bucket = new Map(); deferred.set(entry.url, bucket) }
+    const prev = bucket.get(entry.key)
+    if (prev === entry) return
     bucket.set(entry.key, entry)
+    if (!prev) deferredKeyCounts.set(entry.key, (deferredKeyCounts.get(entry.key) ?? 0) + 1)
   }
   const getDeferred = (url, key) => deferred.get(url)?.get(key) ?? null
   const anyDeferredForUrl = (url) => {
@@ -80,6 +149,9 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     const bucket = deferred.get(entry.url)
     if (!bucket || bucket.get(entry.key) !== entry) return
     bucket.delete(entry.key)
+    const count = (deferredKeyCounts.get(entry.key) ?? 1) - 1
+    if (count <= 0) deferredKeyCounts.delete(entry.key)
+    else deferredKeyCounts.set(entry.key, count)
     if (bucket.size === 0) deferred.delete(entry.url)
   }
   const findLiveByUrl = (url) => {
@@ -142,6 +214,30 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     get size() { return entries.size },
     has(key) { return entries.has(key) },
     peek(key) { return entries.get(key)?.url ?? null },
+    getGen(key) { return Math.max(keyGenerations.get(key)?.gen ?? 0, invalidationWatermarks.get(key) ?? 0) },
+    getInvalidatedGen(key) { return invalidationWatermarks.get(key) ?? 0 },
+    peekGen(key, url = null) {
+      const entry = entries.get(key)
+      if (url !== null) {
+        if (entry && entry.url === url) return entry.gen ?? 0
+        return getDeferred(url, key)?.gen ?? null
+      }
+      return entry?.gen ?? 0
+    },
+    isInvalidated(key) {
+      const entry = keyGenerations.get(key)
+      return Boolean(entry && entry.fp === null)
+    },
+    subscribeInvalidation(key, listener) {
+      if (!key || typeof listener !== 'function') return () => {}
+      let bucket = invalidationListeners.get(key)
+      if (!bucket) { bucket = new Set(); invalidationListeners.set(key, bucket) }
+      bucket.add(listener)
+      return () => {
+        bucket.delete(listener)
+        if (bucket.size === 0 && invalidationListeners.get(key) === bucket) invalidationListeners.delete(key)
+      }
+    },
     peekRev(key, url = null) {
       const entry = entries.get(key)
       if (url !== null) {
@@ -154,6 +250,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       const entry = entries.get(key)
       if (!entry) return null
       touch(key, entry)
+      touchKeyGen(key)
       return entry.url
     },
     set(key, { url, bytes, isBlob = false, rev = null }) {
@@ -169,6 +266,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
         removeDeferred(existing)
         touch(key, existing)
         byUrl.set(url, existing)
+        existing.gen = bumpKeyGen(key, existing.url, nextRev)
         evictIfNeeded(key)
         return existing.url
       }
@@ -187,11 +285,12 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
         revived.evicted = false
         entry = revived
       } else {
-        entry = { key, url, bytes: cost, isBlob, rev: nextRev, refs: 0, evicted: false }
+        entry = { key, url, bytes: cost, isBlob, rev: nextRev, gen: 0, refs: 0, evicted: false }
       }
       entries.set(key, entry)
       byUrl.set(url, entry)
       totalBytes += cost
+      entry.gen = bumpKeyGen(key, entry.url, nextRev)
       evictIfNeeded(key)
       return entry.url
     },
@@ -200,10 +299,13 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       const entry = entries.get(key)
       if (entry && entry.url === url) {
         touch(key, entry)
+        touchKeyGen(key)
         return acquireEntry(entry)
       }
       const pending = getDeferred(url, key)
-      return pending ? acquireEntry(pending) : null
+      if (!pending) return null
+      touchKeyGen(key)
+      return acquireEntry(pending)
     },
     acquire(key, url) {
       return this.tryAcquire(key, url) ?? this.acquireUrl(url)
@@ -221,9 +323,36 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       retire(entry)
       return true
     },
+    invalidate(key) {
+      const entry = entries.get(key)
+      if (entry) {
+        entries.delete(key)
+        totalBytes -= entry.bytes
+        retire(entry)
+      }
+      const prev = keyGenerations.get(key)
+      const gen = ++nextGen
+      if (prev) {
+        if (prev.fp !== null) tombstoneCount += 1
+        keyGenerations.delete(key)
+      } else {
+        tombstoneCount += 1
+      }
+      keyGenerations.set(key, { gen, fp: null, rev: null, lastInvalidatedGen: gen })
+      invalidationWatermarks.set(key, gen)
+      pruneKeyGenerations(key)
+      const listeners = invalidationListeners.get(key)
+      if (listeners && listeners.size > 0) {
+        for (const listener of Array.from(listeners)) listener()
+      }
+      return gen
+    },
     clear() {
       const stale = [...entries.values()]
       entries.clear()
+      keyGenerations.clear()
+      invalidationWatermarks.clear()
+      tombstoneCount = 0
       totalBytes = 0
       for (const entry of stale) retire(entry)
     },
@@ -241,9 +370,11 @@ const validDims = (w, h) => Number.isFinite(w) && Number.isFinite(h) && w > 0 &&
  */
 export function createImageSizeCache({ maxEntries = DEFAULT_IMAGE_SIZE_CACHE_MAX } = {}) {
   const entries = new Map()
+  const revs = new Map()
   return {
     get size() { return entries.size },
     peek(key) { return key ? (entries.get(key) ?? null) : null },
+    peekRev(key) { return key ? (revs.has(key) ? revs.get(key) : undefined) : undefined },
     get(key) {
       if (!key) return null
       const value = entries.get(key)
@@ -252,19 +383,24 @@ export function createImageSizeCache({ maxEntries = DEFAULT_IMAGE_SIZE_CACHE_MAX
       entries.set(key, value)
       return value
     },
-    set(key, width, height) {
+    set(key, width, height, rev) {
       if (!key || !validDims(width, height)) return null
       const dims = { width: Math.round(width), height: Math.round(height) }
       if (entries.has(key)) entries.delete(key)
       entries.set(key, dims)
+      if (rev !== undefined) revs.set(key, typeof rev === 'string' && rev !== '' ? rev : null)
+      else revs.delete(key)
       if (entries.size > maxEntries) {
         const oldest = entries.keys().next().value
-        if (oldest !== undefined) entries.delete(oldest)
+        if (oldest !== undefined) {
+          entries.delete(oldest)
+          revs.delete(oldest)
+        }
       }
       return dims
     },
-    delete(key) { if (key) entries.delete(key) },
-    clear() { entries.clear() },
+    delete(key) { if (key) { entries.delete(key); revs.delete(key) } },
+    clear() { entries.clear(); revs.clear() },
   }
 }
 
