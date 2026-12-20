@@ -12,7 +12,7 @@ import {
   Button, ConnectionIndicator, Modal, Tooltip,
   IconDownloadOutlineRegular, IconLoadingOutlineRegular,
 } from './dsh-primitives.js'
-import { SettingsDialog } from './settings.js'
+import { SettingsDialog } from './settings-home.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { Switch } from './bot-settings.js'
