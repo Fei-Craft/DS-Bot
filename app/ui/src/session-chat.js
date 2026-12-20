@@ -1987,6 +1987,24 @@ export function captureViewportAnchor(scroller, flow) {
       }
     }
   }
+  // When transitioning from non-virtualized (<=VIRTUAL_THRESHOLD) to virtualized, rows do not
+  // yet carry `data-bt-vrow`; fall back to visible `[data-bt-message-id]` elements so the
+  // initial `topSpacer` insertion stays anchored to the reader's message.
+  if (typeof flow.querySelectorAll === 'function' && !flow.querySelector?.('[data-bt-vrow], .dsb-vrow')) {
+    for (const el of flow.querySelectorAll('[data-bt-message-id]')) {
+      const rect = el.getBoundingClientRect()
+      if (rect.height > 0 && rect.bottom > scrollerTop && rect.top < scrollerBottom) {
+        const viewportTop = rect.top - scrollerTop
+        return {
+          el,
+          docTop: scrollTop + viewportTop,
+          viewportTop,
+          scrollTop,
+          scrollHeight: scroller.scrollHeight || 0,
+        }
+      }
+    }
+  }
   return null
 }
 

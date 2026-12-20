@@ -717,16 +717,19 @@ test('Chat re-attaches ResizeObserver to the remounted Composer DOM node after c
   }
 })
 
-test('Overlays lazy shell catches chunk-load failure, resets retryable lazy wrapper, and recovers on Retry', async () => {
+test('Overlays lazy shell catches chunk-load failure, clears covering overlays, recovers on Retry, and bubbles runtime errors', async () => {
   let allowLoad = false
+  let runtimeThrow = false
   let loadAttempts = 0
   const { Overlays, coversConversation } = await loadBundledUi(`
-    export { Overlays, coversConversation } from './app/ui/src/overlays-lazy.js'
+    export { Overlays, coversConversation } from './app/ui/src/overlays-shell.js'
   `, {
     extraPlugins: [{
-      name: 'overlays-impl-flaky',
+      name: 'overlays-lazy-flaky',
       setup(bundler) {
-        bundler.onResolve({ filter: /overlays-impl\.js$/ }, () => ({ path: 'overlays-impl.js', namespace: 'ov-stub' }))
+        bundler.onResolve({ filter: /overlays-lazy\.js$/ }, () => ({ path: 'overlays-lazy.js', namespace: 'ov-stub' }))
+        bundler.onResolve({ filter: /notification-watcher\.js$/ }, () => ({ path: 'notification-watcher.js', namespace: 'nw-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'nw-stub' }, () => ({ contents: 'export function NotificationWatcher() { return null }', loader: 'js' }))
         bundler.onLoad({ filter: /.*/, namespace: 'ov-stub' }, () => ({
           contents: `
             const React = require('react')
@@ -735,6 +738,7 @@ test('Overlays lazy shell catches chunk-load failure, resets retryable lazy wrap
               get() {
                 if (!globalThis.__ovCheckLoad()) throw new Error('chunk load failed')
                 return function Overlays() {
+                  if (globalThis.__ovRuntimeThrow()) throw new Error('modal runtime boom')
                   return React.createElement('div', { className: 'overlays-ok' }, 'ready')
                 }
               },
@@ -749,6 +753,7 @@ test('Overlays lazy shell catches chunk-load failure, resets retryable lazy wrap
         loadAttempts += 1
         return allowLoad
       },
+      __ovRuntimeThrow: () => runtimeThrow,
     },
   })
   assert.equal(coversConversation({ inbox: true }), true)
@@ -756,15 +761,28 @@ test('Overlays lazy shell catches chunk-load failure, resets retryable lazy wrap
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const origErr = console.error
   console.error = () => {}
+  let closedInbox = 0
+  let closedOverlay = 0
+  let outerCaught = 0
+  class OuterBoundary extends React.Component {
+    constructor(p) { super(p); this.state = { err: null } }
+    static getDerivedStateFromError(err) { return { err } }
+    componentDidCatch() { outerCaught += 1 }
+    render() { return this.state.err ? React.createElement('div', { className: 'outer-caught' }, String(this.state.err.message)) : this.props.children }
+  }
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   try {
+    const actions = { closeInbox: () => { closedInbox += 1 }, closeOverlay: () => { closedOverlay += 1 } }
     await React.act(async () => {
-      root.render(React.createElement(Overlays, {}))
+      root.render(React.createElement(OuterBoundary, null, React.createElement(Overlays, { actions })))
     })
     const errEl = container.querySelector('[data-boundary="overlays"]')
-    assert.ok(errEl, 'overlays lazy shell must catch failure in its own ChatErrorBoundary')
+    assert.ok(errEl, 'chunk-load failure must be caught by OverlaysChunkBoundary')
+    assert.equal(outerCaught, 0, 'chunk-load failure must not trip outer Contain')
+    assert.equal(closedInbox, 1, 'chunk-load failure must clear inbox so main is never stranded inert')
+    assert.equal(closedOverlay, 1, 'chunk-load failure must clear covering overlay state')
     const retryBtn = errEl.querySelector('button')
     assert.ok(retryBtn, 'overlays fallback must expose Retry button')
     const attemptsBeforeRetry = loadAttempts
@@ -773,6 +791,14 @@ test('Overlays lazy shell catches chunk-load failure, resets retryable lazy wrap
     await React.act(async () => { clickEl(retryBtn) })
     assert.ok(container.querySelector('.overlays-ok'), 'Retry must reset LazyOverlays and mount Overlays cleanly')
     assert.ok(loadAttempts > attemptsBeforeRetry, 'Retry must re-run the lazy loader after reset()')
+
+    // Runtime render errors inside OverlaysImpl must bubble straight to App's outer Contain/closeOverlays.
+    runtimeThrow = true
+    await React.act(async () => {
+      root.render(React.createElement(OuterBoundary, null, React.createElement(Overlays, { actions, bump: 1 })))
+    })
+    assert.ok(container.querySelector('.outer-caught'), 'runtime modal error must bubble to outer Contain boundary')
+    assert.equal(outerCaught, 1)
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
