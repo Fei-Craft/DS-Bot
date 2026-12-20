@@ -1508,6 +1508,18 @@ export function openCoordinationDb({
   // (`cancel_work` + `delegate_work` afresh). Fail-closed semantics stay untouched: nothing
   // is auto-settled, auto-resumed, or re-run here.
   const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted', 'failed_with_interrupted_tools'])
+  const interruptionKey = callId => `call:${callId}:interrupted`
+
+  // A durable inbox row proves a notice was recorded for this work, not that it reached a chat.
+  function hasInterruptionNotice(childWorkId) {
+    return listCalls({ childWorkId, limit: null }).some(call => {
+      const row = stmt.getInboxByDedup.get(call.parentWorkId, interruptionKey(call.callId))
+      if (row?.kind !== 'result' || row.call_id !== call.callId) return false
+      const payload = fromJson(row.payload_json)
+      return payload?.interrupted === true && payload.replyTo === childWorkId
+    })
+  }
+
   function notifyInterruptionInternal(workRow, { ts, toolNames, toolCalls, failure } = {}) {
     if (!workRow || workRow.status !== 'needs_verification') return
     if (!INTERRUPTION_NOTICE_REASONS.has(workRow.pause_reason)) return
@@ -1527,7 +1539,7 @@ export function openCoordinationDb({
     for (const call of stmt.openCallsForChild.all(workRow.work_id)) {
       const parent = stmt.getWork.get(call.parent_work_id)
       if (!parent || TERMINAL_WORK_STATUSES.has(parent.status)) continue
-      const dedupKey = `call:${call.call_id}:interrupted`
+      const dedupKey = interruptionKey(call.call_id)
       if (stmt.getInboxByDedup.get(parent.work_id, dedupKey)) continue
       const renderedText = `[Work #${ref} interrupted${failureLine}] The delegated work is paused awaiting verification: the turn carrying it was interrupted after tool execution, so it is held to avoid duplicating side effects — ${ranSummary}. It will not make further progress or report back on its own. Decide what to do: use cancel_work on #${ref} to close it, then delegate_work again if the task is still needed (the session history keeps its completed tool results, so a fresh delegation can pick up where it stopped).`
       const seq = stmt.nextInboxSeq.get(parent.work_id).next_seq
@@ -5951,6 +5963,7 @@ export function openCoordinationDb({
     stopRunningExternalGroupInvites,
     getCall,
     listCalls,
+    hasInterruptionNotice,
     listInbox,
     findNoteByKey,
     findUnreadNotesByKey,
