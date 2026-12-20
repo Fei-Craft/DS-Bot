@@ -265,6 +265,16 @@ test('possible duplicate group reminders require a skip or create choice without
   assert.match(write, /create only if the user explicitly chose create for that row; otherwise skip it/)
 })
 
+test('group reminders with no available list require an explicit decision after a duplicate warning', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /An empty `schedule_list` for the Bot's own session does not check the current group's reminders/)
+  assert.match(review, /cannot list the current group's reminders, mark the duplicate check as \*\*not performed\*\*, not “no matches\.”/)
+  assert.match(review, /may duplicate one already in the group, and ask the user to explicitly choose skip or create for that row/)
+  assert.match(write, /may duplicate an existing one\. Create only if the user explicitly chose create for that row after the warning; otherwise skip it/)
+  assert.match(write, /Ordinary row selection is not enough/)
+})
+
 test('import skill docs name only real tools and never the old memory names', () => {
   for (const filePath of skillFiles()) {
     const raw = readFileSync(filePath, 'utf8')
