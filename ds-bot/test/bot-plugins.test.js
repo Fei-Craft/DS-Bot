@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -51,6 +51,41 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
   }
   return { ctx, rt, call, stop, home }
 }
+
+test('local Agent Plugins preview returns a summary without accessing execution services', async t => {
+  const network = t.mock.fn(() => { throw new Error('unexpected network') })
+  const { rt, call, stop, home } = startRuntime({ config: { pluginFetch: network } })
+  t.after(stop)
+  await rt.load()
+  const { ChildProcess } = await import('node:child_process')
+  const path = join(realpathSync(home), 'example')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.1.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'example' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: {
+      local: { type: 'stdio', command: 'example-cli', env: { VALUE: '$DSH_SECRET_EXAMPLE' } },
+      remote: { type: 'streamable-http', url: 'https://example.org/mcp' },
+    },
+  }))
+  writeFileSync(join(path, 'hooks.json'), 'ignored')
+  network.mock.resetCalls()
+  const forbidden = () => { throw new Error('unexpected side effect') }
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden)]
+  const before = JSON.stringify(rt.state.plugins)
+  const result = await call('plugins-preview', { path })
+  assert.equal(result.ok, true, result.error?.message)
+  const { preview } = result.value
+  assert.deepEqual(preview.components.map(c => c.id), ['local', 'remote'])
+  assert.doesNotMatch(JSON.stringify(preview), /DSH_SECRET/)
+  assert.equal(JSON.stringify(rt.state.plugins), before)
+  const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
+  assert.equal(remote.error.code, 'bot/refused')
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+})
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }

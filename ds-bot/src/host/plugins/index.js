@@ -24,6 +24,7 @@ import {
   validateRegistryUrl,
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
+import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -4709,6 +4710,8 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'preview':
+        return { preview: await previewPluginDirectory(body.path, signal) }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })
