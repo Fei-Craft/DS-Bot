@@ -20,6 +20,8 @@ const { outputFiles } = await build({
       export { Dialog, DIALOG_VARIANTS } from './src/client/ui/dialog.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
+      export { CommandPalette } from './src/client/palette.js'
+      export { FolderMenu } from './src/client/folder-menu.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
     resolveDir: join(repoRoot, 'ds-bot'),
@@ -928,6 +930,217 @@ test('Dialog: unmasked sheet does not inert sidebar, autoFocus: false focuses co
     dom.window.removeEventListener('keydown', onBubble)
     assert.equal(tabEv.defaultPrevented, false, 'useModalFocusTrap must not preventDefault Tab inside an open menu')
     assert.equal(sawBubble, true, 'Tab inside an open menu must bubble to the menu Tab handler')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('CommandPalette traps Tab from the last listbox result back to the search input instead of escaping', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>')
+  dom.window.Element.prototype.scrollIntoView = () => {}
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    MutationObserver: globalThis.MutationObserver,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    Event: dom.window.Event,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: el => dom.window.getComputedStyle(el),
+    requestAnimationFrame: cb => setTimeout(cb, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { CommandPalette } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    const paletteRoster = {
+      ...baseRoster,
+      bots: [
+        ...baseRoster.bots,
+        { id: 'bot-2', name: 'Helper', role: 'Assistant', session: 'sess-2', parts: ['sess-2'], look: 'sky' },
+      ],
+      rooms: [],
+      exchangeTurns: {},
+    }
+    const actions = {
+      closePalette() {},
+      openSession() {},
+      openSettings() {},
+      openNewChat() {},
+      openMemory() {},
+      openInbox() {},
+      setFlags: async () => {},
+    }
+    act(() => {
+      root.render(React.createElement(CommandPalette, {
+        start: '',
+        token: 1,
+        roster: paletteRoster,
+        actions,
+        useSessions: fn => fn({ byId: {}, projectionsBySession: {} }),
+      }))
+    })
+    const input = dom.window.document.querySelector('.bt-palette input')
+    const options = Array.from(dom.window.document.querySelectorAll('#bt-palette-list [role="option"]'))
+    assert.ok(input, 'search input renders')
+    assert.ok(options.length >= 2, `expected multiple result buttons in listbox, got ${options.length}`)
+
+    const lastOption = options.at(-1)
+    act(() => { lastOption.focus() })
+    assert.equal(dom.window.document.activeElement, lastOption)
+
+    const tabFwd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { lastOption.dispatchEvent(tabFwd) })
+    assert.equal(tabFwd.defaultPrevented, true, 'Tab on last listbox option must be trapped by CommandPalette dialog')
+    assert.equal(dom.window.document.activeElement, input, 'Tab on last listbox option wraps focus back to search input')
+
+    const tabBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { input.dispatchEvent(tabBack) })
+    assert.equal(tabBack.defaultPrevented, true, 'Shift+Tab on search input must be trapped')
+    assert.equal(dom.window.document.activeElement, lastOption, 'Shift+Tab on search input wraps focus to last listbox option')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('FolderMenu manual path view traverses Tab from path field to Use this folder and Add folder without discarding input', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>')
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    MouseEvent: globalThis.MouseEvent,
+    MutationObserver: globalThis.MutationObserver,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: el => dom.window.getComputedStyle(el),
+    requestAnimationFrame: cb => setTimeout(cb, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const setNativeValue = (el, val) => {
+    const proto = el.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val)
+    el.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  }
+  const { createRoot } = await import('react-dom/client')
+  const { FolderMenu } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    // 1. Single-folder mode: input -> Tab -> "Use this folder" keeps menu open and preserves typed path.
+    const picked = []
+    const actions = { folders: async () => ({ picker: 'type', folders: [] }) }
+    await act(async () => {
+      root.render(React.createElement(FolderMenu, {
+        value: '',
+        actions,
+        onPick: dir => picked.push(dir),
+      }))
+      await Promise.resolve()
+    })
+    const trigger = dom.window.document.querySelector('button.bt-folder-trigger')
+    assert.ok(trigger, 'FolderMenu trigger renders')
+    await act(async () => { trigger.click(); await Promise.resolve() })
+    const enterPathItem = Array.from(dom.window.document.querySelectorAll('[role="menuitem"]'))
+      .find(el => /enter a path/i.test(el.textContent || ''))
+    assert.ok(enterPathItem, 'Enter a path menu item renders')
+    await act(async () => { enterPathItem.click(); await Promise.resolve() })
+
+    const pathInput = dom.window.document.querySelector('input.bt-folder-input')
+    const useBtn = dom.window.document.querySelector('button.bt-folder-use')
+    assert.ok(pathInput && useBtn, 'manual path input and Use this folder button render')
+    act(() => { setNativeValue(pathInput, '/tmp/example-dir') })
+    assert.equal(useBtn.disabled, false, 'Use this folder enables after typing a path')
+
+    act(() => { pathInput.focus() })
+    const tabToUse = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { pathInput.dispatchEvent(tabToUse) })
+    assert.equal(tabToUse.defaultPrevented, true, 'Tab from path input must be handled within form view')
+    assert.equal(dom.window.document.activeElement, useBtn, 'Tab focuses Use this folder instead of closing the menu')
+    assert.ok(dom.window.document.querySelector('.bt-folder-view'), 'FolderMenu stays open with typed path intact')
+    await act(async () => { useBtn.click(); await Promise.resolve() })
+    assert.deepEqual(picked, ['/tmp/example-dir'], 'clicking Use this folder commits typed path')
+
+    // 2. Multi-folder mode: textarea -> Tab -> "Add folder" -> Shift+Tab -> textarea -> Tab past boundary closes.
+    const committed = []
+    await act(async () => {
+      root.render(React.createElement(FolderMenu, {
+        value: '/tmp/primary',
+        extraDirs: ['/tmp/existing'],
+        multiple: true,
+        actions,
+        onCommit: sel => committed.push(sel),
+      }))
+      await Promise.resolve()
+    })
+    const multiTrigger = dom.window.document.querySelector('button.bt-folder-trigger')
+    await act(async () => { multiTrigger.click(); await Promise.resolve() })
+    const enterPathsItem = Array.from(dom.window.document.querySelectorAll('[role="menuitem"]'))
+      .find(el => /enter paths/i.test(el.textContent || ''))
+    assert.ok(enterPathsItem, 'Enter paths menu item renders in multi mode')
+    await act(async () => { enterPathsItem.click(); await Promise.resolve() })
+
+    const pathArea = dom.window.document.querySelector('textarea.bt-folder-textarea')
+    const addBtn = dom.window.document.querySelector('button.bt-folder-use')
+    assert.ok(pathArea && addBtn, 'multi-path textarea and Add folder button render')
+    act(() => { setNativeValue(pathArea, '/tmp/extra-two') })
+    assert.equal(addBtn.disabled, false, 'Add folder enables after typing a path')
+
+    act(() => { pathArea.focus() })
+    const tabToAdd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { pathArea.dispatchEvent(tabToAdd) })
+    assert.equal(tabToAdd.defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, addBtn, 'Tab from textarea focuses Add folder')
+
+    const shiftTabBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { addBtn.dispatchEvent(shiftTabBack) })
+    assert.equal(shiftTabBack.defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, pathArea, 'Shift+Tab from Add folder returns to textarea')
+
+    // Tabbing past the last control (Add folder) dismisses cleanly and restores trigger focus.
+    act(() => { addBtn.focus() })
+    const tabPastEnd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { addBtn.dispatchEvent(tabPastEnd) })
+    assert.equal(tabPastEnd.defaultPrevented, false)
+    assert.equal(dom.window.document.activeElement, multiTrigger, 'Tab past last form control dismisses and restores trigger focus')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()

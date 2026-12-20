@@ -13,24 +13,66 @@ export { measureScrollFade, useScrollFade }
 
 export const MENU_EXIT_MS = 120
 
-// Handles Tab inside an open menu: moving forward from an embedded filter input lands
-// on the first enabled menu item; otherwise dismisses the menu and restores trigger focus
-// without preventDefault so sequential tabbing continues in logical DOM order.
+const MENU_FORM_CONTROL_SELECTOR = [
+  'button:not([disabled]):not([aria-disabled="true"]):not([tabindex="-1"])',
+  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'a[href]:not([aria-disabled="true"]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"]):not([disabled]):not([aria-disabled="true"])',
+].join(', ')
+
+// Handles Tab inside an open menu: form subviews with no menu items traverse their
+// focusable controls in DOM order before dismissing at the boundary; embedded filter
+// inputs move forward to the first enabled menu item; otherwise dismisses the menu
+// and restores trigger focus without preventDefault so tabbing continues in DOM order.
 function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return false
   const active = typeof document === 'undefined' ? null : document.activeElement
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)))
   const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)))
-  if (!event.shiftKey && inMenu && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.classList?.contains?.('bt-folder-mode-done'))) {
+  if (inMenu) {
     const items = Array.from(menuEl.querySelectorAll?.(MENU_ITEM_SELECTOR) ?? [])
-    const target = active.classList?.contains?.('bt-folder-mode-done')
-      ? items.find(el => typeof active.compareDocumentPosition === 'function' && (active.compareDocumentPosition(el) & 4))
-      : items[0]
-    if (target) {
-      event.preventDefault()
-      event.stopPropagation()
-      target.focus?.({ preventScroll: true })
-      return true
+    if (items.length === 0) {
+      const controls = Array.from(menuEl.querySelectorAll?.(MENU_FORM_CONTROL_SELECTOR) ?? [])
+        .filter(el => el.getAttribute?.('aria-hidden') !== 'true' && !el.closest?.('[hidden],[inert],[aria-hidden="true"]'))
+      const idx = controls.indexOf(active)
+      const next = idx < 0
+        ? (event.shiftKey ? controls.length - 1 : 0)
+        : idx + (event.shiftKey ? -1 : 1)
+      if (next >= 0 && next < controls.length) {
+        event.preventDefault()
+        event.stopPropagation()
+        controls[next].focus?.({ preventScroll: true })
+        return true
+      }
+    } else {
+      const inlineForm = active.closest?.('.bt-folder-mkdir')
+      if (inlineForm) {
+        const formControls = Array.from(inlineForm.querySelectorAll?.(MENU_FORM_CONTROL_SELECTOR) ?? [])
+          .filter(el => el.getAttribute?.('aria-hidden') !== 'true' && !el.closest?.('[hidden],[inert],[aria-hidden="true"]'))
+        const idx = formControls.indexOf(active)
+        const next = idx < 0
+          ? (event.shiftKey ? formControls.length - 1 : 0)
+          : idx + (event.shiftKey ? -1 : 1)
+        if (next >= 0 && next < formControls.length) {
+          event.preventDefault()
+          event.stopPropagation()
+          formControls[next].focus?.({ preventScroll: true })
+          return true
+        }
+      }
+      if (!event.shiftKey && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.classList?.contains?.('bt-folder-mode-done'))) {
+        const target = active.classList?.contains?.('bt-folder-mode-done')
+          ? items.find(el => typeof active.compareDocumentPosition === 'function' && (active.compareDocumentPosition(el) & 4))
+          : items[0]
+        if (target) {
+          event.preventDefault()
+          event.stopPropagation()
+          target.focus?.({ preventScroll: true })
+          return true
+        }
+      }
     }
   }
   if (inMenu || inTrigger) restoreFocus(triggerEl)

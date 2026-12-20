@@ -4,13 +4,36 @@
 // capabilities, or switching working folders.
 import { createElement as h, Suspense, useEffect, useRef, useState } from 'react'
 import { dmPreparingOf } from '../../../../ds-bot/src/client/mark.js'
+import { ChatErrorBoundary } from '../error-boundary.js'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
-const loadActivityRow = createChunkLoader(
+let loadFailed = false
+let loadEpoch = 0
+const baseLoadActivityRow = createChunkLoader(
   () => import('../../../../ds-bot/src/client/activity-row.js'),
   'activity-row',
 )
+const loadActivityRow = (attempt = 0) => {
+  const gen = loadEpoch
+  return Promise.resolve()
+    .then(() => baseLoadActivityRow(attempt))
+    .then(
+      (mod) => {
+        if (gen === loadEpoch) loadFailed = false
+        return mod
+      },
+      (err) => {
+        if (gen === loadEpoch) loadFailed = true
+        throw err
+      },
+    )
+}
 const LazyActivityIndicator = createRetryableLazy(loadActivityRow, m => m.ActivityIndicator)
+const resetActivityRow = () => {
+  loadEpoch += 1
+  loadFailed = false
+  LazyActivityIndicator.reset()
+}
 
 export function ActivityIndicator(props) {
   const { sessionId, away = false, useRoster, useSessionStatus, useWork, actions } = props
@@ -30,16 +53,36 @@ export function ActivityIndicator(props) {
 
   const actionsRef = useRef(actions)
   actionsRef.current = actions
+  const attemptedRef = useRef(false)
+  const lastSessionRef = useRef(sessionId)
+  if (lastSessionRef.current !== sessionId) {
+    lastSessionRef.current = sessionId
+    attemptedRef.current = false
+  }
 
   useEffect(() => {
     if (active && !latched) setLatched(true)
   }, [active, latched])
+
+  useEffect(() => () => {
+    if (loadFailed) resetActivityRow()
+  }, [])
 
   // Match ActivityIndicator's clearLive cleanup even while the lazy chunk has not mounted yet.
   useEffect(() => {
     if (!mounted && !running) actionsRef.current?.clearLive?.(sessionId)
   }, [mounted, running, sessionId])
 
-  if (!mounted) return null
-  return h(Suspense, { fallback: null }, h(LazyActivityIndicator, props))
+  if (!mounted) {
+    attemptedRef.current = false
+    return null
+  }
+  if (loadFailed && !attemptedRef.current) resetActivityRow()
+  attemptedRef.current = true
+  return h(
+    ChatErrorBoundary,
+    { name: 'activity-row', variant: 'compact', resetKey: sessionId, onRetry: resetActivityRow, actions },
+    h(Suspense, { fallback: null }, h(LazyActivityIndicator, props)),
+  )
 }
+ActivityIndicator.reset = resetActivityRow
