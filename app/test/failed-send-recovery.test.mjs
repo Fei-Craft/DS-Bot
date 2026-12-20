@@ -4741,3 +4741,170 @@ test('PR #3128 R59 P2: speech-lazy caches recovered chunk module across subseque
   runInNewContext(bundled.outputFiles[0].text, { ...ctx, module: modObj2, exports: modObj2.exports })
   assert.equal(await modObj2.exports.requestPreparation({}, 'p1'), false, 'requestPreparation must resolve false on chunk load failure')
 })
+
+test('PR #3959 P1-1: bot/error (not-delivered) draft and FailedSendBar entry clear ONLY on send-confirmed with recovered: true', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+  navigatorState.onLine = true
+
+  const sentIds = []
+  let deferSend = null
+  sandbox.fetch = async (url) => {
+    if (String(url).startsWith('api/bot/session')) {
+      return {
+        ok: true,
+        status: 200,
+        body: sseStream([['frame', { type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false }]]),
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: {} }) }
+  }
+  const sendImpl = async (_sid, _text, opts = {}) => {
+    sentIds.push(opts.requestId)
+    if (deferSend) await deferSend.promise
+    throw Object.assign(new Error('Cannot switch to small/mini'), {
+      code: 'bot/error',
+      details: { turnErrorCode: 'MODEL_SWITCH_COMPACTION_FAILED' },
+    })
+  }
+
+  // Case 1: Empty composer restores bot/error (not-delivered) draft and persists pendingSend(not-delivered);
+  // normal send-confirmed leaves it intact; recovered: true clears both UI and storage.
+  const team1 = makeTeam({ sendImpl })
+  const inst1 = mountChat({ sessionId: 'b1', team: team1 })
+  try {
+    let tree = inst1.render(); await tick(); tree = inst1.render()
+    const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    ta().props.onChange({ target: { value: 'prestep draft recovery', selectionStart: 22 } })
+    tree = inst1.render()
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    await tick(); await tick(); await tick(); tree = inst1.render()
+
+    assert.equal(sentIds.length, 1)
+    assert.equal(ta().props.value, 'prestep draft recovery')
+    assert.equal(mod.readDraftPendingSend('b1')?.pendingSend?.requestId, sentIds[0])
+    assert.equal(mod.readDraftPendingSend('b1')?.pendingSend?.phase, 'not-delivered')
+
+    // Normal send-confirmed (without recovered: true) must NOT clear a not-delivered draft.
+    team1.emitFeed('send-confirmed', { sessionId: 'b1', chatId: 'b1', requestId: sentIds[0] })
+    await tick(); tree = inst1.render()
+    assert.equal(ta().props.value, 'prestep draft recovery')
+    assert.equal(mod.readDraftPendingSend('b1')?.pendingSend?.requestId, sentIds[0])
+
+    // Explicit recovered: true send-confirmed from resumeBot clears BOTH UI and storage.
+    team1.emitFeed('send-confirmed', { sessionId: 'b1', chatId: 'b1', requestId: sentIds[0], recovered: true })
+    await tick(); tree = inst1.render()
+    assert.equal(ta().props.value, '')
+    assert.equal(mod.readDraftText('b1'), '')
+    assert.equal(mod.readDraftPendingSend('b1'), null)
+  } finally {
+    inst1.unmount()
+  }
+
+  // Case 2: User already started typing before bot/error arrives -> entry lands in FailedSendBar (not-delivered);
+  // normal send-confirmed keeps it, recovered: true clears it cleanly.
+  const team2 = makeTeam({ sendImpl })
+  const inst2 = mountChat({ sessionId: 'b1', team: team2 })
+  try {
+    let tree = inst2.render(); await tick(); tree = inst2.render()
+    const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    let resolveDeferred
+    deferSend = { promise: new Promise(resolve => { resolveDeferred = resolve }) }
+    ta().props.onChange({ target: { value: 'queued prestep fail', selectionStart: 19 } })
+    tree = inst2.render()
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    await tick(); tree = inst2.render()
+    // User types new text while first send is still in flight, forcing failure into FailedSendBar.
+    ta().props.onChange({ target: { value: 'next message', selectionStart: 12 } })
+    tree = inst2.render()
+    resolveDeferred()
+    deferSend = null
+    await tick(); await tick(); await tick(); tree = inst2.render()
+
+    assert.equal(sentIds.length, 2)
+    const rows = () => all(tree, n => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('dsb-failed-card'))
+    assert.equal(rows().length, 1)
+    assert.equal(rows()[0].props['data-phase'], 'not-delivered')
+
+    // Normal send-confirmed must NOT clear the not-delivered FailedSendBar entry.
+    team2.emitFeed('send-confirmed', { sessionId: 'b1', chatId: 'b1', requestId: sentIds[1] })
+    await tick(); tree = inst2.render()
+    assert.equal(rows().length, 1)
+
+    // Explicit recovered: true send-confirmed clears the FailedSendBar entry while preserving user's new draft.
+    team2.emitFeed('send-confirmed', { sessionId: 'b1', chatId: 'b1', requestId: sentIds[1], recovered: true })
+    await tick(); tree = inst2.render()
+    assert.equal(rows().length, 0)
+    assert.equal(ta().props.value, 'next message')
+  } finally {
+    inst2.unmount()
+    mod.clearFailedSends()
+    storageMap.clear()
+  }
+})
+
+test('first composer submit sends fresh:true, normalizes raw session observation abort, and omits fresh on retry', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+  navigatorState.onLine = true
+  const sentPayloads = []
+  let failFirst = true
+  sandbox.fetch = async (url, init) => {
+    if (String(url).startsWith('api/bot/session')) {
+      return {
+        ok: true,
+        status: 200,
+        body: sseStream([['frame', { type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false }]]),
+      }
+    }
+    const body = JSON.parse(init.body)
+    if (body.endpoint === 'send') {
+      sentPayloads.push(body.payload)
+      if (failFirst) {
+        failFirst = false
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: false, error: { code: 'bot/unavailable', message: 'session observation was aborted', details: {} } }),
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: true }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: {} }) }
+  }
+
+  const team = makeTeam({ connection: { status: 'connected' }, running: false })
+  const inst = mountChat({ sessionId: 'b1', team })
+  try {
+    let tree = inst.render()
+    const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    ta().props.onChange({ target: { value: '重启了', selectionStart: 3 } })
+    tree = inst.render()
+
+    ta().props.onKeyDown({ key: 'Enter', metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, preventDefault() {} })
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.equal(sentPayloads.length, 1)
+    assert.equal(sentPayloads[0].fresh, true, 'initial fresh send must pass fresh:true')
+    const errEl = all(tree, n => n.props?.className === 'dsb-composer-error')[0]
+    assert.ok(errEl, 'unavailable error must surface in composer error line')
+    assert.equal(textOf(errEl), 'Reading session history timed out. Try again.')
+    assert.equal(ta().props.value, '重启了', 'draft must be restored for retry')
+
+    // Re-submitting the restored draft reuses the same requestId and must NOT set fresh:true.
+    ta().props.onKeyDown({ key: 'Enter', metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, preventDefault() {} })
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.equal(sentPayloads.length, 2)
+    assert.equal(sentPayloads[1].requestId, sentPayloads[0].requestId, 'retry must preserve requestId')
+    assert.equal(sentPayloads[1].fresh, undefined, 'retry must never pass fresh:true')
+  } finally {
+    inst.unmount()
+  }
+})

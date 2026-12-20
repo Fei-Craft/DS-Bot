@@ -4,12 +4,14 @@ import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, REPLY_KIND, SOURCE_KIND, TEXT_KEPT } from './constants.js'
+import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, DISPATCH_FLUSH_TIMEOUT_MS, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, REPLY_KIND, SOURCE_KIND, TEXT_KEPT } from './constants.js'
+import { boundedDispatchStage, dispatchStageTimeout, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
 import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { isContextOnlySource } from './context-messages.js'
+import { isWriteLeaseLossError, warnPersistenceError } from './errors.js'
 import { headOf, textOf } from './text.js'
 import { serviceOf } from './services.js'
-import { isMissingSessionError } from './threads.js'
+import { isMissingSessionError, threadOfPart } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
 import { answerSender, BLOCKING_CODES } from './turns.js'
 import { terminalWorkResultText } from './work-result.js'
@@ -30,15 +32,6 @@ const isNotFoundSessionError = (error) => (
   || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
   || error?.name === 'WorkspaceUnknownSessionError'
 )
-
-const WRITE_LEASE_LOSS_CODES = new Set([
-  'ELOCKLOST',
-  'bot/read-only',
-  'coordination/readonly',
-  'coordination/closed',
-  'plugin/disposed',
-])
-const isWriteLeaseLossError = error => WRITE_LEASE_LOSS_CODES.has(error?.code)
 
 const INTERRUPTED_TOOL_ERROR_CODES = new Set(['TOOL_OUTCOME_UNKNOWN', 'TOOL_NOT_STARTED'])
 const TRANSIENT_RETRY_MAX_ATTEMPTS = 3
@@ -173,6 +166,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
             if (!consumed) {
               if (event.data?.outcome === 'canceled' || event.data?.outcome === 'cancelled') {
                 state = 'aborted'
+                targetTurn = wantedTurn
               } else if (currentTurn !== undefined) {
                 // Claimed into the active turn before user/message is logged (B3/B4 crash window).
                 targetTurn = currentTurn
@@ -182,9 +176,17 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
           }
         }
         for (const msg of inserted) {
-          if (matchesIdempotency(msg?.source, wantedKey)) {
-            matchedMessageId = msg.id
-            if (!consumed) state = 'queued'
+          if (matchesIdempotency(msg?.source, wantedKey) || (matchedMessageId !== undefined && msg?.id === matchedMessageId)) {
+            if (msg?.id !== undefined) matchedMessageId = msg.id
+            if (!consumed) {
+              // Message was parked/re-queued back into the inbox before consumption
+              // (e.g. step-1 `switchBeforeStep` / `takeOverStep`); clear any turn
+              // binding from the prior claim so `turn/end` cannot fabricate a
+              // completed/aborted turn for an unexecuted delivery.
+              state = 'queued'
+              targetTurn = wantedTurn
+              boundTurnSummary = undefined
+            }
           }
         }
       }
@@ -462,6 +464,7 @@ export function install(rt) {
   // pre-step copy from entering the model during that short uncommitted window.
   const preStepAcceptedContinuations = new Set()
   const pendingContinuationFlushes = new Map()
+  const pendingCommittedNoteFlushes = new Map()
 
   const deliveryEvidenceKeys = (source) => [
     source?.idempotencyKey,
@@ -500,13 +503,61 @@ export function install(rt) {
     if (byWork === undefined) heldAdoptions.set(sessionId, byWork = new Map())
     byWork.set(work.workId, { work: { ...work }, deliveryStatus, retryAfter })
     let owner = adoptionRecoveryClaims.get(work.workId)
-    if (owner === undefined) {
+    if (owner === undefined || owner.claimToken !== work.claimToken || owner.deliveryKey !== work.activeDeliveryKey) {
       owner = { inflight: 0 }
       adoptionRecoveryClaims.set(work.workId, owner)
     }
     owner.sessionId = sessionId
     owner.claimToken = work.claimToken
     owner.deliveryKey = work.activeDeliveryKey
+  }
+
+  const heldPartTargetsForWork = (work, ...extras) => {
+    const resolvedSid = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
+    const roomSid = work?.roomId !== undefined && work?.botId !== undefined
+      ? rt.roomOf?.(work.roomId)?.sessions?.[work.botId]
+      : undefined
+    return [...new Set([resolvedSid, roomSid, ...extras, work?.sessionId]
+      .filter(s => typeof s === 'string' && s !== ''))]
+  }
+
+  const hasPendingHeldPartForTargets = (targets) => {
+    if (!Array.isArray(targets) || targets.length === 0) return false
+    if (typeof rt.hasHeldPartSwitchingSource === 'function') {
+      return targets.some(target => rt.hasHeldPartSwitchingSource(target) === true)
+    }
+    const switching = rt.state?.switching
+    if (!switching || typeof switching !== 'object') return false
+    const targetSet = new Set(targets)
+    for (const [sid, owner] of Object.entries(switching)) {
+      if (owner == null || owner.missing || owner.contentBlocked || owner.archiveOnly === true || owner.orphanOnly === true) continue
+      const dest = owner.roomId !== undefined && owner.botId !== undefined
+        ? rt.roomOf?.(owner.roomId)?.sessions?.[owner.botId]
+        : (owner.next ?? (owner.botId !== undefined ? rt.chatOf?.(owner.botId) : undefined))
+      if (typeof dest === 'string' && dest !== '' && dest !== sid && targetSet.has(dest)) return true
+    }
+    return false
+  }
+
+  async function checkHeldPartDeliveryForWork(work, ...extras) {
+    const targets = heldPartTargetsForWork(work, ...extras)
+    if (typeof rt.hasHeldPartDelivery !== 'function') {
+      return { status: 'missing_helper', target: targets[0] }
+    }
+    if (targets.length === 0) return { status: 'absent', target: undefined }
+    let unknownTarget
+    for (const target of targets) {
+      let held = 'unknown'
+      try {
+        held = await rt.hasHeldPartDelivery(target, work) ?? 'unknown'
+      } catch {
+        held = 'unknown'
+      }
+      if (held === 'found') return { status: 'found', target }
+      if (held === 'unknown' && unknownTarget === undefined) unknownTarget = target
+    }
+    if (unknownTarget !== undefined) return { status: 'unknown', target: unknownTarget }
+    return { status: 'absent', target: targets[0] }
   }
 
   // Startup can prove that the successor has no copy while an earlier part is still
@@ -518,11 +569,13 @@ export function install(rt) {
       || typeof work.claimToken !== 'string' || work.claimToken === ''
       || typeof work.activeDeliveryKey !== 'string' || work.activeDeliveryKey === '') return false
     let owner = adoptionRecoveryClaims.get(work.workId)
-    if (owner === undefined) {
+    if (owner === undefined || owner.claimToken !== work.claimToken || owner.deliveryKey !== work.activeDeliveryKey) {
       owner = { inflight: 0 }
       adoptionRecoveryClaims.set(work.workId, owner)
     }
-    owner.sessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : work.sessionId
+    owner.sessionId = typeof sessionId === 'string' && sessionId !== ''
+      ? sessionId
+      : (heldPartTargetsForWork(work)[0] ?? work.sessionId)
     owner.claimToken = work.claimToken
     owner.deliveryKey = work.activeDeliveryKey
     owner.heldPart = true
@@ -531,29 +584,43 @@ export function install(rt) {
 
   function verifyHeldPartDeliveryRecovery(workId, owner) {
     if ((owner?.inflight ?? 0) > 0) return
+    const expectedClaimToken = owner.claimToken
+    const expectedDeliveryKey = owner.deliveryKey
     owner.inflight += 1
     void (async () => {
       const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
       const work = coordDb?.getWork?.(workId)
       if (work?.status !== 'running'
-        || work.claimToken !== owner.claimToken
-        || work.activeDeliveryKey !== owner.deliveryKey) {
-        clearAdoptionRecovery(workId)
+        || work.claimToken !== expectedClaimToken
+        || work.activeDeliveryKey !== expectedDeliveryKey) {
+        if (adoptionRecoveryClaims.get(workId) === owner) clearAdoptionRecovery(workId)
         return
       }
       if (activeWorkClaims.has(workId)) {
+        if (adoptionRecoveryClaims.get(workId) === owner) clearAdoptionRecovery(workId)
+        return
+      }
+      const held = await checkHeldPartDeliveryForWork(work, owner.sessionId)
+      if (adoptionRecoveryClaims.get(workId) !== owner
+        || owner.claimToken !== expectedClaimToken
+        || owner.deliveryKey !== expectedDeliveryKey) return
+      if (held.status === 'missing_helper') return
+      if (disposed || rt.readOnly?.() !== undefined) return
+      const latestDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      const latest = latestDb?.getWork?.(workId)
+      if (latest?.status !== 'running'
+        || latest.claimToken !== expectedClaimToken
+        || latest.activeDeliveryKey !== expectedDeliveryKey
+        || activeWorkClaims.has(workId)) {
         clearAdoptionRecovery(workId)
         return
       }
-      const target = work.sessionId ?? rt.resolveLogicalSession?.(work.logicalAddress) ?? owner.sessionId
-      const held = typeof rt.hasHeldPartDelivery === 'function'
-        ? await rt.hasHeldPartDelivery(target, work)
-        : 'unknown'
-      if (held === 'absent') {
+      if (held.status === 'absent') {
         clearAdoptionRecovery(workId)
         return
       }
-      if (held === 'found') {
+      if (typeof held.target === 'string' && held.target !== '') owner.sessionId = held.target
+      if (held.status === 'found') {
         void rt.heldBack?.().catch(error => {
           rt.warn?.('ds-bot: handing on input kept in earlier parts failed: %s', error?.message ?? error)
         })
@@ -741,7 +808,17 @@ export function install(rt) {
     || event?.verifiedDeliveryKey === deliveryKey
   )
 
-  const deliveryAckThroughSeq = active => active?.consumesInbox === false ? undefined : active?.throughSeq
+  const deliveryAckThroughSeq = active => (active?.consumesInbox === false || Number.isInteger(active?.exactSeq))
+    ? undefined
+    : active?.throughSeq
+  const ackExactDeliveryIfNeeded = (coordDb, active, turn) => {
+    if (!Number.isInteger(active?.exactSeq)) return
+    try {
+      coordDb.ackInboxSeq(active.workId, active.exactSeq, Number.isInteger(turn) ? { turn } : undefined)
+    } catch (error) {
+      warnPersistenceError(rt, `acknowledging exact delivery seq ${active.exactSeq} for ${active.workId}`, error, { disposed })
+    }
+  }
   const preStepContinuationKey = (sessionId, source) => [
     sessionId,
     source?.coordWorkId ?? '',
@@ -828,6 +905,12 @@ export function install(rt) {
         sessionId: payload?.request?.sessionId,
       })
       if (decision.kind !== 'pass') return decision
+      const targetSid = payload?.request?.sessionId
+      if (typeof targetSid === 'string' && targetSid !== '') {
+        await drainPendingNotes(targetSid).catch((error) => {
+          warnPersistenceError(rt, `draining pending notes for ${targetSid}`, error, { disposed })
+        })
+      }
       return next()
     })
   }
@@ -846,9 +929,1064 @@ export function install(rt) {
   }
 
   const foregroundNoteGeneration = work => work?.kind === 'foreground' ? rt.botOf?.(work.botId)?.foregroundNoteGeneration : undefined
-  const currentNote = (work, note) => work?.kind !== 'foreground' || note?.payload?.foregroundGeneration === foregroundNoteGeneration(work)
+  const scopedNoteTarget = note => (
+    typeof note?.payload?.targetSessionId === 'string' && note.payload.targetSessionId !== ''
+      ? note.payload.targetSessionId
+      : undefined
+  )
+  // Notes explicitly scoped to a non-foreground session (e.g. a group or task session)
+  // do not belong to a foreground DM generation and must survive `/new-part`.
+  const currentNote = (work, note) => (
+    work?.kind !== 'foreground'
+    || scopedNoteTarget(note) !== undefined
+    || note?.payload?.foregroundGeneration === foregroundNoteGeneration(work)
+  )
+  const noteTargetsSession = (note, sessionId) => {
+    const target = scopedNoteTarget(note)
+    return target === undefined || target === sessionId
+  }
+  const isRetiredForegroundSessionForBot = (botId, sid) => {
+    if (typeof botId !== 'string' || botId === '' || typeof sid !== 'string' || sid === '') return false
+    const bot = rt.botOf?.(botId)
+    const live = typeof rt.chatOf === 'function' ? rt.chatOf(botId) : bot?.sessionId
+    if (live === sid) return false
+    return threadOfPart(bot, sid)?.thread === 'current'
+  }
+  const findRetiredForegroundBot = (sid, preferredBotId) => {
+    if (typeof sid !== 'string' || sid === '') return undefined
+    if (isRetiredForegroundSessionForBot(preferredBotId, sid)) return preferredBotId
+    const direct = [
+      rt.selfOf?.(sid),
+      rt.chatOwners?.get?.(sid),
+      rt.pastOwners?.get?.(sid)?.botId,
+    ]
+    for (const candidate of direct) {
+      if (isRetiredForegroundSessionForBot(candidate, sid)) return candidate
+    }
+    const bots = rt.state?.bots
+    if (bots && typeof bots === 'object') {
+      for (const [key, bot] of Object.entries(bots)) {
+        const botId = typeof bot?.id === 'string' && bot.id !== '' ? bot.id : key
+        if (isRetiredForegroundSessionForBot(botId, sid)) return botId
+      }
+    }
+    return undefined
+  }
+  const noteBelongsToSession = (work, note, sessionId) => {
+    const hasSession = typeof sessionId === 'string' && sessionId !== ''
+    if (hasSession && work?.botId && isRetiredForegroundSessionForBot(work.botId, sessionId)) {
+      return false
+    }
+    const target = scopedNoteTarget(note)
+    if (target !== undefined) return hasSession && target === sessionId
+    if (hasSession && work?.kind === 'foreground' && typeof rt.chatOf === 'function' && rt.chatOf(work.botId) !== sessionId) {
+      return false
+    }
+    return true
+  }
+  const isActiveNoteContainer = candidate => (
+    candidate !== undefined
+    && !TERMINAL_WORK_STATUSES.has(candidate.status)
+    && candidate.status !== 'stopping'
+  )
 
-  // D1 fallback + D4 fallback pre-step hook (never marks SQLite notes read in pre-step; waits for user/message).
+  // A foreground logical target may carry an explicit non-foreground container for
+  // cancellation notices. Check foreground thread history before `getWorkBySessionId`
+  // so a retired DM segment that once hosted a delegated `task` work stays `'foreground'`.
+  const explicitSessionScopeForBot = (coordDb, botId, sessionId) => {
+    if (typeof botId !== 'string' || botId === '' || typeof sessionId !== 'string' || sessionId === '') return { kind: 'none' }
+    if (typeof rt.chatOf === 'function' && rt.chatOf(botId) === sessionId) return { kind: 'foreground' }
+    const thread = threadOfPart(rt.botOf?.(botId), sessionId)
+    if (thread?.thread === 'current') return { kind: 'foreground' }
+    const sessionWork = coordDb && !coordDb.isClosed() && typeof coordDb.getWorkBySessionId === 'function'
+      ? coordDb.getWorkBySessionId(sessionId)
+      : undefined
+    if (sessionWork?.botId === botId) {
+      return sessionWork.kind === 'foreground'
+        ? { kind: 'foreground' }
+        : { kind: 'owned-non-foreground', work: sessionWork }
+    }
+    if (thread?.thread === 'task') return { kind: 'owned-non-foreground' }
+    if (typeof rt.selfOf === 'function' && rt.selfOf(sessionId) === botId) return { kind: 'owned-non-foreground' }
+    if (rt.groupOwners?.get?.(sessionId)?.botId === botId || rt.taskOwners?.get?.(sessionId)?.botId === botId) {
+      return { kind: 'owned-non-foreground' }
+    }
+    return { kind: 'foreign' }
+  }
+  const explicitSessionScope = (coordDb, foregroundWork, sessionId) => (
+    foregroundWork?.kind === 'foreground'
+      ? explicitSessionScopeForBot(coordDb, foregroundWork.botId, sessionId)
+      : { kind: 'none' }
+  )
+
+  // Tracks native `appendNote` deliveries already handed to a live `agent` instance in
+  // this process so late activation replay, pre-prompt drains, scheduler drains, and
+  // step-1 `agent/pre-step` never double-deliver the same SQLite note. Keyed by live
+  // `agent` object via WeakMap so agent eviction/restart starts fresh and falls back to
+  // inspecting `agent.session.snapshotEvents()` + `agent.inbox`.
+  const appendedNativeNotes = new WeakMap()
+
+  const noteSeqKey = (workId, seq) => (
+    typeof workId === 'string' && workId !== '' && Number.isInteger(seq)
+      ? `${workId}:${seq}`
+      : undefined
+  )
+
+  const recordAppendedNativeNote = (agent, { key, workId, seq, exchangeId } = {}) => {
+    if (!agent || typeof agent !== 'object') return
+    let entry = appendedNativeNotes.get(agent)
+    if (entry === undefined) {
+      entry = { keys: new Set(), weakExchangeIds: new Set(), seqKeys: new Set() }
+      appendedNativeNotes.set(agent, entry)
+    }
+    const sk = noteSeqKey(workId, seq)
+    const hasKey = typeof key === 'string' && key !== ''
+    if (hasKey) entry.keys.add(key)
+    if (sk !== undefined) entry.seqKeys.add(sk)
+    if (!hasKey && sk === undefined && typeof exchangeId === 'string' && exchangeId !== '') {
+      entry.weakExchangeIds.add(exchangeId)
+    }
+  }
+
+  const noteStrongKey = (note) => {
+    if (typeof note?.dshIdempotencyKey === 'string' && note.dshIdempotencyKey !== '') return note.dshIdempotencyKey
+    if (typeof note?.dedupKey === 'string' && note.dedupKey !== '') return note.dedupKey
+    return undefined
+  }
+
+  const isLegacySyntheticSourceKey = src => (
+    typeof src?.coordWorkId === 'string' && src.coordWorkId !== ''
+    && Number.isInteger(src?.coordNoteSeq)
+    && src.idempotencyKey === `coord-note:${src.coordWorkId}:${src.coordNoteSeq}`
+  )
+
+  const sourceExplicitKey = (src, { legacyKeyCache, neededKeys } = {}) => {
+    if (!src || typeof src !== 'object') return undefined
+    if (src.coordSyntheticKey === true) return undefined
+    if (typeof src.idempotencyKey !== 'string' || src.idempotencyKey === '') return undefined
+    // Pre-upgrade (v0.4.12) session logs wrote `coord-note:<workId>:<seq>` without
+    // `coordSyntheticKey` for unkeyed stored rows, and also omitted `coordExplicitKey`
+    // when a caller's explicit request ID happened to match that coordinate string.
+    // Disambiguate using the original SQLite row when available: preserve the key as
+    // explicit only when that row stored the same strong key; otherwise keep it synthetic.
+    if (src.coordExplicitKey !== true && isLegacySyntheticSourceKey(src)) {
+      if (neededKeys !== undefined && !neededKeys.has(src.idempotencyKey)) return undefined
+      const rowCacheKey = `${src.coordWorkId}\0${src.coordNoteSeq}`
+      if (legacyKeyCache !== undefined && legacyKeyCache.has(rowCacheKey)) {
+        const cached = legacyKeyCache.get(rowCacheKey)
+        return cached === src.idempotencyKey ? cached : undefined
+      }
+      let queried = false
+      let storedStrongKey
+      try {
+        const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+        if (db && !db.isClosed?.() && typeof db.listInbox === 'function' && src.coordNoteSeq >= 1) {
+          const origRow = db.listInbox(src.coordWorkId, {
+            afterSeq: src.coordNoteSeq - 1,
+            kind: 'note',
+            limit: 1,
+          })[0]
+          queried = true
+          if (origRow?.seq === src.coordNoteSeq) storedStrongKey = noteStrongKey(origRow)
+        }
+      } catch {
+        // Fall through to coordinate-only synthetic treatment if coordDb is unavailable.
+      }
+      if (queried && legacyKeyCache !== undefined) legacyKeyCache.set(rowCacheKey, storedStrongKey ?? null)
+      return storedStrongKey === src.idempotencyKey ? src.idempotencyKey : undefined
+    }
+    return src.idempotencyKey
+  }
+
+  const collectNeededStrongKeys = (entries) => {
+    const needed = new Set()
+    for (const entry of entries) {
+      const k = noteStrongKey(entry?.note) ?? (entry?.note === undefined && typeof entry?.key === 'string' && entry.key !== '' ? entry.key : undefined)
+      if (k !== undefined) needed.add(k)
+    }
+    return needed
+  }
+
+  // Injective transport-key encoding for DSH `appendNote(..., { idempotencyKey })`:
+  // - Explicit keys not starting with `coord-note:` pass through unchanged.
+  // - Explicit keys starting with `coord-note:` escape under `coord-note:key:<raw>`.
+  // - Unkeyed stored rows encode under `coord-note:row:<encodeURIComponent(workId)>:<seq>`.
+  // The three images are pairwise disjoint and 1-to-1 on all strings.
+  const explicitNoteTransportKey = key => (
+    typeof key === 'string' && key.startsWith('coord-note:') ? `coord-note:key:${key}` : key
+  )
+
+  const syntheticNoteTransportKey = (workId, seq) => (
+    `coord-note:row:${encodeURIComponent(String(workId))}:${seq}`
+  )
+
+  const buildStoredNoteMessage = (workId, note) => {
+    const text = note.payload?.renderedText ?? note.bodyPreview ?? ''
+    if (text === '') return undefined
+    const storedKey = noteStrongKey(note)
+    const transportKey = storedKey !== undefined
+      ? explicitNoteTransportKey(storedKey)
+      : syntheticNoteTransportKey(workId, note.seq)
+    const files = Array.isArray(note.payload?.files) ? note.payload.files : []
+    const images = Array.isArray(note.payload?.images) ? note.payload.images : []
+    const senderName = note.payload?.fromName ?? note.payload?.senderName
+    const exchangeId = typeof note.payload?.exchangeId === 'string' && note.payload.exchangeId !== ''
+      ? note.payload.exchangeId
+      : undefined
+    return {
+      key: storedKey,
+      transportKey,
+      exchangeId,
+      message: createUserMessage({
+        content: [
+          { type: 'text', text },
+          ...images.map(attachment => ({ type: 'image', attachment })),
+          ...files.map(attachment => ({ type: 'file', attachment })),
+        ],
+        source: {
+          kind: SOURCE_KIND,
+          form: 'relay',
+          role: note.payload?.role ?? 'note',
+          silent: true,
+          idempotencyKey: storedKey ?? transportKey,
+          ...(storedKey === undefined
+            ? { coordSyntheticKey: true }
+            : (storedKey === `coord-note:${workId}:${note.seq}` ? { coordExplicitKey: true } : {})),
+          coordWorkId: workId,
+          coordNoteSeq: note.seq,
+          ...(exchangeId ? { exchangeId } : {}),
+          ...(typeof senderName === 'string' && senderName !== '' ? { senderName } : {}),
+          ...(typeof note.payload?.workRef === 'string' && note.payload.workRef !== '' ? { workRef: note.payload.workRef } : {}),
+          ...(note.senderBotId ? { senderSessionId: note.senderBotId } : {}),
+        },
+      }),
+    }
+  }
+
+  const ownerBotIdsForSession = (coordDb, sessionId, { hintWork, sessionWork } = {}) => {
+    const owners = new Set()
+    const add = (id) => {
+      if (typeof id === 'string' && id !== '') owners.add(id)
+    }
+    add(rt.chatOwners?.get?.(sessionId))
+    add(rt.selfOf?.(sessionId))
+    add(rt.groupOwners?.get?.(sessionId)?.botId)
+    add(rt.taskOwners?.get?.(sessionId)?.botId)
+    add(rt.pastOwners?.get?.(sessionId)?.botId)
+    add(sessionWork?.botId)
+    if (hintWork?.kind === 'foreground') {
+      const scope = explicitSessionScopeForBot(coordDb, hintWork.botId, sessionId)
+      if (scope.kind === 'foreground' || scope.kind === 'owned-non-foreground') add(hintWork.botId)
+    }
+    if (owners.size === 0) {
+      const bots = rt.state?.bots
+      if (bots && typeof bots === 'object') {
+        for (const [key, bot] of Object.entries(bots)) {
+          const botId = typeof bot?.id === 'string' && bot.id !== '' ? bot.id : key
+          if (threadOfPart(bot, sessionId)?.thread === 'task' || rt.chatOf?.(botId) === sessionId) add(botId)
+        }
+      }
+      const rooms = rt.state?.rooms
+      if (rooms && typeof rooms === 'object') {
+        for (const room of Object.values(rooms)) {
+          for (const [botId, sid] of Object.entries(room?.sessions ?? {})) {
+            if (sid === sessionId) add(botId)
+          }
+          for (const [botId, segments] of Object.entries(room?.segments ?? {})) {
+            if (Array.isArray(segments) && segments.some(segment => segment?.sessionId === sessionId)) add(botId)
+          }
+        }
+      }
+    }
+    return owners
+  }
+
+  const collectUnreadNotesForSession = (coordDb, sessionId, { hintWorkId } = {}) => {
+    if (!coordDb || coordDb.isClosed() || typeof sessionId !== 'string' || sessionId === '') return []
+    if (findRetiredForegroundBot(sessionId) !== undefined) return []
+    const noteWorks = []
+    const seenWorkIds = new Set()
+    const addNoteWork = (w) => {
+      if (!w || seenWorkIds.has(w.workId)) return
+      let scopedOnly = false
+      if (w.kind === 'foreground') {
+        if (typeof rt.chatOf === 'function' && rt.chatOf(w.botId) !== sessionId) {
+          // Retired foreground segments stay excluded; non-foreground Bot sessions
+          // still read notes parked in `fg:<botId>` with `targetSessionId === sessionId`.
+          if (threadOfPart(rt.botOf?.(w.botId), sessionId)?.thread === 'current') return
+          scopedOnly = true
+        }
+      } else {
+        if (isRetiredForegroundSessionForBot(w.botId, sessionId)) return
+        if (typeof w.sessionId === 'string' && w.sessionId !== '' && w.sessionId !== sessionId) return
+      }
+      seenWorkIds.add(w.workId)
+      noteWorks.push({ work: w, scopedOnly })
+    }
+    const unreadSessionWorks = typeof coordDb.listWorksWithUnreadNotesBySessionId === 'function'
+      ? coordDb.listWorksWithUnreadNotesBySessionId(sessionId, { limit: 200 })
+      : []
+    const sessionWork = coordDb.getWorkBySessionId(sessionId) ?? unreadSessionWorks[0]
+    const hintWork = typeof hintWorkId === 'string' && hintWorkId !== '' ? coordDb.getWork(hintWorkId) : undefined
+    for (const botId of ownerBotIdsForSession(coordDb, sessionId, { hintWork, sessionWork })) {
+      addNoteWork(coordDb.getForegroundWork(botId))
+    }
+    for (const w of unreadSessionWorks) addNoteWork(w)
+    addNoteWork(sessionWork)
+    if (hintWork !== undefined && hintWork.kind !== 'foreground' && !seenWorkIds.has(hintWork.workId)) {
+      addNoteWork(hintWork)
+    }
+    if (noteWorks.length === 0) return []
+    const unreadNotes = []
+    for (const { work: w, scopedOnly } of noteWorks) {
+      const listOpts = scopedOnly
+        ? { unreadOnly: true, kind: 'note', targetSessionId: sessionId }
+        : { unreadOnly: true, kind: 'note', noteGeneration: foregroundNoteGeneration(w), forSessionId: sessionId }
+      for (const m of coordDb.listInbox(w.workId, listOpts)) {
+        if (m.kind !== 'note' || m.archived === true) continue
+        if (scopedOnly) {
+          if (scopedNoteTarget(m) === sessionId) unreadNotes.push({ work: w, workId: w.workId, note: m })
+        } else if (currentNote(w, m) && noteTargetsSession(m, sessionId)) {
+          unreadNotes.push({ work: w, workId: w.workId, note: m })
+        }
+      }
+    }
+    return unreadNotes
+  }
+
+  const isNoteMessageSource = src => Boolean(
+    src && typeof src === 'object'
+    && (src.silent === true || src.role === 'note' || Number.isInteger(src.coordNoteSeq)),
+  )
+
+  const collectUnreadNotesForSessionByKey = (coordDb, sessionId, { idempotencyKey, exchangeId } = {}) => {
+    if (!coordDb || coordDb.isClosed() || typeof sessionId !== 'string' || sessionId === '') return []
+    if (findRetiredForegroundBot(sessionId) !== undefined) return []
+    const hasIdem = typeof idempotencyKey === 'string' && idempotencyKey !== ''
+    const hasEx = typeof exchangeId === 'string' && exchangeId !== ''
+    if (!hasIdem && !hasEx) return []
+    const fgWorkIds = new Set()
+    const sessionWork = coordDb.getWorkBySessionId(sessionId)
+    for (const botId of ownerBotIdsForSession(coordDb, sessionId, { sessionWork })) {
+      const fgWork = coordDb.getForegroundWork(botId)
+      if (fgWork !== undefined) fgWorkIds.add(fgWork.workId)
+    }
+    const candidates = []
+    const seen = new Set()
+    const addRow = (note) => {
+      if (!note || note.kind !== 'note' || note.readAt !== null || note.archived === true) return
+      const rowKey = `${note.workId}:${note.seq}`
+      if (seen.has(rowKey)) return
+      seen.add(rowKey)
+      const work = coordDb.getWork(note.workId)
+      if (work === undefined || !currentNote(work, note) || !noteBelongsToSession(work, note, sessionId)) return
+      if (work.kind !== 'foreground' && typeof work.sessionId === 'string' && work.sessionId !== '' && work.sessionId !== sessionId) return
+      candidates.push({ work, workId: work.workId, note })
+    }
+    if (typeof coordDb.findUnreadNotesByKey === 'function') {
+      for (const note of coordDb.findUnreadNotesByKey({ sessionId, idempotencyKey, exchangeId })) addRow(note)
+      for (const fgWorkId of fgWorkIds) {
+        for (const note of coordDb.findUnreadNotesByKey({ workId: fgWorkId, idempotencyKey, exchangeId })) addRow(note)
+      }
+    }
+    return candidates
+  }
+
+  const sourceMatchesStoredNote = (src, workId, note, key, exchangeId, keyOpts) => {
+    if (!src || typeof src !== 'object') return false
+    const noteSk = noteSeqKey(workId, note?.seq)
+    const srcSk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+    if (noteSk !== undefined && srcSk !== undefined && noteSk === srcSk) return true
+    const srcKey = sourceExplicitKey(src, keyOpts)
+    const strongNoteKey = noteStrongKey(note) ?? (note === undefined && typeof key === 'string' && key !== '' ? key : undefined)
+    if (srcKey !== undefined) {
+      return strongNoteKey !== undefined && srcKey === strongNoteKey
+    }
+    // If the event carries an exact row coordinate `(coordWorkId, coordNoteSeq)` for a
+    // different row without an explicit `idempotencyKey`, never fall back to `exchangeId`.
+    if (srcSk !== undefined) return false
+    const srcEx = typeof src.exchangeId === 'string' && src.exchangeId !== '' ? src.exchangeId : undefined
+    const noteEx = typeof exchangeId === 'string' && exchangeId !== ''
+      ? exchangeId
+      : (typeof note?.payload?.exchangeId === 'string' && note.payload.exchangeId !== '' ? note.payload.exchangeId : undefined)
+    return srcEx !== undefined && noteEx !== undefined && srcEx === noteEx
+  }
+
+  // Incremental per-session cursor cache for `collectAlreadyPresentNoteIdentities`:
+  // avoids O(N) synchronous event-log scans on every `agent/pre-step`, `dispatchNote`,
+  // and `appendStoredNotesToAgent` call on long sessions. Automatically resets on new
+  // session objects (part rollover/reload), event truncation/reset, `snapshotEvents`
+  // replacement, or explicit session release/archive.
+  const sessionNoteEventCache = new WeakMap()
+  const sessionNoteCacheById = new Map()
+  const invalidateSessionNoteEventCache = (sessionOrId) => {
+    if (typeof sessionOrId === 'string' && sessionOrId !== '') {
+      const ref = sessionNoteCacheById.get(sessionOrId)
+      sessionNoteCacheById.delete(sessionOrId)
+      const cachedSession = ref?.deref()
+      if (cachedSession !== undefined) sessionNoteEventCache.delete(cachedSession)
+    } else if (sessionOrId !== null && typeof sessionOrId === 'object') {
+      sessionNoteEventCache.delete(sessionOrId)
+    }
+  }
+  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+  const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+
+  const scanSessionNoteEvents = (session) => {
+    if (!session || typeof session !== 'object') return undefined
+    const canUseSeqCursor = Number.isInteger(session.seq) && session.seq >= 0
+      && typeof session.eventAt === 'function'
+      && (typeof session.snapshotEvents !== 'function' || !Object.hasOwn(session, 'snapshotEvents'))
+    let length
+    let getAt
+    let snapshotFn
+    if (canUseSeqCursor) {
+      length = session.seq
+      getAt = index => session.eventAt(index)
+      snapshotFn = null
+    } else if (typeof session.snapshotEvents === 'function') {
+      snapshotFn = session.snapshotEvents
+      const events = snapshotFn.call(session)
+      if (!Array.isArray(events)) return undefined
+      length = events.length
+      getAt = index => events[index]
+    } else {
+      return undefined
+    }
+    let cache = sessionNoteEventCache.get(session)
+    let valid = cache !== undefined
+      && cache.snapshotFn === snapshotFn
+      && length >= cache.cursor
+    if (valid && cache.cursor > 0) {
+      const prevLast = getAt(cache.cursor - 1)
+      valid = getAt(0) === cache.firstEvent
+        && prevLast === cache.lastEvent
+        && prevLast?.seq === cache.lastSeq
+    }
+    if (!valid) {
+      cache = {
+        snapshotFn,
+        cursor: 0,
+        firstEvent: undefined,
+        lastEvent: undefined,
+        lastSeq: undefined,
+        queues: { 'next-step': [], 'next-turn': [], note: [] },
+        currentTurn: undefined,
+        claimedInCurrentTurn: [],
+        committed: { keys: new Set(), weakExchangeIds: new Set(), seqKeys: new Set() },
+        legacyCommittedByKey: new Map(),
+      }
+      sessionNoteEventCache.set(session, cache)
+      if (typeof session.id === 'string' && session.id !== '') {
+        if (sessionNoteCacheById.size >= 512) {
+          for (const [sid, ref] of sessionNoteCacheById) {
+            if (ref.deref() === undefined) sessionNoteCacheById.delete(sid)
+          }
+        }
+        sessionNoteCacheById.set(session.id, new WeakRef(session))
+      }
+    }
+    for (let i = cache.cursor; i < length; i += 1) {
+      const ev = getAt(i)
+      if (!ev || typeof ev !== 'object') continue
+      if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
+        cache.queues.note.length = 0
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/start') {
+        cache.currentTurn = ev.data?.turn
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/end') {
+        cache.currentTurn = undefined
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'user/message') {
+        const src = ev.data?.source
+        if (!isNoteMessageSource(src)) continue
+        const sk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+        if (sk !== undefined) cache.committed.seqKeys.add(sk)
+        if (src.coordSyntheticKey !== true && typeof src.idempotencyKey === 'string' && src.idempotencyKey !== '') {
+          if (src.coordExplicitKey !== true && isLegacySyntheticSourceKey(src)) {
+            let list = cache.legacyCommittedByKey.get(src.idempotencyKey)
+            if (list === undefined) cache.legacyCommittedByKey.set(src.idempotencyKey, list = [])
+            list.push(src)
+          } else {
+            cache.committed.keys.add(src.idempotencyKey)
+          }
+        } else if (sk === undefined && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+          cache.committed.weakExchangeIds.add(src.exchangeId)
+        }
+        continue
+      }
+      if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
+        const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
+        const queue = cache.queues[targetName]
+        const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
+        let removed = []
+        if (queue !== undefined) {
+          const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
+          const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
+          removed = queue.splice(start, removedCount, ...inserted)
+        }
+        if (cache.currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
+          for (const msg of removed) {
+            if (targetName === 'note' || isNoteMessageSource(msg?.source)) cache.claimedInCurrentTurn.push(msg)
+          }
+        }
+      }
+    }
+    if (length !== cache.cursor) {
+      cache.cursor = length
+      if (length > 0) {
+        if (cache.firstEvent === undefined) cache.firstEvent = getAt(0)
+        cache.lastEvent = getAt(length - 1)
+        cache.lastSeq = cache.lastEvent?.seq
+      } else {
+        cache.firstEvent = undefined
+        cache.lastEvent = undefined
+        cache.lastSeq = undefined
+      }
+    }
+    return cache
+  }
+
+  const collectAlreadyPresentNoteIdentities = (agent, extraMessages = [], { sessionId, includePendingPreStep = false, neededKeys } = {}) => {
+    const keys = new Set()
+    const weakExchangeIds = new Set()
+    const seqKeys = new Set()
+    const committedKeys = new Set()
+    const committedWeakExchangeIds = new Set()
+    const committedSeqKeys = new Set()
+    const legacyKeyCache = new Map()
+    const keyOpts = { legacyKeyCache, neededKeys }
+    const addSource = (src, { committed = false } = {}) => {
+      if (!src || typeof src !== 'object') return
+      const sk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+      const srcKey = sourceExplicitKey(src, keyOpts)
+      if (srcKey !== undefined) {
+        keys.add(srcKey)
+        if (committed) committedKeys.add(srcKey)
+      }
+      if (sk !== undefined) {
+        seqKeys.add(sk)
+        if (committed) committedSeqKeys.add(sk)
+      }
+      if (srcKey === undefined && sk === undefined && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+        weakExchangeIds.add(src.exchangeId)
+        if (committed) committedWeakExchangeIds.add(src.exchangeId)
+      }
+    }
+
+    for (const msg of Array.isArray(extraMessages) ? extraMessages : []) {
+      if (isNoteMessageSource(msg?.source)) addSource(msg.source)
+    }
+
+    const tracked = agent && typeof agent === 'object' ? appendedNativeNotes.get(agent) : undefined
+    if (tracked !== undefined) {
+      for (const k of tracked.keys) keys.add(k)
+      for (const ex of tracked.weakExchangeIds) weakExchangeIds.add(ex)
+      for (const sk of tracked.seqKeys) seqKeys.add(sk)
+    }
+
+    if (includePendingPreStep && typeof sessionId === 'string' && sessionId !== '') {
+      const pendingAck = pendingFallbackNoteAcks.get(sessionId)
+      for (const entry of Array.isArray(pendingAck?.entries) ? pendingAck.entries : []) {
+        const sk = noteSeqKey(entry?.workId, entry?.seq)
+        if (typeof entry?.key === 'string' && entry.key !== '') keys.add(entry.key)
+        if (sk !== undefined) seqKeys.add(sk)
+      }
+    }
+
+    const inbox = agent?.inbox
+    if (inbox && typeof inbox === 'object') {
+      for (const bucket of [inbox.notes, inbox.note]) {
+        for (const msg of Array.isArray(bucket) ? bucket : []) addSource(msg?.source)
+      }
+      for (const bucket of [inbox.nextStep, inbox.nextTurn]) {
+        for (const msg of Array.isArray(bucket) ? bucket : []) {
+          if (isNoteMessageSource(msg?.source)) addSource(msg.source)
+        }
+      }
+    }
+
+    const scanned = scanSessionNoteEvents(agent?.session)
+    if (scanned !== undefined) {
+      if (scanned.legacyCommittedByKey.size > 0) {
+        if (neededKeys !== undefined) {
+          for (const key of neededKeys) {
+            const sources = scanned.legacyCommittedByKey.get(key)
+            if (sources === undefined) continue
+            for (const src of sources) addSource(src, { committed: true })
+          }
+        } else {
+          for (const sources of scanned.legacyCommittedByKey.values()) {
+            for (const src of sources) addSource(src, { committed: true })
+          }
+        }
+      }
+      for (const msg of scanned.queues.note) addSource(msg?.source)
+      for (const queue of [scanned.queues['next-step'], scanned.queues['next-turn']]) {
+        for (const msg of queue) {
+          if (isNoteMessageSource(msg?.source)) addSource(msg.source)
+        }
+      }
+      if (agent?.status === 'running') {
+        for (const msg of scanned.claimedInCurrentTurn) addSource(msg?.source)
+      }
+    }
+
+    return {
+      keys,
+      weakExchangeIds,
+      seqKeys,
+      committedKeys,
+      committedWeakExchangeIds,
+      committedSeqKeys,
+      cachedCommitted: scanned?.committed,
+    }
+  }
+
+  const matchesNoteIdentitySets = (keySet, weakExSet, seqKeySet, workId, note, key, exchangeId) => {
+    const sk = noteSeqKey(workId, note?.seq)
+    if (sk !== undefined && seqKeySet.has(sk)) return true
+    const strongKey = noteStrongKey(note) ?? (note === undefined && typeof key === 'string' && key !== '' ? key : undefined)
+    if (strongKey !== undefined && keySet.has(strongKey)) return true
+    const noteEx = typeof exchangeId === 'string' && exchangeId !== ''
+      ? exchangeId
+      : (typeof note?.payload?.exchangeId === 'string' && note.payload.exchangeId !== '' ? note.payload.exchangeId : undefined)
+    if (noteEx !== undefined && weakExSet.has(noteEx)) return true
+    return false
+  }
+
+  const matchesCachedCommitted = (already, workId, note, key, exchangeId) => (
+    already.cachedCommitted !== undefined && matchesNoteIdentitySets(
+      already.cachedCommitted.keys, already.cachedCommitted.weakExchangeIds, already.cachedCommitted.seqKeys,
+      workId, note, key, exchangeId,
+    )
+  )
+
+  const isNoteAlreadyPresent = (already, workId, note, key, exchangeId) => (
+    matchesNoteIdentitySets(already.keys, already.weakExchangeIds, already.seqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
+  )
+
+  const isNoteCommitted = (already, workId, note, key, exchangeId) => (
+    matchesNoteIdentitySets(already.committedKeys, already.committedWeakExchangeIds, already.committedSeqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
+  )
+
+  const buildCommittedNoteIndex = (events, { legacyKeyCache, neededKeys } = {}) => {
+    if (!Array.isArray(events) || events.length === 0) return undefined
+    const keys = new Set()
+    const weakExchangeIds = new Set()
+    const seqKeys = new Set()
+    const keyOpts = { legacyKeyCache, neededKeys }
+    for (const ev of events) {
+      if (ev?.type !== 'user/message') continue
+      const src = ev.data?.source
+      if (!isNoteMessageSource(src)) continue
+      const sk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+      const srcKey = sourceExplicitKey(src, keyOpts)
+      if (srcKey !== undefined) keys.add(srcKey)
+      if (sk !== undefined) seqKeys.add(sk)
+      if (srcKey === undefined && sk === undefined && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+        weakExchangeIds.add(src.exchangeId)
+      }
+    }
+    return { keys, weakExchangeIds, seqKeys }
+  }
+
+  const committedIndexMatchesNote = (index, workId, note, key, exchangeId) => (
+    index !== undefined
+    && matchesNoteIdentitySets(index.keys, index.weakExchangeIds, index.seqKeys, workId, note, key, exchangeId)
+  )
+
+  const eventsContainCommittedNote = (events, workId, note, key, exchangeId, { legacyKeyCache } = {}) => {
+    if (!Array.isArray(events) || events.length === 0) return false
+    const strongNoteKey = noteStrongKey(note) ?? (note === undefined && typeof key === 'string' && key !== '' ? key : undefined)
+    const keyOpts = {
+      legacyKeyCache,
+      neededKeys: strongNoteKey !== undefined ? new Set([strongNoteKey]) : new Set(),
+    }
+    for (const ev of events) {
+      if (ev?.type !== 'user/message') continue
+      const src = ev.data?.source
+      if (!isNoteMessageSource(src)) continue
+      if (sourceMatchesStoredNote(src, workId, note, key, exchangeId, keyOpts)) return true
+    }
+    return false
+  }
+
+  // Persisted-only session log reader for note durability checkpoints:
+  // 1. Prefers `sessionPersistence.open(sessionId, 'read')`, which reads disk directly even
+  //    when a live session exists (unlike `observeSession`, which prefers live snapshots).
+  // 2. Falls back to `sessionQuery.observeSession` ONLY when `obs.source === 'prepared'`.
+  // 3. Never invokes non-persisted readers (`inspectSession`, `readSession`, etc.).
+  // 4. Always enforces a hard wall-clock deadline via `boundedDispatchStage`, actively closing
+  //    any open handle or observation immediately on timeout (and again if `open` resolves late).
+  const readPersistedNoteEvidenceBounded = async (sessionId, { signal, timeoutMs = flushTimeoutMs() } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || disposed || signal?.aborted) return undefined
+    const ac = new AbortController()
+    let activeHandle
+    let activeObs
+    const closedHandles = new Set()
+    const disposedObservations = new Set()
+    const closeHandleOnce = (handle) => {
+      const target = handle ?? activeHandle
+      if (!target) return
+      if (target === activeHandle) activeHandle = undefined
+      if (closedHandles.has(target)) return
+      closedHandles.add(target)
+      try { void Promise.resolve(target.close?.()).catch(() => {}) } catch { /* best-effort handle cleanup */ }
+    }
+    const disposeObsOnce = (obs) => {
+      const target = obs ?? activeObs
+      if (!target) return
+      if (target === activeObs) activeObs = undefined
+      if (disposedObservations.has(target)) return
+      disposedObservations.add(target)
+      try { target?.[Symbol.dispose]?.() } catch { /* best-effort observer disposal */ }
+    }
+    const abortAndRelease = () => {
+      if (!ac.signal.aborted) ac.abort()
+      closeHandleOnce()
+      disposeObsOnce()
+    }
+    if (signal) {
+      if (signal.aborted) return undefined
+      signal.addEventListener('abort', abortAndRelease, { once: true })
+    }
+    const timer = setTimeout(abortAndRelease, timeoutMs)
+    if (typeof timer.unref === 'function') timer.unref()
+    const readPersistedOnly = async () => {
+      const persistence = serviceOf(ctx, 'sessionPersistence')
+      if (typeof persistence?.open === 'function') {
+        let handle
+        try {
+          handle = await persistence.open(sessionId, 'read', { signal: ac.signal })
+          if (ac.signal.aborted) {
+            closeHandleOnce(handle)
+            return { status: 'error', error: ac.signal.reason }
+          }
+          activeHandle = handle
+          const read = await handle.read(0, undefined, { signal: ac.signal })
+          return { status: 'ok', events: Array.isArray(read?.events) ? [...read.events] : [], persisted: true, source: 'persisted' }
+        } catch (error) {
+          if (error?.name === 'SessionPersistenceNotFoundError' || isMissingSessionError(error) || isNotFoundSessionError(error)) {
+            return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+          }
+          return { status: 'error', error }
+        } finally {
+          closeHandleOnce(handle)
+        }
+      }
+      const query = serviceOf(ctx, 'sessionQuery')
+      if (typeof query?.observeSession === 'function') {
+        let obs
+        try {
+          obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: ac.signal })
+          if (ac.signal.aborted) {
+            disposeObsOnce(obs)
+            return { status: 'error', error: ac.signal.reason }
+          }
+          activeObs = obs
+          const isPrepared = obs?.source === 'prepared'
+          return {
+            status: 'ok',
+            events: isPrepared && Array.isArray(obs?.events) ? [...obs.events] : [],
+            persisted: isPrepared,
+            source: isPrepared ? 'persisted' : (obs?.source === 'live' ? 'live' : 'unknown'),
+          }
+        } catch (error) {
+          if (isMissingSessionError(error) || isNotFoundSessionError(error)) {
+            return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+          }
+          return { status: 'error', error }
+        } finally {
+          disposeObsOnce(obs)
+        }
+      }
+      return { status: 'unavailable' }
+    }
+    try {
+      const evidence = await boundedDispatchStage(
+        readPersistedOnly,
+        'persisted note evidence',
+        sessionId,
+        timeoutMs,
+      )
+      if (evidence?.status === 'ok' && evidence.persisted === true && Array.isArray(evidence.events)) {
+        return evidence.events
+      }
+      return undefined
+    } catch {
+      abortAndRelease()
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      if (signal) signal.removeEventListener('abort', abortAndRelease)
+    }
+  }
+
+  const ackStoredNoteIfWritable = (coordDb, workId, note, dispatchLease = rt.teamWriteLease?.(), ackOptions = {}) => {
+    if (!coordDb || !hasNoteWriteLease(coordDb, dispatchLease) || typeof coordDb.ackInboxSeq !== 'function') return false
+    if (typeof workId !== 'string' || workId === '' || !Number.isInteger(note?.seq) || note?.archived === true) return false
+    try {
+      coordDb.ackInboxSeq(workId, note.seq, ackOptions)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const ackCommittedNotesAfterPersist = async (sessionId, agent, candidates, {
+    coordDb,
+    dispatchLease = rt.teamWriteLease?.(),
+    signal,
+    skipFlush = false,
+  } = {}) => {
+    if (!Array.isArray(candidates) || candidates.length === 0 || disposed || signal?.aborted) return 0
+    if (typeof sessionId !== 'string' || sessionId === '') return 0
+    let flushConfirmed = false
+    const session = agent?.status !== 'disposed' ? (agent?.session ?? liveSessionForFlush(sessionId)) : undefined
+    const hasEvidenceRequired = candidates.some(candidate => candidate.requireEvidence === true)
+    // Snapshot live session events BEFORE flushing so any committed event accepted under
+    // `flushConfirmed` is strictly known to have been present prior to the durability flush.
+    const liveEvents = hasEvidenceRequired && typeof session?.snapshotEvents === 'function'
+      ? session.snapshotEvents()
+      : undefined
+    if (!skipFlush && session !== undefined && typeof ctx.sessions?.flush === 'function') {
+      try {
+        const flushed = await boundedDispatchStage(
+          () => ctx.sessions.flush(session),
+          'session flush',
+          sessionId,
+          flushTimeoutMs(),
+        )
+        flushConfirmed = flushed !== false
+      } catch {
+        flushConfirmed = false
+      }
+    }
+    const legacyKeyCache = new Map()
+    const neededKeys = collectNeededStrongKeys(candidates)
+    const liveIndex = flushConfirmed
+      ? buildCommittedNoteIndex(liveEvents, { legacyKeyCache, neededKeys })
+      : undefined
+    const needsPersistedCheck = !flushConfirmed || (
+      hasEvidenceRequired && candidates.some(candidate => (
+        candidate.requireEvidence === true
+        && !committedIndexMatchesNote(liveIndex, candidate.workId, candidate.note, candidate.key, candidate.exchangeId)
+      ))
+    )
+    let persistedEvents
+    if (needsPersistedCheck && !disposed && !signal?.aborted) {
+      persistedEvents = await readPersistedNoteEvidenceBounded(sessionId, { signal, timeoutMs: flushTimeoutMs() })
+    }
+    if ((!flushConfirmed && persistedEvents === undefined) || disposed || signal?.aborted) return 0
+    const latestDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : coordDb
+    if (!latestDb || !hasNoteWriteLease(latestDb, dispatchLease)) return 0
+    const persistedIndex = buildCommittedNoteIndex(persistedEvents, { legacyKeyCache, neededKeys })
+    let acked = 0
+    for (const candidate of candidates) {
+      if (candidate.requireEvidence === true) {
+        const confirmedInLive = flushConfirmed
+          && committedIndexMatchesNote(liveIndex, candidate.workId, candidate.note, candidate.key, candidate.exchangeId)
+        const confirmedOnDisk = committedIndexMatchesNote(persistedIndex, candidate.workId, candidate.note, candidate.key, candidate.exchangeId)
+        if (!confirmedInLive && !confirmedOnDisk) continue
+      } else if (!flushConfirmed && !committedIndexMatchesNote(persistedIndex, candidate.workId, candidate.note, candidate.key, candidate.exchangeId)) {
+        continue
+      }
+      if (ackStoredNoteIfWritable(latestDb, candidate.workId, candidate.note, dispatchLease)) acked += 1
+    }
+    return acked
+  }
+
+  const retireCommittedNoteCopiesAfterFlush = (coordDb, sessionId, source) => {
+    if (!isNoteMessageSource(source)) return
+    const directWorkId = typeof source.coordWorkId === 'string' && source.coordWorkId !== '' ? source.coordWorkId : undefined
+    const directSeq = Number.isInteger(source.coordNoteSeq) ? source.coordNoteSeq : undefined
+    const hasDirectNote = directWorkId !== undefined && directSeq !== undefined
+    const idempotencyKey = sourceExplicitKey(source)
+    // When the event carries an exact row coordinate `(coordWorkId, coordNoteSeq)` without a
+    // strong `idempotencyKey`, never query or cross-ack other rows via `exchangeId`.
+    const exchangeId = !hasDirectNote && typeof source.exchangeId === 'string' && source.exchangeId !== ''
+      ? source.exchangeId
+      : undefined
+    if (!hasDirectNote && idempotencyKey === undefined && exchangeId === undefined) return
+    const dispatchLease = rt.teamWriteLease?.()
+    if (!hasNoteWriteLease(coordDb, dispatchLease)) return
+    const keyMatchesNow = (idempotencyKey !== undefined || exchangeId !== undefined)
+      ? collectUnreadNotesForSessionByKey(coordDb, sessionId, { idempotencyKey, exchangeId })
+        .filter(({ workId: noteWorkId, note }) => sourceMatchesStoredNote(source, noteWorkId, note, noteStrongKey(note), note.payload?.exchangeId))
+      : []
+    if (!hasDirectNote && keyMatchesNow.length === 0) return
+    const flushKey = `${sessionId}\0${hasDirectNote ? `${directWorkId}:${directSeq}` : ''}\0${idempotencyKey ?? ''}\0${exchangeId ?? ''}`
+    if (pendingCommittedNoteFlushes.has(flushKey)) return
+    const initialSession = liveSessionForFlush(sessionId)
+    const run = (async () => {
+      // Yield one microtask before flushing so any DSH persistence listener registered
+      // after this callback has enqueued the `user/message` event into the checkpoint batch.
+      await Promise.resolve()
+      try {
+        const midDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : coordDb
+        if (disposed || !hasNoteWriteLease(midDb, dispatchLease)) return
+        let flushConfirmed = false
+        const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+        if (initialSession !== undefined
+          && liveAgent?.status !== 'disposed'
+          && liveSessionForFlush(sessionId) === initialSession
+          && typeof ctx.sessions?.flush === 'function') {
+          try {
+            const flushed = await boundedDispatchStage(
+              () => ctx.sessions.flush(initialSession),
+              'session flush',
+              sessionId,
+              flushTimeoutMs(),
+            )
+            flushConfirmed = flushed !== false
+          } catch {
+            flushConfirmed = false
+          }
+        }
+        let persistedEvents
+        if (!flushConfirmed && !disposed) {
+          persistedEvents = await readPersistedNoteEvidenceBounded(sessionId, { timeoutMs: flushTimeoutMs() })
+        }
+        if ((!flushConfirmed && persistedEvents === undefined) || disposed) return
+        const latestDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : midDb
+        if (!latestDb || !hasNoteWriteLease(latestDb, dispatchLease)) return
+        const legacyKeyCache = new Map()
+        let persistedIndex
+        let persistedIndexKeys
+        const getPersistedIndex = (needed) => {
+          if (flushConfirmed) return undefined
+          if (persistedIndex === undefined || [...needed].some(k => !persistedIndexKeys.has(k))) {
+            persistedIndexKeys = new Set(needed)
+            if (typeof idempotencyKey === 'string' && idempotencyKey !== '') persistedIndexKeys.add(idempotencyKey)
+            persistedIndex = buildCommittedNoteIndex(persistedEvents, {
+              legacyKeyCache,
+              neededKeys: persistedIndexKeys,
+            })
+          }
+          return persistedIndex
+        }
+        if (hasDirectNote) {
+          const directRow = latestDb.listInbox(directWorkId, { afterSeq: directSeq - 1, unreadOnly: true, kind: 'note', limit: 1 })[0]
+          const hasDirectRow = directRow?.seq === directSeq
+          const directNote = hasDirectRow ? directRow : { seq: directSeq }
+          const directKey = hasDirectRow ? noteStrongKey(directRow) : idempotencyKey
+          const directEx = hasDirectRow ? directRow.payload?.exchangeId : source.exchangeId
+          const directNeeded = new Set()
+          if (typeof directKey === 'string' && directKey !== '') directNeeded.add(directKey)
+          if (flushConfirmed || committedIndexMatchesNote(getPersistedIndex(directNeeded), directWorkId, directNote, directKey, directEx)) {
+            // Single-row note ack: NEVER marks earlier unread waking messages read, and never
+            // stamps `works.active_turn` (delayed flush completion could otherwise restore an
+            // ended turn or clobber a newer turn's `activeTurn`).
+            ackStoredNoteIfWritable(latestDb, directWorkId, directNote, dispatchLease)
+          }
+        }
+        if (idempotencyKey !== undefined || exchangeId !== undefined) {
+          const matching = collectUnreadNotesForSessionByKey(latestDb, sessionId, { idempotencyKey, exchangeId })
+          const matchingIndex = matching.length > 0 ? getPersistedIndex(collectNeededStrongKeys(matching)) : undefined
+          for (const { workId: noteWorkId, note } of matching) {
+            const key = noteStrongKey(note)
+            const exId = typeof note.payload?.exchangeId === 'string' && note.payload.exchangeId !== ''
+              ? note.payload.exchangeId
+              : undefined
+            if (!sourceMatchesStoredNote(source, noteWorkId, note, key, exId, { legacyKeyCache })) continue
+            if (!flushConfirmed && !committedIndexMatchesNote(matchingIndex, noteWorkId, note, key, exId)) {
+              continue
+            }
+            ackStoredNoteIfWritable(latestDb, noteWorkId, note, dispatchLease)
+          }
+        }
+      } catch (error) {
+        if (!disposed && !isWriteLeaseLossError(error)) {
+          rt.warn?.('ds-bot: durable flush for committed note %s on %s failed: %s', idempotencyKey ?? exchangeId ?? `${directWorkId}:${directSeq}`, sessionId, error?.message ?? error)
+        }
+      } finally {
+        if (pendingCommittedNoteFlushes.get(flushKey) === run) pendingCommittedNoteFlushes.delete(flushKey)
+      }
+    })()
+    pendingCommittedNoteFlushes.set(flushKey, run)
+  }
+
+  const markNoteSeenInSet = (already, workId, note, key, exchangeId) => {
+    const hasKey = typeof key === 'string' && key !== ''
+    const sk = noteSeqKey(workId, note.seq)
+    if (hasKey) already.keys.add(key)
+    if (sk !== undefined) already.seqKeys.add(sk)
+    if (!hasKey && sk === undefined && typeof exchangeId === 'string' && exchangeId !== '') {
+      already.weakExchangeIds.add(exchangeId)
+    }
+  }
+
+  const appendStoredNotesToAgent = (agent, unreadNotes, { sessionId, committedCandidates } = {}) => {
+    if (!agent || agent.status === 'disposed' || typeof agent.appendNote !== 'function') return 0
+    if (!Array.isArray(unreadNotes) || unreadNotes.length === 0) return 0
+    const targetSid = sessionId ?? agent.id ?? agent.session?.id
+    const already = collectAlreadyPresentNoteIdentities(agent, [], {
+      sessionId: targetSid,
+      includePendingPreStep: agent.status === 'running',
+      neededKeys: collectNeededStrongKeys(unreadNotes),
+    })
+    let appended = 0
+    for (const { work, workId: noteWorkId, note } of unreadNotes) {
+      if (work !== undefined && !currentNote(work, note)) continue
+      if (!noteBelongsToSession(work, note, targetSid)) continue
+      const built = buildStoredNoteMessage(noteWorkId, note)
+      if (built === undefined) continue
+      if (isNoteAlreadyPresent(already, noteWorkId, note, built.key, built.exchangeId)) {
+        if (Array.isArray(committedCandidates) && isNoteCommitted(already, noteWorkId, note, built.key, built.exchangeId)) {
+          committedCandidates.push({ workId: noteWorkId, note, key: built.key, exchangeId: built.exchangeId })
+        }
+        continue
+      }
+      const appendResult = agent.appendNote(built.message, { idempotencyKey: built.transportKey })
+      if (appendResult?.alreadyDelivered === true) {
+        // Do NOT mark `appendedNativeNotes` here: a cross-upgrade DSH transport-key collision
+        // can report `alreadyDelivered` without actually storing this row, so leaving it out
+        // of `appendedNativeNotes` keeps `agent/pre-step` fallback delivery intact unless
+        // positive commit evidence confirms this exact row is durable in DSH.
+        markNoteSeenInSet(already, noteWorkId, note, built.key, built.exchangeId)
+        if (Array.isArray(committedCandidates)) {
+          committedCandidates.push({
+            workId: noteWorkId,
+            note,
+            key: built.key,
+            exchangeId: built.exchangeId,
+            requireEvidence: true,
+          })
+        }
+        continue
+      }
+      recordAppendedNativeNote(agent, {
+        key: built.key,
+        workId: noteWorkId,
+        seq: note.seq,
+        exchangeId: built.exchangeId,
+      })
+      markNoteSeenInSet(already, noteWorkId, note, built.key, built.exchangeId)
+      appended += 1
+    }
+    return appended
+  }
+
+  // D1 fallback + native safety net + D4 fallback pre-step hook (never marks newly prepended
+  // SQLite notes read in pre-step; waits for durable `user/message` commit, while acknowledging
+  // unread copies only after a bounded durability flush or persisted session log confirms them).
+  // Even when native `zeroWakeNote` is supported, any unread SQLite note that missed immediate
+  // `appendNote` (e.g. cold activation timeout or restart before flush) and is not yet present
+  // on `agent` or in `decision.messages` is prepended here so direct chat turns never drop queued notes.
   ctx.on('agent/pre-step', async ({ agent, step, messages, signal }, next) => {
     const id = agent?.id ?? agent?.session?.id
     if (id !== undefined && step > 1 && fallbackYieldedSessions.has(id)) {
@@ -873,54 +2011,40 @@ export function install(rt) {
     if (!decision.messages.some(isWakingPreStepMessage) || (Array.isArray(messages) && !messages.some(isWakingPreStepMessage))) {
       return decision
     }
-    if (dshCapabilities(agent).zeroWakeNote) return decision
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.isClosed()) return decision
-    const noteWorks = []
-    const seenWorkIds = new Set()
-    const addNoteWork = (w) => {
-      if (w && !seenWorkIds.has(w.workId)) {
-        seenWorkIds.add(w.workId)
-        noteWorks.push(w)
-      }
-    }
-    const botId = rt.chatOwners?.get?.(id)
-    if (botId !== undefined) addNoteWork(coordDb.getForegroundWork(botId))
-    addNoteWork(coordDb.getWorkBySessionId(id))
-    if (noteWorks.length === 0) return decision
-    const unreadNotes = []
-    for (const w of noteWorks) {
-      for (const m of coordDb.listInbox(w.workId, { unreadOnly: true, noteGeneration: foregroundNoteGeneration(w) })) {
-        if (m.kind === 'note' && currentNote(w, m)) unreadNotes.push({ workId: w.workId, note: m })
-      }
-    }
+    const unreadNotes = collectUnreadNotesForSession(coordDb, id)
     if (unreadNotes.length === 0) return decision
 
-    const alreadyKeys = new Set(decision.messages.map(m => m?.source?.idempotencyKey ?? m?.source?.exchangeId).filter(Boolean))
+    const already = collectAlreadyPresentNoteIdentities(
+      agent,
+      [...(Array.isArray(messages) ? messages : []), ...decision.messages],
+      { sessionId: id, includePendingPreStep: false, neededKeys: collectNeededStrongKeys(unreadNotes) },
+    )
     const toPrepend = []
     const attachedEntries = []
+    const committedCandidates = []
     for (const { workId: noteWorkId, note } of unreadNotes) {
-      const key = note.dshIdempotencyKey ?? note.dedupKey ?? `coord-note:${noteWorkId}:${note.seq}`
-      if (alreadyKeys.has(key)) continue
-      alreadyKeys.add(key)
-      const text = note.payload?.renderedText ?? note.bodyPreview ?? ''
-      if (text === '') continue
-      toPrepend.push(createUserMessage({
-        content: [{ type: 'text', text }],
-        source: {
-          kind: SOURCE_KIND,
-          form: 'relay',
-          role: note.payload?.role ?? 'note',
-          silent: true,
-          idempotencyKey: key,
-          coordWorkId: noteWorkId,
-          coordNoteSeq: note.seq,
-          ...(note.senderBotId ? { senderSessionId: note.senderBotId } : {}),
-        },
-      }))
-      attachedEntries.push({ workId: noteWorkId, seq: note.seq })
+      const built = buildStoredNoteMessage(noteWorkId, note)
+      if (built === undefined) continue
+      if (isNoteAlreadyPresent(already, noteWorkId, note, built.key, built.exchangeId)) {
+        if (isNoteCommitted(already, noteWorkId, note, built.key, built.exchangeId)) {
+          committedCandidates.push({ workId: noteWorkId, note, key: built.key, exchangeId: built.exchangeId })
+        }
+        continue
+      }
+      markNoteSeenInSet(already, noteWorkId, note, built.key, built.exchangeId)
+      toPrepend.push(built.message)
+      attachedEntries.push({ workId: noteWorkId, seq: note.seq, ...(built.key !== undefined ? { key: built.key } : {}) })
     }
-    if (toPrepend.length === 0) return decision
+    if (committedCandidates.length > 0) {
+      await ackCommittedNotesAfterPersist(id, agent, committedCandidates, {
+        coordDb,
+        dispatchLease: rt.teamWriteLease?.(),
+        signal,
+      })
+    }
+    if (signal?.aborted || toPrepend.length === 0) return decision
     pendingFallbackNoteAcks.set(id, { entries: attachedEntries })
     return {
       ...decision,
@@ -946,6 +2070,107 @@ export function install(rt) {
     return true
   }
 
+  const activationTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationTimeoutMs, DISPATCH_ACTIVATION_TIMEOUT_MS)
+  const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
+  const activationCancelTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationCancelTimeoutMs, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
+
+  async function replayPendingNotesToAgent(sessionId, {
+    agent: initialAgent,
+    dispatchLease,
+    hintWorkId,
+    resolveIfCold = false,
+    flush = false,
+  } = {}) {
+    if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return 0
+    const lease = dispatchLease !== undefined ? dispatchLease : rt.teamWriteLease?.()
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (!coordDb || coordDb.isClosed() || !hasNoteWriteLease(coordDb, lease)) return 0
+    if (collectUnreadNotesForSession(coordDb, sessionId, { hintWorkId }).length === 0) return 0
+
+    const run = async () => {
+      const currentDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (disposed || !currentDb || currentDb.isClosed() || !hasNoteWriteLease(currentDb, lease)) return 0
+      const live = ctx.get?.('agents')?.get?.(sessionId)
+      let agent = live ?? (initialAgent?.status !== 'disposed' ? initialAgent : undefined)
+      if (!agent && resolveIfCold && dshCapabilities().zeroWakeNote && typeof rt.resolveAgent === 'function') {
+        const actBudgetMs = activationTimeoutMs()
+        agent = await boundedDispatchStage(
+          () => rt.resolveAgent(sessionId, { activationTimeoutMs: actBudgetMs, activationCancelTimeoutMs: activationCancelTimeoutMs() }),
+          'session activation',
+          sessionId,
+          actBudgetMs,
+          {
+            onLateRejection: (lateError, { elapsedMs }) => {
+              rt.warn?.(
+                'ds-bot: dispatchNote late stage failure stage=%s sessionId=%s elapsedMs=%d errorCode=%s',
+                'session activation',
+                sessionId,
+                elapsedMs,
+                safeDispatchErrorCode(lateError),
+              )
+            },
+          },
+        ).catch(() => undefined)
+      }
+      if (!agent || agent.status === 'disposed' || typeof agent.appendNote !== 'function') return 0
+      const postDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (disposed || !postDb || postDb.isClosed() || !hasNoteWriteLease(postDb, lease)) return 0
+      const unreadNotes = collectUnreadNotesForSession(postDb, sessionId, { hintWorkId })
+      if (unreadNotes.length === 0) return 0
+      const committedCandidates = []
+      const appended = appendStoredNotesToAgent(agent, unreadNotes, { sessionId, committedCandidates })
+      if (committedCandidates.length > 0) {
+        await ackCommittedNotesAfterPersist(sessionId, agent, committedCandidates, {
+          coordDb: postDb,
+          dispatchLease: lease,
+        })
+      }
+      if (appended > 0 && flush && typeof ctx.sessions?.flush === 'function') {
+        const flBudgetMs = flushTimeoutMs()
+        await boundedDispatchStage(
+          () => ctx.sessions.flush(agent.session),
+          'session flush',
+          sessionId,
+          flBudgetMs,
+          {
+            onLateRejection: (lateError, { elapsedMs }) => {
+              rt.warn?.(
+                'ds-bot: dispatchNote late stage failure stage=%s sessionId=%s elapsedMs=%d errorCode=%s',
+                'session flush',
+                sessionId,
+                elapsedMs,
+                safeDispatchErrorCode(lateError),
+              )
+            },
+          },
+        ).catch(() => {})
+      }
+      return appended
+    }
+
+    return typeof rt.withSessionLease === 'function'
+      ? await rt.withSessionLease(sessionId, run)
+      : await run()
+  }
+
+  async function drainPendingNotes(sessionId, { agent, flush = false } = {}) {
+    try {
+      return await replayPendingNotesToAgent(sessionId, {
+        agent,
+        resolveIfCold: true,
+        flush,
+      })
+    } catch (error) {
+      if (isWriteLeaseLossError(error)) return 0
+      rt.warn?.(
+        'ds-bot: draining pending silent notes for %s failed errorCode=%s',
+        sessionId,
+        safeDispatchErrorCode(error),
+      )
+      return 0
+    }
+  }
+
   async function dispatchNote(target, msgSpec, opts = {}) {
     const idempotencyKey = opts.idempotencyKey ?? opts.dedupKey ?? msgSpec?.source?.idempotencyKey ?? msgSpec?.source?.exchangeId ?? `note_${randomUUID()}`
     if (disposed || rt.readOnly?.() !== undefined) {
@@ -965,59 +2190,247 @@ export function install(rt) {
 
     let workId = opts.workId
     let sessionId = opts.sessionId
-    let work = workId && coordDb && !coordDb.isClosed() ? coordDb.getWork(workId) : undefined
-    if (!workId && coordDb && !coordDb.isClosed()) {
-      if (typeof target === 'string' && target !== '') {
-        const byAddress = coordDb.getWork(target) ?? coordDb.getWorkByLogicalAddress(target)
-        work = byAddress ?? coordDb.getWorkBySessionId(target)
-        const chatBotId = byAddress === undefined ? rt.chatOwners?.get?.(target) : undefined
-        // A delegation can share the Bot's own session. Only that live chat can
-        // fall back to foreground; explicit work addresses keep their scope.
-        const ownChat = chatBotId !== undefined && rt.chatOf?.(chatBotId) === target
-        if (ownChat && work?.kind !== 'foreground' && TERMINAL_WORK_STATUSES.has(work?.status)) work = undefined
-        workId = work?.workId
-        if (!workId && !coordDb.readonly) {
-          const fgBotId = target.startsWith('fg:') ? target.slice(3)
-            : (target.startsWith('foreground:') ? target.slice('foreground:'.length) : ownChat ? chatBotId : undefined)
-          const fgBot = fgBotId ? rt.botOf?.(fgBotId) : undefined
-          if (fgBot !== undefined) {
-            try {
-              work = coordDb.ensureForegroundWork({
-                botId: fgBot.id,
-                sessionId: sessionId ?? rt.chatOf?.(fgBot.id) ?? fgBot.sessionId ?? null,
-                privacyScoped: fgBot.private === true,
-                visibility: fgBot.private === true ? 'private' : 'private',
-              }).work
+    const explicitSessionId = typeof opts.sessionId === 'string' && opts.sessionId !== '' ? opts.sessionId : undefined
+    let noteTargetSessionId
+    let retiredForegroundTarget = false
+    let parkedTerminalNote = false
+    const dbOpen = Boolean(coordDb && !coordDb.isClosed())
+    const rawTarget = typeof target === 'string' && target !== '' ? target : undefined
+    const targetFgPrefixBotId = !workId && rawTarget !== undefined
+      ? (rawTarget.startsWith('fg:') ? rawTarget.slice(3)
+          : (rawTarget.startsWith('foreground:') ? rawTarget.slice('foreground:'.length) : undefined))
+      : undefined
+    const hasLiveOrOwnedSessionRecord = (botId, sid) => {
+      if (typeof botId !== 'string' || botId === '' || typeof sid !== 'string' || sid === '') return false
+      if (ctx.get?.('agents')?.get?.(sid) !== undefined) return true
+      if (threadOfPart(rt.botOf?.(botId), sid)?.thread === 'task') return true
+      if (rt.groupOwners?.get?.(sid)?.botId === botId || rt.taskOwners?.get?.(sid)?.botId === botId) return true
+      if (typeof rt.selfOf === 'function' && rt.selfOf(sid) === botId) return true
+      const rooms = rt.state?.rooms
+      if (rooms && typeof rooms === 'object') {
+        for (const room of Object.values(rooms)) {
+          if (room?.sessions?.[botId] === sid) return true
+        }
+      }
+      if (dbOpen && typeof coordDb.listWorksBySessionId === 'function'
+        && coordDb.listWorksBySessionId(sid, { activeOnly: true, limit: 1 }).length > 0) {
+        return true
+      }
+      return false
+    }
+    const shouldParkTerminalWork = (candidate, sid) => (
+      candidate === undefined
+      || candidate.status === 'stopping'
+      || hasLiveOrOwnedSessionRecord(candidate.botId, sid)
+    )
+    const effectiveDedupKey = opts.dedupKey ?? idempotencyKey
+    let reusedExistingNote
+    const ensureFgWorkFor = (botId) => {
+      if (!dbOpen || typeof botId !== 'string' || botId === '') return { work: undefined, leaseLost: false }
+      const existing = coordDb.getForegroundWork(botId)
+      if (existing !== undefined) return { work: existing, leaseLost: false }
+      if (coordDb.readonly) return { work: undefined, leaseLost: false }
+      const fgBot = rt.botOf?.(botId)
+      if (fgBot === undefined) return { work: undefined, leaseLost: false }
+      try {
+        return {
+          work: coordDb.ensureForegroundWork({
+            botId: fgBot.id,
+            sessionId: rt.chatOf?.(fgBot.id) ?? fgBot.sessionId ?? null,
+            privacyScoped: fgBot.private === true,
+            visibility: fgBot.private === true ? 'private' : 'private',
+          }).work,
+          leaseLost: false,
+        }
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return { work: undefined, leaseLost: true }
+        throw error
+      }
+    }
+    let work = workId && dbOpen ? coordDb.getWork(workId) : undefined
+    let addressedByWork = Boolean(workId)
+    let chatBotId
+    let ownChat = false
+    if (!workId && rawTarget !== undefined) {
+      const byAddress = dbOpen ? (coordDb.getWork(rawTarget) ?? coordDb.getWorkByLogicalAddress(rawTarget)) : undefined
+      addressedByWork = byAddress !== undefined
+      work = byAddress ?? (dbOpen ? coordDb.getWorkBySessionId(rawTarget) : undefined)
+      chatBotId = byAddress === undefined ? rt.chatOwners?.get?.(rawTarget) : undefined
+      if (byAddress === undefined && chatBotId === undefined && work?.botId && rt.chatOf?.(work.botId) === rawTarget) {
+        chatBotId = work.botId
+      }
+      // A delegation can share the Bot's own session. Only that live chat can
+      // fall back to foreground; explicit work addresses keep their scope.
+      ownChat = chatBotId !== undefined && rt.chatOf?.(chatBotId) === rawTarget
+      if (ownChat && work?.kind !== 'foreground' && !isActiveNoteContainer(work)) work = undefined
+      workId = work?.workId
+    }
+    const rawTargetSessionId = !addressedByWork && targetFgPrefixBotId === undefined ? rawTarget : undefined
+    const initialBotId = work?.botId ?? targetFgPrefixBotId ?? (ownChat ? chatBotId : undefined)
+      ?? (rawTargetSessionId !== undefined ? findRetiredForegroundBot(rawTargetSessionId) : undefined)
+    if (explicitSessionId !== undefined && initialBotId !== undefined) {
+      const sameNonRetiredWorkSession = work?.sessionId === explicitSessionId
+        && !isRetiredForegroundSessionForBot(initialBotId, explicitSessionId)
+      if (!sameNonRetiredWorkSession && explicitSessionScopeForBot(coordDb, initialBotId, explicitSessionId).kind === 'foreign') {
+        return { delivered: false, queuedInDb: false, idempotencyKey }
+      }
+    }
+    const tryReuseExistingNote = (sourceWorkId, botId, sid) => {
+      if (!dbOpen || coordDb.readonly || typeof coordDb.findNoteByKey !== 'function') return false
+      const existing = coordDb.findNoteByKey({
+        workId: sourceWorkId,
+        botId,
+        sessionId: sid,
+        dedupKey: effectiveDedupKey,
+        idempotencyKey,
+      })
+      if (existing === undefined) return false
+      const existingWork = existing.workId === work?.workId ? work : coordDb.getWork(existing.workId)
+      const sameSession = existingWork?.sessionId === sid || scopedNoteTarget(existing) === sid
+      if (!sameSession || !noteBelongsToSession(existingWork, existing, sid)) return false
+      work = existingWork ?? work
+      workId = existing.workId
+      noteTargetSessionId = scopedNoteTarget(existing)
+      sessionId ??= sid
+      reusedExistingNote = existing
+      return true
+    }
+    const candidateSessionId = explicitSessionId ?? rawTargetSessionId ?? work?.sessionId
+    const retiredBotId = candidateSessionId !== undefined
+      ? findRetiredForegroundBot(candidateSessionId, initialBotId)
+      : undefined
+    if (retiredBotId !== undefined && (initialBotId === undefined || retiredBotId === initialBotId)) {
+      // Retired `/new-part` DM segments (even when addressed by raw sessionId or via a
+      // historical task workId) stay queued on `fg:<botId>` for the live foreground part
+      // to drain and never write into or cold-activate the retired segment.
+      retiredForegroundTarget = true
+      noteTargetSessionId = undefined
+      const ensured = ensureFgWorkFor(retiredBotId)
+      if (ensured.leaseLost) return { delivered: false, queuedInDb: false, idempotencyKey }
+      work = ensured.work
+      workId = work?.workId
+    } else if (work !== undefined && work.kind !== 'foreground') {
+      if (!isActiveNoteContainer(work)) {
+        const parkSessionId = explicitSessionId ?? rawTargetSessionId ?? work.sessionId
+        const parkScope = parkSessionId !== undefined && work.botId
+          ? explicitSessionScopeForBot(coordDb, work.botId, parkSessionId)
+          : { kind: 'none' }
+        if (parkScope.kind === 'foreign') {
+          return { delivered: false, queuedInDb: false, idempotencyKey }
+        }
+        if (parkScope.kind === 'owned-non-foreground') {
+          // Never archive non-foreground notes onto a reachable terminal or stopping work;
+          // park them unread on `fg:<botId>` with `targetSessionId` (and no foregroundGeneration).
+          // Terminal works targeting an unreachable session with no live agent, active work, or
+          // Bot/room record keep archiving regardless of addressing form (logicalAddress, workId,
+          // or raw sessionId) so unreachable notes cannot mark the ledger delivered or stall
+          // `fg:<botId>`'s consumed watermark; finished own-chat works also keep archiving (#3204).
+          if (shouldParkTerminalWork(work, parkSessionId) && !tryReuseExistingNote(work.workId, work.botId, parkSessionId)) {
+            const ensured = ensureFgWorkFor(work.botId)
+            if (ensured.leaseLost) return { delivered: false, queuedInDb: false, idempotencyKey }
+            if (ensured.work !== undefined) {
+              work = ensured.work
               workId = work.workId
-            } catch (error) {
-              if (isWriteLeaseLossError(error)) return { delivered: false, queuedInDb: false, idempotencyKey }
-              throw error
+              noteTargetSessionId = parkSessionId
+              parkedTerminalNote = true
             }
           }
         }
       }
+    } else if (!workId && !work) {
+      const fgBotId = targetFgPrefixBotId ?? (ownChat ? chatBotId : undefined)
+      const fgBot = fgBotId ? rt.botOf?.(fgBotId) : undefined
+      if (fgBot !== undefined) {
+        const explicitScope = explicitSessionId !== undefined
+          ? explicitSessionScopeForBot(coordDb, fgBot.id, explicitSessionId)
+          : undefined
+        if (explicitScope?.kind === 'foreign') {
+          return { delivered: false, queuedInDb: false, idempotencyKey }
+        }
+        if (explicitScope?.kind === 'owned-non-foreground' && isActiveNoteContainer(explicitScope.work)) {
+          work = explicitScope.work
+          workId = work.workId
+          noteTargetSessionId = explicitSessionId
+        } else if (explicitScope?.kind === 'owned-non-foreground' && explicitScope.work !== undefined && !shouldParkTerminalWork(explicitScope.work, explicitSessionId)) {
+          work = explicitScope.work
+          workId = work.workId
+        } else if (explicitScope?.kind === 'owned-non-foreground' && tryReuseExistingNote(explicitScope.work?.workId, fgBot.id, explicitSessionId)) {
+          // Reused existing non-archived session note without parking a duplicate copy on `fg:<botId>`.
+        } else if (dbOpen && !coordDb.readonly) {
+          const ensured = ensureFgWorkFor(fgBot.id)
+          if (ensured.leaseLost) return { delivered: false, queuedInDb: false, idempotencyKey }
+          work = ensured.work
+          workId = work?.workId
+        } else if (explicitScope?.kind === 'owned-non-foreground') {
+          noteTargetSessionId = explicitSessionId
+        }
+      }
     }
-    const generation = foregroundNoteGeneration(work)
-    sessionId ??= (generation !== undefined ? rt.chatOf?.(work.botId) : undefined) ?? (opts.workId ? undefined : work?.sessionId)
+    if (!retiredForegroundTarget && !parkedTerminalNote && reusedExistingNote === undefined && work?.kind === 'foreground' && explicitSessionId !== undefined) {
+      const scope = explicitSessionScope(coordDb, work, explicitSessionId)
+      if (scope.kind === 'owned-non-foreground') {
+        // Never re-bind onto a reachable terminal or stopping work: `receiveMessage` auto-archives
+        // notes on terminal works, which hides them from SQLite fallback drains. Unreachable
+        // terminal works archive directly instead of stranding a scoped note on `fg:<botId>`.
+        if (isActiveNoteContainer(scope.work)) {
+          noteTargetSessionId = explicitSessionId
+          workId = scope.work.workId
+          work = scope.work
+        } else if (scope.work !== undefined && !shouldParkTerminalWork(scope.work, explicitSessionId)) {
+          workId = scope.work.workId
+          work = scope.work
+        } else if (!tryReuseExistingNote(scope.work?.workId, work.botId, explicitSessionId)) {
+          noteTargetSessionId = explicitSessionId
+        }
+      } else if (scope.kind === 'foreign') {
+        return { delivered: false, queuedInDb: false, idempotencyKey }
+      }
+    }
+    const generation = noteTargetSessionId === undefined ? foregroundNoteGeneration(work) : undefined
+    sessionId ??= noteTargetSessionId ?? (generation !== undefined ? rt.chatOf?.(work.botId) : undefined) ?? (opts.workId ? undefined : work?.sessionId)
     if (!sessionId && typeof target === 'string') {
       sessionId = rt.resolveLogicalSession?.(target) ?? target
     }
 
     let queuedInDb = false
     let note
-    if (workId && coordDb && !coordDb.readonly && !coordDb.isClosed()) {
+    if (reusedExistingNote !== undefined) {
+      note = reusedExistingNote
+      queuedInDb = reusedExistingNote.archived !== true
+    } else if (workId && coordDb && !coordDb.readonly && !coordDb.isClosed()) {
       const renderedText = typeof msgSpec === 'string'
         ? msgSpec
         : (typeof msgSpec?.text === 'string' ? msgSpec.text : textOf(msgSpec?.content))
+      const contentBlocks = Array.isArray(msgSpec?.content) ? msgSpec.content : []
+      const msgFiles = contentBlocks.filter(b => b?.type === 'file' && b.attachment !== undefined).map(b => b.attachment)
+      const msgImages = contentBlocks.filter(b => b?.type === 'image' && b.attachment !== undefined).map(b => b.attachment)
+      const basePayload = opts.payload && typeof opts.payload === 'object' ? opts.payload : {}
+      const notePayload = {
+        ...basePayload,
+        renderedText,
+        ...(basePayload.role === undefined && typeof msgSpec?.source?.role === 'string' ? { role: msgSpec.source.role } : {}),
+        ...(basePayload.exchangeId === undefined && typeof msgSpec?.source?.exchangeId === 'string' ? { exchangeId: msgSpec.source.exchangeId } : {}),
+        ...(basePayload.fromName === undefined && basePayload.senderName === undefined && typeof msgSpec?.source?.senderName === 'string' ? { senderName: msgSpec.source.senderName } : {}),
+        ...(basePayload.workRef === undefined && typeof msgSpec?.source?.workRef === 'string' ? { workRef: msgSpec.source.workRef } : {}),
+        ...(!Array.isArray(basePayload.files) && msgFiles.length > 0 ? { files: msgFiles } : {}),
+        ...(!Array.isArray(basePayload.images) && msgImages.length > 0 ? { images: msgImages } : {}),
+        ...(generation !== undefined ? { foregroundGeneration: generation } : {}),
+      }
+      if (noteTargetSessionId !== undefined) {
+        notePayload.targetSessionId = noteTargetSessionId
+        delete notePayload.foregroundGeneration
+      } else {
+        delete notePayload.targetSessionId
+      }
       try {
         const recv = coordDb.receiveMessage({
           workId,
           kind: 'note',
-          dedupKey: opts.dedupKey ?? idempotencyKey,
+          dedupKey: effectiveDedupKey,
           senderAddress: opts.senderAddress,
           senderBotId: opts.senderBotId,
           bodyPreview: opts.bodyPreview ?? renderedText.slice(0, 400),
-          payload: { ...(opts.payload ?? {}), renderedText, ...(generation !== undefined ? { foregroundGeneration: generation } : {}) },
+          payload: notePayload,
           dshIdempotencyKey: idempotencyKey,
           wake: false,
         })
@@ -1029,13 +2442,143 @@ export function install(rt) {
       }
     }
 
+    const archivedScopedNote = note !== undefined
+      && !queuedInDb
+      && note.archived === true
+      && noteTargetSessionId !== undefined
+      && typeof sessionId === 'string'
+      && sessionId !== ''
+      && scopedNoteTarget(note) === sessionId
+    if (
+      retiredForegroundTarget
+      || (reusedExistingNote !== undefined && reusedExistingNote.readAt != null)
+      || (note !== undefined && !archivedScopedNote && (!queuedInDb || note.readAt != null))
+    ) {
+      return { delivered: false, queuedInDb, idempotencyKey }
+    }
     if (sessionId) {
-      const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
-      const agent = liveAgent ?? (dshCapabilities().zeroWakeNote ? await rt.resolveAgent?.(sessionId).catch(() => undefined) : undefined)
-      if (!hasNoteWriteLease(coordDb, dispatchLease)) {
+      if (findRetiredForegroundBot(sessionId, work?.botId ?? initialBotId) !== undefined) {
         return { delivered: false, queuedInDb, idempotencyKey }
       }
-      if (agent && typeof agent.appendNote === 'function' && (note === undefined || currentNote(work, note))) {
+      if (work?.kind === 'foreground' && noteTargetSessionId === undefined && typeof rt.chatOf === 'function' && rt.chatOf(work.botId) !== sessionId) {
+        return { delivered: false, queuedInDb, idempotencyKey }
+      }
+      const runNative = async () => {
+        const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+        const actBudgetMs = activationTimeoutMs()
+        let actTimedOut = false
+        const actStartedAt = performance.now()
+        const agent = liveAgent ?? (dshCapabilities().zeroWakeNote && typeof rt.resolveAgent === 'function'
+          ? await boundedDispatchStage(
+              () => rt.resolveAgent(sessionId, { activationTimeoutMs: actBudgetMs, activationCancelTimeoutMs: activationCancelTimeoutMs() }),
+              'session activation',
+              sessionId,
+              actBudgetMs,
+              {
+                onTimeout: ({ elapsedMs, timeoutMs }) => {
+                  actTimedOut = true
+                  rt.warn?.(
+                    'ds-bot: dispatchNote stage timed out stage=%s sessionId=%s idempotencyKey=%s queuedInDb=%s elapsedMs=%d budgetMs=%d',
+                    'session activation',
+                    sessionId,
+                    idempotencyKey,
+                    queuedInDb,
+                    elapsedMs,
+                    Math.round(timeoutMs),
+                  )
+                },
+                onLateRejection: (lateError, { elapsedMs }) => {
+                  rt.warn?.(
+                    'ds-bot: dispatchNote late stage failure stage=%s sessionId=%s idempotencyKey=%s elapsedMs=%d errorCode=%s',
+                    'session activation',
+                    sessionId,
+                    idempotencyKey,
+                    elapsedMs,
+                    safeDispatchErrorCode(lateError),
+                  )
+                },
+                onLateSettle: ({ rejected, value: lateAgent }) => {
+                  if (rejected || !lateAgent) return
+                  void replayPendingNotesToAgent(sessionId, {
+                    agent: lateAgent,
+                    dispatchLease,
+                    hintWorkId: workId,
+                    flush: true,
+                  }).catch((lateReplayError) => {
+                    rt.warn?.(
+                      'ds-bot: dispatchNote late stage failure stage=%s sessionId=%s idempotencyKey=%s elapsedMs=%d errorCode=%s',
+                      'note replay',
+                      sessionId,
+                      idempotencyKey,
+                      Math.max(0, Math.round(performance.now() - actStartedAt)),
+                      safeDispatchErrorCode(lateReplayError),
+                    )
+                  })
+                },
+              },
+            ).catch((error) => {
+              if (!actTimedOut && error?.code === 'session/activation-timeout') {
+                rt.warn?.(
+                  'ds-bot: dispatchNote stage timed out stage=%s sessionId=%s idempotencyKey=%s queuedInDb=%s elapsedMs=%d budgetMs=%d',
+                  'session activation',
+                  sessionId,
+                  idempotencyKey,
+                  queuedInDb,
+                  Math.max(0, Math.round(performance.now() - actStartedAt)),
+                  Math.round(actBudgetMs),
+                )
+              }
+              return undefined
+            })
+          : undefined)
+        const currentDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : coordDb
+        if ((coordDb && (!currentDb || currentDb.isClosed())) || !hasNoteWriteLease(currentDb ?? coordDb, dispatchLease)) {
+          return { delivered: false, queuedInDb, idempotencyKey }
+        }
+        const liveNow = ctx.get?.('agents')?.get?.(sessionId)
+        const targetAgent = liveNow ?? agent
+        if (!targetAgent || targetAgent.status === 'disposed' || typeof targetAgent.appendNote !== 'function') {
+          return { delivered: false, queuedInDb, idempotencyKey }
+        }
+        const latestWork = (workId && currentDb && !currentDb.isClosed())
+          ? (currentDb.getWork(workId) ?? work)
+          : work
+        if (findRetiredForegroundBot(sessionId, latestWork?.botId ?? work?.botId ?? initialBotId) !== undefined) {
+          return { delivered: false, queuedInDb, idempotencyKey }
+        }
+        if (latestWork?.kind === 'foreground') {
+          const explicitScope = noteTargetSessionId !== undefined && sessionId === noteTargetSessionId
+            ? explicitSessionScope(currentDb ?? coordDb, latestWork, sessionId)
+            : undefined
+          if (explicitScope !== undefined) {
+            if (explicitScope.kind !== 'owned-non-foreground') {
+              return { delivered: false, queuedInDb, idempotencyKey }
+            }
+          } else if (typeof rt.chatOf === 'function' && rt.chatOf(latestWork.botId) !== sessionId) {
+            return { delivered: false, queuedInDb, idempotencyKey }
+          }
+        } else if (typeof latestWork?.sessionId === 'string' && latestWork.sessionId !== '' && latestWork.sessionId !== sessionId) {
+          return { delivered: false, queuedInDb, idempotencyKey }
+        }
+        if (note !== undefined) {
+          if ((!queuedInDb && !archivedScopedNote) || !currentNote(latestWork, note)) {
+            return { delivered: false, queuedInDb, idempotencyKey }
+          }
+          if (workId && currentDb && !currentDb.isClosed() && Number.isInteger(note.seq) && typeof currentDb.listInbox === 'function') {
+            const storedRow = currentDb.listInbox(workId, {
+              afterSeq: note.seq - 1,
+              ...(archivedScopedNote ? {} : { unreadOnly: true }),
+              includeNotes: true,
+              limit: 1,
+            })[0]
+            const rowStateValid = storedRow !== undefined && (archivedScopedNote
+              ? storedRow.archived === true
+              : (storedRow.readAt == null && storedRow.archived !== true))
+            if (!rowStateValid || storedRow.seq !== note.seq || storedRow.kind !== 'note' || !currentNote(latestWork, storedRow) || !noteBelongsToSession(latestWork, storedRow, sessionId)) {
+              return { delivered: false, queuedInDb, idempotencyKey }
+            }
+          }
+        }
         const baseMsg = typeof msgSpec === 'string'
           ? createUserMessage({
               content: [{ type: 'text', text: msgSpec }],
@@ -1052,14 +2595,117 @@ export function install(rt) {
           source: {
             ...(baseMsg?.source ?? { kind: SOURCE_KIND, form: 'relay', role: 'note', silent: true }),
             idempotencyKey,
+            ...(workId && Number.isInteger(note?.seq) && idempotencyKey === `coord-note:${workId}:${note.seq}` ? { coordExplicitKey: true } : {}),
             ...(workId ? { coordWorkId: workId } : {}),
             ...(Number.isInteger(note?.seq) ? { coordNoteSeq: note.seq } : {}),
           },
         }
-        agent.appendNote(userMessage, { idempotencyKey })
-        await ctx.sessions?.flush?.(agent.session).catch(() => {})
+        const singleNeededKeys = collectNeededStrongKeys([{ note, key: idempotencyKey }])
+        const already = collectAlreadyPresentNoteIdentities(targetAgent, [], {
+          sessionId,
+          includePendingPreStep: targetAgent.status === 'running',
+          neededKeys: singleNeededKeys,
+        })
+        if (isNoteAlreadyPresent(already, workId, note, idempotencyKey, userMessage.source?.exchangeId)) {
+          if (note !== undefined && queuedInDb && !archivedScopedNote
+            && isNoteCommitted(already, workId, note, idempotencyKey, userMessage.source?.exchangeId)) {
+            await ackCommittedNotesAfterPersist(
+              sessionId,
+              targetAgent,
+              [{ workId, note, key: idempotencyKey, exchangeId: userMessage.source?.exchangeId }],
+              { coordDb: currentDb, dispatchLease },
+            )
+          }
+          return { delivered: true, queuedInDb, idempotencyKey }
+        }
+        const appendResult = targetAgent.appendNote(userMessage, { idempotencyKey: explicitNoteTransportKey(idempotencyKey) })
+        const reportedAlreadyDelivered = appendResult?.alreadyDelivered === true
+        if (!reportedAlreadyDelivered) {
+          recordAppendedNativeNote(targetAgent, {
+            key: idempotencyKey,
+            workId,
+            seq: note?.seq,
+            exchangeId: userMessage.source?.exchangeId,
+          })
+        }
+        const preFlushLiveEvents = reportedAlreadyDelivered && typeof targetAgent.session?.snapshotEvents === 'function'
+          ? targetAgent.session.snapshotEvents()
+          : undefined
+        let flushConfirmed = false
+        if (typeof ctx.sessions?.flush === 'function') {
+          const flBudgetMs = flushTimeoutMs()
+          try {
+            const flushed = await boundedDispatchStage(
+              () => ctx.sessions.flush(targetAgent.session),
+              'session flush',
+              sessionId,
+              flBudgetMs,
+              {
+                onTimeout: ({ elapsedMs, timeoutMs }) => {
+                  rt.warn?.(
+                    'ds-bot: dispatchNote stage timed out stage=%s sessionId=%s idempotencyKey=%s queuedInDb=%s elapsedMs=%d budgetMs=%d',
+                    'session flush',
+                    sessionId,
+                    idempotencyKey,
+                    queuedInDb,
+                    elapsedMs,
+                    Math.round(timeoutMs),
+                  )
+                },
+                onLateRejection: (lateError, { elapsedMs }) => {
+                  rt.warn?.(
+                    'ds-bot: dispatchNote late stage failure stage=%s sessionId=%s idempotencyKey=%s elapsedMs=%d errorCode=%s',
+                    'session flush',
+                    sessionId,
+                    idempotencyKey,
+                    elapsedMs,
+                    safeDispatchErrorCode(lateError),
+                  )
+                },
+              },
+            )
+            flushConfirmed = flushed !== false
+          } catch {
+            flushConfirmed = false
+          }
+        }
+        if (reportedAlreadyDelivered) {
+          // A preserved pre-upgrade DSH dedup entry can return `alreadyDelivered: true` for a
+          // colliding transport key without writing this note. Require positive commit evidence
+          // for THIS note before acknowledging SQLite, and confirm actual presence before
+          // reporting `delivered: true`.
+          const noteExchangeId = userMessage.source?.exchangeId
+          const legacyKeyCache = new Map()
+          const confirmedInLive = flushConfirmed
+            && Array.isArray(preFlushLiveEvents)
+            && eventsContainCommittedNote(preFlushLiveEvents, workId, note, idempotencyKey, noteExchangeId, { legacyKeyCache })
+          let confirmedOnDisk = false
+          if (!confirmedInLive && !disposed) {
+            const persistedEvents = await readPersistedNoteEvidenceBounded(sessionId, { timeoutMs: flushTimeoutMs() })
+            confirmedOnDisk = Array.isArray(persistedEvents)
+              && eventsContainCommittedNote(persistedEvents, workId, note, idempotencyKey, noteExchangeId, { legacyKeyCache })
+          }
+          const confirmedCommitted = confirmedInLive || confirmedOnDisk
+          if (confirmedCommitted && note !== undefined && queuedInDb && !archivedScopedNote) {
+            const latestDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : currentDb
+            ackStoredNoteIfWritable(latestDb, workId, note, dispatchLease)
+          }
+          let confirmedPresent = confirmedCommitted
+          if (!confirmedPresent) {
+            const postAlready = collectAlreadyPresentNoteIdentities(targetAgent, [], {
+              sessionId,
+              includePendingPreStep: targetAgent.status === 'running',
+              neededKeys: singleNeededKeys,
+            })
+            confirmedPresent = isNoteAlreadyPresent(postAlready, workId, note, idempotencyKey, noteExchangeId)
+          }
+          return { delivered: confirmedPresent, queuedInDb, idempotencyKey }
+        }
         return { delivered: true, queuedInDb, idempotencyKey }
       }
+      return typeof rt.withSessionLease === 'function'
+        ? await rt.withSessionLease(sessionId, runNative)
+        : await runNative()
     }
     return { delivered: false, queuedInDb, idempotencyKey }
   }
@@ -1202,6 +2848,43 @@ export function install(rt) {
     return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
   }
 
+  // A card receipt re-delivered through the coordination queue (a secret card
+  // answer waking a suspended work) carries the call it answers. It must reach
+  // the Bot as a message of its own: folding it into a mixed batch would both
+  // drop its call identity behind the batch's metadata and bury unrelated
+  // content inside the tool result the suspended call receives.
+  // Only card-receipt roles count (the same roles whose receipts the local-agent
+  // bridge folds into a suspended card call): a delegated request also names
+  // its coordination call in `payload.callId`, and that is not a card call.
+  const CARD_RECEIPT_ROLES = new Set(['secret', 'connector', 'mail', 'answer'])
+  const isCardReceiptInboxMessage = msg => CARD_RECEIPT_ROLES.has(msg?.payload?.role)
+    && ((typeof msg.payload.callId === 'string' && msg.payload.callId !== '')
+      || (typeof msg.payload.rootCallId === 'string' && msg.payload.rootCallId !== ''))
+
+  // Split the unread set into delivery parts in input order: card receipts
+  // ride as singletons, everything else batches as before.
+  function partitionInboxParts(unreadMessages) {
+    const parts = []
+    let batch = []
+    const flushBatch = () => {
+      if (batch.length > 0) parts.push({ messages: batch.splice(0), receipt: false })
+    }
+    for (const msg of unreadMessages) {
+      if (isCardReceiptInboxMessage(msg)) {
+        flushBatch()
+        parts.push({ messages: [msg], receipt: true })
+      } else {
+        batch.push(msg)
+      }
+    }
+    flushBatch()
+    // A resumed work can re-dispatch with its input already committed (the
+    // transient-retry path rewinds no unread rows): the turn still needs its
+    // '(continue work)' nudge, exactly as the unpartitioned batch sent one.
+    if (parts.length === 0) parts.push({ messages: [], receipt: false })
+    return parts
+  }
+
   function formatInboxBatch(work, unreadMessages) {
     const parts = []
     for (const msg of unreadMessages) {
@@ -1230,14 +2913,21 @@ export function install(rt) {
   const SCHEDULER_RETRY_INITIAL_MS = 2_000
   const SCHEDULER_RETRY_MAX_MS = 10_000
   const SCHEDULER_RECONCILE_INTERVAL_MS = 10_000
-  const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
   let disposed = false
   let pumping = null
   let pendingPumpAll = false
   const pendingBotIds = new Set()
   const pendingWorkIds = new Set()
-  /** @type {Set<string>} workIds currently awaiting async `attachLong` before SQLite settlement */
-  const pendingAttachWorks = new Set()
+  /** @type {Map<string, number>} workIds -> refcount currently awaiting async `attachLong`/pre-staging before SQLite settlement */
+  const pendingAttachWorks = new Map()
+  const retainPendingAttach = (workId) => {
+    pendingAttachWorks.set(workId, (pendingAttachWorks.get(workId) ?? 0) + 1)
+  }
+  const releasePendingAttach = (workId) => {
+    const next = (pendingAttachWorks.get(workId) ?? 0) - 1
+    if (next <= 0) pendingAttachWorks.delete(workId)
+    else pendingAttachWorks.set(workId, next)
+  }
   /** @type {Map<string, number>} workId -> refcount of in-flight dispatches (scheduler, direct continuation, adopt) */
   const dispatchingWorkCounts = new Map()
   const beginWorkDispatch = (workId) => {
@@ -1264,20 +2954,6 @@ export function install(rt) {
   /** @type {ReturnType<typeof setInterval> | null} */
   let reconcileTimer = null
   const idleWatchers = new Set()
-  const dispatchStageTimeout = (stage, sessionId, timeoutMs) => Object.assign(
-    new Error(`Dispatch ${stage} for ${sessionId} did not finish within ${timeoutMs}ms`),
-    { code: 'coordination/dispatch-timeout', stage, sessionId, timeoutMs },
-  )
-  const boundedDispatchStage = (promise, stage, sessionId, timeoutMs) => {
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return Promise.resolve(promise)
-    let timer
-    return Promise.race([
-      Promise.resolve(promise),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(dispatchStageTimeout(stage, sessionId, timeoutMs)), timeoutMs)
-      }),
-    ]).finally(() => clearTimeout(timer))
-  }
   const queryDeliveryStatusCancellable = (sessionId, query, timeoutMs) => {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return queryDeliveryStatus(sessionId, query)
     const controller = new AbortController()
@@ -1293,9 +2969,6 @@ export function install(rt) {
       }),
     ]).finally(() => clearTimeout(timer))
   }
-  const activationTimeoutMs = () => Math.max(1, Number(rt.dispatchActivationTimeoutMs) || DISPATCH_ACTIVATION_TIMEOUT_MS)
-  const flushTimeoutMs = () => Math.max(1, Number(rt.dispatchFlushTimeoutMs) || DISPATCH_FLUSH_TIMEOUT_MS)
-  const activationCancelTimeoutMs = () => Math.max(1, Number(rt.dispatchActivationCancelTimeoutMs) || DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
   // Cold activation and capability mounting are separate budgets: activation may
   // consume its whole timeout without starving the independently bounded mount.
   const capabilityCheckTimeoutMs = () => {
@@ -1439,7 +3112,9 @@ export function install(rt) {
       if (transientRetryCountOf(work) > 0) {
         coordDb.updateApiMeta?.(workId, current => ({ ...current, transientRetryCount: 0 }))
       }
-    } catch {}
+    } catch (error) {
+      warnPersistenceError(rt, `resetting transient retry count for ${workId}`, error, { disposed })
+    }
   }
 
   const armTransientRetryTimer = (workId, retryId, delayMs) => {
@@ -1507,6 +3182,7 @@ export function install(rt) {
     let yielded
     const ackThroughSeq = deliveryAckThroughSeq(active)
     coordDb.transaction(() => {
+      if (hadUserMessage === true) ackExactDeliveryIfNeeded(coordDb, active)
       yielded = coordDb.yieldWork({
         workId: work.workId,
         ...auth,
@@ -1613,10 +3289,33 @@ export function install(rt) {
     return claim
   }
 
+  const isSessionSamePartStalled = (s) => {
+    if (typeof s !== 'string' || s === '') return false
+    if (typeof rt.isSamePartStalledSwitch === 'function') {
+      return rt.isSamePartStalledSwitch(s) === true
+    }
+    const sw = rt.state?.switching?.[s]
+    if (!sw || sw.archiveOnly === true || sw.orphanOnly === true || sw.stalled !== true) return false
+    if (sw.roomId !== undefined && sw.botId !== undefined) {
+      return rt.roomOf?.(sw.roomId)?.sessions?.[sw.botId] === s
+    }
+    if (sw.botId !== undefined) {
+      return rt.chatOf?.(sw.botId) === s || rt.taskOwners?.has?.(s) === true
+    }
+    return true
+  }
+
+  const isSessionDispatchBlockedBySwitch = (s) => (
+    isSessionSamePartStalled(s) || rt.isSwitchingPart?.(s) === true
+  )
+
   const collectBusySessions = () => {
     const busy = new Set()
     for (const sid of [...activeClaims.keys()]) {
       if (pruneStaleActiveClaim(sid) !== undefined) busy.add(sid)
+    }
+    for (const sid of Object.keys(rt.state?.switching ?? {})) {
+      if (isSessionDispatchBlockedBySwitch(sid)) busy.add(sid)
     }
     return busy
   }
@@ -1690,12 +3389,15 @@ export function install(rt) {
       : undefined
     const existingForWork = activeWorkClaims.get(workId)
     if (existingForWork !== undefined) {
-      const existing = existingForWork === sessionId ? activeClaims.get(sessionId) : undefined
-      return existing !== undefined
-        && existing.deliveryKey === deliveryKey
-        && existing.continuationToken === continuationToken
-        ? existing
-        : undefined
+      const existing = pruneStaleActiveClaim(existingForWork)
+      if (existing !== undefined && existing.workId === workId) {
+        return existingForWork === sessionId
+          && existing.deliveryKey === deliveryKey
+          && existing.continuationToken === continuationToken
+          ? { ...existing, alreadyClaimed: true, reusedInMemory: true, claimRecord: existing }
+          : undefined
+      }
+      if (activeWorkClaims.get(workId) === existingForWork) activeWorkClaims.delete(workId)
     }
     if (pruneStaleActiveClaim(sessionId) !== undefined) return undefined
     let claim
@@ -1729,7 +3431,12 @@ export function install(rt) {
     }
     activeClaims.set(sessionId, claimRecord)
     activeWorkClaims.set(workId, sessionId)
-    return claimRecord
+    return {
+      ...claimRecord,
+      alreadyClaimed: claim.alreadyClaimed === true,
+      reusedInMemory: false,
+      claimRecord,
+    }
   }
 
   const clearPendingContinuationRetryTimer = () => {
@@ -1796,6 +3503,38 @@ export function install(rt) {
         : item
     )))
   }
+  const rebindPendingContinuation = (coordDb, workId, idempotencyKey, continuationToken, nextSessionId) => {
+    let rebound
+    updatePendingContinuations(coordDb, workId, items => items.map((item) => {
+      if (item.idempotencyKey === idempotencyKey && item.continuationToken === continuationToken) {
+        rebound = { ...item, sessionId: nextSessionId }
+        return rebound
+      }
+      return item
+    }))
+    return rebound
+  }
+  const resolveLiveContinuationSession = (work, item) => {
+    const isRetired = sid => typeof sid === 'string' && sid !== '' && rt.pastOwners?.has?.(sid) === true
+    const liveCandidate = sid => (typeof sid === 'string' && sid !== '' && !isRetired(sid) ? sid : undefined)
+    const logicalSid = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
+    const liveLogicalSid = liveCandidate(logicalSid)
+    if (liveLogicalSid !== undefined) return liveLogicalSid
+    if (typeof work?.roomId === 'string' && work.roomId !== '' && typeof work?.botId === 'string' && work.botId !== '' && typeof rt.roomOf === 'function') {
+      const room = rt.roomOf(work.roomId)
+      if (room === undefined) return undefined
+      if (!Array.isArray(room.members) || !room.members.includes(work.botId)) return undefined
+      return liveCandidate(room.sessions?.[work.botId])
+    }
+    if (typeof work?.logicalAddress === 'string' && work.logicalAddress.startsWith('room:') && typeof rt.resolveLogicalSession === 'function') {
+      return undefined
+    }
+    if (typeof work?.sessionId === 'string' && work.sessionId !== '' && work.sessionId !== item?.sessionId) {
+      return liveCandidate(work.sessionId)
+    }
+    if (isRetired(item?.sessionId)) return undefined
+    return liveCandidate(work?.sessionId) ?? liveCandidate(item?.sessionId)
+  }
 
   const liveSessionForFlush = (sessionId) => {
     const sessionsSvc = serviceOf(ctx, 'sessions')
@@ -1845,28 +3584,95 @@ export function install(rt) {
     pendingContinuationFlushes.set(flushKey, run)
   }
   const continuationTerminal = work => work === undefined || work.status === 'done' || work.status === 'failed' || work.status === 'stopped'
-  const releaseUncommittedClaim = (coordDb, active) => {
+  const releaseUncommittedClaim = (coordDb, active, { sessionId, dispatchLease } = {}) => {
     if (!active) return
-    try {
-      const work = coordDb.getWork(active.workId)
-      if (work?.status === 'running' && work.claimToken === active.claimToken) {
-        coordDb.yieldWork({
-          workId: active.workId,
-          claimToken: active.claimToken,
-          expectedRevision: active.claimedRevision,
-          expectedInboxSeq: active.claimedInboxSeq,
-        })
+    const record = active.claimRecord ?? active
+    const leaseHeld = hasDispatchLease(coordDb, dispatchLease)
+    const dropMatchingInMemoryClaim = () => {
+      if (typeof sessionId === 'string' && sessionId !== '') {
+        if (releaseClaimRecord(sessionId, record)) return
       }
-    } catch {}
-    for (const [sid, claim] of activeClaims.entries()) {
-      if (claim === active || (claim.workId === active.workId && claim.claimToken === active.claimToken)) {
-        activeClaims.delete(sid)
-        if (activeWorkClaims.get(active.workId) === sid) activeWorkClaims.delete(active.workId)
+      for (const [sid, claim] of activeClaims.entries()) {
+        if (claim === record || (claim.workId === active.workId && claim.claimToken === active.claimToken)) {
+          releaseClaimRecord(sid, claim)
+        }
       }
     }
+
+    if (active.alreadyClaimed === true) {
+      if (!leaseHeld) {
+        if (typeof sessionId === 'string' && sessionId !== '') {
+          releaseClaimRecord(sessionId, record)
+        } else {
+          dropMatchingInMemoryClaim()
+        }
+      } else if (active.reusedInMemory !== true) {
+        const sid = typeof sessionId === 'string' && sessionId !== '' ? sessionId : activeWorkClaims.get(active.workId)
+        if (typeof sid === 'string' && sid !== '' && !hasOpenTurnDeliveryEvidence(sid, active.deliveryKey)) {
+          releaseClaimRecord(sid, record)
+        }
+      }
+      return
+    }
+
+    if (leaseHeld) {
+      try {
+        const work = coordDb.getWork(active.workId)
+        if (work?.status === 'running' && work.claimToken === active.claimToken && work.activeDeliveryKey === active.deliveryKey) {
+          coordDb.yieldWork({
+            workId: active.workId,
+            claimToken: active.claimToken,
+            expectedRevision: active.claimedRevision,
+            expectedInboxSeq: active.claimedInboxSeq,
+          })
+        }
+        const after = coordDb.getWork(active.workId)
+        if (after && after.claimToken !== active.claimToken && typeof coordDb.updateWorkMeta === 'function') {
+          const binding = after.meta?.activeDirectContinuation
+          const matchesBinding = binding && typeof binding === 'object'
+            && binding.claimToken === active.claimToken
+            && binding.idempotencyKey === active.deliveryKey
+            && binding.continuationToken === active.continuationToken
+          if (matchesBinding) {
+            coordDb.updateWorkMeta(active.workId, (meta) => {
+              const nextMeta = { ...meta }
+              const curBinding = nextMeta.activeDirectContinuation
+              if (curBinding && typeof curBinding === 'object'
+                && curBinding.claimToken === active.claimToken
+                && curBinding.idempotencyKey === active.deliveryKey
+                && curBinding.continuationToken === active.continuationToken) {
+                delete nextMeta.activeDirectContinuation
+                const curDelivery = nextMeta.activeDelivery
+                if (after.activeDeliveryKey !== active.deliveryKey
+                  && curDelivery && typeof curDelivery === 'object'
+                  && curDelivery.idempotencyKey === active.deliveryKey
+                  && curDelivery.consumesInbox === false) {
+                  delete nextMeta.activeDelivery
+                }
+              }
+              return nextMeta
+            })
+          }
+        }
+      } catch (error) {
+        if (!disposed && !isWriteLeaseLossError(error)) {
+          rt.warn?.('ds-bot: releasing uncommitted direct continuation claim for work %s failed: %s', active.workId, error?.message ?? error)
+        }
+      }
+    }
+    dropMatchingInMemoryClaim()
   }
 
   const continuationPumps = new Map()
+  const pendingContinuationRebinds = new Map()
+  const beginContinuationRebind = (id) => {
+    pendingContinuationRebinds.set(id, (pendingContinuationRebinds.get(id) ?? 0) + 1)
+  }
+  const endContinuationRebind = (id) => {
+    const next = (pendingContinuationRebinds.get(id) ?? 0) - 1
+    if (next <= 0) pendingContinuationRebinds.delete(id)
+    else pendingContinuationRebinds.set(id, next)
+  }
   async function pumpDirectContinuation(workId, wantedKey) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const dispatchLease = rt.teamWriteLease?.()
@@ -1874,9 +3680,10 @@ export function install(rt) {
     const pumpKey = `${workId}:${wantedKey ?? '*'}`
     const existing = continuationPumps.get(pumpKey)
     if (existing !== undefined) return existing
+    let rescanKey
     const run = (async () => {
-      const work = coordDb.getWork(workId)
-      const item = pendingContinuationsOf(work).find(candidate => wantedKey === undefined || candidate.idempotencyKey === wantedKey)
+      let work = coordDb.getWork(workId)
+      let item = pendingContinuationsOf(work).find(candidate => wantedKey === undefined || candidate.idempotencyKey === wantedKey)
       if (item === undefined) return { sent: false, held: false, missing: true }
       if (continuationTerminal(work) || item.source?.coordDiscardContinuation === true) {
         dropPendingContinuation(coordDb, workId, item.idempotencyKey)
@@ -1885,11 +3692,165 @@ export function install(rt) {
       if (work.status === 'paused' || work.status === 'needs_verification' || work.status === 'stopping') {
         return { sent: false, held: true, status: work.status }
       }
-      const activeForItem = activeClaims.get(item.sessionId)
-      if (item.state === 'enqueued'
-        && activeForItem?.workId === workId
-        && activeForItem.deliveryKey === item.idempotencyKey
-        && activeForItem.continuationToken === item.continuationToken) {
+      const matchesContinuationClaim = (claim, entry) => claim !== undefined
+        && claim.workId === workId
+        && claim.deliveryKey === entry.idempotencyKey
+        && claim.continuationToken === entry.continuationToken
+      const activeClaimForItem = (entry) => {
+        const sid = activeWorkClaims.get(workId)
+        return sid !== undefined ? activeClaims.get(sid) : activeClaims.get(entry.sessionId)
+      }
+      if (item.state === 'enqueued' && matchesContinuationClaim(activeClaimForItem(item), item)) {
+        return { sent: true, held: false, alreadyEnqueued: true }
+      }
+      const isContinuationAlreadyAdmittedMeta = (workRow, entry) => {
+        if (entry.state === 'enqueued') return true
+        if (typeof entry.claimToken === 'string' && entry.claimToken !== '') return true
+        if (matchesContinuationClaim(activeClaimForItem(entry), entry)) return true
+        const binding = workRow?.meta?.activeDirectContinuation && typeof workRow.meta.activeDirectContinuation === 'object'
+          ? workRow.meta.activeDirectContinuation
+          : undefined
+        if (workRow?.status === 'running' && (
+          workRow.activeDeliveryKey === entry.idempotencyKey
+          || (binding?.idempotencyKey === entry.idempotencyKey
+            && binding?.continuationToken === entry.continuationToken
+            && binding?.claimToken === workRow.claimToken)
+        )) {
+          return true
+        }
+        return false
+      }
+      const matchesPendingMessage = (entry, msg) => msg?.source?.coordDirectContinuation === true
+        && msg?.source?.coordWorkId === workId
+        && msg?.source?.idempotencyKey === entry.idempotencyKey
+        && msg?.source?.coordContinuationToken === entry.continuationToken
+
+      let liveSessionId = resolveLiveContinuationSession(work, item)
+      let targetSessionId = item.sessionId
+      if (liveSessionId === undefined) {
+        return {
+          sent: false,
+          held: true,
+          status: isContinuationAlreadyAdmittedMeta(work, item) ? 'already_admitted' : 'session_unavailable',
+        }
+      } else if (liveSessionId !== item.sessionId) {
+        // Keep already-admitted continuations on the existing exact-delivery handoff path.
+        if (isContinuationAlreadyAdmittedMeta(work, item)) {
+          return { sent: false, held: true, status: 'already_admitted' }
+        }
+        const oldSessionId = item.sessionId
+        const oldLiveAgent = ctx.get?.('agents')?.get?.(oldSessionId)
+        const inOldLiveInbox = [...(oldLiveAgent?.inbox?.nextStep ?? []), ...(oldLiveAgent?.inbox?.nextTurn ?? [])]
+          .some(msg => matchesPendingMessage(item, msg))
+        if (inOldLiveInbox) {
+          return { sent: false, held: true, status: 'already_admitted' }
+        }
+        const binding = work.meta?.activeDirectContinuation && typeof work.meta.activeDirectContinuation === 'object'
+          ? work.meta.activeDirectContinuation
+          : undefined
+        const wasPreviouslyClaimedOnOld = binding?.idempotencyKey === item.idempotencyKey
+          && binding?.continuationToken === item.continuationToken
+        const hasStatusBackend = hasDeliveryStatusBackend(oldSessionId)
+        const hasColdInboxReader = typeof rt.readSessionInbox === 'function'
+        // `readSessionInbox` only exposes unconsumed inbox entries and cannot prove
+        // a previously-claimed continuation was never consumed on `oldSessionId`.
+        if (wasPreviouslyClaimedOnOld && !hasStatusBackend) {
+          return { sent: false, held: true, status: 'admission_unverified' }
+        }
+        if (hasStatusBackend || hasColdInboxReader) {
+          let admittedOnOld = false
+          let unverified = false
+          beginContinuationRebind(workId)
+          beginWorkDispatch(workId)
+          try {
+            if (hasStatusBackend) {
+              try {
+                const status = await queryDeliveryStatusCancellable(
+                  oldSessionId,
+                  { idempotencyKey: item.idempotencyKey },
+                  activationTimeoutMs(),
+                )
+                if (status?.consumed === true || (status?.status !== undefined && status.status !== 'not_found')) {
+                  admittedOnOld = true
+                } else if (status?.truncated === true && wasPreviouslyClaimedOnOld) {
+                  unverified = true
+                }
+              } catch (error) {
+                if (isActivationClassDispatchError(error)) {
+                  unverified = true
+                  schedulePendingContinuationRetry()
+                } else if (wasPreviouslyClaimedOnOld) {
+                  unverified = true
+                }
+              }
+            }
+            if (!admittedOnOld && !unverified && hasColdInboxReader) {
+              try {
+                const coldInbox = await boundedDispatchStage(
+                  Promise.resolve().then(() => rt.readSessionInbox(oldSessionId, { allowHydration: false })),
+                  'cold inbox check',
+                  oldSessionId,
+                  activationTimeoutMs(),
+                )
+                if ([...(coldInbox?.nextStep ?? []), ...(coldInbox?.nextTurn ?? [])].some(msg => matchesPendingMessage(item, msg))) {
+                  admittedOnOld = true
+                }
+              } catch (error) {
+                if (isActivationClassDispatchError(error)) {
+                  unverified = true
+                  schedulePendingContinuationRetry()
+                } else if (wasPreviouslyClaimedOnOld || !hasStatusBackend) {
+                  unverified = true
+                  if (!hasStatusBackend) schedulePendingContinuationRetry()
+                }
+              }
+            }
+          } finally {
+            endWorkDispatch(workId)
+            endContinuationRebind(workId)
+          }
+          if (admittedOnOld) return { sent: false, held: true, status: 'already_admitted' }
+          if (unverified) return { sent: false, held: true, status: 'admission_unverified' }
+          if (!hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
+          work = coordDb.getWork(workId)
+          item = pendingContinuationsOf(work).find(candidate =>
+            candidate.idempotencyKey === item.idempotencyKey
+            && candidate.continuationToken === item.continuationToken)
+          if (item === undefined) return { sent: false, held: false, missing: true }
+          if (continuationTerminal(work) || item.source?.coordDiscardContinuation === true) {
+            dropPendingContinuation(coordDb, workId, item.idempotencyKey)
+            return { sent: false, held: false, terminal: true, discarded: item.source?.coordDiscardContinuation === true }
+          }
+          if (work.status === 'paused' || work.status === 'needs_verification' || work.status === 'stopping') {
+            return { sent: false, held: true, status: work.status }
+          }
+          if (isContinuationAlreadyAdmittedMeta(work, item)) {
+            return { sent: false, held: true, status: 'already_admitted' }
+          }
+          liveSessionId = resolveLiveContinuationSession(work, item)
+          if (liveSessionId === undefined) return { sent: false, held: true, status: 'session_unavailable' }
+        }
+        if (liveSessionId !== item.sessionId) {
+          if (!hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
+          try {
+            const rebound = rebindPendingContinuation(coordDb, workId, item.idempotencyKey, item.continuationToken, liveSessionId)
+            if (rebound !== undefined) item = rebound
+            else item = { ...item, sessionId: liveSessionId }
+          } catch (rebindError) {
+            if (isWriteLeaseLossError(rebindError)) return { sent: false, held: false, stopped: true }
+            throw rebindError
+          }
+        }
+        targetSessionId = item.sessionId
+      }
+      if (isSessionDispatchBlockedBySwitch(targetSessionId)) {
+        return {
+          sent: false,
+          held: true,
+          status: isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching',
+        }
+      }
+      if (item.state === 'enqueued' && matchesContinuationClaim(activeClaimForItem(item), item)) {
         return { sent: true, held: false, alreadyEnqueued: true }
       }
       const source = {
@@ -1900,42 +3861,92 @@ export function install(rt) {
         idempotencyKey: item.idempotencyKey,
         coordContinuationToken: item.continuationToken,
       }
-      const claim = adoptDirectContinuation(item.sessionId, source)
+      const claim = adoptDirectContinuation(targetSessionId, source)
       if (claim === undefined) return { sent: false, held: true, status: coordDb.getWork(workId)?.status }
+      const claimRecord = claim.claimRecord ?? claim
       let enqueued = false
       beginWorkDispatch(workId)
       try {
         await boundedDispatchStage(
-          Promise.resolve().then(() => rt.ensureCapabilities?.(item.sessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
+          Promise.resolve().then(() => rt.ensureCapabilities?.(targetSessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
           'capability check',
-          item.sessionId,
+          targetSessionId,
           capabilityCheckTimeoutMs(),
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
-          releaseUncommittedClaim(coordDb, claim)
+          releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
           return { sent: false, held: false, stopped: true }
         }
         const agent = await boundedDispatchStage(
-          Promise.resolve().then(() => rt.resolveAgent(item.sessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
+          Promise.resolve().then(() => rt.resolveAgent(targetSessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
           'session activation',
-          item.sessionId,
+          targetSessionId,
           activationTimeoutMs(),
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
-          releaseUncommittedClaim(coordDb, claim)
+          releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
           return { sent: false, held: false, stopped: true }
         }
         const latest = coordDb.getWork(workId)
         if (!latest || latest.status !== 'running' || latest.claimToken !== claim.claimToken || latest.activeDeliveryKey !== claim.deliveryKey) {
-          if (activeClaims.get(item.sessionId)?.claimToken === claim.claimToken) {
-            activeClaims.delete(item.sessionId)
-            if (activeWorkClaims.get(workId) === item.sessionId) activeWorkClaims.delete(workId)
+          if (claim.alreadyClaimed !== true) {
+            releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
+          } else if (claim.reusedInMemory !== true) {
+            if (!hasOpenTurnDeliveryEvidence(targetSessionId, claim.deliveryKey)) {
+              releaseClaimRecord(targetSessionId, claimRecord)
+            }
+          } else {
+            pruneStaleActiveClaim(targetSessionId)
           }
           return { sent: false, held: true, status: latest?.status }
         }
         if (!hasDispatchLease(coordDb, dispatchLease)) {
-          releaseUncommittedClaim(coordDb, claim)
+          releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
           return { sent: false, held: false, stopped: true }
+        }
+        const latestItem = pendingContinuationsOf(latest).find(candidate =>
+          candidate.idempotencyKey === item.idempotencyKey
+          && candidate.continuationToken === item.continuationToken)
+        const latestLiveSessionId = resolveLiveContinuationSession(latest, latestItem ?? item)
+        const targetBlocked = isSessionDispatchBlockedBySwitch(targetSessionId)
+        if (latest.sessionId !== targetSessionId || latestLiveSessionId !== targetSessionId || targetBlocked) {
+          releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
+          if (claim.alreadyClaimed === true) {
+            return {
+              sent: false,
+              held: true,
+              status: targetBlocked
+                ? (isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching')
+                : 'already_admitted',
+            }
+          }
+          const afterRelease = coordDb.getWork(workId)
+          const stillNeedsPump = afterRelease !== undefined
+            && !continuationTerminal(afterRelease)
+            && afterRelease.status !== 'paused'
+            && afterRelease.status !== 'needs_verification'
+            && afterRelease.status !== 'stopping'
+            && rt.startupDispatchHoldReason?.(afterRelease) === undefined
+            && latestItem !== undefined
+            && latestItem.source?.coordDiscardContinuation !== true
+          const hasLiveUnblockedSuccessor = typeof latestLiveSessionId === 'string'
+            && latestLiveSessionId !== ''
+            && latestLiveSessionId !== targetSessionId
+            && !isSessionDispatchBlockedBySwitch(latestLiveSessionId)
+          if (stillNeedsPump) {
+            if (hasLiveUnblockedSuccessor) {
+              rescanKey = latestItem.idempotencyKey
+            } else if (latestLiveSessionId !== undefined && !isSessionSamePartStalled(latestLiveSessionId)) {
+              schedulePendingContinuationRetry()
+            }
+          }
+          return {
+            sent: false,
+            held: true,
+            status: targetBlocked
+              ? (isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching')
+              : (latestLiveSessionId === undefined ? 'session_unavailable' : 'session_changed'),
+          }
         }
         agent.followup(createUserMessage({
           content: item.content,
@@ -1945,21 +3956,21 @@ export function install(rt) {
         await boundedDispatchStage(
           Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
           'session flush',
-          item.sessionId,
+          targetSessionId,
           flushTimeoutMs(),
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
-          releaseClaimRecord(item.sessionId, claim)
+          releaseClaimRecord(targetSessionId, claimRecord)
           return { sent: false, held: false, stopped: true }
         }
       } catch (error) {
         if (!enqueued) {
-          releaseUncommittedClaim(coordDb, claim)
-          if (isStopped(coordDb) || isWriteLeaseLossError(error)) return { sent: false, held: false, stopped: true }
+          releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
+          if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) return { sent: false, held: false, stopped: true }
           if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
         } else {
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
-            releaseClaimRecord(item.sessionId, claim)
+            releaseClaimRecord(targetSessionId, claimRecord)
             return { sent: false, held: false, stopped: true }
           }
           try {
@@ -1973,7 +3984,7 @@ export function install(rt) {
         endWorkDispatch(workId)
       }
       if (!hasDispatchLease(coordDb, dispatchLease)) {
-        releaseClaimRecord(item.sessionId, claim)
+        releaseClaimRecord(targetSessionId, claimRecord)
         return { sent: false, held: false, stopped: true }
       }
       try {
@@ -1985,6 +3996,15 @@ export function install(rt) {
       return { sent: true, held: false }
     })().finally(() => {
       if (continuationPumps.get(pumpKey) === run) continuationPumps.delete(pumpKey)
+      if (rescanKey !== undefined && !disposed) {
+        const retryKey = rescanKey
+        queueMicrotask(() => {
+          if (disposed) return
+          void pumpDirectContinuation(workId, retryKey).catch((error) => {
+            warnPersistenceError(rt, `pumping direct continuation for ${workId}`, error, { disposed })
+          })
+        })
+      }
     })
     continuationPumps.set(pumpKey, run)
     return run
@@ -2014,7 +4034,9 @@ export function install(rt) {
           // Pumps synchronously claim their Session before their first await. Starting
           // them without awaiting keeps one cold activation from blocking every other
           // ready work behind the singleton scheduler pump.
-          void pumpDirectContinuation(work.workId, item.idempotencyKey).catch(() => {})
+          void pumpDirectContinuation(work.workId, item.idempotencyKey).catch((error) => {
+            warnPersistenceError(rt, `pumping direct continuation for ${work.workId}`, error, { disposed })
+          })
         }
       }
     })().finally(() => { pendingContinuationScan = null })
@@ -2193,7 +4215,7 @@ export function install(rt) {
     }
 
     for (const key of acceptedKeys) preStepAcceptedContinuations.add(key)
-    for (const active of new Set(invalidReleases)) releaseUncommittedClaim(coordDb, active)
+    for (const active of new Set(invalidReleases)) releaseUncommittedClaim(coordDb, active, { sessionId })
 
     const remainingValidCounts = new Map(validCounts)
     const messages = decision.messages.filter((message) => {
@@ -2280,7 +4302,7 @@ export function install(rt) {
   }
 
   const ownSessionCard = (map, sessionId) => (
-    map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, sessionId)
+    map && typeof map === 'object' && Object.hasOwn(map, sessionId)
       ? map[sessionId]
       : undefined
   )
@@ -2362,12 +4384,15 @@ export function install(rt) {
     }
   }
 
-  const isSessionPartTransitioning = (s) => (
-    rt.isSwitchingPart?.(s) === true
-    || rt.isCheckingContext?.(s) === true
-    || rt.isHandingOff?.(s) === true
-    || Boolean(rt.state?.switching?.[s] && rt.state.switching[s]?.archiveOnly !== true)
-  )
+  const isSessionPartTransitioning = (s) => {
+    if (rt.isSwitchingPart?.(s) === true
+      || rt.isCheckingContext?.(s) === true
+      || rt.isHandingOff?.(s) === true) return true
+    const sw = rt.state?.switching?.[s]
+    // Stalled (retry-exhausted), archiveOnly, or orphanOnly markers are no longer actively transitioning
+    // and must not permanently suppress coordination recovery or work claims.
+    return Boolean(sw && sw.archiveOnly !== true && sw.orphanOnly !== true && sw.stalled !== true)
+  }
 
   const collectExternalWaitSessions = (coordDb) => {
     const busy = collectBusySessions()
@@ -2476,7 +4501,7 @@ export function install(rt) {
     const hasLiveClaimRecord = activeClaim !== undefined && activeClaim.workId === workId
     const hasLiveAgentEvidence = [...candidateSids].some(sid => ctx.get?.('agents')?.get?.(sid) !== undefined)
     const hasActiveKey = typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== ''
-    if (!hasLiveAgentEvidence && hasActiveKey) {
+    if (hasActiveKey && (!hasLiveAgentEvidence || hasPendingHeldPartForTargets(heldPartTargetsForWork(work, claimSid)))) {
       return { requeued: false, reason: 'delivery_unverified' }
     }
     // If an in-memory claim still points at this work (e.g. a mock agent before its turn
@@ -2528,9 +4553,28 @@ export function install(rt) {
     }
     if (isGroupRelayStrandedWork(snapshot)) return { requeued: false, reason: 'relay_managed', work: snapshot }
     if (isExcludedStrandedWork(snapshot)) return { requeued: false, reason: 'excluded_work', work: snapshot }
+    const resolveCurrentDestSid = (work) => {
+      const resolved = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
+      if (typeof resolved === 'string' && resolved !== '') return resolved
+      const roomSid = work?.roomId !== undefined && work?.botId !== undefined
+        ? rt.roomOf?.(work.roomId)?.sessions?.[work.botId]
+        : undefined
+      return typeof roomSid === 'string' && roomSid !== '' ? roomSid : undefined
+    }
     const snapClaimSid = activeWorkClaims.get(workId)
-    const querySid = snapClaimSid ?? snapshot.sessionId ?? rt.resolveLogicalSession?.(snapshot.logicalAddress)
-    if (typeof querySid !== 'string' || querySid === '' || !hasDeliveryStatusBackend(querySid)) return syncRes
+    const snapResolvedSid = snapshot.logicalAddress ? rt.resolveLogicalSession?.(snapshot.logicalAddress) : undefined
+    const snapRoomSid = snapshot.roomId !== undefined && snapshot.botId !== undefined
+      ? rt.roomOf?.(snapshot.roomId)?.sessions?.[snapshot.botId]
+      : undefined
+    // Query the current live destination BEFORE older part/claim sessionIds so a mid-turn
+    // rollover A -> B never mistakes A's pre-switch error/abort for terminal failure on B.
+    const queryCandidates = [...new Set([snapResolvedSid, snapRoomSid, snapClaimSid, snapshot.sessionId]
+      .filter(s => typeof s === 'string' && s !== ''))]
+    const initialQuerySid = queryCandidates.find(sid => hasDeliveryStatusBackend(sid))
+    const canQueryStatus = initialQuerySid !== undefined
+    const snapHeldTargets = heldPartTargetsForWork(snapshot, snapClaimSid)
+    const canCheckHeldPart = typeof rt.hasHeldPartDelivery === 'function' && hasPendingHeldPartForTargets(snapHeldTargets)
+    if (!canQueryStatus && !canCheckHeldPart) return syncRes
 
     let shouldKick = kick
     const entry = {
@@ -2538,49 +4582,258 @@ export function install(rt) {
       requestKick: () => { shouldKick = true },
     }
     const checkPromise = (async () => {
+      let querySid = initialQuerySid
+      const revalidatePostAwait = () => {
+        if (disposed || rt.readOnly?.() !== undefined) {
+          return { ok: false, result: { requeued: false, reason: 'stopped' } }
+        }
+        let db
+        try {
+          db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) return { ok: false, result: { requeued: false, reason: 'stopped' } }
+          throw error
+        }
+        if (!hasDispatchLease(db, dispatchLease) || typeof db.requeueStrandedRunningWork !== 'function') {
+          return { ok: false, result: { requeued: false, reason: 'stopped' } }
+        }
+        if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, db) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+          return { ok: false, result: { requeued: false, reason: 'in_flight' } }
+        }
+        const current = db.getWork(workId)
+        if (!current || current.status !== 'running'
+          || current.claimToken !== snapshot.claimToken
+          || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+          return { ok: false, result: { requeued: false, reason: 'claim_changed' } }
+        }
+        if (isGroupRelayStrandedWork(current)) return { ok: false, result: { requeued: false, reason: 'relay_managed', work: current } }
+        if (isExcludedStrandedWork(current)) return { ok: false, result: { requeued: false, reason: 'excluded_work', work: current } }
+        const currentClaimSid = activeWorkClaims.get(workId)
+        if (currentClaimSid !== undefined && currentClaimSid !== snapClaimSid) {
+          return { ok: false, result: { requeued: false, reason: 'claim_changed' } }
+        }
+        const currentSids = candidateSessionsForWork(current, currentClaimSid)
+        if (typeof querySid === 'string' && querySid !== '') currentSids.add(querySid)
+        if (anyCandidateSessionActive(currentSids) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
+          return { ok: false, result: { requeued: false, reason: 'session_active' } }
+        }
+        return { ok: true, db, work: current, claimSid: currentClaimSid, candidateSids: currentSids }
+      }
+
+      if (!canQueryStatus) {
+        const held = await checkHeldPartDeliveryForWork(snapshot, snapClaimSid)
+        const afterHeld = revalidatePostAwait()
+        if (!afterHeld.ok) return afterHeld.result
+        if (held.status === 'found' || held.status === 'unknown') {
+          noteHeldPartDeliveryRecovery(afterHeld.work, held.target)
+          return { requeued: false, reason: 'held_in_earlier_part' }
+        }
+        const hasLiveAgentEvidence = [...afterHeld.candidateSids].some(sid => ctx.get?.('agents')?.get?.(sid) !== undefined)
+        if (!hasLiveAgentEvidence) return { requeued: false, reason: 'delivery_unverified' }
+        const activeClaim = afterHeld.claimSid !== undefined ? activeClaims.get(afterHeld.claimSid) : undefined
+        const hasLiveClaimRecord = activeClaim !== undefined && activeClaim.workId === workId
+        let rec
+        try {
+          rec = afterHeld.db.requeueStrandedRunningWork(workId, { reason, afterClaimedOnly: hasLiveClaimRecord })
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
+          throw error
+        }
+        if (rec?.requeued === true) {
+          releaseAllWorkClaims(workId, afterHeld.candidateSids)
+          if (shouldKick) void kickScheduler({ workId })
+        }
+        return rec
+      }
+
       let status
       try {
         status = await queryDeliveryStatusCancellable(querySid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
       } catch {
         return { requeued: false, reason: 'delivery_status_error' }
       }
-      if (disposed || rt.readOnly?.() !== undefined) return { requeued: false, reason: 'stopped' }
-      let latestDb
-      try {
-        latestDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-      } catch (error) {
-        if (isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
-        throw error
+      let checked = revalidatePostAwait()
+      if (!checked.ok) return checked.result
+      let latestDb = checked.db
+      let latest = checked.work
+      let currentClaimSid = checked.claimSid
+      let currentSids = checked.candidateSids
+
+      const classifyStatus = (s) => {
+        const dead = (s?.status === 'not_found' && s?.truncated !== true)
+          || ((s?.status === 'aborted' || s?.status === 'failed') && s?.consumed === false)
+        const ended = !dead && (s?.status === 'completed' || s?.status === 'aborted' || s?.status === 'failed')
+        return { dead, ended }
       }
-      if (!hasDispatchLease(latestDb, dispatchLease) || typeof latestDb.requeueStrandedRunningWork !== 'function') {
-        return { requeued: false, reason: 'stopped' }
-      }
-      if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, latestDb) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
-        return { requeued: false, reason: 'in_flight' }
-      }
-      const latest = latestDb.getWork(workId)
-      if (!latest || latest.status !== 'running'
-        || latest.claimToken !== snapshot.claimToken
-        || latest.activeDeliveryKey !== snapshot.activeDeliveryKey) {
-        return { requeued: false, reason: 'claim_changed' }
-      }
-      if (isGroupRelayStrandedWork(latest)) return { requeued: false, reason: 'relay_managed', work: latest }
-      if (isExcludedStrandedWork(latest)) return { requeued: false, reason: 'excluded_work', work: latest }
-      const currentClaimSid = activeWorkClaims.get(workId)
-      const currentSids = candidateSessionsForWork(latest, currentClaimSid)
-      currentSids.add(querySid)
-      if (anyCandidateSessionActive(currentSids) || hasUnownedOrOwnSessionCard(latestDb, latest, currentSids)) {
-        return { requeued: false, reason: 'session_active' }
-      }
-      const deadAndUnconsumed = (status?.status === 'not_found' && status?.truncated !== true)
-        || ((status?.status === 'aborted' || status?.status === 'failed') && status?.consumed === false)
-      const endedAfterConsuming = !deadAndUnconsumed
-        && (status?.status === 'completed' || status?.status === 'aborted' || status?.status === 'failed')
-      if (!deadAndUnconsumed && !endedAfterConsuming) {
-        const reasonTag = status?.truncated === true && status?.status === 'not_found'
+      const nonTerminalReason = (s) => (
+        s?.truncated === true && s?.status === 'not_found'
           ? 'delivery_history_truncated'
-          : `delivery_${status?.status ?? 'unknown'}`
-        return { requeued: false, reason: reasonTag }
+          : `delivery_${s?.status ?? 'unknown'}`
+      )
+      let { dead: deadAndUnconsumed, ended: endedAfterConsuming } = classifyStatus(status)
+      if (!deadAndUnconsumed && !endedAfterConsuming) {
+        return { requeued: false, reason: nonTerminalReason(status) }
+      }
+
+      let checkedHeldPart = false
+      const runHeldPartCheck = async () => {
+        if (typeof rt.hasHeldPartDelivery !== 'function') return { held: false }
+        checkedHeldPart = true
+        const held = await checkHeldPartDeliveryForWork(latest, currentClaimSid)
+        checked = revalidatePostAwait()
+        if (!checked.ok) return { abort: checked.result }
+        latestDb = checked.db
+        latest = checked.work
+        currentClaimSid = checked.claimSid
+        currentSids = checked.candidateSids
+        if (held.status === 'found' || held.status === 'unknown') {
+          noteHeldPartDeliveryRecovery(latest, held.target)
+          return { held: true, result: { requeued: false, reason: 'held_in_earlier_part' } }
+        }
+        return { held: false }
+      }
+
+      // Never trust an old part's terminal/dead state (or any result while a pending
+      // held-part source targets this work) without first checking held-part handoffs/inboxes
+      // and inspecting the current live destination.
+      const heldTargets = heldPartTargetsForWork(latest, currentClaimSid)
+      const currentDestSid = resolveCurrentDestSid(latest)
+      const queriedOldPart = typeof currentDestSid === 'string' && currentDestSid !== '' && currentDestSid !== querySid
+      const shouldCheckHeldPart = typeof rt.hasHeldPartDelivery === 'function'
+        && (hasPendingHeldPartForTargets(heldTargets)
+          || queriedOldPart
+          || (deadAndUnconsumed && status?.status === 'not_found' && status?.truncated !== true))
+      if (shouldCheckHeldPart) {
+        const heldCheck = await runHeldPartCheck()
+        if (heldCheck.abort !== undefined) return heldCheck.abort
+        if (heldCheck.held) return heldCheck.result
+      }
+
+      const nextDestSid = resolveCurrentDestSid(latest)
+      if (typeof nextDestSid === 'string' && nextDestSid !== '' && nextDestSid !== querySid) {
+        if (!checkedHeldPart && typeof rt.hasHeldPartDelivery === 'function') {
+          const heldCheck = await runHeldPartCheck()
+          if (heldCheck.abort !== undefined) return heldCheck.abort
+          if (heldCheck.held) return heldCheck.result
+        }
+        const liveDestSid = resolveCurrentDestSid(latest)
+        if (typeof liveDestSid === 'string' && liveDestSid !== '' && liveDestSid !== querySid) {
+          if (hasDeliveryStatusBackend(liveDestSid)) {
+            let destStatus
+            try {
+              destStatus = await queryDeliveryStatusCancellable(liveDestSid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+            } catch {
+              return { requeued: false, reason: 'delivery_status_error' }
+            }
+            const prevQuerySid = querySid
+            querySid = liveDestSid
+            checked = revalidatePostAwait()
+            if (!checked.ok) return checked.result
+            latestDb = checked.db
+            latest = checked.work
+            currentClaimSid = checked.claimSid
+            currentSids = checked.candidateSids
+            const destClass = classifyStatus(destStatus)
+            if (!destClass.dead && !destClass.ended) {
+              return { requeued: false, reason: nonTerminalReason(destStatus) }
+            }
+            if (destClass.ended || !(destStatus?.status === 'not_found' && destStatus?.truncated !== true && endedAfterConsuming)) {
+              status = destStatus
+              deadAndUnconsumed = destClass.dead
+              endedAfterConsuming = destClass.ended
+            } else {
+              // Destination has no record while the older part had a consumed terminal turn
+              // (e.g. finished on old part before an idle rollover); re-check held parts if a
+              // switching source appeared mid-await before trusting the older part.
+              querySid = prevQuerySid
+              if (hasPendingHeldPartForTargets(heldPartTargetsForWork(latest, currentClaimSid))) {
+                const heldCheck = await runHeldPartCheck()
+                if (heldCheck.abort !== undefined) return heldCheck.abort
+                if (heldCheck.held) return heldCheck.result
+              }
+            }
+          } else if (!(status?.status === 'completed' && status?.consumed === true)) {
+            return { requeued: false, reason: 'delivery_unverified' }
+          }
+        }
+      }
+
+      if (deadAndUnconsumed && status?.status === 'not_found' && status?.truncated !== true) {
+        // When the current destination has no record and no earlier part holds a pending
+        // handoff/inbox copy, check older work/claim sessions so a work that already ran
+        // to completion on an earlier part before a clean idle rollover is settled instead
+        // of replayed on the new part.
+        const destSid = resolveCurrentDestSid(latest)
+        const olderCandidates = [...new Set([currentClaimSid, latest.sessionId]
+          .filter(s => typeof s === 'string' && s !== '' && s !== querySid && s !== destSid))]
+        for (const oldSid of olderCandidates) {
+          if (!hasDeliveryStatusBackend(oldSid)) continue
+          let oldStatus
+          try {
+            oldStatus = await queryDeliveryStatusCancellable(oldSid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+          } catch {
+            return { requeued: false, reason: 'delivery_status_error' }
+          }
+          checked = revalidatePostAwait()
+          if (!checked.ok) return checked.result
+          latestDb = checked.db
+          latest = checked.work
+          currentClaimSid = checked.claimSid
+          currentSids = checked.candidateSids
+          const oldClass = classifyStatus(oldStatus)
+          if (!oldClass.dead && !oldClass.ended) {
+            return { requeued: false, reason: nonTerminalReason(oldStatus) }
+          }
+          if (oldClass.ended) {
+            if (hasPendingHeldPartForTargets(heldPartTargetsForWork(latest, currentClaimSid))) {
+              const heldCheck = await runHeldPartCheck()
+              if (heldCheck.abort !== undefined) return heldCheck.abort
+              if (heldCheck.held) return heldCheck.result
+            }
+            const latestDestSid = resolveCurrentDestSid(latest)
+            if (typeof latestDestSid === 'string' && latestDestSid !== '' && latestDestSid !== oldSid) {
+              if (hasDeliveryStatusBackend(latestDestSid)) {
+                let destStatus
+                try {
+                  destStatus = await queryDeliveryStatusCancellable(latestDestSid, { idempotencyKey: snapshot.activeDeliveryKey }, activationTimeoutMs())
+                } catch {
+                  return { requeued: false, reason: 'delivery_status_error' }
+                }
+                const prevQuerySid = querySid
+                querySid = latestDestSid
+                checked = revalidatePostAwait()
+                if (!checked.ok) return checked.result
+                latestDb = checked.db
+                latest = checked.work
+                currentClaimSid = checked.claimSid
+                currentSids = checked.candidateSids
+                const destClass = classifyStatus(destStatus)
+                if (!destClass.dead && !destClass.ended) {
+                  return { requeued: false, reason: nonTerminalReason(destStatus) }
+                }
+                if (destClass.ended || !(destStatus?.status === 'not_found' && destStatus?.truncated !== true)) {
+                  status = destStatus
+                  deadAndUnconsumed = destClass.dead
+                  endedAfterConsuming = destClass.ended
+                  break
+                }
+                querySid = prevQuerySid
+                if (hasPendingHeldPartForTargets(heldPartTargetsForWork(latest, currentClaimSid))) {
+                  const heldCheck = await runHeldPartCheck()
+                  if (heldCheck.abort !== undefined) return heldCheck.abort
+                  if (heldCheck.held) return heldCheck.result
+                }
+              } else if (!(oldStatus?.status === 'completed' && oldStatus?.consumed === true)) {
+                return { requeued: false, reason: 'delivery_unverified' }
+              }
+            }
+            querySid = oldSid
+            status = oldStatus
+            deadAndUnconsumed = false
+            endedAfterConsuming = true
+            break
+          }
+        }
       }
 
       if (deadAndUnconsumed) {
@@ -2618,11 +4871,12 @@ export function install(rt) {
 
       let preAttachedLong
       let preAttachText
+      let preStagedResultRef
+      let preStagedResultText
       if (status?.status === 'completed'
         && status.yielded !== true
         && latest.kind !== 'foreground'
-        && !hasPendingOtherContinuation(latest)
-        && typeof rt.attachLong === 'function') {
+        && !hasPendingOtherContinuation(latest)) {
         const preOpenReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
         const preRevisionChanged = latest.claimedRevision != null && latest.revision !== latest.claimedRevision
         const preSenderName = rt.botOf?.(latest.botId)?.name ?? 'The other Bot'
@@ -2630,26 +4884,58 @@ export function install(rt) {
         const candidateFullText = !preOpenReqWaits && !preRevisionChanged
           ? (rt.answerText?.(workId, preRawText, preSenderName, { consume: false }) ?? preRawText)
           : ''
-        if (candidateFullText.length > MESSAGE_INLINE_MAX) {
-          preAttachText = candidateFullText
-          pendingAttachWorks.add(workId)
+        const preParentWork = latest.parentWorkId ? latestDb.getWork(latest.parentWorkId) : undefined
+        const preNeedsResultFile = preParentWork !== undefined && preParentWork.kind !== 'foreground'
+        const needsAttach = candidateFullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function'
+        const needsResultStage = preNeedsResultFile
+          && candidateFullText.length > TEXT_KEPT
+          && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
+        if (needsAttach || needsResultStage) {
+          retainPendingAttach(workId)
           try {
-            preAttachedLong = await rt.attachLong(candidateFullText, `Answer from ${preSenderName}.txt`)
-          } catch (error) {
-            rt.warn?.('ds-bot: attaching long recovered answer for %s failed: %s', workId, error?.message ?? error)
+            const [attached, stagedRef] = await Promise.all([
+              needsAttach
+                ? rt.attachLong(candidateFullText, `Answer from ${preSenderName}.txt`).catch((error) => {
+                    rt.warn?.('ds-bot: attaching long recovered answer for %s failed: %s', workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+              needsResultStage
+                ? (typeof rt.keepResultAsync === 'function'
+                    ? rt.keepResultAsync(workId, candidateFullText, { stage: true })
+                    : Promise.resolve().then(() => rt.keepResultFile(workId, candidateFullText))
+                  ).catch((error) => {
+                    rt.warn?.('ds-bot: staging recovered result file for %s failed: %s', workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+            ])
+            if (attached !== undefined) {
+              preAttachedLong = attached
+              preAttachText = candidateFullText
+            }
+            if (stagedRef !== undefined) {
+              preStagedResultRef = stagedRef
+              preStagedResultText = candidateFullText
+            }
           } finally {
-            pendingAttachWorks.delete(workId)
+            releasePendingAttach(workId)
           }
           if (disposed || isStopped(latestDb) || rt.readOnly?.() !== undefined || !hasDispatchLease(latestDb, dispatchLease)) {
+            if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'stopped' }
           }
           if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, latestDb) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+            if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'in_flight' }
           }
         }
       }
 
       let reconciled
+      let reconciledUsedStagedRef = false
+      let reconciledNeedsResultFile = false
+      let reconciledFullText
       try {
         reconciled = latestDb.transaction(() => {
           const current = latestDb.getWork(workId)
@@ -2671,8 +4957,10 @@ export function install(rt) {
             : status
           let reconcileDelivery = effectiveStatus
           let reconcileResultMeta
-          let reconcileResolveResultRef
+          let reconcileResultRef
           let reconcileOrigLength
+          let reconcileNeedsResultFile = false
+          let reconcileFullText
           if (current.kind !== 'foreground' && (effectiveStatus.status === 'completed' || effectiveStatus.status === 'failed')) {
             if (effectiveStatus.status === 'completed') {
               const openReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
@@ -2684,7 +4972,13 @@ export function install(rt) {
               const activeDelivery = current.meta?.activeDelivery && typeof current.meta.activeDelivery === 'object'
                 ? current.meta.activeDelivery
                 : undefined
+              const resolvedExactSeq = activeDelivery?.idempotencyKey === deliveryKey
+                && Number.isInteger(activeDelivery.exactSeq)
+                && activeDelivery.exactSeq > 0
+                ? activeDelivery.exactSeq
+                : null
               const consumesBatch = hasKeyedRows
+                || resolvedExactSeq !== null
                 || (activeDelivery?.idempotencyKey === deliveryKey
                   ? activeDelivery.consumesInbox === true
                   : (typeof deliveryKey === 'string' && deliveryKey.startsWith('coord:') && !deliveryKey.startsWith('coord-direct:')))
@@ -2692,7 +4986,9 @@ export function install(rt) {
               const hasUnreadOutsideBatch = unreadInbox.some(row => (
                 hasKeyedRows
                   ? row.dshIdempotencyKey !== deliveryKey
-                  : (!consumesBatch || row.seq > batchBound)
+                  : (resolvedExactSeq !== null
+                      ? row.seq !== resolvedExactSeq
+                      : (!consumesBatch || row.seq > batchBound))
               ))
               const willSettleDone = effectiveStatus.yielded !== true && !openReqWaits && !revisionChanged && !hasUnreadOutsideBatch
               if (willSettleDone) {
@@ -2701,14 +4997,16 @@ export function install(rt) {
                 const fullText = rt.answerText?.(workId, rawAssistantText, senderName, { consume: false }) ?? rawAssistantText
                 const parentWork = current.parentWorkId ? latestDb.getWork(current.parentWorkId) : undefined
                 const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
+                reconcileNeedsResultFile = needsResultFile && fullText.length > TEXT_KEPT
+                reconcileFullText = fullText
                 reconcileOrigLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
                 const longForResult = preAttachedLong !== undefined && fullText === preAttachText ? preAttachedLong : undefined
                 const summaryText = fullText !== '' ? headOf(fullText, TEXT_KEPT) : undefined
                 reconcileDelivery = summaryText !== undefined
                   ? { ...effectiveStatus, assistantText: summaryText }
                   : effectiveStatus
-                if (needsResultFile && typeof rt.keepResultFile === 'function') {
-                  reconcileResolveResultRef = () => rt.keepResultFile(workId, fullText)
+                if (needsResultFile && preStagedResultRef !== undefined && fullText === preStagedResultText) {
+                  reconcileResultRef = preStagedResultRef
                 }
                 reconcileResultMeta = {
                   ...buildTerminalResultMeta(latestDb, current, 'done', fullText, undefined, longForResult),
@@ -2727,13 +5025,20 @@ export function install(rt) {
             autoSettle: true,
             expectedClaimToken: snapshot.claimToken,
             expectedDeliveryKey: snapshot.activeDeliveryKey,
-            ...(reconcileResolveResultRef !== undefined ? { resolveResultRef: reconcileResolveResultRef } : {}),
+            ...(reconcileResultRef !== undefined ? { resultRef: reconcileResultRef } : {}),
             ...(reconcileResultMeta !== undefined ? { resultMeta: reconcileResultMeta } : {}),
           })
           if (result?.settled) {
+            reconciledUsedStagedRef = reconcileResultRef !== undefined
+            reconciledNeedsResultFile = reconcileNeedsResultFile
+            reconciledFullText = reconcileFullText
             rt.answerText?.(workId, '', '', { consume: true })
             if (reconcileOrigLength !== undefined) {
-              try { latestDb.updateApiMeta?.(workId, { resultLength: reconcileOrigLength }) } catch {}
+              try {
+                latestDb.updateApiMeta?.(workId, { resultLength: reconcileOrigLength })
+              } catch (error) {
+                warnPersistenceError(rt, `updating apiMeta resultLength for ${workId}`, error, { disposed })
+              }
             }
           }
           if ((status?.consumed === true || status?.status === 'completed')
@@ -2748,8 +5053,19 @@ export function install(rt) {
           return result
         })
       } catch (error) {
+        if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
         if (isStopped(latestDb) || isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
         throw error
+      }
+      if (reconciled?.settled === true && reconciledUsedStagedRef && preStagedResultRef !== undefined) {
+        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
+      } else {
+        if (preStagedResultRef !== undefined) {
+          void rt.discardStagedResultFile?.(workId, preStagedResultRef)
+        }
+        if (reconciled?.settled === true && reconciledNeedsResultFile && reconciledFullText !== undefined) {
+          rt.commitStagedResultFile?.(workId, undefined, reconciledFullText)
+        }
       }
 
       if (!reconciled || reconciled.action === 'stale_snapshot') {
@@ -2764,7 +5080,23 @@ export function install(rt) {
       }
 
       if (status?.consumed === true || status?.status === 'completed') {
-        markWorkDeliveredPairs(latest, latest.lastDeliveredSeq ?? latest.claimedInboxSeq ?? 0, querySid)
+        const activeDelivery = latest.meta?.activeDelivery && typeof latest.meta.activeDelivery === 'object'
+          && typeof latest.activeDeliveryKey === 'string' && latest.activeDeliveryKey !== ''
+          && latest.meta.activeDelivery.idempotencyKey === latest.activeDeliveryKey
+          ? latest.meta.activeDelivery
+          : undefined
+        const activeExactSeq = Number.isInteger(activeDelivery?.exactSeq) && activeDelivery.exactSeq > 0
+          ? activeDelivery.exactSeq
+          : null
+        markWorkDeliveredPairs(
+          latest,
+          activeExactSeq !== null ? 0 : (latest.lastDeliveredSeq ?? latest.claimedInboxSeq ?? 0),
+          querySid,
+          {
+            ...(activeDelivery?.consumesInbox !== undefined ? { consumesInbox: activeDelivery.consumesInbox === true } : {}),
+            ...(activeExactSeq !== null ? { exactSeq: activeExactSeq } : {}),
+          },
+        )
       }
       releaseAllWorkClaims(workId, currentSids)
 
@@ -2834,9 +5166,18 @@ export function install(rt) {
             recoveredRunning += 1
           } else if ((rec?.reason === 'no_unread_waking' || rec?.reason === 'delivery_unverified') && typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') {
             const claimSid = activeWorkClaims.get(work.workId)
-            const querySid = claimSid ?? work.sessionId ?? rt.resolveLogicalSession?.(work.logicalAddress)
-            if (hasDeliveryStatusBackend(querySid)) {
-              void recoverStrandedRunningWorkAsync(work.workId, { reason, kick }).catch(() => {})
+            const resolvedSid = work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
+            const roomSid = work.roomId !== undefined && work.botId !== undefined
+              ? rt.roomOf?.(work.roomId)?.sessions?.[work.botId]
+              : undefined
+            const hasStatusBackend = [resolvedSid, roomSid, claimSid, work.sessionId]
+              .some(sid => typeof sid === 'string' && sid !== '' && hasDeliveryStatusBackend(sid))
+            const hasHeldCheck = typeof rt.hasHeldPartDelivery === 'function'
+              && hasPendingHeldPartForTargets(heldPartTargetsForWork(work, claimSid))
+            if (hasStatusBackend || hasHeldCheck) {
+              void recoverStrandedRunningWorkAsync(work.workId, { reason, kick }).catch((error) => {
+                warnPersistenceError(rt, `recovering stranded running work ${work.workId}`, error, { disposed })
+              })
             }
           }
         }
@@ -2962,7 +5303,7 @@ export function install(rt) {
 
   // Reconciles durable pair-ledger `delivered` marks for inbox rows already committed to a
   // DSH Session (`turn/user-message`, `adoptActiveDelivery`, or post-crash D2 recovery).
-  const markWorkDeliveredPairs = (workOrId, throughSeq, sessionId, { consumesInbox } = {}) => {
+  const markWorkDeliveredPairs = (workOrId, throughSeq, sessionId, { consumesInbox, exactSeq } = {}) => {
     if (typeof rt.markPairExchangeDelivered !== 'function') return
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb)) return
@@ -2972,7 +5313,26 @@ export function install(rt) {
     const activeDelivery = work.meta?.activeDelivery && typeof work.meta.activeDelivery === 'object'
       ? work.meta.activeDelivery
       : undefined
-    if (activeDelivery?.idempotencyKey === work.activeDeliveryKey && activeDelivery.consumesInbox === false) return
+    const matchesActiveDelivery = typeof work.activeDeliveryKey === 'string'
+      && work.activeDeliveryKey !== ''
+      && activeDelivery?.idempotencyKey === work.activeDeliveryKey
+    if (matchesActiveDelivery && activeDelivery.consumesInbox === false) return
+    const resolvedExactSeq = Number.isInteger(exactSeq) && exactSeq > 0
+      ? exactSeq
+      : (exactSeq === undefined
+          && matchesActiveDelivery
+          && Number.isInteger(activeDelivery.exactSeq)
+          && activeDelivery.exactSeq > 0
+          ? activeDelivery.exactSeq
+          : null)
+    if (resolvedExactSeq !== null) {
+      try {
+        const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
+          .filter(row => row.seq === resolvedExactSeq)
+        markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
+      } catch { /* best-effort */ }
+      return
+    }
     const bound = Number.isInteger(throughSeq) && throughSeq > 0
       ? throughSeq
       : Math.max(work.lastDeliveredSeq ?? 0, work.claimedInboxSeq ?? 0)
@@ -3012,10 +5372,30 @@ export function install(rt) {
       })
       return 'yielded'
     }
+    // Card receipts re-delivered through coordination must run as their own
+    // single-message turn ahead of mixed plain batches: DSH ReactLoopInbox
+    // claims only one next-turn message per turn, so dispatching a card
+    // receipt first with an exact-seq ack ensures it immediately answers a
+    // suspended bridged call while leaving earlier/later plain rows unread
+    // for the next turn.
+    const inboxParts = partitionInboxParts(unreadMessages)
+    const isPartialDelivery = inboxParts.length > 1
+    const selectedPart = isPartialDelivery
+      ? (inboxParts.find(part => part.receipt) ?? inboxParts[0])
+      : inboxParts[0]
+    const partMessages = selectedPart.messages
+    const exactSeq = isPartialDelivery && partMessages.length === 1 && Number.isInteger(partMessages[0]?.seq)
+      ? partMessages[0].seq
+      : null
+
+    // When delivering a single partitioned receipt ahead of mixed unread rows,
+    // read explicit session targeting strictly from `partMessages` so an
+    // unselected plain message's older `payload.sessionId` never misroutes it.
     const explicitSessionId = work.kind === 'foreground'
-      ? unreadMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId
+      ? (partMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId
+        ?? (isPartialDelivery ? undefined : unreadMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId))
       : undefined
-    const sessionId = explicitSessionId ?? rt.resolveLogicalSession?.(work.logicalAddress) ?? work.sessionId
+    const sessionId = explicitSessionId || rt.resolveLogicalSession?.(work.logicalAddress) || work.sessionId
     if (!sessionId) {
       const unresolvableErr = Object.assign(
         new Error(`No active session for ${work.logicalAddress}`),
@@ -3047,6 +5427,10 @@ export function install(rt) {
     // absent so Bots (including multiple local CLI Bots) can work concurrently in a shared folder;
     // file-level safety belongs to per-file locking and CAS version checks in the filesystem layer.
     const cliCap = rt.localAgentCapability?.(work.botId)
+    if (isSessionDispatchBlockedBySwitch(sessionId)) {
+      coordDb.requeueInterruptedWork(work.workId, { reason: isSessionSamePartStalled(sessionId) ? 'part_switch_stalled' : 'part_switching' })
+      return 'deferred'
+    }
     if (pruneStaleActiveClaim(sessionId) !== undefined) {
       coordDb.requeueInterruptedWork(work.workId, { reason: cliCap?.serialPerSession ? 'cli_session_busy' : 'session_busy' })
       return 'deferred'
@@ -3056,11 +5440,13 @@ export function install(rt) {
       coordDb.rebindSession(work.workId, sessionId)
     }
 
-    const throughSeq = claimedInboxSeq
+    const throughSeq = exactSeq !== null ? 0 : claimedInboxSeq
+    const effectiveClaimedInboxSeq = exactSeq !== null ? (work.lastConsumedSeq ?? 0) : claimedInboxSeq
     const { deliveryKey } = coordDb.beginDeliveryAttempt({
       workId: work.workId,
       claimToken,
       throughSeq,
+      ...(exactSeq !== null ? { exactSeq } : {}),
       sessionId,
     })
 
@@ -3068,9 +5454,10 @@ export function install(rt) {
       workId: work.workId,
       claimToken,
       claimedRevision,
-      claimedInboxSeq,
+      claimedInboxSeq: effectiveClaimedInboxSeq,
       deliveryKey,
       throughSeq,
+      exactSeq,
       logicalAddress: work.logicalAddress,
     }
     activeClaims.set(sessionId, claimRecord)
@@ -3101,85 +5488,94 @@ export function install(rt) {
       }
       const caps = dshCapabilities(agent)
 
-      if (notes.length > 0 && caps.zeroWakeNote && typeof agent.appendNote === 'function') {
-        for (const note of notes) {
-          if (!currentNote(work, note)) continue
-          const text = note.payload?.renderedText ?? note.bodyPreview ?? ''
-          if (text === '') continue
-          const noteKey = note.dshIdempotencyKey ?? note.dedupKey ?? `coord-note:${work.workId}:${note.seq}`
-          agent.appendNote(createUserMessage({
-            content: [{ type: 'text', text }],
-            source: {
-              kind: SOURCE_KIND,
-              form: 'relay',
-              role: note.payload?.role ?? 'note',
-              silent: true,
-              idempotencyKey: noteKey,
-              coordWorkId: work.workId,
-              coordNoteSeq: note.seq,
-            },
-          }), { idempotencyKey: noteKey })
+      if (caps.zeroWakeNote && typeof agent.appendNote === 'function') {
+        const claimedNotes = notes.map(note => ({ work, workId: work.workId, note }))
+        const sessionNotes = !coordDb.isClosed()
+          ? collectUnreadNotesForSession(coordDb, sessionId, { hintWorkId: work.workId })
+          : []
+        if (sessionNotes.length > 0 || claimedNotes.length > 0) {
+          const committedCandidates = []
+          appendStoredNotesToAgent(
+            agent,
+            sessionNotes.length > 0 ? [...sessionNotes, ...claimedNotes] : claimedNotes,
+            { sessionId, committedCandidates },
+          )
+          if (committedCandidates.length > 0) {
+            await ackCommittedNotesAfterPersist(sessionId, agent, committedCandidates, { coordDb, dispatchLease })
+          }
         }
       }
 
-      const body = formatInboxBatch(work, unreadMessages)
-      const lastMsg = unreadMessages.at(-1)
-      const msgPayload = lastMsg?.payload ?? {}
-      const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
-      const images = unreadMessages.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
-      const files = unreadMessages.flatMap(m => [
-        ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
-        ...(Array.isArray(m.payload?.workMeta?.files) && !Array.isArray(m.payload?.files) ? m.payload.workMeta.files : []),
-      ])
-      const resolvedRole = msgPayload.role
-        ?? msgPayload.callMeta?.role
-        ?? msgPayload.workMeta?.role
-        ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
-      const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
-      const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
-      const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
-      const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
-      const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
-      const resolvedLength = typeof msgPayload.length === 'number'
-        ? msgPayload.length
-        : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
-      const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
-        ? msgPayload.displayLength
-        : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
-      const resolvedWorkField = work.kind !== 'foreground'
-        ? work.workId
-        : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
-      const exchangeId = msgPayload.exchangeId ?? deliveryKey
-      const message = createUserMessage({
-        content: [
-          { type: 'text', text: body || '(continue work)' },
-          ...images.map(attachment => ({ type: 'image', attachment })),
-          ...files.map(attachment => ({ type: 'file', attachment })),
-        ],
-        source: {
-          ...extraSource,
-          kind: SOURCE_KIND,
-          form: 'relay',
-          role: resolvedRole,
-          exchangeId,
-          transferId: msgPayload.transferId ?? extraSource.transferId ?? deliveryKey,
-          idempotencyKey: deliveryKey,
-          coordWorkId: work.workId,
-          coordThroughSeq: throughSeq,
-          coordRevision: claimedRevision,
-          coordClaimToken: claimToken,
-          coordDeliveryKey: deliveryKey,
-          ...(resolvedWorkField ? { work: resolvedWorkField } : {}),
-          ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
-          ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
-          ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
-          ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
-          ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
-          ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
-          ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
-          ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
-        },
-      })
+      // Collect attachments strictly from the part being delivered so plain-message
+      // images/files never leak onto a secret card receipt (which would disqualify
+      // the receipt from card-answer folding).
+      const buildPartMessage = (part) => {
+        const msgs = part.messages
+        const body = formatInboxBatch(work, msgs)
+        const partImages = msgs.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
+        const partFiles = msgs.flatMap(m => [
+          ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
+          ...(Array.isArray(m.payload?.workMeta?.files) && !Array.isArray(m.payload?.files) ? m.payload.workMeta.files : []),
+        ])
+        const lastMsg = msgs.at(-1)
+        const msgPayload = lastMsg?.payload ?? {}
+        const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
+        const resolvedRole = msgPayload.role
+          ?? msgPayload.callMeta?.role
+          ?? msgPayload.workMeta?.role
+          ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
+        const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
+        const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
+        const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
+        const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
+        const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
+        const resolvedLength = typeof msgPayload.length === 'number'
+          ? msgPayload.length
+          : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
+        const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
+          ? msgPayload.displayLength
+          : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
+        const resolvedWorkField = work.kind !== 'foreground'
+          ? work.workId
+          : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
+        const exchangeId = msgPayload.exchangeId ?? deliveryKey
+        const resolvedCallId = typeof msgPayload.callId === 'string' && msgPayload.callId !== '' ? msgPayload.callId : undefined
+        const resolvedRootCallId = typeof msgPayload.rootCallId === 'string' && msgPayload.rootCallId !== '' ? msgPayload.rootCallId : undefined
+        return createUserMessage({
+          content: [
+            { type: 'text', text: body || '(continue work)' },
+            ...partImages.map(attachment => ({ type: 'image', attachment })),
+            ...partFiles.map(attachment => ({ type: 'file', attachment })),
+          ],
+          source: {
+            ...extraSource,
+            kind: SOURCE_KIND,
+            form: 'relay',
+            role: resolvedRole,
+            exchangeId,
+            transferId: msgPayload.transferId ?? extraSource.transferId ?? deliveryKey,
+            idempotencyKey: deliveryKey,
+            coordWorkId: work.workId,
+            ...(exactSeq !== null ? { coordExactSeq: exactSeq } : { coordThroughSeq: throughSeq }),
+            coordRevision: claimedRevision,
+            coordClaimToken: claimToken,
+            coordDeliveryKey: deliveryKey,
+            ...(resolvedCallId !== undefined ? { callId: resolvedCallId } : {}),
+            ...(resolvedRootCallId !== undefined ? { rootCallId: resolvedRootCallId } : {}),
+            ...(resolvedWorkField ? { work: resolvedWorkField } : {}),
+            ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
+            ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
+            ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
+            ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
+            ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
+            ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
+            ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
+            ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
+          },
+        })
+      }
+      const partMessage = buildPartMessage(selectedPart)
+      const useSteer = (partMessages.at(-1)?.payload ?? {}).steer === true && cliCap?.supportsSteer !== false
 
       const latestBeforeSend = coordDb.getWork(work.workId)
       const stillOwnsClaim = latestBeforeSend?.status === 'running'
@@ -3198,7 +5594,9 @@ export function install(rt) {
                 coordDb.reconcileDeliveryStatus({ workId: work.workId, deliveryStatus: { status: 'not_found' } })
               }
             })
-          } catch {}
+          } catch (error) {
+            warnPersistenceError(rt, `reconciling delivery status for ${work.workId}`, error, { disposed })
+          }
         }
         return latestBeforeSend === undefined || ['done', 'failed', 'stopped'].includes(latestBeforeSend.status) ? 'stopped' : 'deferred'
       }
@@ -3207,12 +5605,11 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      const useSteer = msgPayload.steer === true && cliCap?.supportsSteer !== false
       sendAttempted = true
       if (useSteer && typeof agent.steer === 'function') {
-        agent.steer(message, { idempotencyKey: deliveryKey })
+        agent.steer(partMessage, { idempotencyKey: deliveryKey })
       } else {
-        agent.followup(message, { idempotencyKey: deliveryKey })
+        agent.followup(partMessage, { idempotencyKey: deliveryKey })
       }
       enqueued = true
       await boundedDispatchStage(
@@ -3225,7 +5622,7 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+      markBatchPairExchangesDelivered(work, partMessages, sessionId)
       return 'dispatched'
     } catch (error) {
       if (enqueued) {
@@ -3235,7 +5632,7 @@ export function install(rt) {
         }
         // Message was already enqueued into DSH live inbox before flush threw:
         // keep activeClaims & coordDb delivery intact (never drop or double-deliver).
-        markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+        markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') error.delivered = true
         rt.warn?.('ds-bot: post-enqueue flush for work %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         onError?.(work.workId, error)
@@ -3314,7 +5711,7 @@ export function install(rt) {
       if (status.status === 'running' || status.status === 'queued') {
         activeClaims.set(sessionId, claimRecord)
         activeWorkClaims.set(work.workId, sessionId)
-        markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+        markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') {
           error.delivered = true
           error.adoptedLive = true
@@ -3400,7 +5797,14 @@ export function install(rt) {
                   ...filter,
                   excludeWorkIds: deferredWorkIds,
                   excludeSessionIds: collectBusySessions(),
-                  candidateFilter: candidate => rt.startupDispatchHoldReason?.(candidate) === undefined,
+                  candidateFilter: (candidate) => {
+                    if (rt.startupDispatchHoldReason?.(candidate) !== undefined) return false
+                    if (pendingContinuationRebinds.has(candidate?.workId)) return false
+                    const resolvedSid = candidate?.logicalAddress ? rt.resolveLogicalSession?.(candidate.logicalAddress) : undefined
+                    const targetSid = resolvedSid ?? candidate?.sessionId
+                    if (isSessionDispatchBlockedBySwitch(targetSid)) return false
+                    return true
+                  },
                 })
                 if (!claim) return false
                 beginWorkDispatch(claim.work.workId)
@@ -3479,23 +5883,48 @@ export function install(rt) {
       recordTurnDeliveryEvidence(sessionId, event.turn, src)
       const directClaim = adoptDirectContinuation(sessionId, src)
       if (directClaim !== undefined && Number.isInteger(event.turn)) {
-        try { coordDb.recordActiveTurn(directClaim.workId, event.turn, { claimToken: directClaim.claimToken }) } catch {}
+        try {
+          coordDb.recordActiveTurn(directClaim.workId, event.turn, { claimToken: directClaim.claimToken })
+        } catch (error) {
+          warnPersistenceError(rt, `recording active turn for ${directClaim.workId}`, error, { disposed })
+        }
       }
       if (src?.coordDirectContinuation === true && typeof src.coordWorkId === 'string' && typeof src.idempotencyKey === 'string') {
         retirePendingContinuationAfterFlush(coordDb, sessionId, src)
       }
-      if (src?.coordWorkId && Number.isInteger(src.coordNoteSeq)) {
-        // Single-row note ack: NEVER marks earlier unread waking messages read.
-        try { coordDb.ackInboxSeq(src.coordWorkId, src.coordNoteSeq, { turn: event.turn }) } catch {}
-      }
+      retireCommittedNoteCopiesAfterFlush(coordDb, sessionId, src)
       if (src?.coordWorkId && Number.isInteger(src.coordExactSeq)) {
         // Single-row exact direct-message ack (e.g. `deliverToTask` follow-up):
         // NEVER marks earlier unread `result`/`answer`/`note` messages read.
-        try { coordDb.ackInboxSeq(src.coordWorkId, src.coordExactSeq, { turn: event.turn }) } catch {}
+        let acked = false
+        try {
+          coordDb.ackInboxSeq(src.coordWorkId, src.coordExactSeq, { turn: event.turn })
+          acked = true
+        } catch (error) {
+          warnPersistenceError(rt, `acknowledging exact inbox seq ${src.coordExactSeq} for ${src.coordWorkId}`, error, { disposed })
+        }
+        if (acked) markWorkDeliveredPairs(src.coordWorkId, 0, sessionId, { exactSeq: src.coordExactSeq })
       }
       if (src?.coordWorkId && Number.isInteger(src.coordThroughSeq)) {
-        try { coordDb.ackInbox(src.coordWorkId, src.coordThroughSeq, { turn: event.turn }) } catch {}
-        markWorkDeliveredPairs(src.coordWorkId, src.coordThroughSeq, sessionId)
+        const ackWork = coordDb.getWork(src.coordWorkId)
+        const nonForegroundTarget = ackWork?.kind === 'foreground'
+          && typeof rt.chatOf === 'function'
+          && rt.chatOf(ackWork.botId) !== sessionId
+          && threadOfPart(rt.botOf?.(ackWork.botId), sessionId)?.thread !== 'current'
+        // Waking batches never carry `note` rows (notes are delivered and acked individually
+        // after their own durable persistence checkpoint), so always exclude notes here.
+        let acked = false
+        try {
+          coordDb.ackInbox(
+            src.coordWorkId,
+            src.coordThroughSeq,
+            nonForegroundTarget ? { includeNotes: false } : { turn: event.turn, includeNotes: false },
+          )
+          acked = true
+        } catch (error) {
+          warnPersistenceError(rt, `acknowledging inbox through seq ${src.coordThroughSeq} for ${src.coordWorkId}`, error, { disposed })
+        }
+        if (acked) markWorkDeliveredPairs(src.coordWorkId, src.coordThroughSeq, sessionId)
       }
       const pendingAck = pendingFallbackNoteAcks.get(sessionId)
       if (pendingAck && src?.coordNoteSeq !== undefined && Array.isArray(pendingAck.entries)) {
@@ -3539,7 +5968,11 @@ export function install(rt) {
       // Record active_turn only — NEVER mark inbox rows read before `user/message` commits!
       const active = activeClaims.get(sessionId)
       if (active && Number.isInteger(event.turn)) {
-        try { coordDb.recordActiveTurn(active.workId, event.turn, { claimToken: active.claimToken }) } catch {}
+        try {
+          coordDb.recordActiveTurn(active.workId, event.turn, { claimToken: active.claimToken })
+        } catch (error) {
+          warnPersistenceError(rt, `recording active turn for ${active.workId}`, error, { disposed })
+        }
       }
       return
     }
@@ -3707,19 +6140,25 @@ export function install(rt) {
           // `activeClaims` was hydrated. `info` naming this exact work is proof on its own:
           // it is the message that opened the turn, and the work may have been requeued in
           // the meantime (clearing its durable key) by a sweep that falsely found no delivery.
+          const infoExactSeq = Number.isInteger(event.info?.coordExactSeq) && !Number.isInteger(event.info?.coordThroughSeq)
+            ? event.info.coordExactSeq
+            : null
           const resolvedClaimedRevision = matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedRevision)
             ? requeuedClaim.claimedRevision
             : (dbWork.claimedRevision ?? dbWork.revision)
-          const resolvedClaimedInboxSeq = matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedInboxSeq)
-            ? requeuedClaim.claimedInboxSeq
-            : (dbWork.claimedInboxSeq ?? dbWork.lastDeliveredSeq ?? 0)
+          const resolvedClaimedInboxSeq = infoExactSeq !== null
+            ? (dbWork.lastConsumedSeq ?? 0)
+            : (matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedInboxSeq)
+                ? requeuedClaim.claimedInboxSeq
+                : (dbWork.claimedInboxSeq ?? dbWork.lastDeliveredSeq ?? 0))
           active = {
             workId: dbWork.workId,
             claimToken: dbWork.claimToken,
             claimedRevision: resolvedClaimedRevision,
             claimedInboxSeq: resolvedClaimedInboxSeq,
             deliveryKey: dbWork.activeDeliveryKey,
-            throughSeq: event.verifiedThroughSeq ?? event.info?.coordThroughSeq ?? resolvedClaimedInboxSeq,
+            throughSeq: infoExactSeq !== null ? 0 : (event.verifiedThroughSeq ?? event.info?.coordThroughSeq ?? resolvedClaimedInboxSeq),
+            exactSeq: infoExactSeq,
             logicalAddress: dbWork.logicalAddress,
             forceSettle: true,
             forceSettleStatus: dbWork.status,
@@ -3841,6 +6280,7 @@ export function install(rt) {
             })
           }
         } else if (activeAuth) {
+          if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
@@ -3864,6 +6304,7 @@ export function install(rt) {
             // blindly re-enter or fall through to conflict-requeuing failure settlement, even
             // after earlier zero-tool retries: always pause for explicit verification instead.
             if (activeAuth) {
+              if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
               const yielded = coordDb.yieldWork({
                 workId: active.workId,
                 ...activeAuth,
@@ -3889,6 +6330,7 @@ export function install(rt) {
             const hasDurableWake = openWaits.some(wait => wait.required === true || wait.kind === 'approval' || wait.kind === 'subagent')
             if (hasDurableWake) {
               if (activeAuth) {
+                if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
                 const yielded = coordDb.yieldWork({
                   workId: active.workId,
                   ...activeAuth,
@@ -3993,6 +6435,7 @@ export function install(rt) {
         const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
         if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents) {
           if (activeAuth) {
+            ackExactDeliveryIfNeeded(coordDb, active, event.turn)
             coordDb.yieldWork({
               workId: active.workId,
               ...activeAuth,
@@ -4008,8 +6451,11 @@ export function install(rt) {
           const parentWork = work.parentWorkId ? coordDb.getWork(work.parentWorkId) : undefined
           const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
           const origLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
-          const finalizeDone = (long) => {
-            if (isStopped(rt.coordDb)) return
+          const finalizeDone = (long, stagedResultRef) => {
+            if (isStopped(rt.coordDb)) {
+              if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+              return
+            }
             const forceSettleSnapshotValid = () => {
               const latest = rt.coordDb.getWork(active.workId)
               if (!latest || ['done', 'failed', 'stopped', 'paused', 'needs_verification'].includes(latest.status)) return false
@@ -4042,47 +6488,87 @@ export function install(rt) {
                       expectedInboxSeq: active.claimedInboxSeq,
                     }
                   : { force: true })
-            const res = rt.coordDb.transaction(() => {
-              if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
-                return { settled: false }
-              }
-              const settled = rt.coordDb.settleWork({
-                workId: active.workId,
-                outcome: 'done',
-                ...settleAuth,
-                ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-                summary: headOf(fullText, TEXT_KEPT),
-                ...(needsResultFile && typeof rt.keepResultFile === 'function'
-                  ? { resolveResultRef: () => rt.keepResultFile(active.workId, fullText) }
-                  : {}),
-                resultMeta: {
-                  ...buildResultMeta('done', fullText, undefined, long),
-                  ...(origLength !== undefined ? { resultLength: origLength } : {}),
-                },
+            let res
+            try {
+              res = rt.coordDb.transaction(() => {
+                if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
+                  return { settled: false }
+                }
+                ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
+                const settled = rt.coordDb.settleWork({
+                  workId: active.workId,
+                  outcome: 'done',
+                  ...settleAuth,
+                  ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
+                  summary: headOf(fullText, TEXT_KEPT),
+                  ...(stagedResultRef !== undefined ? { resultRef: stagedResultRef } : {}),
+                  resultMeta: {
+                    ...buildResultMeta('done', fullText, undefined, long),
+                    ...(origLength !== undefined ? { resultLength: origLength } : {}),
+                  },
+                })
+                if (settled.settled && origLength !== undefined) {
+                  try {
+                    rt.coordDb.updateApiMeta?.(active.workId, { resultLength: origLength })
+                  } catch (error) {
+                    warnPersistenceError(rt, `updating apiMeta resultLength for ${active.workId}`, error, { disposed })
+                  }
+                }
+                return settled
               })
-              if (settled.settled && origLength !== undefined) {
-                try { rt.coordDb.updateApiMeta?.(active.workId, { resultLength: origLength }) } catch {}
+            } catch (error) {
+              if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+              if (isStopped(rt.coordDb) || isWriteLeaseLossError(error)) return
+              throw error
+            }
+            if (res.settled) {
+              if (stagedResultRef !== undefined || needsStageResult) {
+                rt.commitStagedResultFile?.(active.workId, stagedResultRef, fullText)
               }
-              return settled
-            })
-            if (res.settled) emitWorkSettled({ outcome: 'done', ...res })
+              emitWorkSettled({ outcome: 'done', ...res })
+            } else if (stagedResultRef !== undefined) {
+              void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+            }
             queueMicrotask(() => void kickScheduler())
           }
-          if (fullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function') {
-            pendingAttachWorks.add(active.workId)
-            void rt.attachLong(fullText, `Answer from ${senderName}.txt`)
-              .then((long) => {
-                pendingAttachWorks.delete(active.workId)
-                finalizeDone(long)
-              })
-              .catch((error) => {
-                pendingAttachWorks.delete(active.workId)
-                rt.warn?.('ds-bot: attaching long answer for %s failed: %s', active.workId, error?.message ?? error)
-                finalizeDone(undefined)
-              })
+          const needsAttachLong = fullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function'
+          const needsStageResult = needsResultFile
+            && fullText.length > TEXT_KEPT
+            && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
+          if (needsAttachLong || needsStageResult) {
+            retainPendingAttach(active.workId)
+            let released = false
+            const releaseOnce = () => {
+              if (released) return
+              released = true
+              releasePendingAttach(active.workId)
+            }
+            void Promise.all([
+              needsAttachLong
+                ? rt.attachLong(fullText, `Answer from ${senderName}.txt`).catch((error) => {
+                    rt.warn?.('ds-bot: attaching long answer for %s failed: %s', active.workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+              needsStageResult
+                ? (typeof rt.keepResultAsync === 'function'
+                    ? rt.keepResultAsync(active.workId, fullText, { stage: true })
+                    : Promise.resolve().then(() => rt.keepResultFile(active.workId, fullText))
+                  ).catch((error) => {
+                    rt.warn?.('ds-bot: staging result file for %s failed: %s', active.workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+            ]).then(([long, stagedResultRef]) => {
+              releaseOnce()
+              finalizeDone(long, stagedResultRef)
+            }).catch((error) => {
+              releaseOnce()
+              rt.warn?.('ds-bot: settling long answer for %s failed: %s', active.workId, error?.message ?? error)
+            })
             return
           }
-          finalizeDone(undefined)
+          finalizeDone(undefined, undefined)
           return
         }
       }
@@ -4139,19 +6625,20 @@ export function install(rt) {
       ? work.meta.activeDirectContinuation
       : undefined
     const nonConsumingDelivery = activeDelivery?.consumesInbox === false
+    const exactSeq = nonConsumingDelivery ? null : (Number.isInteger(activeDelivery?.exactSeq) ? activeDelivery.exactSeq : null)
     return {
       workId: work.workId,
       claimToken: work.claimToken,
       claimedRevision: work.claimedRevision ?? work.revision,
-      claimedInboxSeq: work.claimedInboxSeq ?? work.lastDeliveredSeq ?? 0,
+      claimedInboxSeq: exactSeq !== null ? (work.lastConsumedSeq ?? 0) : (work.claimedInboxSeq ?? work.lastDeliveredSeq ?? 0),
       deliveryKey: work.activeDeliveryKey,
       ...(typeof activeContinuation?.continuationToken === 'string' && activeContinuation.continuationToken !== ''
         ? { continuationToken: activeContinuation.continuationToken }
         : {}),
-      throughSeq: nonConsumingDelivery
+      throughSeq: nonConsumingDelivery || exactSeq !== null
         ? 0
         : (Number.isInteger(activeDelivery?.throughSeq) ? activeDelivery.throughSeq : (work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0)),
-      exactSeq: nonConsumingDelivery ? null : (Number.isInteger(activeDelivery?.exactSeq) ? activeDelivery.exactSeq : null),
+      exactSeq,
       ...(activeDelivery?.consumesInbox !== undefined ? { consumesInbox: activeDelivery.consumesInbox === true } : {}),
       logicalAddress: work.logicalAddress,
     }
@@ -4238,7 +6725,7 @@ export function install(rt) {
     seedAdoptedLiveTurnEvidence(sessionId, work.activeDeliveryKey, deliveryStatus, work.activeTurn)
 
     if (deliveryStatus?.status !== 'queued') {
-      markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+      markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       return { adopted: true, woken: false }
     }
 
@@ -4270,7 +6757,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
         }
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: false }
       }
 
@@ -4308,7 +6795,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false }
         }
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: true }
       }
 
@@ -4323,7 +6810,7 @@ export function install(rt) {
       // (duplicate delivery): fail closed to `needs_verification` and unblock waiting parents (#2808).
       if (rechecked?.status === 'queued' && agent.status !== 'running') {
         const paused = coordDb.transaction(() => {
-          if (!snapshotStillMatches()) return undefined
+          if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
             status: 'needs_verification',
             reason: 'parked_delivery_missing_from_inbox',
@@ -4341,7 +6828,7 @@ export function install(rt) {
         return { adopted: false, woken: false, paused }
       }
       const reconciled = coordDb.transaction(() => {
-        if (!snapshotStillMatches()) return { action: 'stale_snapshot' }
+        if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return { action: 'stale_snapshot' }
         return coordDb.reconcileDeliveryStatus({
           workId: work.workId,
           deliveryStatus: rechecked,
@@ -4354,7 +6841,7 @@ export function install(rt) {
         return { adopted: false, woken: false, reconciled }
       }
       if (rechecked?.consumed === true || rechecked?.status === 'running' || rechecked?.status === 'completed') {
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       }
       if (reconciled.action === 'adopt_live') {
         const occupying = pruneStaleActiveClaim(sessionId)
@@ -4385,7 +6872,7 @@ export function install(rt) {
         // The parked input has already been re-admitted to the live Agent. A flush
         // timeout is a durability signal, not a wake failure: the running turn keeps
         // the exact claim it needs for settlement instead of being paused blind.
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         rt.warn?.('ds-bot: post-wake flush for adopted delivery %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         return { adopted: true, woken: true, flushError: error }
       }
@@ -4554,13 +7041,17 @@ export function install(rt) {
         // helpers belonging to another turn are never interrupted.
         const preAuthorized = directAuthority || ownsLiveCommittedTurn()
         if (preAuthorized) {
-          await rt.stopSubagents?.(sessionId).catch(() => {})
+          await rt.stopSubagents?.(sessionId).catch((error) => {
+            warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
+          })
         } else if (workId) {
           for (const childId of rt.subagentsForWork?.(sessionId, workId) ?? []) {
             ownedSubagentChildIds.add(childId)
           }
           if (ownedSubagentChildIds.size > 0) {
-            await rt.stopSubagents?.(sessionId, { workId, childIds: [...ownedSubagentChildIds] }).catch(() => {})
+            await rt.stopSubagents?.(sessionId, { workId, childIds: [...ownedSubagentChildIds] }).catch((error) => {
+              warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
+            })
           }
         }
         const matchesWorkInput = msg => workId && (
@@ -4592,21 +7083,31 @@ export function install(rt) {
               agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
               cancelledAgent = true
               if (Number.isInteger(turn)) cancelledTurns.push({ sessionId, turn })
-            } catch {}
+            } catch (error) {
+              warnPersistenceError(rt, `cancelling running agent for ${sessionId}`, error, { disposed })
+            }
           }
           try {
             let removed = false
             for (const msg of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
               if (!matchesWorkInput(msg)) continue
-              try { removed = agent.inbox?.remove?.(msg.id) === true || removed } catch {}
+              try {
+                removed = agent.inbox?.remove?.(msg.id) === true || removed
+              } catch (error) {
+                warnPersistenceError(rt, `removing queued inbox message ${msg.id} for ${sessionId}`, error, { disposed })
+              }
             }
             if (hydrated && removed) await ctx.sessions?.flush?.(agent.session)
-          } catch {}
+          } catch (error) {
+            warnPersistenceError(rt, `sweeping queued inbox for ${sessionId}`, error, { disposed })
+          }
           if (cancelledAgent && typeof rt.redriveInbox === 'function'
             && !(typeof by === 'string' && by.startsWith('roster:'))
             && ((agent.inbox?.nextTurn?.length ?? 0) > 0 || (agent.inbox?.nextStep?.length ?? 0) > 0)) {
             const redrive = rt.redriveInbox
-            void agent.whenIdle?.().then(() => { redrive(agent) }).catch(() => {})
+            void agent.whenIdle?.().then(() => { redrive(agent) }).catch((error) => {
+              warnPersistenceError(rt, `redriving inbox for ${sessionId}`, error, { disposed })
+            })
           }
         }
       }
@@ -4620,7 +7121,9 @@ export function install(rt) {
             activeWorkClaims.delete(workId)
             if (activeClaims.get(currentMappedSession)?.workId === workId) activeClaims.delete(currentMappedSession)
           }
-        } catch {}
+        } catch (error) {
+          warnPersistenceError(rt, `releasing active claim for ${workId}`, error, { disposed })
+        }
         const holds = (stoppingWorkIds.get(workId) ?? 1) - 1
         if (holds > 0) stoppingWorkIds.set(workId, holds)
         else stoppingWorkIds.delete(workId)
@@ -4635,9 +7138,18 @@ export function install(rt) {
     return { stopped: Boolean(settledResult?.settled || sessionId), work: settledResult?.work, cancelledTurns }
   }
 
+  // Single-flight coalescing for cold `sessionQuery.observeSession` reads. DSH's
+  // `SessionObservationReader` has a small LRU cache (5 entries) and does not coalesce
+  // concurrent cold misses; sharing an in-flight read avoids parallel full-log parses of
+  // the same cold `.jsonl` file while still honoring each caller's independent AbortSignal.
+  const inFlightColdObservations = new Map() // sessionId -> { query, controller, waiters, done, promise }
+
   ctx.effect?.(() => () => {
     disposed = true
     offAdopted?.()
+    offNoteCacheReleased?.()
+    offNoteCacheArchived?.()
+    sessionNoteCacheById.clear()
     clearRetryTimer()
     clearReconcileTimer()
     idleWatchers.clear()
@@ -4657,6 +7169,7 @@ export function install(rt) {
     turnObservedUserMessages.clear()
     preStepAcceptedContinuations.clear()
     pendingContinuationFlushes.clear()
+    pendingCommittedNoteFlushes.clear()
     latestObservedTurn.clear()
     pendingBotIds.clear()
     pendingWorkIds.clear()
@@ -4665,11 +7178,55 @@ export function install(rt) {
     pendingTurnVerifications.clear()
     for (const workId of transientRetryTimers.keys()) clearTransientRetryTimer(workId)
     for (const off of coordDbUnsubscribers.splice(0)) {
-      try { off() } catch {}
+      try { off() } catch { /* best-effort listener cleanup during disposal */ }
     }
     dispatchErrorListeners.clear()
     workSettledListeners.clear()
+    for (const flight of inFlightColdObservations.values()) {
+      flight.done = true
+      try { flight.controller.abort() } catch { /* ignore abort errors during plugin dispose */ }
+    }
+    inFlightColdObservations.clear()
   }, 'ds-bot: dsh adapter')
+
+  function abortedObservationResult(signal) {
+    return {
+      status: 'error',
+      error: Object.assign(new Error('session observation was aborted'), {
+        code: 'SESSION_QUERY_ABORTED',
+        cause: signal?.reason,
+      }),
+    }
+  }
+
+  function awaitColdObservationFlight(sessionId, flight, signal) {
+    if (signal?.aborted) return Promise.resolve(abortedObservationResult(signal))
+    flight.waiters += 1
+    return new Promise((resolve) => {
+      let settled = false
+      const release = () => {
+        if (settled) return
+        settled = true
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+        flight.waiters -= 1
+        if (flight.waiters <= 0 && !flight.done) {
+          flight.done = true
+          if (inFlightColdObservations.get(sessionId) === flight) inFlightColdObservations.delete(sessionId)
+          try { flight.controller.abort(signal?.reason) } catch { /* ignore abort errors when last waiter cancels */ }
+        }
+      }
+      const onAbort = signal ? () => {
+        release()
+        resolve(abortedObservationResult(signal))
+      } : null
+      if (signal && onAbort) signal.addEventListener('abort', onAbort, { once: true })
+      flight.promise.then((result) => {
+        if (settled) return
+        release()
+        resolve(result)
+      })
+    })
+  }
 
   // Shared durable session evidence reader used by `bot-tasks.js` and `channel.js`.
   // Works on official DSH (`sessionQuery.observeSession` / `inspectSession` / `readSession`,
@@ -4707,6 +7264,44 @@ export function install(rt) {
     // `obs.source` ('prepared' vs 'live') so durability callers never mistake a mid-read
     // live-preferred switch for persisted disk evidence.
     if (typeof query?.observeSession === 'function') {
+      if (getLiveSession() === undefined && !signal?.aborted) {
+        let flight = inFlightColdObservations.get(sessionId)
+        if (flight === undefined || flight.query !== query || flight.done) {
+          const controller = new AbortController()
+          flight = { query, controller, waiters: 0, done: false, promise: null }
+          inFlightColdObservations.set(sessionId, flight)
+          const currentFlight = flight
+          currentFlight.promise = (async () => {
+            let obs
+            try {
+              obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: controller.signal })
+              const events = Array.isArray(obs?.events) ? [...obs.events] : []
+              const isPrepared = obs?.source === 'prepared'
+              const source = isPrepared ? 'persisted' : (obs?.source === 'live' ? 'live' : 'unknown')
+              return { status: 'ok', events, persisted: isPrepared, source }
+            } catch (error) {
+              if (isMissingSessionError(error) || isNotFoundSessionError(error)) {
+                return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+              }
+              return { status: 'error', error }
+            } finally {
+              currentFlight.done = true
+              if (inFlightColdObservations.get(sessionId) === currentFlight) {
+                inFlightColdObservations.delete(sessionId)
+              }
+              try { obs?.[Symbol.dispose]?.() } catch { /* best-effort dispose of cold observation handle */ }
+            }
+          })()
+        }
+        const shared = await awaitColdObservationFlight(sessionId, flight, signal)
+        if (shared.status === 'ok') {
+          return preferLiveIfNewer({ ...shared, events: [...shared.events] })
+        }
+        if (shared.status === 'not_found') {
+          return preferLiveIfNewer({ ...shared, events: [] })
+        }
+        return shared
+      }
       let obs
       try {
         obs = await query.observeSession(sessionId, { projectionMode: 'none', signal })
@@ -4720,7 +7315,7 @@ export function install(rt) {
         }
         return { status: 'error', error }
       } finally {
-        try { obs?.[Symbol.dispose]?.() } catch {}
+        try { obs?.[Symbol.dispose]?.() } catch { /* best-effort observer disposal */ }
       }
     }
     const persistence = serviceOf(ctx, 'sessionPersistence')
@@ -4743,7 +7338,7 @@ export function install(rt) {
         }
         return { status: 'error', error }
       } finally {
-        try { await handle?.close?.() } catch {}
+        try { await handle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
     }
     if (typeof query?.inspectSession === 'function') {
@@ -4809,6 +7404,8 @@ export function install(rt) {
   // zero-wake notes survive part switches and missing-session recovery (#2004).
   const moveSilentNotes = async (fromSessionId, toSessionId) => {
     if (typeof fromSessionId !== 'string' || fromSessionId === '' || typeof toSessionId !== 'string' || toSessionId === '' || fromSessionId === toSessionId) return
+    invalidateSessionNoteEventCache(fromSessionId)
+    invalidateSessionNoteEventCache(toSessionId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     try {
@@ -4822,12 +7419,13 @@ export function install(rt) {
   }
 
   function retireForegroundNotes(botId, freshId) {
+    invalidateSessionNoteEventCache(freshId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     const work = coordDb.getForegroundWork(botId)
     if (work === undefined) return
     coordDb.transaction(() => {
-      for (const note of coordDb.listInbox(work.workId, { unreadOnly: true, limit: Infinity })) {
+      for (const note of coordDb.listInbox(work.workId, { unreadOnly: true, kind: 'note', limit: Infinity })) {
         if (note.kind === 'note' && !currentNote(work, note)) coordDb.ackInboxSeq(work.workId, note.seq)
       }
       coordDb.rebindSession(work.workId, freshId)
@@ -4867,6 +7465,7 @@ export function install(rt) {
       if (pending !== undefined) await pending.catch(() => {})
     },
     dispatchNote,
+    drainPendingNotes,
     moveSilentNotes,
     movePartDeliveryClaim,
     noteHeldPartDeliveryRecovery,

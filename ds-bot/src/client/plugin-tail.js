@@ -25,6 +25,7 @@ import {
   makeTailContext,
 } from './request-registry.js'
 import { SecretTail } from './secret-card.js'
+import { SessionRecoveryTail } from './session-recovery-card.js'
 import { IntoTranscript, RequestTail } from './transcript-tail.js'
 import { ViewTail } from './widget-cell.js'
 
@@ -33,9 +34,15 @@ import { ViewTail } from './widget-cell.js'
  * the conversation tail, reading from `useSessionStatus` with `ctx.use.cards` available
  * so inline-drawn approvals never double-render (and fail open when `callId` is absent).
  */
+const interactionFromEntry = (entry) => entry?.pendingInteraction ?? (entry?.kind ? entry : undefined)
+
 export function InteractionTail({ ctx }) {
-  const raw = ctx.use.sessionStatus(map => map?.get?.(ctx.sessionId)?.pendingInteraction)
-    ?? ctx.pendingInteraction
+  // DSH 0.3.0 moved pending interactions off `uiSession.sessionStatus` onto
+  // `uiSession.pendingInteractions`. Read both unconditionally so hook order stays
+  // stable across 0.2.2 and 0.3.0 hosts.
+  const fromPending = ctx.use.pendingInteractions(map => interactionFromEntry(map?.get?.(ctx.sessionId)))
+  const fromStatus = ctx.use.sessionStatus(map => interactionFromEntry(map?.get?.(ctx.sessionId)))
+  const raw = fromPending ?? fromStatus ?? ctx.pendingInteraction
   const apv = interactionApprovalOf(raw)
   const drawn = ctx.use.cards(state => (apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false))
   const botName = ctx.use.roster(r => (ctx.botId ? (r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? '') : ''))
@@ -64,6 +71,12 @@ export function InteractionTail({ ctx }) {
 }
 
 export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
+  {
+    kind: 'session-recovery',
+    order: TAIL_ORDER.SESSION_RECOVERY,
+    scope: 'any',
+    render: ctx => h(SessionRecoveryTail, { ctx }),
+  },
   {
     kind: 'model-choice',
     order: TAIL_ORDER.MODEL_CHOICE,
@@ -157,7 +170,9 @@ export function PluginTail({
   useWork,
   useUi,
   useSessionStatus,
+  usePendingInteractions,
   useSessions,
+  useSession,
   pendingInteraction = null,
 }) {
   const isRoom = useRoster?.(value => value.roomsById?.[sessionId] !== undefined) === true
@@ -181,7 +196,9 @@ export function PluginTail({
       useWork,
       useUi,
       useSessionStatus,
+      usePendingInteractions,
       useSessions,
+      useSession,
     },
   })
   return h(IntoTranscript, { key: sessionId, blank: true, selectors: DSH_COLUMN_SELECTORS },
