@@ -476,7 +476,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
 })
 
 test('AppearancePage preset and default accent swatches cancel pending debounced custom accent', async () => {
-  const code = await loadClientBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadClientBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   const icon = () => null
@@ -520,7 +520,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
         setPrefs: patch => { saved.push(patch); return Promise.resolve() },
         folders: () => Promise.resolve({ team: '/tmp/work' }),
       }
-      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page: 'appearance', id: null, roster, actions, useUpdate: sel => sel({}),
       }))
       const colorInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'color')[0]

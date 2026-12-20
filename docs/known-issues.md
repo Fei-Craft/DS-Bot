@@ -2,6 +2,15 @@
 
 English | [中文](known-issues.zh.md)
 
+## Figma remote MCP cannot be connected directly
+
+Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients approved in the Figma MCP catalog and rejects Dynamic Client Registration from unlisted clients with `HTTP 403 Forbidden` ([#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)). Custom Figma OAuth apps cannot request the `mcp:connect` scope either.
+
+**Workaround (official local MCP server):**
+
+1. In the **Figma desktop app**, enable the Dev Mode local MCP server (requires a Dev or Full seat; listens at `http://127.0.0.1:3845/mcp` by default).
+2. In DS Bot, open **Settings → Connectors → Design → Figma** and click **Add local server** (or open **Custom → Address**, enter `http://127.0.0.1:3845/mcp`, and leave **Sign in** off).
+
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
 If `kiro-cli chat --list-models` shows the expected models only when you set a proxy in the terminal, configure DS Bot to start Kiro with that same proxy ([#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)).
