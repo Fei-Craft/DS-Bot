@@ -36678,6 +36678,78 @@ var PAGE_LOADING = "data-page-loading";
 // src/shared/motion-rest.js
 var REST_MS = 3e4;
 
+// src/client/focus-modality.js
+var NAV_KEYS = /* @__PURE__ */ new Set([
+  "Tab",
+  "F6",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "Escape"
+]);
+var NON_TEXT_INPUT_TYPES = /* @__PURE__ */ new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit"
+]);
+function isEditable(el) {
+  if (!el || typeof el !== "object") return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = String(el.type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return Boolean(el.isContentEditable);
+}
+var activeByDoc = /* @__PURE__ */ new WeakMap();
+function installFocusModality(doc = typeof document === "undefined" ? null : document) {
+  const root = doc?.documentElement;
+  if (!doc || !root) return () => {
+  };
+  let state = activeByDoc.get(doc);
+  if (!state) {
+    const onKeyDown = (event) => {
+      if (!event || event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key;
+      if (key === "Tab" || key === "F6" || NAV_KEYS.has(key) && !isEditable(event.target)) {
+        root.setAttribute("data-bt-kbd", "");
+      }
+    };
+    const onPointerDown = () => {
+      root.removeAttribute("data-bt-kbd");
+    };
+    doc.addEventListener("keydown", onKeyDown, true);
+    doc.addEventListener("pointerdown", onPointerDown, true);
+    state = { count: 0, onKeyDown, onPointerDown };
+    activeByDoc.set(doc, state);
+  }
+  state.count += 1;
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    state.count -= 1;
+    if (state.count <= 0) {
+      doc.removeEventListener("keydown", state.onKeyDown, true);
+      doc.removeEventListener("pointerdown", state.onPointerDown, true);
+      root.removeAttribute("data-bt-kbd");
+      activeByDoc.delete(doc);
+    }
+  };
+}
+
 // src/client/motion-rest.js
 var INPUTS = ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"];
 var CHANGES = ["animationstart", "animationcancel", "animationend"];
@@ -113074,78 +113146,6 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
 `;
-
-// src/client/focus-modality.js
-var NAV_KEYS = /* @__PURE__ */ new Set([
-  "Tab",
-  "F6",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-  "Escape"
-]);
-var NON_TEXT_INPUT_TYPES = /* @__PURE__ */ new Set([
-  "button",
-  "checkbox",
-  "color",
-  "file",
-  "image",
-  "radio",
-  "range",
-  "reset",
-  "submit"
-]);
-function isEditable(el) {
-  if (!el || typeof el !== "object") return false;
-  const tag = String(el.tagName || "").toUpperCase();
-  if (tag === "TEXTAREA") return true;
-  if (tag === "INPUT") {
-    const type = String(el.type || "text").toLowerCase();
-    return !NON_TEXT_INPUT_TYPES.has(type);
-  }
-  return Boolean(el.isContentEditable);
-}
-var activeByDoc = /* @__PURE__ */ new WeakMap();
-function installFocusModality(doc = typeof document === "undefined" ? null : document) {
-  const root = doc?.documentElement;
-  if (!doc || !root) return () => {
-  };
-  let state = activeByDoc.get(doc);
-  if (!state) {
-    const onKeyDown = (event) => {
-      if (!event || event.metaKey || event.ctrlKey || event.altKey) return;
-      const key = event.key;
-      if (key === "Tab" || key === "F6" || NAV_KEYS.has(key) && !isEditable(event.target)) {
-        root.setAttribute("data-bt-kbd", "");
-      }
-    };
-    const onPointerDown = () => {
-      root.removeAttribute("data-bt-kbd");
-    };
-    doc.addEventListener("keydown", onKeyDown, true);
-    doc.addEventListener("pointerdown", onPointerDown, true);
-    state = { count: 0, onKeyDown, onPointerDown };
-    activeByDoc.set(doc, state);
-  }
-  state.count += 1;
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    state.count -= 1;
-    if (state.count <= 0) {
-      doc.removeEventListener("keydown", state.onKeyDown, true);
-      doc.removeEventListener("pointerdown", state.onPointerDown, true);
-      root.removeAttribute("data-bt-kbd");
-      activeByDoc.delete(doc);
-    }
-  };
-}
 
 // src/client/frame-watch.js
 var DESKTOP_SIDEBAR_SURFACE = ".dshDesktopSidebarSurface";

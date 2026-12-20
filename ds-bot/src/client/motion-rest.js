@@ -8,6 +8,9 @@
 import { REST_MS } from '../shared/motion-rest.js'
 
 export { REST_MS }
+// Re-export so app/ui/src/main.js can load both deferred post-paint interaction trackers
+// from the same chunk without adding a new cross-package import target.
+export { installFocusModality } from './focus-modality.js'
 
 const INPUTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']
 const CHANGES = ['animationstart', 'animationcancel', 'animationend']
