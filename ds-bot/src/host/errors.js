@@ -26,6 +26,7 @@ export function isWriteLeaseLossError(error) {
 
 export function warnPersistenceError(rt, operation, error, { disposed = false } = {}) {
   if (disposed || isWriteLeaseLossError(error)) return false
-  rt?.warn?.('ds-bot: %s failed: %s', operation, error?.message ?? error)
+  const detail = isInternalError(error) ? (error?.stack ?? error?.message ?? error) : (error?.message ?? error)
+  rt?.warn?.('ds-bot: %s failed: %s', operation, detail)
   return true
 }

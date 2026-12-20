@@ -2066,7 +2066,7 @@ export function install(rt) {
       void withSnapshotWrite(sessionId, async () => {
         if (canWriteNow() && seenTimes.get(sessionId) === time) {
           await writeText(seenPath(sessionId), time).catch((error) => {
-            warnPersistenceError(rt, `saving memory place for ${sessionId}`, error)
+            warnPersistenceError(rt, `saving memory place for ${sessionId}`, error, { disposed: snapshotPruneStopped })
           })
         }
       })
@@ -2144,7 +2144,7 @@ export function install(rt) {
                 if (canWriteNow() && frozen.get(sessionId) === snap.text) {
                   missingSnapshots.delete(path)
                   await writeText(path, snap.text).catch((error) => {
-                    warnPersistenceError(rt, `saving memory snapshot for ${sessionId}`, error)
+                    warnPersistenceError(rt, `saving memory snapshot for ${sessionId}`, error, { disposed: snapshotPruneStopped })
                   })
                 }
               })
@@ -2342,7 +2342,7 @@ export function install(rt) {
             void withSnapshotWrite(sessionId, async () => {
               if (canWriteNow() && frozen.get(sessionId) === ownFullLegacy) {
                 await writeText(path, ownFullLegacy).catch((error) => {
-                  warnPersistenceError(rt, `saving memory snapshot for ${bot.name}`, error)
+                  warnPersistenceError(rt, `saving memory snapshot for ${bot.name}`, error, { disposed: snapshotPruneStopped })
                 })
               }
             })

@@ -100,6 +100,21 @@ describe('host persistence error helper (errors.js)', () => {
     assert.equal(warnPersistenceError(rt, 'acknowledging inbox', unexpected), true)
     assert.equal(warnings.length, 1)
     assert.match(warnings[0], /ds-bot: acknowledging inbox failed: SQLITE_IOERR: disk I\/O error/)
+
+    // Internal programming and errno errors retain their stack trace for debugging.
+    warnings.length = 0
+    const bug = new TypeError('cannot read properties of undefined')
+    assert.equal(warnPersistenceError(rt, 'flushing state', bug), true)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /ds-bot: flushing state failed: TypeError: cannot read properties of undefined/)
+    assert.match(warnings[0], /\n\s+at /)
+
+    warnings.length = 0
+    const fsErr = Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    assert.equal(warnPersistenceError(rt, 'writing snapshot', fsErr), true)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /ds-bot: writing snapshot failed: Error: disk full/)
+    assert.match(warnings[0], /\n\s+at /)
   })
 })
 
@@ -220,6 +235,32 @@ describe('dsh-adapter.js ack-before-mark gating', () => {
       })
       assert.equal(deliveredPairs.some(d => d.id === 'ex-2' && d.sessionId === 'sess-a'), true)
       assert.equal(warnings.length, 0)
+
+      // 6) Unexpected coordDb.listInbox failure inside markWorkDeliveredPairs emits a warning.
+      const realListInbox = rt.coordDb.listInbox.bind(rt.coordDb)
+      rt.coordDb.listInbox = () => { throw new Error('SQLITE_IOERR: listInbox read failed') }
+      try {
+        rt.notifyTurnLifecycle({
+          type: 'turn/user-message',
+          sessionId: 'sess-a',
+          turn: 5,
+          source: { coordWorkId: work.workId, coordExactSeq: row1.seq },
+        })
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0], /marking exact delivered pairs for .* failed: SQLITE_IOERR: listInbox read failed/)
+
+        warnings.length = 0
+        rt.notifyTurnLifecycle({
+          type: 'turn/user-message',
+          sessionId: 'sess-a',
+          turn: 6,
+          source: { coordWorkId: work.workId, coordThroughSeq: row2.seq },
+        })
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0], /marking delivered pairs for .* failed: SQLITE_IOERR: listInbox read failed/)
+      } finally {
+        rt.coordDb.listInbox = realListInbox
+      }
     } finally {
       await ctx.disposeAll()
     }
@@ -477,6 +518,24 @@ describe('memory.js async writeText rejection logging', () => {
         warnings.some(msg => msg.includes('saving memory place for sess-mem-2 failed')),
         false,
         `expected ELOCKLOST on async writeText to stay silent, got: ${JSON.stringify(warnings)}`,
+      )
+
+      // Verify teardown window suppresses async writeText warnings once disposed.
+      warnings.length = 0
+      leaseBehavior = 'ok'
+      writeFileSync(join(snapshotsDir, 'sess-mem-1.md'), 'stale')
+      const pruneRun3 = rt.pruneMemorySnapshots()
+      await new Promise(resolve => setImmediate(resolve))
+      leaseBehavior = 'ioerr'
+      rt.freshMemoryView('sess-mem-1')
+      const disposeRun = ctx.disposeAll()
+      await Promise.all([pruneRun3, disposeRun])
+      await new Promise(resolve => setTimeout(resolve, 100))
+
+      assert.equal(
+        warnings.some(msg => msg.includes('saving memory place for sess-mem-1 failed')),
+        false,
+        `expected disposed async writeText failure to stay silent, got: ${JSON.stringify(warnings)}`,
       )
     } finally {
       await ctx.disposeAll()

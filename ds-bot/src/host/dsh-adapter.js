@@ -5271,7 +5271,9 @@ export function install(rt) {
         const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
           .filter(row => row.seq === resolvedExactSeq)
         markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
-      } catch { /* best-effort */ }
+      } catch (error) {
+        warnPersistenceError(rt, `marking exact delivered pairs for ${work.workId}`, error, { disposed })
+      }
       return
     }
     const bound = Number.isInteger(throughSeq) && throughSeq > 0
@@ -5282,7 +5284,9 @@ export function install(rt) {
       const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
         .filter(row => row.seq <= bound)
       markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
-    } catch { /* best-effort */ }
+    } catch (error) {
+      warnPersistenceError(rt, `marking delivered pairs for ${work.workId}`, error, { disposed })
+    }
   }
 
   async function dispatchClaimedWork(claim, { onError, syncCallerWaiting = false } = {}) {
