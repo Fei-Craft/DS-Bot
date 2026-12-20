@@ -5,7 +5,7 @@ import { createElement as h, useRef } from 'react'
 import { Dialog } from './ui/dialog.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { ProviderLogo, matchProviderId } from './provider-logos.js'
-import { DEFAULT_PRICING_UPDATED_AT, compact, formatUsd } from './usage-data.js'
+import { DEFAULT_PRICING_UPDATED_AT, compact, formatUsd } from '../shared/usage-data.js'
 import { t } from './i18n.js'
 
 export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {

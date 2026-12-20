@@ -1,6 +1,6 @@
 import { t } from './i18n.js'
 import { STORAGE } from './storage.js'
-import { compact, formatUsd } from './usage-data.js'
+import { compact, formatUsd } from '../shared/usage-data.js'
 
 // Notifications for a window the user is not looking at (#1504): which events deserve
 // one, what it may say, and the switches that keep it quiet. The shell decides whether
