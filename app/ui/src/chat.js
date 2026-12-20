@@ -763,9 +763,11 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
           sessionId: targetId,
         })
       }
+      const isFresh = isFirstAttempt && (freshFirstAttempt || request.fresh === true) && !request.attempted && !forceReupload
+      request.attempted = true
       const sendOpts = {
         requestId: request.requestId,
-        ...(isFirstAttempt && freshFirstAttempt ? { fresh: true } : {}),
+        ...(isFresh ? { fresh: true } : {}),
         ...(staged.images.length > 0 ? { images: staged.images } : {}),
         ...(staged.files.length > 0 ? { files: staged.files } : {}),
         ...(sendMode === 'steer' ? { mode: 'steer' } : {}),
