@@ -714,3 +714,275 @@ test('out-of-order cold-reconstructed lifecycle records do not falsely mark hasL
   )
 })
 
+test('stopRoomWork and rt.deleteRoom (onRoomDelete) clear liveHeadCleanCache even when no new ledger rows are written', async (t) => {
+  const { ctx, rt } = await startHost(t)
+  const { room } = installRoom(rt, 'r-clear-head', { sessionId: 'room-s-clear-head' })
+  const book = `group-${room.id}`
+  const base = 1_736_100_000_000
+
+  // One persisted non-session user row that settles the closed interrupted turn below.
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: 'Settled turn',
+    rpcId: 'rpc-clear-1',
+    messageId: 'msg-clear-1',
+    time: base,
+  })
+  room.seq = 1
+  await rt.ledger.written(book)
+
+  const events = [
+    {
+      seq: 1,
+      type: 'user/message',
+      time: base,
+      data: { id: 'msg-clear-1', content: [{ type: 'text', text: 'Settled turn' }], source: { kind: 'user', rpcId: 'rpc-clear-1' } },
+    },
+    { seq: 2, type: 'turn/end', time: base + 1, data: { reason: { kind: 'interrupted' } } },
+  ]
+  const session = {
+    id: room.sessionId,
+    get seq() {
+      return events.length
+    },
+    snapshotEvents: () => [...events],
+  }
+  const agent = {
+    id: room.sessionId,
+    status: 'idle',
+    session,
+    inbox: {
+      nextStep: [],
+      nextTurn: [],
+      remove(id) {
+        this.nextStep = this.nextStep.filter(m => m.id !== id)
+        this.nextTurn = this.nextTurn.filter(m => m.id !== id)
+      },
+    },
+  }
+  const agentsMap = new Map([[room.sessionId, agent]])
+  const origGet = ctx.get?.bind(ctx)
+  ctx.get = name => (name === 'agents' ? agentsMap : origGet?.(name))
+  ctx.sessions = {
+    ...ctx.sessions,
+    get: sid => (sid === room.sessionId ? session : undefined),
+    flush: async () => true,
+  }
+
+  let releaseTurn
+  t.after(() => releaseTurn?.())
+  const turnStarted = new Promise((resolve) => {
+    rt.deliver = async (args) => {
+      resolve(args)
+      await new Promise((r) => { releaseTurn = r })
+      rt.roomWaiters.get(args.exchangeId)?.resolve('done')
+      return { ok: true }
+    }
+  })
+
+  // Open a real active round (matching Test 2's deterministic pause in onDeliver), then mark its
+  // opening user dispatch settled so openPendingBySeq is empty and hasBlockingPendingLedgerHead
+  // exercises liveHeadCleanCache directly.
+  const relay = rt.teamTools.find(tool => tool.name === 'group_relay')
+  assert.ok(relay, 'group_relay tool should be registered')
+  rt.roomInbox.set(room.id, [{ text: 'Keep round active', rpcId: 'rpc-keep-active' }])
+  await relay.execute({ roundId: 'round-clear-check' }, { agent })
+  await turnStarted
+  await rt.ledger.written(book)
+  const openingPending = rt.ledger.records(book).find(rec => rec?.rpcId === 'rpc-keep-active' && Number.isInteger(rec?.seq))
+  assert.ok(openingPending, 'opening round post should be recorded in the ledger')
+  rt.ledger.append(book, { event: 'dispatched', targetSeq: openingPending.seq, all: true, time: Date.now() })
+  await rt.ledger.written(book)
+
+  const roundEntry = [...rt.roomProgress.entries()].find(([, r]) => r.roomId === room.id)
+  assert.ok(roundEntry, 'active round should be present in roomProgress')
+  const [roundKey, activeRound] = roundEntry
+
+  // Start from a clean liveHeadCleanCache before counting persistedSnapshot calls.
+  // Re-open the round's nudge path with an already-committed user message in agent.inbox.nextTurn:
+  // hasDrainableInbox calls hasBlockingPendingLedgerHead(room), and pruneCommittedRoomInbox drops
+  // the duplicate without appending any new ledger rows.
+  let persistedSnapshotCalls = 0
+  const realPersistedSnapshot = rt.ledger.persistedSnapshot.bind(rt.ledger)
+  rt.ledger.persistedSnapshot = (requestedBook) => {
+    if (requestedBook === book) persistedSnapshotCalls += 1
+    return realPersistedSnapshot(requestedBook)
+  }
+  let probeSeq = 0
+  const triggerHeadCheck = async () => {
+    const before = persistedSnapshotCalls
+    activeRound.unwritableInboxIds?.clear?.()
+    agent.inbox.nextTurn = [{
+      id: `msg-clear-probe-${++probeSeq}`,
+      content: [{ type: 'text', text: 'Settled turn' }],
+      source: { kind: 'user', rpcId: 'rpc-clear-1' },
+    }]
+    activeRound.nudge?.()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    agent.inbox.nextTurn = []
+    return persistedSnapshotCalls - before
+  }
+
+  // Clear liveHeadCleanCache from the initial relay.execute via agent/disposed so our first check is cold.
+  ctx.emit('agent/disposed', { agent })
+
+  // Each triggerHeadCheck runs `pruneCommittedRoomInbox` (+1 persistedSnapshot call) plus
+  // `hasBlockingPendingLedgerHead` (+1 persistedSnapshot call ONLY on a liveHeadCleanCache miss).
+  // 1. Cold check misses liveHeadCleanCache (+2) and populates it.
+  assert.equal(await triggerHeadCheck(), 2, 'initial cold check should miss liveHeadCleanCache (+2 persistedSnapshot calls)')
+
+  // 2. Repeated check hits liveHeadCleanCache (+1 from pruneCommittedRoomInbox only).
+  assert.equal(await triggerHeadCheck(), 1, 'cached liveHeadCleanCache hit should skip persistedSnapshot in hasBlockingPendingLedgerHead')
+
+  // 3. stopRoomWork with no active round / pending dispatches appends 0 ledger rows, yet must clear liveHeadCleanCache.
+  const lenBeforeStop = rt.ledger.records(book).length
+  rt.roomProgress.delete(roundKey)
+  await rt.stopRoomWork(room.id)
+  rt.roomProgress.set(roundKey, activeRound)
+  assert.equal(rt.ledger.records(book).length, lenBeforeStop, 'stopRoomWork should not append ledger rows when nothing is pending')
+  assert.equal(await triggerHeadCheck(), 2, 'stopRoomWork must invalidate liveHeadCleanCache even without new ledger rows')
+
+  // 4. Subsequent check hits the repopulated liveHeadCleanCache.
+  assert.equal(await triggerHeadCheck(), 1, 'repopulated liveHeadCleanCache should hit again')
+
+  // 5. Deleting the room fires rt.onRoomDelete, which must independently clear liveHeadCleanCache
+  // even when dropGroupLines / stopRoomWork / ledger.drop are no-ops.
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+  const origDropGroupLines = rt.dropGroupLines
+  const origStopRoomWork = rt.stopRoomWork
+  const origLedgerDrop = rt.ledger.drop
+  rt.dropGroupLines = () => {}
+  rt.stopRoomWork = async () => false
+  rt.ledger.drop = () => {}
+  rt.roomProgress.delete(roundKey)
+  try {
+    await rt.deleteRoom(room.id)
+  } finally {
+    rt.dropGroupLines = origDropGroupLines
+    rt.stopRoomWork = origStopRoomWork
+    rt.ledger.drop = origLedgerDrop
+  }
+  // Re-register the same room id pointing to the same session/book to verify the cache entry was deleted.
+  rt.state.rooms[room.id] = room
+  rt.roomOwners?.set?.(room.sessionId, room.id)
+  rt.indexSessions?.()
+  rt.roomProgress.set(roundKey, activeRound)
+  assert.equal(await triggerHeadCheck(), 2, 'rt.onRoomDelete must clear liveHeadCleanCache for deleted rooms')
+
+  releaseTurn()
+  await Promise.all(rt.roomRounds(room.id))
+})
+
+test('extraRoomEvents fallback and mismatched events.length !== session.seq do not poison unhandledTurnScanCache.sessionSeq', async (t) => {
+  const { ctx, rt } = await startHost(t)
+  const { room } = installRoom(rt, 'r-seq-guard', { sessionId: 'room-s-seq-guard' })
+  const book = `group-${room.id}`
+  const base = Date.now() - 5_000
+
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: 'Completed turn',
+    dispatch: 'pending',
+    rpcId: 'rpc-done-1',
+    messageId: 'msg-done-1',
+    time: base,
+  })
+  rt.ledger.append(book, {
+    event: 'dispatched',
+    targetSeq: 1,
+    all: true,
+    time: base + 1,
+  })
+  room.seq = 1
+  await rt.ledger.written(book)
+
+  const staleEvents = [
+    {
+      seq: 1,
+      type: 'user/message',
+      time: base,
+      data: { id: 'msg-done-1', content: [{ type: 'text', text: 'Completed turn' }], source: { kind: 'user', rpcId: 'rpc-done-1' } },
+    },
+    { seq: 2, type: 'turn/end', time: base + 1, data: { reason: { kind: 'completed' } } },
+  ]
+  const fullEvents = [
+    ...staleEvents,
+    {
+      seq: 3,
+      type: 'user/message',
+      time: base + 10,
+      data: { id: 'msg-unhandled-2', content: [{ type: 'text', text: 'Unlanded turn' }], source: { kind: 'user', rpcId: 'rpc-unhandled-2' } },
+    },
+    { seq: 4, type: 'turn/end', time: base + 11, data: { reason: { kind: 'interrupted' } } },
+  ]
+
+  // Part A: stopRoomWork starts cold (reading stale 2-event cold evidence), then a live session
+  // without snapshotEvents (at seq: 4) appears before cancelAllPendingRoomLedgerDispatches runs.
+  // Falling back to extraRoomEvents must NOT stamp sessionSeq = 4 onto liveSession.
+  const session = {
+    id: room.sessionId,
+    seq: fullEvents.length, // 4
+    snapshotEvents: undefined,
+  }
+  const agent = {
+    id: room.sessionId,
+    status: 'idle',
+    session,
+    inbox: { nextStep: [], nextTurn: [] },
+  }
+  const agentsMap = new Map()
+  const origGet = ctx.get?.bind(ctx)
+  ctx.get = name => (name === 'agents' ? agentsMap : origGet?.(name))
+  let liveSessionRegistered = false
+  ctx.sessions = {
+    ...ctx.sessions,
+    get: sid => (liveSessionRegistered && sid === room.sessionId ? session : undefined),
+    flush: async () => true,
+  }
+  let returnFull = false
+  rt.readSessionEvidence = async (sid) => {
+    if (!liveSessionRegistered) {
+      // Register the live session (without snapshotEvents) mid-stop so cancelAllPendingRoomLedgerDispatches
+      // sees liveRoomSession !== undefined but falls back to extraRoomEvents (length 2).
+      liveSessionRegistered = true
+      agentsMap.set(room.sessionId, agent)
+    }
+    return {
+      status: 'ok',
+      persisted: true,
+      events: sid === room.sessionId ? (returnFull ? [...fullEvents] : [...staleEvents]) : [],
+    }
+  }
+
+  await rt.stopRoomWork(room.id)
+
+  // Part B: Now attach snapshotEvents returning the stale 2-event snapshot first (mismatched length 2 !== seq 4),
+  // then returning the full 4-event snapshot (containing the unhandled turn at events 3-4).
+  let snapshotCalls = 0
+  session.snapshotEvents = () => {
+    snapshotCalls += 1
+    return returnFull ? [...fullEvents] : [...staleEvents]
+  }
+  rt.deliver = async () => ({ ok: true })
+
+  // First call with stale 2-event snapshot: must NOT stamp sessionSeq = 4 into unhandledTurnScanCache or cleanLiveRoomScans.
+  assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
+  const callsAfterStale = snapshotCalls
+  assert.ok(callsAfterStale >= 1, 'should have snapshotted events')
+
+  // Now switch snapshotEvents to return all 4 events (including the unhandled turn).
+  // Because sessionSeq was never poisoned to 4, the next check must snapshot again and reconstruct it!
+  returnFull = true
+  const reconstructedBefore = rt.ledger.records(book).length
+  await rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  assert.ok(snapshotCalls > callsAfterStale, 'must not skip snapshotEvents() due to poisoned sessionSeq')
+  assert.ok(
+    rt.ledger.records(book).some(rec => rec?.rpcId === 'rpc-unhandled-2'),
+    'unhandled turn in full 4-event snapshot must be discovered rather than masked by stale sessionSeq',
+  )
+  assert.ok(rt.ledger.records(book).length > reconstructedBefore, 'unhandled turn should be reconstructed into the ledger')
+})
+

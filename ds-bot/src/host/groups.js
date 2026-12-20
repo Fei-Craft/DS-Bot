@@ -605,8 +605,7 @@ export function install(rt) {
   function dropGroupLines(roomId) {
     clearPresented(roomId)
     backfilled.delete(roomId)
-    cleanLiveRoomScans.delete(roomId)
-    liveHeadCleanCache.delete(roomId)
+    clearRoomScanCaches(roomId)
     // Deleting the key being visited is safe: Map iteration only skips entries removed before
     // it reaches them.
     for (const key of atHintAt.keys()) {
@@ -919,6 +918,10 @@ export function install(rt) {
   const sessionClaimedGen = new Map()
   const cleanLiveRoomScans = new Map()
   const liveHeadCleanCache = new Map()
+  const clearRoomScanCaches = (roomId) => {
+    cleanLiveRoomScans.delete(roomId)
+    liveHeadCleanCache.delete(roomId)
+  }
   const roomLedgerStateCache = new WeakMap()
   const supersededSeqsCache = new WeakMap()
   const unhandledTurnScanCache = new WeakMap()
@@ -3202,7 +3205,9 @@ export function install(rt) {
       if (!canResume || events.length > state.scannedLen) {
         advanceUnhandledTurnScanState(state, events, state.scannedLen)
       }
-      if (Number.isInteger(cacheableSession.seq)) state.sessionSeq = cacheableSession.seq
+      state.sessionSeq = Number.isInteger(cacheableSession.seq) && cacheableSession.seq === events.length
+        ? cacheableSession.seq
+        : undefined
       if (!canResume) unhandledTurnScanCache.set(cacheableSession, state)
     } else {
       state = createUnhandledTurnScanState()
@@ -4733,7 +4738,7 @@ export function install(rt) {
 
   const warnInvite = (error) => rt.warn('ds-bot: external group delegation projection failed: %s', error?.message ?? error)
   rt.onRoomDelete?.(roomId => {
-    cleanLiveRoomScans.delete(roomId)
+    clearRoomScanCaches(roomId)
     try {
       existingWritableDb()?.deleteExternalGroupInvites?.(roomId)
     } catch (error) {
@@ -8642,10 +8647,11 @@ export function install(rt) {
         })
       }
       if (unhandled.length === 0) {
+        const matchedEventsLen = events?.length ?? cachedTurnScan?.scannedLen ?? 0
         liveHeadCleanCache.set(room.id, {
           session: asWeakRef(liveSession),
-          sessionSeq: hasSessionSeq ? liveSession.seq : undefined,
-          eventsLen: events?.length ?? cachedTurnScan?.scannedLen ?? 0,
+          sessionSeq: hasSessionSeq && liveSession.seq === matchedEventsLen ? liveSession.seq : undefined,
+          eventsLen: matchedEventsLen,
           lastEvent: asWeakRef(events !== undefined ? events.at(-1) : cachedTurnScan?.lastEvent),
           ledgerRef: asWeakRef(ledgerSig.ledgerRef),
           ledgerLen: ledgerSig.ledgerLen,
@@ -8705,11 +8711,16 @@ export function install(rt) {
         if (hasPersistedLedgerDispatch(turn.rpcId, turn.inboxId)) continue
         return true
       }
-      if (!usedDynamicBypass) {
+      // When the ledger is empty and `room.log` has legacy fallback entries,
+      // `summarizeRoomLedgerHistory` depends on `room.log`, which is not part of
+      // the `liveHeadCleanCache` signature; skip caching in that edge case.
+      const hasLegacyRoomLogFallback = records.length === 0 && (room.log?.length ?? 0) > 0
+      if (!usedDynamicBypass && !hasLegacyRoomLogFallback) {
+        const matchedEventsLen = events?.length ?? cachedTurnScan?.scannedLen ?? 0
         liveHeadCleanCache.set(room.id, {
           session: asWeakRef(liveSession),
-          sessionSeq: hasSessionSeq ? liveSession.seq : undefined,
-          eventsLen: events?.length ?? cachedTurnScan?.scannedLen ?? 0,
+          sessionSeq: hasSessionSeq && liveSession.seq === matchedEventsLen ? liveSession.seq : undefined,
+          eventsLen: matchedEventsLen,
           lastEvent: asWeakRef(events !== undefined ? events.at(-1) : cachedTurnScan?.lastEvent),
           ledgerRef: asWeakRef(ledgerSig.ledgerRef),
           ledgerLen: ledgerSig.ledgerLen,
@@ -11695,7 +11706,8 @@ export function install(rt) {
     // any confirmed user message still pending in or already claimed from DSH's native inbox
     // before its `user/message` event lands.
     const liveRoomSession = coldOnly ? undefined : liveSessionOf(rt.sessionOfRoom(room))
-    const sessionEvents = typeof liveRoomSession?.snapshotEvents === 'function'
+    const hasLiveSessionSnapshot = typeof liveRoomSession?.snapshotEvents === 'function'
+    const sessionEvents = hasLiveSessionSnapshot
       ? liveRoomSession.snapshotEvents()
       : (Array.isArray(extraRoomEvents) ? extraRoomEvents : undefined)
     if (Array.isArray(sessionEvents) && sessionEvents.length > 0) {
@@ -11710,7 +11722,11 @@ export function install(rt) {
       const roomSid = rt.sessionOfRoom(room)
       const historySummary = summarizeRoomLedgerHistory(room, records)
       const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
-      const unhandled = collectUnhandledNativeRoomTurns(sessionEvents, { includeOpenTurn: true, includeAsyncRelayed: true, session: liveRoomSession })
+      const unhandled = collectUnhandledNativeRoomTurns(sessionEvents, {
+        includeOpenTurn: true,
+        includeAsyncRelayed: true,
+        session: hasLiveSessionSnapshot ? liveRoomSession : undefined,
+      })
       const legacyFloor = computeLegacySettledEventFloor(unhandled, room, records, historySummary, roomSid, legacyUserEvents, ledgerIndex)
       for (let idx = 0; idx < unhandled.length; idx += 1) {
         const turn = unhandled[idx]
@@ -11895,7 +11911,7 @@ export function install(rt) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
-    cleanLiveRoomScans.delete(room.id)
+    clearRoomScanCaches(room.id)
     stoppingRoomDepth.set(room.id, (stoppingRoomDepth.get(room.id) ?? 0) + 1)
     // Capture the exact pre-stop runtime boundary SYNCHRONOUSLY before any `await` (including
     // cold session evidence reads) so any message, agent, round, or member work confirmed after
@@ -12476,6 +12492,7 @@ export function install(rt) {
     let ledgerIndex
     let knownDispatchedAll
     let prunedLegacyInScan = false
+    // Iterates open pending records grouped by `seq` in first-seen `seq` insertion order.
     for (const seqRecords of openPendingBySeq.values()) {
       for (const record of seqRecords) {
         if (dispatchedAll?.has(record.seq) === true) continue
@@ -12678,7 +12695,7 @@ export function install(rt) {
             ) {
               cleanLiveRoomScans.set(room.id, {
                 session: asWeakRef(idleRoomSession),
-                sessionSeq: hasSessionSeq ? idleRoomSession.seq : undefined,
+                sessionSeq: hasSessionSeq && idleRoomSession.seq === eventsLenBefore ? idleRoomSession.seq : undefined,
                 eventsLen: eventsLenBefore,
                 lastEvent: asWeakRef(lastEventBefore),
                 ledgerRef: asWeakRef(ledgerBefore.ledgerRef),
@@ -13539,8 +13556,7 @@ export function install(rt) {
     const off = ctx.on('agent/disposed', ({ agent } = {}) => {
       const roomId = roomIdForAgent(agent)
       if (roomId !== undefined) {
-        cleanLiveRoomScans.delete(roomId)
-        liveHeadCleanCache.delete(roomId)
+        clearRoomScanCaches(roomId)
       }
       if (agent?.session !== null && typeof agent?.session === 'object') {
         unhandledTurnScanCache.delete(agent.session)
@@ -13714,8 +13730,7 @@ export function install(rt) {
       }
       return
     }
-    cleanLiveRoomScans.delete(roomId)
-    liveHeadCleanCache.delete(roomId)
+    clearRoomScanCaches(roomId)
     const wasStopping = isStoppingRoom(roomId)
     const initialRoom = rt.roomOf(roomId)
     const initialEvents = typeof agent.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined
@@ -13766,7 +13781,7 @@ export function install(rt) {
         ) {
           cleanLiveRoomScans.set(room.id, {
             session: asWeakRef(agent.session),
-            sessionSeq: Number.isInteger(agent.session?.seq) ? agent.session.seq : undefined,
+            sessionSeq: Number.isInteger(agent.session?.seq) && agent.session.seq === events.length ? agent.session.seq : undefined,
             eventsLen: events.length,
             lastEvent: asWeakRef(events.at(-1)),
             ledgerRef: asWeakRef(ledgerBefore.ledgerRef),
