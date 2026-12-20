@@ -485,11 +485,90 @@ test('Devin, Cursor, and Antigravity adapters expose verified platform capabilit
   assert.equal(ACCOUNT_ADAPTERS.antigravity.capabilities({ isGlobal: true }).namedAccounts, true)
   assert.equal(ACCOUNT_ADAPTERS.antigravity.capabilities({ isGlobal: true }).logout, false, 'global Antigravity does not offer logout over shared OS keyring')
   assert.equal(ACCOUNT_ADAPTERS.antigravity.capabilities({ isGlobal: false }).logout, true, 'named Antigravity profile supports isolated file logout')
-  assert.deepEqual(ACCOUNT_ADAPTERS.antigravity.loginArgs({ id: 'antigravity' }), ['acp', '--login'])
+
+  for (const version of ['1.5.30', '1.5.32', 'agy 1.6.1', '1.10.0', '2.0.0', 'v2.0.0', '1.5.30+build.4', '1.5.31-rc.1']) {
+    assert.deepEqual(ACCOUNT_ADAPTERS.antigravity.loginArgs({ id: 'antigravity' }, { version }), ['login', '--no-browser'])
+  }
+  for (const version of ['1.5.29', '1.5.30-rc.1', '1.5', 'agy', 'unknown', '', undefined, null]) {
+    assert.deepEqual(ACCOUNT_ADAPTERS.antigravity.loginArgs({ id: 'antigravity' }, { version }), ['acp', '--login'])
+  }
+  assert.deepEqual(ACCOUNT_ADAPTERS.antigravity.loginArgs({ id: 'antigravity' }), ['acp', '--login'], 'unavailable version probes fail closed to the old CLI syntax')
   assert.deepEqual(
     ACCOUNT_ADAPTERS.antigravity.loginArgs({ id: 'antigravity', profile: true, profileDir: '/tmp/agy-p1' }),
     ['acp', '--gemini-dir', '/tmp/agy-p1', '--app-data-dir', 'antigravity-acp', '--login'],
   )
+  assert.deepEqual(
+    ACCOUNT_ADAPTERS.antigravity.loginArgs({ id: 'antigravity', profile: true, profileDir: '/tmp/agy-p1' }, { version: '1.5.32' }),
+    ['acp', '--gemini-dir', '/tmp/agy-p1', '--app-data-dir', 'antigravity-acp', '--login'],
+    'isolated profiles keep file-token acp login because agy login cannot target their directories',
+  )
+})
+
+test('manager Antigravity global login uses agy login --no-browser on unified versions and accepts the pasted code', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-agy-global-login-'))
+  const home = join(root, 'bot-home')
+  mkdirSync(home, { recursive: true })
+  const fakeScript = join(root, 'fake-agy.mjs')
+  writeFileSync(fakeScript, `
+import readline from 'node:readline'
+const args = process.argv.slice(2)
+if (args.length === 2 && args[0] === 'login' && args[1] === '--no-browser') {
+  console.log('Open this link in a browser to log in with Google:')
+  console.log('  https://accounts.google.com/o/oauth2/auth?client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback')
+  console.log('Then paste the authorization code, or the full URL of the page you land on, and press Enter:')
+  const rl = readline.createInterface({ input: process.stdin })
+  rl.once('line', (line) => {
+    rl.close()
+    process.exit(line.trim() === '4/0-test-code' ? 0 : 3)
+  })
+} else if (args.length === 2 && args[0] === 'acp' && args[1] === '--login') {
+  console.error("unified Google session is active; run 'agy login' to sign in again")
+  process.exit(1)
+} else {
+  process.exit(2)
+}
+`)
+  const shim = writeCliShim(root, 'fake-agy-global', fakeScript)
+  const spawned = []
+  const versionBases = []
+  const invalidated = []
+  const manager = new AccountManager({
+    specForRoute: route => engineOf(route, [], [], { home }),
+    executableForBase: base => (base === 'local-antigravity' ? shim : undefined),
+    versionForBase: (base) => {
+      versionBases.push(base)
+      return base === 'local-antigravity' ? 'agy 1.5.32' : undefined
+    },
+    invalidateRoute: async (route) => { invalidated.push(route) },
+    probeSignIn: async () => true,
+    spawnCommand: (exe, args, opts = {}) => {
+      spawned.push({ exe, args: [...args] })
+      return spawnAgent(exe, args, opts)
+    },
+  })
+  t.after(async () => {
+    await manager.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+
+  await manager.beginLogin('local-antigravity')
+  assert.equal(versionBases[0], 'local-antigravity', 'global routes resolve their base-route version probe')
+  assert.deepEqual(spawned[0]?.args, ['login', '--no-browser'])
+  const waiting = await until(async () => {
+    const snap = await manager.loginStatus('local-antigravity')
+    return snap.state === 'waiting' ? snap : null
+  }, 5000, 'antigravity unified waiting')
+  assert.match(waiting.url, /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/)
+  assert.equal(waiting.acceptsCode, true)
+
+  await manager.submitLoginCode('local-antigravity', '4/0-test-code')
+  const done = await until(async () => {
+    const snap = await manager.loginStatus('local-antigravity')
+    return snap.state === 'complete' || snap.state === 'failed' ? snap : null
+  }, 5000, 'antigravity unified complete')
+  assert.equal(done.state, 'complete')
+  assert.equal(done.verified, true)
+  assert.deepEqual(invalidated, ['local-antigravity'])
 })
 
 test('manager Antigravity profile accepts long callback URL (>512 chars), verifies token file, reads email, and logs out safely', async (t) => {
@@ -533,6 +612,7 @@ rl.once('line', (line) => {
   const manager = new AccountManager({
     specForRoute: route => engineOf(route, [], profiles, { home }),
     executableForBase: base => (base === 'local-antigravity' ? shim : undefined),
+    versionForBase: base => (base === 'local-antigravity' ? '1.5.32' : undefined),
     invalidateRoute: async (route) => { invalidated.push(route) },
     spawnCommand: spawnAgent,
   })

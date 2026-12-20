@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { cleanEnv, findExecutable, launchOf, probeSignIn, processGroupAlive, runProbeCommand, signalProcessGroup, spawnAgent, terminateChild } from './discover.js'
-import { ENGINES, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
+import { ENGINES, antigravityUnifiedLoginAvailable, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
 
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 // Terminal states linger so the polling UI sees how the login ended; after this
@@ -426,11 +426,17 @@ export class CliAccountAdapter {
     return typeof path === 'string' && path !== '' ? path : undefined
   }
 
-  loginArgs(spec) {
+  loginArgs(spec, { version } = {}) {
     if (this.loginFlow === undefined) return undefined
     if (this.id === 'antigravity' && spec?.profile === true) {
       if (typeof spec.profileDir !== 'string' || spec.profileDir.trim() === '') return undefined
+      // `agy login` cannot target `--gemini-dir`/`--app-data-dir`. Profiles force
+      // file-token storage, under which `acp --login` remains the isolated flow
+      // even when the host's global account already uses a unified session.
       return ['acp', '--gemini-dir', spec.profileDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR, '--login']
+    }
+    if (this.id === 'antigravity') {
+      return antigravityUnifiedLoginAvailable(version) ? ['login', '--no-browser'] : ['acp', '--login']
     }
     const args = [...this.loginFlow.args]
     const socket = this.leaderSocketOf(spec)
@@ -716,7 +722,10 @@ export class AccountManager {
         }
       }
       const adapter = this.adapterFor(spec)
-      const args = adapter?.loginArgs(spec)
+      const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
+      const needsVersion = spec.id === 'antigravity' || (spec.id === 'grok-cli' && spec.profile === true)
+      const version = needsVersion ? this.deps.versionForBase?.(baseRoute) : undefined
+      const args = adapter?.loginArgs(spec, { version })
       if (adapter === undefined || args === undefined) {
         throw Object.assign(
           new Error(`${spec.name} has no guided login flow yet; use its manual sign-in command instead`),
@@ -724,7 +733,6 @@ export class AccountManager {
         )
       }
       if (spec.id === 'grok-cli' && spec.profile === true) {
-        const version = this.deps.versionForBase?.(spec.baseRoute)
         if (!grokSocketIsolationAvailable(version)) {
           throw Object.assign(
             new Error(`Signing in to a named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`),

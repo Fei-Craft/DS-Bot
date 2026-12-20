@@ -2905,7 +2905,7 @@ test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping',
   const spec = ENGINES['local-antigravity']
   assert.equal(spec.command, 'agy')
   assert.deepEqual(spec.args, ['acp'])
-  assert.equal(spec.signIn, 'agy acp --login')
+  assert.equal(spec.signIn, 'agy login')
   assert.equal(spec.cwdPerProcess, true)
   assert.equal(spec.sessionPerProcess, true)
   const listedModes = ['default', 'accept-edits', 'auto', 'plan'].map(id => ({ id }))
@@ -2932,7 +2932,7 @@ test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping',
   t.after(() => adapter.dispose())
   await assert.rejects(
     collect(adapter.stream(options('s1', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
-    err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy acp --login/.test(err.message),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy login/.test(err.message),
   )
 })
 
@@ -5343,7 +5343,7 @@ test('acp: stderr causes classify Antigravity exit(1) into sign-in, quota, overl
 
   await assert.rejects(
     () => collect(adapter.stream(options('s-auth', [user('m1', 'crash-stderr:unauthenticated')], { provider: 'local-antigravity' }))),
-    err => err.code === 'LOCAL_AGENT_SIGNIN' && /OAuth token has expired/.test(err.message) && /Sign in with: agy acp --login\./.test(err.message),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /OAuth token has expired/.test(err.message) && /Sign in with: agy login\./.test(err.message),
   )
 
   await assert.rejects(

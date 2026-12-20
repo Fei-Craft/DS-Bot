@@ -241,12 +241,12 @@ test('OpenCode reports a sign-in check and shows its Sign in button (#2918)', ()
   assert.equal(shortVersion('1.5.9'), '1.5.9')
 })
 
-test('Antigravity with unknown sign-in renders its logo, Sign in button, no state label, and copies agy acp --login', async () => {
-  assert.equal(ENGINES['local-antigravity'].signIn, 'agy acp --login')
+test('Antigravity with unknown sign-in renders its logo, Sign in button, no state label, and copies agy login', async () => {
+  assert.equal(ENGINES['local-antigravity'].signIn, 'agy login')
   const written = []
   nav.clipboard = { writeText: async (value) => { written.push(value) } }
   props = {
-    agent: { route: 'local-antigravity', name: 'Antigravity', path: '/usr/local/bin/agy', version: '1.5.9', signIn: 'agy acp --login', signedIn: null },
+    agent: { route: 'local-antigravity', name: 'Antigravity', path: '/usr/local/bin/agy', version: '1.6.1', signIn: 'agy login', signedIn: null },
     Row,
   }
   render()
@@ -255,10 +255,10 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
   const logo = collect(n => n.type === 'img' && String(n.props?.className ?? '').includes('bt-cli-logo'))[0]
   assert.ok(logo?.props?.src?.startsWith('data:image/png;base64,'), 'renders the Antigravity PNG logo')
   const ver = collect(n => String(n.props?.className ?? '').includes('bt-la-ver'))[0]
-  assert.equal(text(ver), '1.5.9')
+  assert.equal(text(ver), '1.6.1')
   click('Sign in')
   await flush()
-  assert.deepEqual(written, ['agy acp --login'])
+  assert.deepEqual(written, ['agy login'])
 })
 
 test('a CLI with no sign-in check shows Sign-in unknown instead of looking signed out (#2648)', () => {
@@ -298,22 +298,33 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   const hit = fromExit(0)
   const miss = fromExit(44) // security returns 44 for an item not found.
   const winMiss = fromStdout('\nCurrently stored credentials:\n\n* NONE *\n')
-  const winHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n    Local machine persistence\n')
-  const winHitZh = fromStdout('\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity\n    类型: 普通\n    用户: antigravity\n')
+  const winHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n    Type: Generic\n    User: antigravity\n    Local machine persistence\n')
+  const winHitZh = fromStdout('\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity-unified\n    类型: 普通\n    用户: antigravity\n')
+  const winLegacyHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n')
 
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: hit, spawnWinCred: winHit }), true)
   const [file, args, options] = hit.mock.calls[0].arguments
   assert.equal(file, '/usr/bin/security')
-  assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'])
+  assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity-unified'])
   assert.equal(options.stdio, 'ignore')
   assert.equal(winHit.mock.callCount(), 0, 'darwin never invokes Windows cmdkey')
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: miss, spawnWinCred: winHit }), null)
   assert.equal(winHit.mock.callCount(), 0, 'darwin never invokes Windows cmdkey even after keychain miss')
 
+  // agy 1.5.30+'s unified Google session writes `antigravity-unified`; older
+  // installations may still hold only the legacy `antigravity` item.
+  const legacyAccountOnly = t.mock.fn((_file, spawnArgs, spawnOptions) => spawn(
+    process.execPath,
+    ['-e', 'process.exit(process.argv[1] === "antigravity" ? 0 : 44)', spawnArgs[4]],
+    spawnOptions,
+  ))
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: legacyAccountOnly, spawnWinCred: winMiss }), true)
+  assert.deepEqual(legacyAccountOnly.mock.calls.map(call => call.arguments[1][4]), ['antigravity-unified', 'antigravity'])
+
   const unavailable = t.mock.fn((_file, _args, options) => spawn(join(process.execPath, 'missing'), [], options))
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: unavailable, spawnWinCred: winHit }), null)
 
-  // Windows Credential Manager (`zalando/go-keyring` -> `gemini:antigravity`)
+  // Windows Credential Manager (`zalando/go-keyring` -> `gemini:antigravity-unified`, legacy `gemini:antigravity`)
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, spawnKeychain: hit, spawnWinCred: winHit }), true)
   assert.equal(hit.mock.callCount(), 1, 'win32 never invokes macOS Keychain')
   const [winFile, winArgs, winOpts] = winHit.mock.calls[0].arguments
@@ -325,10 +336,14 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: {}, spawnKeychain: hit, spawnWinCred: winHitZh }), true)
   assert.equal(winHitZh.mock.calls[0].arguments[0], 'cmdkey.exe')
 
+  // Windows installs before the unified session keep only the legacy target.
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: {}, spawnWinCred: winLegacyHit }), true)
+  assert.equal(winLegacyHit.mock.callCount(), 2, 'unified target is probed before the legacy target')
+
   // ENOENT on SystemRoot\System32\cmdkey.exe falls back to bare cmdkey.exe
   const enoentThenHit = t.mock.fn((cmd, _args, opts) => {
     if (cmd !== 'cmdkey.exe') return spawn(join(root, 'missing-cmdkey'), [], opts)
-    return spawn(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n'], opts)
+    return spawn(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n'], opts)
   })
   assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, spawnWinCred: enoentThenHit }), true)
   assert.deepEqual(enoentThenHit.mock.calls.map(c => c.arguments[0]), ['C:\\Windows\\System32\\cmdkey.exe', 'cmdkey.exe'])
@@ -342,9 +357,13 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
   assert.equal(hit.mock.callCount(), 1)
   assert.equal(winHit.mock.callCount(), 1)
 
-  // Isolated profile never reads global Windows Credential Manager
-  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', isolated: true, spawnKeychain: hit, spawnWinCred: winHit }), null)
-  assert.equal(winHit.mock.callCount(), 1)
+  // Isolated profiles never read either global OS credential store.
+  const isolatedMacHit = fromExit(0)
+  const isolatedWinHit = fromStdout('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n')
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', isolated: true, spawnKeychain: isolatedMacHit, spawnWinCred: isolatedWinHit }), null)
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'win32', isolated: true, spawnKeychain: isolatedMacHit, spawnWinCred: isolatedWinHit }), null)
+  assert.equal(isolatedMacHit.mock.callCount(), 0, 'isolated profile never invokes macOS Keychain')
+  assert.equal(isolatedWinHit.mock.callCount(), 0, 'isolated profile never invokes Windows Credential Manager')
 
   // File fallbacks: CLI `antigravity-oauth-token` and legacy `acp_token.json`
   const home = join(root, 'home')
@@ -392,6 +411,7 @@ test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager
 })
 
 test('cmdkeyHasTarget matches exact Windows Credential Manager targets across locales and rejects spoofs (#2684)', () => {
+  assert.equal(cmdkeyHasTarget('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n    Type: Generic\n    User: antigravity\n', 'gemini:antigravity-unified'), true)
   assert.equal(cmdkeyHasTarget('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n', 'gemini:antigravity'), true)
   assert.equal(cmdkeyHasTarget('\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=GEMINI:ANTIGRAVITY\n    Type: Generic\n', 'gemini:antigravity'), true)
   assert.equal(cmdkeyHasTarget('\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity\n    类型: 普通\n', 'gemini:antigravity'), true)
