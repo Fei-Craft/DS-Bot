@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { previewQuoteFile } from '../ui/src/preview-quote.js'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
@@ -1025,7 +1026,7 @@ test('a preview excerpt sends its source and text as an attachment alongside the
   team.chat = { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } }
   const quoted = []
   const sent = []
-  team.actions.uploadAttachment = async file => { quoted.push(file.textContent); return { id: 'quote-file' } }
+  team.actions.uploadAttachment = async file => { quoted.push(await file.text()); return { id: 'quote-file' } }
   team.actions.send = async (sessionId, text, options) => {
     sent.push({ sessionId, text, file: options.files?.[0] })
     return true
@@ -1034,13 +1035,13 @@ test('a preview excerpt sends its source and text as an attachment alongside the
   try {
     composerInput(view.render()).props.onChange({ target: { value: 'What does this mean?', selectionStart: 20 } })
     view.render()
-    const excerpt = { source: 'report.docx', location: 'Page 2', text: 'Selected sentence.' }
+    const quote = previewQuoteFile({ source: 'report.docx', location: 'Page 2', text: 'Selected sentence.' })
     let accepted = 0
     const accept = () => { accepted += 1 }
-    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'other-chat', excerpt, accept })
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'other-chat', quote, accept })
     assert.equal(all(view.render(), n => n.props?.className === 'bt-paste-card').length, 0)
     assert.equal(accepted, 0)
-    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'b1', excerpt, accept })
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'b1', quote, accept })
     assert.equal(accepted, 1)
     await tick()
     const tree = view.render()

@@ -436,6 +436,29 @@ test('element picker scripts parse cleanly, redact password inputs, and support 
   assert.equal(escRun.result.cancelled, true)
 })
 
+test('BrowserView only offers selection quotes for HTTP and HTTPS pages', async () => {
+  const h = createHarness()
+  const targets = []
+  const props = url => ({
+    sessionId: 'b1', tabId: 'tab-1', landed: true,
+    useBrowserPages: select => select({ 'tab-1': { url } }),
+    actions: {
+      browserShow() {},
+      browserExecute: async () => ({ url, text: 'Snippet' }),
+      attachPreviewQuote: (id, excerpt) => targets.push([id, excerpt.source]),
+    },
+  })
+  const view = h.mount(h.exports.BrowserView, props('blob:https://example.com/document'))
+  const quote = tree => allNodes(tree, n => n.type === 'button' && n.props['aria-label'] === 'Quote')[0]
+  try {
+    assert.equal(quote(view.render()), undefined)
+    await quote(view.render(props('https://example.com/document?q=private'))).props.onClick()
+    assert.deepEqual(targets, [['b1', 'https://example.com/document']])
+  } finally {
+    view.unmount()
+  }
+})
+
 test('BrowserView auto-detects localhost preview, picks elements to chat, toggles viewport/appearance/zoom, and handles console errors', async () => {
   const h = createHarness()
   const { BrowserView } = h.exports

@@ -40,6 +40,7 @@ import {
   nextZoom,
   pickedElementLabel,
   sanitizeErrorSource,
+  sanitizePreviewUrl,
   webPreviewQuote,
 } from './browser-preview.js'
 import { ESCAPE_PRIORITY, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
@@ -566,7 +567,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   useMorph(importBoxRef, importStageKey)
 
   const canPickElement = typeof actions.browserExecute === 'function' && Boolean(pageUrl) && !page.error && !page.loading && flow === null
-  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId) && typeof actions.attachPreviewQuote === 'function'
+  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === 'function'
   useLayoutEffect(() => () => { quoteRequest.current = null }, [tabId, pageUrl, targetSessionId, canQuote])
 
   const quoteSelection = async () => {

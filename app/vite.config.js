@@ -455,6 +455,10 @@ export default defineConfig({
     chunkSizeWarningLimit: 2048,
     rolldownOptions: {
       output: {
+        assetFileNames: asset => asset.originalFileNames.some(name =>
+          /(?:^|\/)pdfjs-dist\/wasm\/(?:jbig2|openjpeg)_nowasm_fallback\.js$/.test(name))
+          ? 'assets/pdf-wasm/[name][extname]'
+          : 'assets/[name]-[hash][extname]',
         codeSplitting: {
           groups: [
             { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },

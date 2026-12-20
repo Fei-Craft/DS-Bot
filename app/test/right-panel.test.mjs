@@ -5,6 +5,12 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const stubs = {
+  'pdf-selection-view.js': `
+    export default function PdfSelectionView() {
+      if (globalThis.__failPdfSelection) throw new Error('PDF selection failed')
+      return { type: 'selectable-pdf', props: {} }
+    }
+  `,
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': `export const call = (...args) => globalThis.__testCall(...args)
 export const callKeepalive = (endpoint, payload) => {
@@ -103,6 +109,7 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'right-panel-stubs',
     setup(bundler) {
+      bundler.onResolve({ filter: /^\.\/pdf-selection-view\.js$/ }, () => ({ path: 'pdf-selection-view.js', namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /^@xterm\/(xterm|addon-fit)$/ }, args => ({ path: args.path, namespace: 'rp-stub' }))
       bundler.onResolve({ filter: /(src\/client\/(cells|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
@@ -135,6 +142,8 @@ class TestComponent {
 }
 const react = {
   Component: TestComponent,
+  createContext: defaultValue => ({ defaultValue }),
+  useContext: context => context.defaultValue,
   Fragment: 'fragment',
   Suspense: ({ children }) => children,
   lazy(loader) {
@@ -201,6 +210,7 @@ const sandbox = {
     throw new Error(`unexpected require ${name}`)
   },
   Blob,
+  File,
   Event,
   AbortController,
   atob: str => Buffer.from(str, 'base64').toString('binary'),
@@ -4450,6 +4460,62 @@ test('Per-session right panel preview tabs persist across Bot switches and reloa
     assert.deepEqual(plain(probe.render().props.rightPanel.tabs), [tabA])
   } finally {
     probe.unmount()
+  }
+})
+
+test('preview quotes follow Bot and group foreground rollover without retargeting task or agent sessions', async () => {
+  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
+    revision: 1,
+    modelsKey: 'm1',
+    bots: [{ id: 'bot', name: 'Bot', sessionId: 'bot-new', parts: ['bot-old', 'bot-new'],
+      tasks: [{ sessionId: 'task-new', parts: ['task-old', 'task-new'] }] }],
+    rooms: [{ id: 'group', name: 'Group', sessionId: 'group-new', ownParts: ['group-old', 'group-new'] }],
+    agents: [],
+  } : {}
+  const team = createTeam()
+  await team.actions.refreshLocale()
+  const targets = []
+  const off = team.chat.on((event, data) => {
+    if (event !== 'attach-preview-quote') return
+    targets.push(data.sessionId)
+    data.accept()
+  })
+  try {
+    for (const id of ['bot-old', 'group-old', 'task-old', 'agent']) {
+      await team.actions.attachPreviewQuote(id, { text: 'Snippet', source: 'sample.pdf' })
+    }
+    assert.deepEqual(targets, ['bot-new', 'group-new', 'task-old', 'agent'])
+  } finally {
+    off()
+  }
+})
+
+test('a failed PDF selection view keeps the iframe visible and can retry in place', async () => {
+  const view = mount(FilePreview, {
+    file: { kind: 'pdf', name: 'sample.pdf', base64: 'Zg==' },
+    onQuote() {},
+  })
+  const button = (tree, name) => all(tree, n => n.type === 'button' && textOf(n) === name)[0]
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const log = console.error
+  console.error = () => {}
+  sandbox.__failPdfSelection = true
+  try {
+    view.render()
+    button(view.render(), 'Select text').props.onClick()
+    view.render()
+    await settle()
+    const failed = view.render()
+    assert.equal(all(failed, n => n.type === 'iframe').length, 1)
+    sandbox.__failPdfSelection = false
+    button(failed, 'Retry').props.onClick()
+    view.render()
+    await settle()
+    assert.equal(all(view.render(), n => n.type === 'selectable-pdf').length, 1)
+  } finally {
+    view.unmount()
+    delete sandbox.__failPdfSelection
+    console.error = log
   }
 })
 

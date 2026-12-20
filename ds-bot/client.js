@@ -125080,7 +125080,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const importStageKey = flow === null ? null : flow === "menu" ? "menu" : flow.stage;
   useMorph(importBoxRef, importStageKey);
   const canPickElement = typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
-  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId) && typeof actions.attachPreviewQuote === "function";
+  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === "function";
   (0, import_react146.useLayoutEffect)(() => () => {
     quoteRequest.current = null;
   }, [tabId, pageUrl, targetSessionId, canQuote]);

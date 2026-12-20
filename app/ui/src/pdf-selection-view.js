@@ -9,6 +9,7 @@ const resources = import.meta.glob([
   '../../node_modules/pdfjs-dist/cmaps/*.bcmap',
   '../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}',
   '../../node_modules/pdfjs-dist/wasm/{jbig2,openjpeg}.wasm',
+  '../../node_modules/pdfjs-dist/wasm/{jbig2,openjpeg}_nowasm_fallback.js',
 ], { query: '?url&no-inline', import: 'default' })
 const resourceDirs = { cMapUrl: 'cmaps', standardFontDataUrl: 'standard_fonts', wasmUrl: 'wasm' }
 
@@ -22,7 +23,7 @@ class PdfResources {
   }
 }
 
-export default function PdfSelectionView({ url, zoom, setSelection, setFailedUrl }) {
+export default function PdfSelectionView({ url, zoom, setSelection, onFailure }) {
   const container = useRef(null)
   const viewer = useRef(null)
   const zoomRef = useRef(zoom)
@@ -35,10 +36,11 @@ export default function PdfSelectionView({ url, zoom, setSelection, setFailedUrl
     let loading
     const updateSelection = () => setSelection(pdfPreviewSelection(stage, stage.ownerDocument.getSelection(), url))
     void (async () => {
-      const [{ EventBus, PDFLinkService, PDFViewer }, , workerSrc] = await Promise.all([
+      const [{ EventBus, PDFLinkService, PDFViewer }, , workerSrc, fallbackSrc] = await Promise.all([
         import('pdfjs-dist/web/pdf_viewer.mjs'),
         viewerStyles['../../node_modules/pdfjs-dist/web/pdf_viewer.css'](),
         resources['../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs'](),
+        resources['../../node_modules/pdfjs-dist/wasm/jbig2_nowasm_fallback.js'](),
       ])
       if (signal.aborted) return
       GlobalWorkerOptions.workerSrc = workerSrc
@@ -58,12 +60,13 @@ export default function PdfSelectionView({ url, zoom, setSelection, setFailedUrl
       })
       resize.observe(stage)
       signal.addEventListener('abort', () => resize.disconnect(), { once: true })
-      loading = getDocument({ url, BinaryDataFactory: PdfResources })
+      const wasmUrl = new URL('.', new URL(fallbackSrc, stage.ownerDocument.baseURI)).href
+      loading = getDocument({ url, wasmUrl, BinaryDataFactory: PdfResources })
       const document = await loading.promise
       const permissions = await document.getPermissions()
       if (signal.aborted) return
       if (permissions && !permissions.has(PermissionFlag.COPY)) {
-        setFailedUrl(url)
+        onFailure(url, true)
         return
       }
       linkService.setViewer(viewer.current)
@@ -72,7 +75,7 @@ export default function PdfSelectionView({ url, zoom, setSelection, setFailedUrl
       stage.ownerDocument.addEventListener('selectionchange', updateSelection, { signal })
       await viewer.current.pagesPromise
     })().catch(() => {
-      if (!signal.aborted) setFailedUrl(url)
+      if (!signal.aborted) onFailure(url, false)
     })
     return () => {
       viewer.current?.setDocument(null)
@@ -80,7 +83,7 @@ export default function PdfSelectionView({ url, zoom, setSelection, setFailedUrl
       abort.abort()
       void loading?.destroy().catch(() => {})
     }
-  }, [url, setSelection, setFailedUrl])
+  }, [url, setSelection, onFailure])
 
   useEffect(() => {
     if (viewer.current?.pdfDocument) viewer.current.currentScaleValue = zoom === null ? 'page-width' : String(zoom / 100)
