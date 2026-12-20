@@ -234,6 +234,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      tarball_sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -270,7 +272,14 @@ jobs:
       - run: npm test
       - run: npm run lint
       - name: Pack plugin tarball
-        run: npm pack
+        id: pack
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          npm pack
+          tgz="ds-bot-${version}.tgz"
+          sha256="$(sha256sum "$tgz" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - name: Upload plugin tarball artifact
         uses: actions/upload-artifact@v4
         with:
@@ -306,6 +315,8 @@ jobs:
           name: ds-bot-plugin
           path: ${{ runner.temp }}/plugin
       - name: Verify plugin tarball artifact
+        env:
+          EXPECTED_SHA256: ${{ needs.pack-plugin.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./ds-bot/package.json').version")"
@@ -314,6 +325,11 @@ jobs:
             echo "::error::Expected plugin tarball $tgz not found."
             exit 1
           fi
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Missing expected plugin tarball SHA-256 from pack-plugin."
+            exit 1
+          fi
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tgz" | sha256sum -c -
           ls -lh "$tgz"
       - name: Publish
         if: github.event_name == 'release' || (!inputs.dry_run && github.ref == 'refs/heads/main')
@@ -865,6 +881,8 @@ jobs:
       # The release keeps the package file for installs without npm.
       - name: Attach plugin tarball to the release
         if: github.event_name == 'release'
+        env:
+          EXPECTED_SHA256: ${{ needs.pack-plugin.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
           version="$(node -p "require('../ds-bot/package.json').version")"
@@ -873,6 +891,11 @@ jobs:
             echo "::error::Expected plugin tarball $tgz not found."
             exit 1
           fi
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Missing expected plugin tarball SHA-256 from pack-plugin."
+            exit 1
+          fi
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tgz" | sha256sum -c -
           gh release upload "$TAG" "$tgz" --clobber
       - name: Put the download table on top of the notes
         if: github.event_name == 'release'

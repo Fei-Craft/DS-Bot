@@ -188,7 +188,7 @@ jobs:
                 echo "::error::Remote branch '$TARGET_BRANCH' already exists (recorded Hotfix-Source: '${prev_source:-unknown}') and does not match dispatch branch '$GITHUB_REF_NAME'. Delete the obsolete branch and close its PR before cutting a replacement hotfix."
                 exit 1
               fi
-              if [ -z "$prev_sha" ] || ! git merge-base --is-ancestor "$prev_sha" "$BASE_REF" 2>/dev/null; then
+              if [ -z "$prev_sha" ] || ! git merge-base --is-ancestor "$prev_sha" "$BASE_SHA" 2>/dev/null; then
                 echo "::error::Dispatch branch '$GITHUB_REF_NAME' ($BASE_SHA) does not descend from the source commit ($prev_sha) already merged into '$TARGET_BRANCH'. Delete the obsolete branch and close its PR before replacing it."
                 exit 1
               fi
@@ -208,15 +208,15 @@ jobs:
               fi
             fi
             git checkout -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
-            if ! git merge-base --is-ancestor "$BASE_REF" HEAD; then
+            if ! git merge-base --is-ancestor "$BASE_SHA" HEAD; then
               if [ "$MODE" = "hotfix" ]; then
-                git merge --no-edit "$BASE_REF" -m "$(printf 'Merge %s into %s\n\nHotfix-Source: %s\nHotfix-Source-Sha: %s' "$BASE_REF" "$TARGET_BRANCH" "$GITHUB_REF_NAME" "$BASE_SHA")"
+                git merge --no-edit "$BASE_SHA" -m "$(printf 'Merge %s into %s\n\nHotfix-Source: %s\nHotfix-Source-Sha: %s' "$BASE_REF" "$TARGET_BRANCH" "$GITHUB_REF_NAME" "$BASE_SHA")"
               else
-                git merge --no-edit "$BASE_REF"
+                git merge --no-edit "$BASE_SHA" -m "$(printf 'Merge %s into %s' "$BASE_REF" "$TARGET_BRANCH")"
               fi
             fi
           else
-            git checkout -B "$TARGET_BRANCH" "$BASE_REF"
+            git checkout -B "$TARGET_BRANCH" "$BASE_SHA"
           fi
 
           VERSION="$TARGET_VERSION" node -e '
@@ -407,7 +407,7 @@ jobs:
           # source_ref or release branch so subsequent steps never hit MODULE_NOT_FOUND.
           release_tools_dir="$RUNNER_TEMP/release-tools"
           mkdir -p "$release_tools_dir"
-          cp scripts/check-release-milestone.mjs scripts/release-auto-fixes.mjs "$release_tools_dir/"
+          cp scripts/check-release-milestone.mjs scripts/release-auto-fixes.mjs scripts/scan.mjs "$release_tools_dir/"
           echo "release_tools_dir=$release_tools_dir" >> "$GITHUB_OUTPUT"
 
       - name: Commit, push, and open release PR to main
@@ -448,10 +448,10 @@ jobs:
             if ! git merge-base --is-ancestor "$BASE_SHA" HEAD; then
               if [ "$MODE" = "hotfix" ]; then
                 GIT_AUTHOR_DATE="$CHECKED_DATE" GIT_COMMITTER_DATE="$CHECKED_DATE" \
-                  git merge --no-edit "$BASE_REF" -m "$(printf 'Merge %s into %s\n\nHotfix-Source: %s\nHotfix-Source-Sha: %s' "$BASE_REF" "$TARGET_BRANCH" "$GITHUB_REF_NAME" "$BASE_SHA")"
+                  git merge --no-edit "$BASE_SHA" -m "$(printf 'Merge %s into %s\n\nHotfix-Source: %s\nHotfix-Source-Sha: %s' "$BASE_REF" "$TARGET_BRANCH" "$GITHUB_REF_NAME" "$BASE_SHA")"
               else
                 GIT_AUTHOR_DATE="$CHECKED_DATE" GIT_COMMITTER_DATE="$CHECKED_DATE" \
-                  git merge --no-edit "$BASE_REF"
+                  git merge --no-edit "$BASE_SHA" -m "$(printf 'Merge %s into %s' "$BASE_REF" "$TARGET_BRANCH")"
               fi
             fi
           else
@@ -515,7 +515,7 @@ jobs:
           # Scan the tracked tree as it will be published.
           mkdir -p "$RUNNER_TEMP/tree"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/tree"
-          node scripts/scan.mjs "$RUNNER_TEMP/tree"
+          node "$RELEASE_TOOLS_DIR/scan.mjs" "$RUNNER_TEMP/tree"
 
           git push -u origin "$TARGET_BRANCH"
 

@@ -403,7 +403,7 @@ describe('CI workflow separation and path classification', () => {
     assert.match(cutAllRuns, /git fetch origin main dev --tags --force/u)
     assert.match(cutAllRuns, /--ignore-pr "\$existing_pr"/u)
     assert.match(cutAllRuns, /git ls-remote --exit-code --heads origin "\$TARGET_BRANCH"/u)
-    assert.match(cutAllRuns, /git merge --no-edit "\$BASE_REF"/u)
+    assert.match(cutAllRuns, /git merge --no-edit "\$BASE_SHA"/u)
     assert.match(cutAllRuns, /Hotfix-Source:/u)
     assert.match(cutAllRuns, /Hotfix-Source-Sha:/u)
     assert.doesNotMatch(cutAllRuns, /git push[^\n]*--force/u, 'cut-release.yml must reuse existing release branch and never force-push')
@@ -1233,7 +1233,7 @@ describe('CI workflow separation and path classification', () => {
     const toolsStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'tools')
     const prStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'pr')
     assert.match(String(metaStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs "\$release_tools_dir\/"/u)
-    assert.match(String(toolsStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs "\$release_tools_dir\/"/u)
+    assert.match(String(toolsStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs scripts\/scan\.mjs "\$release_tools_dir\/"/u)
     assert.match(String(milestoneStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/check-release-milestone\.mjs"/u)
     assert.doesNotMatch(String(milestoneStep?.run || ''), /node scripts\/(?:check-release-milestone|release-auto-fixes)\.mjs/u)
     assert.match(String(prStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/release-auto-fixes\.mjs"/u)
@@ -1453,8 +1453,10 @@ describe('CI workflow separation and path classification', () => {
       )
 
       for (const [jobName, job] of Object.entries(wf.jobs || {})) {
-        const jobPerms = job.permissions || {}
-        const hasWritePerm = Object.values(jobPerms).includes('write')
+        const jobPerms = job.permissions
+        const hasWritePerm =
+          jobPerms === 'write-all' ||
+          (Boolean(jobPerms) && typeof jobPerms === 'object' && Object.values(jobPerms).includes('write'))
         const jobEnvStr = JSON.stringify(job.env || {})
         const checkoutSteps = (job.steps || []).filter((s) => String(s.uses || '').startsWith('actions/checkout@'))
         const usesReleaseBotToken =
@@ -1488,6 +1490,8 @@ describe('CI workflow separation and path classification', () => {
     const packUpload = (packPlugin.steps || []).find((s) => String(s.uses || '').startsWith('actions/upload-artifact@'))
     assert.equal(packUpload?.with?.name, 'ds-bot-plugin')
     assert.equal(packUpload?.with?.path, 'ds-bot/ds-bot-*.tgz')
+    assert.equal(packPlugin.outputs?.tarball_sha256, '${{ steps.pack.outputs.sha256 }}')
+    assert.match(packRuns, /sha256sum "\$tgz"/u)
 
     assert.ok(Array.isArray(publishJob.needs) && publishJob.needs.includes('pack-plugin'), 'release.yml publish must depend on pack-plugin')
     assert.deepEqual(publishJob.permissions, { contents: 'read', 'id-token': 'write' })
@@ -1495,6 +1499,7 @@ describe('CI workflow separation and path classification', () => {
     const publishDownload = (publishJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/download-artifact@'))
     assert.equal(publishDownload?.with?.name, 'ds-bot-plugin')
     const publishRuns = (publishJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(publishRuns, /sha256sum -c -/u)
     assert.match(publishRuns, /npm install -g npm@11\.6\.2/u)
     assert.match(publishRuns, /npm publish "\$tgz" --provenance --access public --tag "\$tag"/u)
     assert.doesNotMatch(publishRuns, /\bnpm\s+(?:ci|test|run\s+lint|pack)\b/u)
@@ -1509,6 +1514,7 @@ describe('CI workflow separation and path classification', () => {
       'release.yml downloads must isolate ds-bot-plugin outside $RUNNER_TEMP/packages',
     )
     const downloadsRuns = (downloadsJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(downloadsRuns, /sha256sum -c -/u)
     assert.match(downloadsRuns, /gh release upload "\$TAG" "\$tgz" --clobber/u)
 
     // cut-release.yml: prepare-release (read-only, no RELEASE_BOT_TOKEN secret) -> publish-release (write-scoped, allowlisted artifact only)
@@ -1555,10 +1561,207 @@ describe('CI workflow separation and path classification', () => {
     const publishReleaseDownload = (publishReleaseJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/download-artifact@'))
     assert.equal(publishReleaseDownload?.with?.name, 'cut-release-files')
     const publishReleaseRuns = (publishReleaseJob.steps || []).map((s) => String(s.run || '')).join('\n')
-    assert.match(publishReleaseRuns, /node scripts\/scan\.mjs/u)
+    assert.match(publishReleaseRuns, /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs scripts\/scan\.mjs "\$release_tools_dir\/"/u)
+    assert.match(publishReleaseRuns, /node "\$RELEASE_TOOLS_DIR\/scan\.mjs" "\$RUNNER_TEMP\/tree"/u)
+    assert.doesNotMatch(publishReleaseRuns, /git merge --no-edit "\$BASE_REF"/u)
     assert.doesNotMatch(publishReleaseRuns, buildOrTestRe)
     for (const rel of expectedAllowlist) {
       assert.ok(publishReleaseRuns.includes(rel), `publish-release must explicitly allowlist ${rel}`)
+    }
+  })
+
+  it('reconstructs an existing release branch deterministically in publish-release even when origin/dev advances after prepare-release', () => {
+    const cutReleaseWf = loadWorkflow('cut-release.yml')
+    const prepareBranchStep = cutReleaseWf.jobs['prepare-release'].steps.find((s) =>
+      String(s.name || '').startsWith('Create release branch'),
+    )
+    const publishToolsStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'tools')
+    const publishPrStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'pr')
+    assert.ok(prepareBranchStep?.run && publishToolsStep?.run && publishPrStep?.run)
+
+    const allowlistedFiles = [
+      'ds-bot/package.json',
+      'ds-bot/package-lock.json',
+      'app/package.json',
+      'app/package-lock.json',
+      'README.md',
+      'README.zh.md',
+      'CHANGELOG.md',
+      'ds-bot/client.js',
+      'ds-bot/src/shared/release-notes-generated.js',
+    ]
+
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-cut-rerun-race-'))
+    try {
+      const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+      const gitIn = (cwd, args) => {
+        const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: gitEnv })
+        assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`)
+        return r.stdout.trim()
+      }
+
+      const remote = join(dir, 'remote.git')
+      gitIn(dir, ['init', '--bare', '-b', 'main', remote])
+      const seed = join(dir, 'seed')
+      mkdirSync(join(seed, 'ds-bot', 'src', 'shared'), { recursive: true })
+      mkdirSync(join(seed, 'app'), { recursive: true })
+      mkdirSync(join(seed, 'scripts'), { recursive: true })
+      gitIn(seed, ['init', '-b', 'main'])
+      gitIn(seed, ['config', 'user.email', 'test@example.com'])
+      gitIn(seed, ['config', 'user.name', 'Test'])
+      gitIn(seed, ['remote', 'add', 'origin', pathToFileURL(remote).href])
+      const seedPkg = (version) =>
+        `${JSON.stringify({
+          name: 'ds-bot',
+          version,
+          files: ['LICENSE'],
+          repository: 'https://github.com/Fei-Craft/DS-Bot',
+          homepage: 'https://dsbot.app',
+          bugs: 'https://github.com/Fei-Craft/DS-Bot/issues',
+        }, null, 2)}\n`
+      writeFileSync(join(seed, 'LICENSE'), 'Apache-2.0\n')
+      writeFileSync(join(seed, 'CONTRIBUTING.md'), '# Contributing\n')
+      writeFileSync(join(seed, 'AGENTS.md'), '# Agents\n')
+      writeFileSync(join(seed, '.gitignore'), 'node_modules/\n')
+      writeFileSync(join(seed, 'ds-bot', 'LICENSE'), 'Apache-2.0\n')
+      writeFileSync(join(seed, 'ds-bot', 'package.json'), seedPkg('0.4.2'))
+      writeFileSync(join(seed, 'ds-bot', 'package-lock.json'), '{"name":"ds-bot","version":"0.4.2","packages":{"":{"version":"0.4.2"}}}\n')
+      writeFileSync(join(seed, 'ds-bot', 'client.js'), '/* bundle */\n')
+      writeFileSync(join(seed, 'ds-bot', 'src', 'shared', 'release-notes-generated.js'), 'export const notes = []\n')
+      writeFileSync(join(seed, 'app', 'package.json'), '{"name":"dsbot","version":"0.4.2"}\n')
+      writeFileSync(join(seed, 'app', 'package-lock.json'), '{"name":"dsbot","version":"0.4.2","packages":{"":{"version":"0.4.2"}}}\n')
+      writeFileSync(join(seed, 'README.md'), '![v](https://img.shields.io/badge/version-v0.4.2-blue)\n')
+      writeFileSync(join(seed, 'README.zh.md'), '![v](https://img.shields.io/badge/版本-v0.4.2-blue)\n')
+      writeFileSync(join(seed, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n')
+      for (const f of ['check-release-milestone.mjs', 'release-auto-fixes.mjs', 'scan.mjs']) {
+        writeFileSync(join(seed, 'scripts', f), readFileSync(join(REPO_ROOT, 'scripts', f), 'utf8'))
+      }
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'chore: base'])
+      gitIn(seed, ['branch', 'dev'])
+
+      // Existing remote release branch from an earlier run.
+      gitIn(seed, ['checkout', '-b', 'chore/release-0.4.3'])
+      writeFileSync(join(seed, 'ds-bot', 'package.json'), seedPkg('0.4.3'))
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'release: v0.4.3'])
+
+      // New commit lands on dev BEFORE prepare-release runs (so rerun must merge origin/dev).
+      gitIn(seed, ['checkout', 'dev'])
+      writeFileSync(join(seed, 'feature-1.txt'), 'first dev commit\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'feat: first dev commit'])
+      const baseSha = gitIn(seed, ['rev-parse', 'HEAD'])
+      gitIn(seed, ['push', '-q', 'origin', 'main', 'dev', 'chore/release-0.4.3'])
+
+      // Phase 1: execute prepare-release branch-creation step verbatim.
+      const workPrepare = join(dir, 'work-prepare')
+      gitIn(dir, ['clone', '-q', pathToFileURL(remote).href, workPrepare])
+      gitIn(workPrepare, ['fetch', 'origin', 'main', 'dev'])
+      const prepRes = spawnSync(BASH_EXE, ['-c', prepareBranchStep.run], {
+        cwd: workPrepare,
+        encoding: 'utf8',
+        timeout: 120000,
+        env: {
+          ...gitEnv,
+          MODE: 'stable',
+          GITHUB_ACTOR: 'release-bot',
+          GITHUB_REF_NAME: 'dev',
+          TARGET_VERSION: '0.4.3',
+          TARGET_TAG: 'v0.4.3',
+          TARGET_BRANCH: 'chore/release-0.4.3',
+          BASE_REF: 'origin/dev',
+          BASE_SHA: baseSha,
+        },
+      })
+      assert.equal(prepRes.status, 0, `prepare-release failed:\n${prepRes.stdout}\n${prepRes.stderr}`)
+      const checkedSha = gitIn(workPrepare, ['rev-parse', 'HEAD'])
+      const checkedDate = gitIn(workPrepare, ['show', '-s', '--format=%ct %z', checkedSha])
+      const remoteBranchSha = gitIn(workPrepare, ['rev-parse', 'refs/remotes/origin/chore/release-0.4.3'])
+
+      // Simulate cut-release-files artifact transfer.
+      const runnerTemp = join(dir, 'runner-temp')
+      const artifactDir = join(runnerTemp, 'release-files')
+      for (const rel of allowlistedFiles) {
+        const dest = join(artifactDir, rel)
+        mkdirSync(dirname(dest), { recursive: true })
+        writeFileSync(dest, readFileSync(join(workPrepare, rel)))
+      }
+
+      // Advance origin/dev AFTER prepare-release completed (simulating concurrent PR merge during build/test).
+      writeFileSync(join(seed, 'feature-2.txt'), 'concurrent dev commit\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'feat: concurrent dev commit during prepare-release'])
+      const movedDevSha = gitIn(seed, ['rev-parse', 'HEAD'])
+      assert.notEqual(movedDevSha, baseSha)
+      gitIn(seed, ['push', '-q', 'origin', 'dev'])
+
+      // Phase 2: execute publish-release tools staging + PR step verbatim.
+      const workPublish = join(dir, 'work-publish')
+      gitIn(dir, ['clone', '-q', pathToFileURL(remote).href, workPublish])
+      const githubOutput = join(dir, 'github-output')
+      const githubSummary = join(dir, 'github-summary')
+      writeFileSync(githubOutput, '')
+      writeFileSync(githubSummary, '')
+
+      const toolsRes = spawnSync(BASH_EXE, ['-c', publishToolsStep.run], {
+        cwd: workPublish,
+        encoding: 'utf8',
+        env: { ...gitEnv, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: githubOutput },
+      })
+      assert.equal(toolsRes.status, 0, `Stage release tools failed:\n${toolsRes.stderr}`)
+      assert.ok(existsSync(join(runnerTemp, 'release-tools', 'scan.mjs')), 'publish-release must stage scripts/scan.mjs')
+
+      const ghStub = [
+        'gh() {',
+        '  case "$*" in',
+        '    *"pr list"*) return 0 ;;',
+        '    *"api "*) return 0 ;;',
+        '    *"pr create"*) echo "https://github.com/Fei-Craft/DS-Bot/pull/9999"; return 0 ;;',
+        '    *"pr view"*"--json number"*) echo "9999"; return 0 ;;',
+        '    *"pr view"*"--json url"*) echo "https://github.com/Fei-Craft/DS-Bot/pull/9999"; return 0 ;;',
+        '    *) echo "unexpected gh $*" >&2; return 1 ;;',
+        '  esac',
+        '}',
+      ].join('\n')
+
+      const pubRes = spawnSync(BASH_EXE, ['-c', `${ghStub}\n${publishPrStep.run}`], {
+        cwd: workPublish,
+        encoding: 'utf8',
+        timeout: 120000,
+        env: {
+          ...gitEnv,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_OUTPUT: githubOutput,
+          GITHUB_STEP_SUMMARY: githubSummary,
+          GITHUB_REPOSITORY: 'Fei-Craft/DS-Bot',
+          GITHUB_ACTOR: 'release-bot',
+          GITHUB_REF_NAME: 'dev',
+          MODE: 'stable',
+          TARGET_TAG: 'v0.4.3',
+          TARGET_BRANCH: 'chore/release-0.4.3',
+          BASE_REF: 'origin/dev',
+          BASE_SHA: baseSha,
+          REMOTE_BRANCH_SHA: remoteBranchSha,
+          CHECKED_SHA: checkedSha,
+          CHECKED_DATE: checkedDate,
+          MILESTONE_ISSUES: '',
+          RESOLVED_ISSUES: '',
+          RELEASE_TOOLS_DIR: join(runnerTemp, 'release-tools'),
+        },
+      })
+      assert.equal(pubRes.status, 0, `publish-release must survive origin/dev advancing:\n${pubRes.stdout}\n${pubRes.stderr}`)
+
+      const pushedHead = gitIn(workPublish, ['rev-parse', 'HEAD'])
+      const parentOfReleaseCommit = gitIn(workPublish, ['rev-parse', 'HEAD^'])
+      assert.equal(parentOfReleaseCommit, checkedSha, 'reconstructed branch HEAD before release commit must equal CHECKED_SHA')
+      const mergeBaseCheck = spawnSync('git', ['merge-base', '--is-ancestor', movedDevSha, pushedHead], {
+        cwd: workPublish,
+        env: gitEnv,
+      })
+      assert.notEqual(mergeBaseCheck.status, 0, 'concurrent commit pushed to origin/dev must NOT leak into reconstructed release branch')
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
 })
