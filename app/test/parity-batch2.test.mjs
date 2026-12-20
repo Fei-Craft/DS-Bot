@@ -1113,6 +1113,7 @@ test('Transcript caches per-session scroll position and restores it when switchi
     assert.ok(node)
     Object.defineProperty(node, 'scrollHeight', { value: 2000, configurable: true })
     Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true })
     // Start at the tail (1500), then scroll up to 420.
     node.scrollTop = 1500
     React.act(() => {
