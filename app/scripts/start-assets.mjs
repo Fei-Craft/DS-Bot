@@ -13,13 +13,15 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/client/characters.js'
 import { INKS, inkFill } from '../../ds-bot/src/client/inks.js'
 import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
+import { DANGER_LIGHT } from '../../ds-bot/src/shared/theme-palette.js'
 
 const client = new URL('../../ds-bot/src/client/', import.meta.url)
 const page = new URL('../src/start/', import.meta.url)
 
 const THEME_TOKENS = ['--bt-main', '--bt-card', '--bt-ink', '--bt-ink-2', '--bt-line', '--bt-line-2', '--bt-hover', '--bt-accent', '--bt-accent-ink']
-// The status colors are the same in both modes; the plugin's base sheet defines them.
-const BASE_TOKENS = ['--bt-green', '--bt-danger']
+// The status colors are the same in both modes; --bt-green comes from the static base rule in
+// styles.js, and --bt-danger comes from DANGER_LIGHT in theme-palette.js.
+const BASE_TOKENS = ['--bt-green']
 const SPRINGS = ['shape', 'tap', 'pop', 'stretch', 'list']
 // The layer of the team window's card (preload.cjs).
 const CARD_SCOPE = '.dsb-card-layer'
@@ -106,7 +108,7 @@ function tokens(scope = ':root') {
   const [ink, inkDark] = INKS.deepseek
   return [
     '/* Generated from the DeepSeek theme in ds-bot/src/client/themes.js, inks.js and styles.js by scripts/start-assets.mjs; do not edit. */',
-    `${scope}{color-scheme:light dark;${pick(light, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${ink};${pick(rules(`{${base[1]}}`)[0], BASE_TOKENS, 'styles.js')}}`,
+    `${scope}{color-scheme:light dark;${pick(light, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${ink};${pick(rules(`{${base[1]}}`)[0], BASE_TOKENS, 'styles.js')};--bt-danger:${DANGER_LIGHT}}`,
     `@media (prefers-color-scheme:dark){${scope}{${pick(dark, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${inkDark}}}`,
   ]
 }
