@@ -447,17 +447,18 @@ const DNS_TIMEOUT_FALLBACK_CODES = new Set(['ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'
 // Validate target host before opening any connection to an upstream proxy:
 // - Rejects literal or locally DNS-resolved metadata targets (and loopback targets when
 //   `blockLoopback` is set) with 403 before dialing the proxy.
-// - Returns verified pinned IP(s) when local DNS succeeds so HTTP/HTTPS CONNECT (on both
-//   trusted and guest listeners), `socks5:`, `socks4:`, and all guest SOCKS hops pin the
-//   verified IP(s) and eliminate DNS-rebinding TOCTOU while keeping Host/SNI intact inside
-//   the tunnel.
-// - Remote-DNS-capable trusted hops (trusted desktop HTTP/HTTPS forward proxies when local
-//   DNS genuinely fails, plus explicit trusted `socks5h:`/`socks4a:`/`socks:` and PAC SOCKS)
-//   cap the local pre-check at `PROXY_LOCAL_DNS_TIMEOUT_MS` and fall back to remote resolution
-//   only on explicit DNS timeout/transient (`ETIMEDOUT`/`EAI_AGAIN`/`EAI_FAIL`) or not-found
-//   (`ENOTFOUND`/`EAI_NONAME`/`ENODATA`) errors (after still blocking any local metadata or
-//   loopback hit).
-// - Strict fail-closed hops (untrusted Bot Browser guest HTTP/HTTPS and ALL guest SOCKS
+// - Returns verified pinned IP(s) when local DNS succeeds so strict fail-closed proxy hops
+//   (untrusted Bot Browser guest HTTP/HTTPS and ALL guest SOCKS schemes, plus `socks5:`/`socks4:`)
+//   pin the verified IP(s) and eliminate DNS-rebinding TOCTOU while keeping Host/SNI intact
+//   inside the tunnel.
+// - Remote-DNS-capable trusted hops (trusted desktop HTTP/HTTPS forward proxies per RFC 9110
+//   §9.3.6, plus explicit trusted `socks5h:`/`socks4a:`/`socks:` and PAC SOCKS) cap the local
+//   pre-check at `PROXY_LOCAL_DNS_TIMEOUT_MS`, reject any local metadata/loopback hit with 403,
+//   and allow remote-DNS hostname forwarding (falling back only on explicit DNS timeout/transient
+//   `ETIMEDOUT`/`EAI_AGAIN`/`EAI_FAIL` or not-found `ENOTFOUND`/`EAI_NONAME`/`ENODATA` codes)
+//   so DNS-poisoned networks (Clash/Mihomo/Surge/V2Ray), Squid domain ACLs / `SSL_ports 443`,
+//   and corporate proxy-only-DNS (#3548) keep working.
+// - Strict fail-closed hops (untrusted Bot Browser `guestServer` across HTTP/HTTPS and ALL SOCKS
 //   schemes, plus `socks5:`/`socks4:`) use the full `timeoutMs` budget and fail closed on DNS
 //   errors (including empty/NXDOMAIN/ENODATA/timeout) so attacker-controlled DNS cannot force
 //   unpinned hostname forwarding to an upstream proxy and slow (>1s) legitimate DNS does not
@@ -822,13 +823,17 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
   if (strictHttpProxy && !targetInfo.pinnedAddresses?.length) {
     throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(targetHost)}`), { code: 'ENOTFOUND' })
   }
-  // Always pin locally-resolved IP addresses on CONNECT (for both trusted and guest listeners)
-  // so an upstream HTTP/HTTPS proxy cannot perform a second DNS lookup and rebind into cloud
-  // metadata or loopback targets while Host headers and TLS SNI stay intact inside the tunnel.
-  // Only when local DNS genuinely fails with an explicit not-found/timeout code on the trusted
-  // listener (`!strictHttpProxy`, e.g. corporate proxy-only-DNS / split-horizon #3548) does
-  // `targetInfo.pinnedAddresses` stay null and fall back to forwarding `[targetHost]`.
-  const targetHosts = targetInfo.pinnedAddresses?.length
+  // Trust boundary:
+  // - Untrusted Bot Browser guest traffic (`guestServer`, `strictHttpProxy: true`) and all
+  //   `direct` hops enforce strict single-lookup IP pinning (`CONNECT <pinned-ip>:<port>`)
+  //   with zero remote-DNS fallback so attacker DNS cannot rebind to metadata/loopback.
+  // - Trusted desktop/Host/updater traffic (`bridgePort`, `strictHttpProxy: false`) talking
+  //   to a user-configured upstream HTTP/HTTPS proxy runs the bounded `resolveTargetForProxy`
+  //   pre-check to reject local metadata/loopback hits (403), then forwards `[targetHost]`
+  //   (consistent with `dialSocks5`/`dialSocks4` remote-DNS schemes) so DNS-poisoned networks
+  //   (GFW/Clash/Mihomo/Surge/V2Ray), Squid domain ACLs, and corporate proxy-only-DNS (#3548)
+  //   continue working without breaking on poisoned local IPs.
+  const targetHosts = (strictHttpProxy && targetInfo.pinnedAddresses?.length)
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
@@ -1279,6 +1284,7 @@ function safeBadGatewayReason(error) {
  *   timeoutMs?: number,
  *   headersTimeoutMs?: number,
  *   allowLoopbackTargets?: boolean,
+ *   allowGuestLoopbackTargets?: boolean,
  *   log?: { warn?: Function, error?: Function },
  * }} options
  */
@@ -1291,6 +1297,7 @@ export async function createProxyBridge({
   timeoutMs = CONNECT_TIMEOUT_MS,
   headersTimeoutMs = DEFAULT_HEADERS_TIMEOUT_MS,
   allowLoopbackTargets = false,
+  allowGuestLoopbackTargets = false,
   log = console,
   badGatewayLogWindowMs = 60_000,
   now = Date.now,
@@ -1401,11 +1408,11 @@ export async function createProxyBridge({
     return promise
   }
 
-  const resolveCandidates = async (targetUrl, targetHost, targetPort, protocol) => {
+  const resolveCandidates = async (targetUrl, targetHost, targetPort, protocol, { allowLoopback = allowLoopbackTargets } = {}) => {
     const prefs = getPrefs?.() ?? { mode: 'system', url: '', bypass: '' }
     if (prefs.mode === 'direct') return [{ type: 'direct' }]
     if (prefs.mode === 'custom') {
-      if (matchesBypass(targetHost, targetPort, prefs.bypass, { bypassLoopback: !allowLoopbackTargets })) {
+      if (matchesBypass(targetHost, targetPort, prefs.bypass, { bypassLoopback: !allowLoopback })) {
         return [{ type: 'direct' }]
       }
       try {
@@ -1420,7 +1427,7 @@ export async function createProxyBridge({
     if (envProxy) {
       const chosen = protocol === 'http:' ? envProxy.http : envProxy.https
       if (chosen && !isSelfProxy(chosen)) {
-        if (matchesBypass(targetHost, targetPort, envProxy.noProxy, { bypassLoopback: !allowLoopbackTargets })) {
+        if (matchesBypass(targetHost, targetPort, envProxy.noProxy, { bypassLoopback: !allowLoopback })) {
           return [{ type: 'direct' }]
         }
         return [chosen]
@@ -1502,11 +1509,12 @@ export async function createProxyBridge({
     const rawTargetHost = target.hostname.replace(/^\[|\]$/g, '')
     const targetHost = stripBrackets(target.hostname)
     const targetPort = target.port ? Number(target.port) : (target.protocol === 'https:' ? 443 : 80)
+    const allowLoopback = strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets
     if (isMetadataHost(targetHost)) {
       res.writeHead(403, { connection: 'close' }).end('Metadata target refused')
       return
     }
-    if (isLoopbackHost(targetHost) && (isSelfBridgePort(targetPort) || !allowLoopbackTargets)) {
+    if (isLoopbackHost(targetHost) && (isSelfBridgePort(targetPort) || !allowLoopback)) {
       res.writeHead(403, { connection: 'close' }).end('Loopback target refused')
       return
     }
@@ -1662,7 +1670,7 @@ export async function createProxyBridge({
     })
 
     void (async () => {
-      const candidates = await resolveCandidates(target.href, targetHost, targetPort, target.protocol)
+      const candidates = await resolveCandidates(target.href, targetHost, targetPort, target.protocol, { allowLoopback })
       if (closed || aborted || res.destroyed || cancelToken.isCanceled()) {
         releaseCancelScope()
         return
@@ -1750,7 +1758,7 @@ export async function createProxyBridge({
         return undefined
       }
 
-      const blockLoopback = !allowLoopbackTargets || isSelfBridgePort(targetPort)
+      const blockLoopback = !allowLoopback || isSelfBridgePort(targetPort)
       const dialOptions = { blockLoopback, bridgePort, bridgePorts, strictHttpProxy, cancelToken }
       let lastError
       try {
@@ -1789,16 +1797,18 @@ export async function createProxyBridge({
               if (remainingProxyMs <= 0) throw new Error('Connection timed out')
               const proxyAddresses = await resolveProxyAddresses(candidate, remainingProxyMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
               if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
-              if (!resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
-                // Pin locally-resolved hostnames via IP-pinned CONNECT on both trusted and guest
-                // listeners so the upstream HTTP/HTTPS proxy cannot re-resolve DNS into a cloud
-                // metadata or blocked loopback address while preserving the original Host header.
-                // Intentionally do NOT fall back to absolute-form HTTP for hostnames when CONNECT
-                // is refused: RFC 9112 §3.2.2 requires forward proxies to overwrite Host from the
-                // absolute-URI authority, so an IP-authority URI would silently misroute virtual
-                // hosts (and an unpinned hostname URI would reopen DNS rebinding SSRF). Matches
-                // `ds-bot/src/host/browser/proxy.js`'s IP-pinned CONNECT contract: refusal fails
-                // this candidate cleanly for candidate fallback or 502.
+              // Trust boundary:
+              // - Untrusted Bot Browser guests (`strictHttpProxy: true`) pin locally-resolved
+              //   hostnames via IP-pinned CONNECT so the upstream HTTP/HTTPS proxy cannot
+              //   re-resolve DNS into cloud metadata or blocked loopback while preserving the
+              //   original Host header (and intentionally never falling back to RFC 9112 §3.2.2
+              //   absolute-form Host-rewriting when CONNECT is refused).
+              // - Trusted desktop traffic (`strictHttpProxy: false`) keeps the bounded
+              //   `resolveTargetForProxy` local metadata/loopback pre-check above and forwards
+              //   via standard absolute-form HTTP so RFC forward proxies (e.g. Squid/Tinyproxy
+              //   `SSL_ports 443`) and DNS-poisoned/rule-based proxies (Clash/Mihomo/Surge/V2Ray)
+              //   keep working.
+              if (strictHttpProxy && !resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
                 const connectBudgetMs = candidateDeadline - Date.now()
                 if (connectBudgetMs <= 0) throw new Error('Connection timed out')
                 const { socket } = await dialHttpConnect(candidate, rawTargetHost, targetPort, connectBudgetMs, dnsLookup, {
@@ -2082,11 +2092,12 @@ export async function createProxyBridge({
     const connectTargetHost = (isIP(authority.host) === 0 && rawConnectMatch)
       ? rawConnectMatch[1].replace(/^\[|\]$/g, '')
       : authority.host
+    const allowLoopback = strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets
     if (isMetadataHost(authority.host)) {
       endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
-    if (isLoopbackHost(authority.host) && (isSelfBridgePort(authority.port) || !allowLoopbackTargets)) {
+    if (isLoopbackHost(authority.host) && (isSelfBridgePort(authority.port) || !allowLoopback)) {
       endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
@@ -2152,9 +2163,9 @@ export async function createProxyBridge({
       let pendingInitialChunks = null
       try {
         const targetUrl = `https://${formatHost(authority.host)}:${String(authority.port)}`
-        const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:')
+        const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:', { allowLoopback })
         if (earlyOverflow || closed || clientSocket.destroyed || clientSocket.readableEnded || cancelToken.isCanceled()) return
-        const blockLoopback = !allowLoopbackTargets || isSelfBridgePort(authority.port)
+        const blockLoopback = !allowLoopback || isSelfBridgePort(authority.port)
         try {
           ;({ socket: upstream } = await dialWithFallback(
             candidates,

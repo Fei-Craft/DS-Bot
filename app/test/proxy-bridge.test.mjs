@@ -2421,6 +2421,7 @@ test('proxy bridge pins verified direct DNS IPs to defeat cloud metadata rebindi
     resolveSystemProxy: async () => 'DIRECT',
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     timeoutMs: 1200,
     dialDirect(opts) {
       if (opts.host === '2001:db8::1') {
@@ -2675,6 +2676,7 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
     resolveSystemProxy: async () => pacResult,
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     timeoutMs: 300,
     dialDirect(opts) {
       directDialCount += 1
@@ -2842,6 +2844,7 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
         "  resolveSystemProxy: async () => 'DIRECT',",
         "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
         '  allowLoopbackTargets: true,',
+        '  allowGuestLoopbackTargets: true,',
         "  dnsLookup: async (h) => h === 'pinned-https.example' ? [{ address: '127.0.0.1', family: 4 }] : (() => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) })(),",
         '})',
         'try {',
@@ -3064,6 +3067,7 @@ test('proxy bridge refuses RFC 9112 Host-rewriting fallback for hostnames while 
     resolveSystemProxy: async () => pacString,
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     dnsLookup,
     timeoutMs: 3000,
   })
@@ -3293,6 +3297,7 @@ test('proxy bridge fails over across verified multi-address DNS records without 
     resolveSystemProxy: async () => 'DIRECT',
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     dnsLookup,
     timeoutMs: 4000,
   })
@@ -3521,6 +3526,7 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(httpProxy1.port)}; PROXY 127.0.0.1:${String(httpProxy2.port)}`,
       getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
       allowLoopbackTargets: true,
+      allowGuestLoopbackTargets: true,
       dnsLookup,
       timeoutMs: 4000,
     })
@@ -3561,6 +3567,7 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(httpProxy1.port)}; PROXY 127.0.0.1:${String(httpProxy2.port)}`,
       getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
       allowLoopbackTargets: true,
+      allowGuestLoopbackTargets: true,
       dnsLookup,
       timeoutMs: 4000,
     })
@@ -3760,6 +3767,7 @@ test('proxy bridge handles CONNECT early data cancellation, 64 KiB cap, trailing
     resolveSystemProxy: async () => 'DIRECT',
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     dnsLookup,
     timeoutMs: 4000,
   })
@@ -4062,6 +4070,7 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
     resolveSystemProxy: async () => 'DIRECT',
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     timeoutMs: 300,
     dnsLookup,
     dialDirect(opts) {
@@ -4236,6 +4245,7 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
     resolveSystemProxy: async () => 'DIRECT',
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
     timeoutMs: 3000,
     dnsLookup: async (host) => {
       if (host === 'slow-valid.example') {
@@ -4326,7 +4336,7 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
   }
 })
 
-test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding while preserving corporate remote-DNS fallback and isolating guest auth', async () => {
+test('trusted desktop HTTP/HTTPS proxy preserves hostnames while blocking metadata/loopback, and guestServer enforces strict IP pinning and independent loopback isolation', async () => {
   const origin = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' })
     res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
@@ -4376,7 +4386,7 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
   })
   const proxyPort = await listen(upstreamProxy)
 
-  const rebindLookups = new Map()
+  const guestRebindLookups = new Map()
   const bridge = await createProxyBridge({
     getPrefs: () => ({ mode: 'custom', url: `http://127.0.0.1:${String(proxyPort)}`, bypass: '' }),
     resolveSystemProxy: async () => 'DIRECT',
@@ -4384,9 +4394,10 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
     allowLoopbackTargets: false,
     timeoutMs: 3000,
     dnsLookup: async (host) => {
-      if (host === 'rebind-http.example' || host === 'rebind-connect.example') {
-        const count = (rebindLookups.get(host) ?? 0) + 1
-        rebindLookups.set(host, count)
+      if (host === 'poisoned-or-fake.example') return [{ address: '198.18.0.1', family: 4 }]
+      if (host === 'guest-rebind-http.example' || host === 'guest-rebind-connect.example') {
+        const count = (guestRebindLookups.get(host) ?? 0) + 1
+        guestRebindLookups.set(host, count)
         // Return a verified public IP on the single local lookup; any second resolution would flip to metadata.
         return count === 1
           ? [{ address: '198.51.100.10', family: 4 }]
@@ -4449,23 +4460,10 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
     assert.equal((await sendHttp(bridge.port, guestAuth, `http://nxdomain-corp.example:${String(originPort)}/`, `nxdomain-corp.example:${String(originPort)}`)).status, 407)
     assert.equal((await sendHttp(bridge.guestPort, trustedAuth, `http://nxdomain-corp.example:${String(originPort)}/`, `nxdomain-corp.example:${String(originPort)}`)).status, 407)
 
-    // 2. When local DNS succeeds, the trusted desktop HTTP proxy MUST use IP-pinned CONNECT
-    //    (both for plain HTTP forwarding and CONNECT tunnels) while preserving Host inside the
-    //    tunnel, defeating DNS rebinding to metadata/loopback on a second upstream lookup.
-    const pinnedHttpRes = await sendHttp(bridge.port, trustedAuth, `http://rebind-http.example:${String(originPort)}/api`, `rebind-http.example:${String(originPort)}`)
-    assert.deepEqual(pinnedHttpRes, { status: 200, body: `ok:rebind-http.example:${String(originPort)}:/api` })
-    assert.equal(await sendConnect(bridge.port, trustedAuth, `rebind-connect.example:${String(echoPort)}`), 200)
-    assert.equal(rebindLookups.get('rebind-http.example'), 1, 'trusted plain HTTP must resolve DNS once and pin IP')
-    assert.equal(rebindLookups.get('rebind-connect.example'), 1, 'trusted CONNECT must resolve DNS once and pin IP')
-    assert.deepEqual(seenHttp, [], 'locally-resolved plain HTTP hostname must not be forwarded unpinned via absolute-form URL')
-    assert.deepEqual(seenConnects, [
-      `198.51.100.10:${String(originPort)}`,
-      `198.51.100.10:${String(echoPort)}`,
-    ])
-
-    // 3. Only when local DNS genuinely fails (ENOTFOUND/ENODATA/EAI_AGAIN/ETIMEDOUT) may the
-    //    trusted desktop listener fall back to forwarding hostnames (corporate proxy-only-DNS #3548).
-    for (const host of ['nxdomain-corp.example', 'enodata-corp.example', 'eai-again-corp.example']) {
+    // 2. Trusted desktop listener preserves hostnames (standard absolute-form HTTP and CONNECT
+    //    <host>:<port>) for both DNS-poisoned/fake-IP local DNS (Clash/GFW/Squid :80) and
+    //    corporate proxy-only-DNS (ENOTFOUND/ENODATA/EAI_AGAIN/ETIMEDOUT, capped at ~1s).
+    for (const host of ['poisoned-or-fake.example', 'nxdomain-corp.example', 'enodata-corp.example', 'eai-again-corp.example']) {
       const httpRes = await sendHttp(bridge.port, trustedAuth, `http://${host}:${String(originPort)}/api`, `${host}:${String(originPort)}`)
       assert.deepEqual(httpRes, { status: 200, body: `ok:${host}:${String(originPort)}:/api` })
       assert.equal(await sendConnect(bridge.port, trustedAuth, `${host}:${String(echoPort)}`), 200)
@@ -4474,17 +4472,32 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
     assert.equal(await sendConnect(bridge.port, trustedAuth, `stalled-corp.example:${String(echoPort)}`), 200)
     assert.ok(Date.now() - t0 < 2200, 'trusted HTTP proxy local DNS check must cap at ~1s before remote-DNS fallback')
     assert.deepEqual(seenHttp.map(r => r.url), [
+      `http://poisoned-or-fake.example:${String(originPort)}/api`,
       `http://nxdomain-corp.example:${String(originPort)}/api`,
       `http://enodata-corp.example:${String(originPort)}/api`,
       `http://eai-again-corp.example:${String(originPort)}/api`,
     ])
     assert.deepEqual(seenConnects, [
-      `198.51.100.10:${String(originPort)}`,
-      `198.51.100.10:${String(echoPort)}`,
+      `poisoned-or-fake.example:${String(echoPort)}`,
       `nxdomain-corp.example:${String(echoPort)}`,
       `enodata-corp.example:${String(echoPort)}`,
       `eai-again-corp.example:${String(echoPort)}`,
       `stalled-corp.example:${String(echoPort)}`,
+    ])
+
+    // 3. Untrusted guestServer MUST enforce strict single-lookup IP-pinned CONNECT for BOTH
+    //    plain HTTP forwarding and CONNECT tunnels (defeating DNS rebinding while preserving Host).
+    const httpBeforeGuestPin = seenHttp.length
+    const connectBeforeGuestPin = seenConnects.length
+    const pinnedGuestHttp = await sendHttp(bridge.guestPort, guestAuth, `http://guest-rebind-http.example:${String(originPort)}/api`, `guest-rebind-http.example:${String(originPort)}`)
+    assert.deepEqual(pinnedGuestHttp, { status: 200, body: `ok:guest-rebind-http.example:${String(originPort)}:/api` })
+    assert.equal(await sendConnect(bridge.guestPort, guestAuth, `guest-rebind-connect.example:${String(echoPort)}`), 200)
+    assert.equal(guestRebindLookups.get('guest-rebind-http.example'), 1, 'guest plain HTTP must resolve DNS once and pin IP')
+    assert.equal(guestRebindLookups.get('guest-rebind-connect.example'), 1, 'guest CONNECT must resolve DNS once and pin IP')
+    assert.equal(seenHttp.length, httpBeforeGuestPin, 'guest plain HTTP hostname must never use unpinned absolute-form URL')
+    assert.deepEqual(seenConnects.slice(connectBeforeGuestPin), [
+      `198.51.100.10:${String(originPort)}`,
+      `198.51.100.10:${String(echoPort)}`,
     ])
 
     // 4. Locally-resolved metadata, loopback (including IPv6 zone ID), and unexpected runtime errors
@@ -4518,14 +4531,28 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
     assert.equal(seenHttp.length, httpBefore)
     assert.equal(seenConnects.length, connectBefore)
 
-    // 6. Trusted HTTPS upstream proxy also pins locally-resolved DNS IPs (both plain HTTP and CONNECT).
+    // 6. HTTPS upstream proxy matches the same trust boundary: trusted listener preserves hostnames
+    //    (standard absolute-form HTTP and CONNECT <host>:<port>) after local metadata/loopback
+    //    pre-check, while guestServer enforces strict IP-pinned CONNECT.
     const { key: httpsProxyKey, cert: httpsProxyCert } = createSelfSignedLoopbackCert()
     const httpsProxyConnects = []
     const httpsProxyHttp = []
     const httpsProxySockets = new Set()
     const httpsProxyServer = https.createServer({ key: httpsProxyKey, cert: httpsProxyCert }, (req, res) => {
       httpsProxyHttp.push(req.url)
-      res.writeHead(502).end()
+      const target = new URL(req.url)
+      const up = http.request({
+        host: '127.0.0.1',
+        port: Number(target.port || originPort),
+        method: req.method,
+        path: `${target.pathname}${target.search}`,
+        headers: { ...req.headers, host: target.host },
+      }, (upRes) => {
+        res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+        upRes.pipe(res)
+      })
+      up.on('error', () => { if (!res.headersSent) res.writeHead(502).end() })
+      req.pipe(up)
     })
     httpsProxyServer.on('connect', (req, client, head) => {
       httpsProxyConnects.push(req.url)
@@ -4561,14 +4588,18 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
         '  allowLoopbackTargets: false,',
         '  dnsLookup: async (h) => {',
         '    const n = (counts.get(h) ?? 0) + 1; counts.set(h, n)',
-        "    if (h === 'rebind-https-http.example' || h === 'rebind-https-conn.example') return n === 1 ? [{ address: '198.51.100.11', family: 4 }] : [{ address: '169.254.169.254', family: 4 }]",
+        "    if (h === 'trusted-https-http.example' || h === 'trusted-https-conn.example') return [{ address: '198.18.0.2', family: 4 }]",
+        "    if (h === 'guest-https-http.example' || h === 'guest-https-conn.example') return n === 1 ? [{ address: '198.51.100.11', family: 4 }] : [{ address: '169.254.169.254', family: 4 }]",
+        "    if (h === 'meta-https.example') return [{ address: '169.254.169.254', family: 4 }]",
         "    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })",
         '  },',
         '})',
         'try {',
         "  const tAuth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`",
-        '  const httpOut = await new Promise((resolve, reject) => {',
-        `    const req = httpMod.request({ host: '127.0.0.1', port: bridge.port, method: 'GET', path: 'http://rebind-https-http.example:${String(originPort)}/via-https', headers: { host: 'rebind-https-http.example:${String(originPort)}', 'proxy-authorization': tAuth, connection: 'close' } }, res => {`,
+        "  const gCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })",
+        "  const gAuth = `Basic ${Buffer.from(`${gCreds.username}:${gCreds.password}`).toString('base64')}`",
+        '  const reqHttp = (port, auth, url, host) => new Promise((resolve, reject) => {',
+        "    const req = httpMod.request({ host: '127.0.0.1', port, method: 'GET', path: url, headers: { host, 'proxy-authorization': auth, connection: 'close' } }, res => {",
         '      const chunks = []',
         "      res.on('data', c => chunks.push(c))",
         "      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))",
@@ -4576,13 +4607,18 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
         "    req.on('error', reject)",
         '    req.end()',
         '  })',
-        '  const connStatus = await new Promise((resolve, reject) => {',
-        `    const req = httpMod.request({ host: '127.0.0.1', port: bridge.port, method: 'CONNECT', path: 'rebind-https-conn.example:${String(echoPort)}', headers: { 'proxy-authorization': tAuth } })`,
+        '  const reqConn = (port, auth, authority) => new Promise((resolve, reject) => {',
+        "    const req = httpMod.request({ host: '127.0.0.1', port, method: 'CONNECT', path: authority, headers: { 'proxy-authorization': auth } })",
         "    req.on('connect', (res, sock) => { sock.destroy(); resolve(res.statusCode) })",
         "    req.on('error', reject)",
         '    req.end()',
         '  })',
-        '  process.stdout.write(JSON.stringify({ httpOut, connStatus, lookups: Object.fromEntries(counts) }))',
+        `  const trustedHttp = await reqHttp(bridge.port, tAuth, 'http://trusted-https-http.example:${String(originPort)}/via-https', 'trusted-https-http.example:${String(originPort)}')`,
+        `  const trustedConn = await reqConn(bridge.port, tAuth, 'trusted-https-conn.example:${String(echoPort)}')`,
+        `  const trustedMeta = await reqConn(bridge.port, tAuth, 'meta-https.example:${String(echoPort)}')`,
+        `  const guestHttp = await reqHttp(bridge.guestPort, gAuth, 'http://guest-https-http.example:${String(originPort)}/via-https', 'guest-https-http.example:${String(originPort)}')`,
+        `  const guestConn = await reqConn(bridge.guestPort, gAuth, 'guest-https-conn.example:${String(echoPort)}')`,
+        '  process.stdout.write(JSON.stringify({ trustedHttp, trustedConn, trustedMeta, guestHttp, guestConn, lookups: Object.fromEntries(counts) }))',
         '} finally {',
         '  await bridge.close()',
         '}',
@@ -4592,12 +4628,22 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
         timeout: 15_000,
       })
       assert.deepEqual(JSON.parse(stdout), {
-        httpOut: { status: 200, body: `ok:rebind-https-http.example:${String(originPort)}:/via-https` },
-        connStatus: 200,
-        lookups: { 'rebind-https-http.example': 1, 'rebind-https-conn.example': 1 },
+        trustedHttp: { status: 200, body: `ok:trusted-https-http.example:${String(originPort)}:/via-https` },
+        trustedConn: 200,
+        trustedMeta: 403,
+        guestHttp: { status: 200, body: `ok:guest-https-http.example:${String(originPort)}:/via-https` },
+        guestConn: 200,
+        lookups: {
+          'trusted-https-http.example': 1,
+          'trusted-https-conn.example': 1,
+          'meta-https.example': 1,
+          'guest-https-http.example': 1,
+          'guest-https-conn.example': 1,
+        },
       })
-      assert.deepEqual(httpsProxyHttp, [])
+      assert.deepEqual(httpsProxyHttp, [`http://trusted-https-http.example:${String(originPort)}/via-https`])
       assert.deepEqual(httpsProxyConnects, [
+        `trusted-https-conn.example:${String(echoPort)}`,
         `198.51.100.11:${String(originPort)}`,
         `198.51.100.11:${String(echoPort)}`,
       ])
@@ -4610,6 +4656,123 @@ test('trusted desktop HTTP proxy pins locally-resolved DNS IPs against rebinding
     await bridge.close()
     for (const s of proxySockets) s.destroy()
     await Promise.all([closeServer(upstreamProxy), closeServer(origin), closeServer(echoServer)])
+  }
+})
+
+test('guestServer enforces independent loopback isolation even when allowLoopbackTargets is true', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  const echoServer = net.createServer((sock) => {
+    sock.once('data', chunk => sock.end(Buffer.concat([Buffer.from('LOOP:'), chunk])))
+  })
+  const echoPort = await listen(echoServer)
+
+  const httpProxy = await createMockHttpProxy()
+  let directDials = 0
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    // Intentionally omit allowGuestLoopbackTargets so it defaults to false.
+    dialDirect(opts) {
+      directDials += 1
+      return net.connect(opts)
+    },
+    dnsLookup: async (host) => {
+      if (host === 'local-svc.example') return [{ address: '127.0.0.1', family: 4 }]
+      if (host === 'local-svc-v6.example') return [{ address: '::1', family: 6 }]
+      if (host === 'local-svc-zone.example') return [{ address: '::1%lo0', family: 6 }]
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    },
+  })
+  const trustedAuth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const guestAuth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
+
+  const sendHttp = (port, auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendConnect = (port, auth, authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Direct mode: trusted bridge.port reaches literal and DNS-resolved loopback targets,
+    //    while guestPort still rejects all literal and DNS-resolved loopback targets with 403 and 0 dials.
+    assert.deepEqual(
+      await sendHttp(bridge.port, trustedAuth, `http://127.0.0.1:${String(originPort)}/trusted-literal`, `127.0.0.1:${String(originPort)}`),
+      { status: 200, body: `ok:127.0.0.1:${String(originPort)}:/trusted-literal` },
+    )
+    assert.deepEqual(
+      await sendHttp(bridge.port, trustedAuth, `http://local-svc.example:${String(originPort)}/trusted-dns`, `local-svc.example:${String(originPort)}`),
+      { status: 200, body: `ok:local-svc.example:${String(originPort)}:/trusted-dns` },
+    )
+    assert.equal(await sendConnect(bridge.port, trustedAuth, `127.0.0.1:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(bridge.port, trustedAuth, `local-svc.example:${String(echoPort)}`), 200)
+
+    const dialsBeforeGuest = directDials
+    for (const target of [
+      `127.0.0.1:${String(originPort)}`,
+      `localhost:${String(originPort)}`,
+      `[::1]:${String(originPort)}`,
+      `local-svc.example:${String(originPort)}`,
+      `local-svc-v6.example:${String(originPort)}`,
+      `local-svc-zone.example:${String(originPort)}`,
+    ]) {
+      const r = await sendHttp(bridge.guestPort, guestAuth, `http://${target}/guest-blocked`, target)
+      assert.equal(r.status, 403, `guest direct HTTP to ${target} must return 403`)
+      assert.equal(r.body, 'Loopback target refused')
+      assert.equal(await sendConnect(bridge.guestPort, guestAuth, target), 403, `guest direct CONNECT to ${target} must return 403`)
+    }
+    assert.equal(directDials, dialsBeforeGuest, 'guestPort loopback rejections must never dial direct')
+
+    // 2. Upstream proxy mode: trusted bridge.port reaches loopback target through proxy,
+    //    while guestPort still rejects both literal and DNS-resolved loopback with 403 and 0 proxy hits.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+    assert.deepEqual(
+      await sendHttp(bridge.port, trustedAuth, `http://127.0.0.1:${String(originPort)}/trusted-proxy`, `127.0.0.1:${String(originPort)}`),
+      { status: 200, body: `ok:127.0.0.1:${String(originPort)}:/trusted-proxy` },
+    )
+    const proxyHitsBeforeGuest = httpProxy.stats.connections
+    for (const target of [`127.0.0.1:${String(originPort)}`, `local-svc.example:${String(originPort)}`, `local-svc-v6.example:${String(originPort)}`]) {
+      assert.equal((await sendHttp(bridge.guestPort, guestAuth, `http://${target}/guest-proxy-blocked`, target)).status, 403)
+      assert.equal(await sendConnect(bridge.guestPort, guestAuth, target), 403)
+    }
+    assert.equal(httpProxy.stats.connections, proxyHitsBeforeGuest, 'guestPort loopback rejections must never dial upstream proxy')
+  } finally {
+    await bridge.close()
+    await Promise.all([httpProxy.close(), closeServer(origin), closeServer(echoServer)])
   }
 })
 

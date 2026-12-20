@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
-import net from 'node:net'
 import { test } from 'node:test'
 import { app, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
@@ -49,41 +48,22 @@ const throughProxy = (port, url, auth) => new Promise((resolve, reject) => {
 
 test('the updater session goes through the bridge, answers its challenge, and follows the setting live', async () => {
   const feedHits = []
-  const feedHosts = []
   const feed = http.createServer((req, res) => {
     feedHits.push(req.url)
-    feedHosts.push(req.headers.host)
     res.writeHead(req.url === '/latest.yml' ? 200 : 404, { 'content-type': 'text/yaml' })
     res.end(req.url === '/latest.yml' ? LATEST : '')
   })
   const feedPort = await listen(feed)
-  // The OS proxy: handles both absolute-form HTTP (when local DNS returns ENOTFOUND for `.invalid`)
-  // and IP-pinned CONNECT (when a host's fake-IP TUN DNS resolves `.invalid` to a synthetic IP).
+  // The OS proxy: it reaches the release host, which nothing else resolves.
   const proxied = []
-  const osProxySockets = new Set()
   const osProxy = http.createServer((req, res) => {
     proxied.push(req.url)
     const target = new URL(req.url)
     if (target.host !== FEED_HOST) { res.writeHead(502).end(); return }
-    http.get({ host: '127.0.0.1', port: feedPort, path: target.pathname, headers: { host: FEED_HOST } }, (up) => {
+    http.get({ host: '127.0.0.1', port: feedPort, path: target.pathname }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers)
       up.pipe(res)
     }).once('error', () => res.writeHead(502).end())
-  })
-  osProxy.on('connect', (req, client, head) => {
-    proxied.push(`CONNECT ${req.url}`)
-    osProxySockets.add(client)
-    client.once('close', () => osProxySockets.delete(client))
-    const up = net.connect(feedPort, '127.0.0.1', () => {
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-      if (head?.length) up.write(head)
-      client.pipe(up)
-      up.pipe(client)
-    })
-    osProxySockets.add(up)
-    up.once('close', () => osProxySockets.delete(up))
-    up.on('error', () => client.destroy())
-    client.on('error', () => up.destroy())
   })
   const osProxyPort = await listen(osProxy)
   state.resolvedProxy = url => (url.includes(FEED_HOST) ? `PROXY 127.0.0.1:${String(osProxyPort)}` : 'DIRECT')
@@ -112,9 +92,8 @@ test('the updater session goes through the bridge, answers its challenge, and fo
     const manifest = await throughProxy(bridgePort, `http://${FEED_HOST}/latest.yml`, answers[0])
     assert.equal(manifest.status, 200)
     assert.equal(manifest.body, LATEST)
-    assert.equal(proxied.length, 1)
+    assert.deepEqual(proxied, [`http://${FEED_HOST}/latest.yml`])
     assert.deepEqual(feedHits, ['/latest.yml'])
-    assert.deepEqual(feedHosts, [FEED_HOST])
 
     // A challenge from any other proxy or from an origin server (isProxy: false) is refused
     // instead of left without an answer, which would hold the check forever.
@@ -143,7 +122,6 @@ test('the updater session goes through the bridge, answers its challenge, and fo
     assert.equal(again.status, 200)
     assert.equal(proxied.length, 2)
   } finally {
-    for (const s of osProxySockets) s.destroy()
     await Promise.all([closeServer(osProxy), closeServer(feed)])
   }
 })
