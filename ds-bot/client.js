@@ -1152,6 +1152,8 @@ var init_zh = __esm({
       "Settings pages": "设置页面",
       "Advanced settings": "高级设置",
       "Back to models": "返回模型",
+      "Back to Connectors": "返回连接器",
+      "Not connected": "未连接",
       "Open Plugins": "打开插件页",
       "Open settings": "打开设置",
       "Open settings file": "打开配置文件",
@@ -1899,6 +1901,7 @@ var init_zh = __esm({
       "New browser tab": "新建浏览器页",
       Terminal: "终端",
       Files: "文件树",
+      "Start page": "开始页",
       "Close side chat": "关闭侧边对话",
       "Delete side chat": "删除侧边对话",
       "Ask without interrupting": "不打断当前工作，顺便问一句",
@@ -2634,6 +2637,12 @@ var init_zh = __esm({
       "Server URL": "服务地址",
       "Tool prefixes": "工具前缀",
       "Plugin registries": "插件收录仓库",
+      "Community plugins": "社区插件",
+      "Custom plugin": "自定义插件",
+      "Search plugins…": "搜索插件…",
+      "All sources": "全部来源",
+      "Official": "官方",
+      "Show more ({count})": "显示更多（剩余 {count} 个）",
       "Official registry": "官方收录仓库",
       "Registry name": "仓库名称",
       "Add source": "添加来源",
@@ -3484,7 +3493,14 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Reading session history timed out. Try again.": "读取会话历史超时，请重试。",
+      "Items": "项目",
+      "Previous": "上一项",
+      "The interface could not be shown": "无法显示界面",
+      "Preparing card…": "正在准备卡片…",
+      "Loading card…": "正在加载卡片…",
+      "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
@@ -5514,6 +5530,8 @@ var init_ja = __esm({
       "Settings pages": "設定ページ",
       "Advanced settings": "詳細設定",
       "Back to models": "モデルに戻る",
+      "Back to Connectors": "コネクターに戻る",
+      "Not connected": "未接続",
       "Open Plugins": "プラグインを開く",
       "Open settings": "設定を開く",
       "Open settings file": "設定ファイルを開く",
@@ -6067,6 +6085,7 @@ var init_ja = __esm({
       "New browser tab": "新しいブラウザタブ",
       "Terminal": "ターミナル",
       "Files": "ファイル",
+      "Start page": "スタートページ",
       "Close side chat": "サイドチャットを閉じる",
       "Delete side chat": "サイドチャットを削除",
       "Ask without interrupting": "現在の作業を止めずに質問する",
@@ -7078,6 +7097,12 @@ var init_ja = __esm({
       "Server URL": "サーバー URL",
       "Tool prefixes": "ツール プレフィックス",
       "Plugin registries": "プラグイン レジストリ",
+      "Community plugins": "コミュニティ プラグイン",
+      "Custom plugin": "カスタムプラグイン",
+      "Search plugins…": "プラグインを検索…",
+      "All sources": "すべてのソース",
+      "Official": "公式",
+      "Show more ({count})": "さらに表示（残り {count} 件）",
       "Official registry": "公式レジストリ",
       "Registry name": "レジストリ名",
       "Add source": "ソースを追加",
@@ -8230,7 +8255,14 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
+      "Items": "項目",
+      "Previous": "前へ",
+      "The interface could not be shown": "インターフェースを表示できませんでした",
+      "Preparing card…": "カードを準備中…",
+      "Loading card…": "カードを読み込み中…",
+      "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
@@ -10204,6 +10236,8 @@ var init_ko = __esm({
       "Settings pages": "설정 페이지",
       "Advanced settings": "고급 설정",
       "Back to models": "모델로 돌아가기",
+      "Back to Connectors": "커넥터로 돌아가기",
+      "Not connected": "연결되지 않음",
       "Open Plugins": "플러그인 열기",
       "Open settings": "설정 열기",
       "Open settings file": "설정 파일 열기",
@@ -10775,6 +10809,7 @@ var init_ko = __esm({
       "New browser tab": "새 브라우저 탭",
       Terminal: "터미널",
       Files: "파일 트리",
+      "Start page": "시작 페이지",
       "Close side chat": "사이드 채팅 닫기",
       "Delete side chat": "사이드 채팅 삭제",
       "Ask without interrupting": "현재 작업을 방해하지 않고 질문하기",
@@ -11793,6 +11828,12 @@ var init_ko = __esm({
       "Server URL": "서버 URL",
       "Tool prefixes": "도구 접두사",
       "Plugin registries": "플러그인 레지스트리",
+      "Community plugins": "커뮤니티 플러그인",
+      "Custom plugin": "사용자 지정 플러그인",
+      "Search plugins…": "플러그인 검색…",
+      "All sources": "모든 소스",
+      "Official": "공식",
+      "Show more ({count})": "더 보기 ({count}개 남음)",
       "Official registry": "공식 레지스트리",
       "Registry name": "레지스트리 이름",
       "Add source": "소스 추가",
@@ -12945,7 +12986,14 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
+      "Items": "항목",
+      "Previous": "이전",
+      "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+      "Preparing card…": "카드 준비 중…",
+      "Loading card…": "카드 불러오는 중…",
+      "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
@@ -14920,6 +14968,8 @@ var init_es = __esm({
       "Settings pages": "Páginas de ajustes",
       "Advanced settings": "Ajustes avanzados",
       "Back to models": "Volver a modelos",
+      "Back to Connectors": "Volver a conectores",
+      "Not connected": "No conectado",
       "Open Plugins": "Abrir Plugins",
       "Open settings": "Abrir ajustes",
       "Open settings file": "Abrir archivo de ajustes",
@@ -15491,6 +15541,7 @@ var init_es = __esm({
       "New browser tab": "Nueva pestaña del navegador",
       Terminal: "Terminal",
       Files: "Archivos",
+      "Start page": "Página de inicio",
       "Close side chat": "Cerrar chat lateral",
       "Delete side chat": "Eliminar chat lateral",
       "Ask without interrupting": "Preguntar sin interrumpir",
@@ -16509,6 +16560,12 @@ var init_es = __esm({
       "Server URL": "URL del servidor",
       "Tool prefixes": "Prefijos de herramientas",
       "Plugin registries": "Registros de plugins",
+      "Community plugins": "Plugins de la comunidad",
+      "Custom plugin": "Plugin personalizado",
+      "Search plugins…": "Buscar plugins…",
+      "All sources": "Todas las fuentes",
+      "Official": "Oficial",
+      "Show more ({count})": "Mostrar más ({count})",
       "Official registry": "Registro oficial",
       "Registry name": "Nombre del registro",
       "Add source": "Añadir origen",
@@ -17661,7 +17718,14 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
+      "Items": "Elementos",
+      "Previous": "Anterior",
+      "The interface could not be shown": "No se pudo mostrar la interfaz",
+      "Preparing card…": "Preparando tarjeta…",
+      "Loading card…": "Cargando tarjeta…",
+      "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
@@ -19617,6 +19681,8 @@ var init_fr = __esm({
       "Settings pages": "Pages de paramètres",
       "Advanced settings": "Paramètres avancés",
       "Back to models": "Retour aux modèles",
+      "Back to Connectors": "Retour aux connecteurs",
+      "Not connected": "Non connecté",
       "Open Plugins": "Ouvrir les extensions",
       "Open settings": "Ouvrir les paramètres",
       "Open settings file": "Ouvrir le fichier de configuration",
@@ -20170,6 +20236,7 @@ var init_fr = __esm({
       "New browser tab": "Nouvel onglet de navigateur",
       "Terminal": "Terminal",
       "Files": "Fichiers",
+      "Start page": "Page de démarrage",
       "Close side chat": "Fermer la discussion parallèle",
       "Delete side chat": "Supprimer la discussion parallèle",
       "Ask without interrupting": "Poser une question sans interrompre",
@@ -21181,6 +21248,12 @@ var init_fr = __esm({
       "Server URL": "URL du serveur",
       "Tool prefixes": "Préfixes d’outils",
       "Plugin registries": "Registres d’extensions",
+      "Community plugins": "Plugins communautaires",
+      "Custom plugin": "Plugin personnalisé",
+      "Search plugins…": "Rechercher des extensions…",
+      "All sources": "Toutes les sources",
+      "Official": "Officiel",
+      "Show more ({count})": "Afficher plus ({count})",
       "Official registry": "Registre officiel",
       "Registry name": "Nom du registre",
       "Add source": "Ajouter une source",
@@ -22333,7 +22406,14 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
+      "Items": "Éléments",
+      "Previous": "Précédent",
+      "The interface could not be shown": "Impossible d’afficher l’interface",
+      "Preparing card…": "Préparation de la carte…",
+      "Loading card…": "Chargement de la carte…",
+      "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
@@ -24307,6 +24387,8 @@ var init_de = __esm({
       "Settings pages": "Einstellungsseiten",
       "Advanced settings": "Erweiterte Einstellungen",
       "Back to models": "Zurück zu den Modellen",
+      "Back to Connectors": "Zurück zu den Konnektoren",
+      "Not connected": "Nicht verbunden",
       "Open Plugins": "Plugins öffnen",
       "Open settings": "Einstellungen öffnen",
       "Open settings file": "Konfigurationsdatei öffnen",
@@ -24878,6 +24960,7 @@ var init_de = __esm({
       "New browser tab": "Neuer Browser-Tab",
       Terminal: "Terminal",
       Files: "Dateien",
+      "Start page": "Startseite",
       "Close side chat": "Nebenchat schließen",
       "Delete side chat": "Nebenchat löschen",
       "Ask without interrupting": "Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen",
@@ -25896,6 +25979,12 @@ var init_de = __esm({
       "Server URL": "Server-URL",
       "Tool prefixes": "Tool-Präfixe",
       "Plugin registries": "Plugin-Register",
+      "Community plugins": "Community-Plugins",
+      "Custom plugin": "Benutzerdefiniertes Plugin",
+      "Search plugins…": "Plugins suchen…",
+      "All sources": "Alle Quellen",
+      "Official": "Offiziell",
+      "Show more ({count})": "Mehr anzeigen ({count})",
       "Official registry": "Offizielles Register",
       "Registry name": "Registername",
       "Add source": "Quelle hinzufügen",
@@ -27048,7 +27137,14 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
+      "Items": "Einträge",
+      "Previous": "Zurück",
+      "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+      "Preparing card…": "Karte wird vorbereitet…",
+      "Loading card…": "Karte wird geladen…",
+      "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
@@ -28056,14 +28152,15 @@ function presetText(key) {
   return typeof value === "string" && value !== key ? value : void 0;
 }
 function hostText(message) {
+  const normalized2 = message === "session observation was aborted" ? "Reading session history timed out. Try again." : message;
   const lang = resolveLangKey(language());
-  if (lang === "en") return message;
+  if (lang === "en") return normalized2;
   const pack = loadedPacks.get(lang);
-  if (pack?.dict && Object.hasOwn(pack.dict, message)) return t(message);
+  if (pack?.dict && Object.hasOwn(pack.dict, normalized2)) return t(normalized2);
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(message)) return message.replace(pattern, template);
+    if (pattern.test(normalized2)) return normalized2.replace(pattern, template);
   }
-  return message;
+  return normalized2;
 }
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
@@ -29473,7 +29570,7 @@ var init_read_page = __esm({
   }
 });
 
-// src/client/new-part-syntax.js
+// src/shared/new-part-syntax.js
 function parseNewPartLine(line) {
   const trimmed2 = String(line ?? "").trim();
   if (!trimmed2.startsWith("/")) return null;
@@ -29490,7 +29587,7 @@ function parseNewPartLine(line) {
 }
 var NEW_PART_ALIASES;
 var init_new_part_syntax = __esm({
-  "src/client/new-part-syntax.js"() {
+  "src/shared/new-part-syntax.js"() {
     NEW_PART_ALIASES = Object.freeze(["换段", "新的一段", "换到新的一段"]);
   }
 });
@@ -31539,11 +31636,11 @@ var mergeIncoming = (entry, raw, storage, { fromEvent = false } = {}) => {
         continue;
       }
     }
-    if (Object.prototype.hasOwnProperty.call(entry.texts, key)) merged[key] = entry.texts[key];
+    if (Object.hasOwn(entry.texts, key)) merged[key] = entry.texts[key];
     else delete merged[key];
   }
   for (const key of entry.dirtyKeys) {
-    if (Object.prototype.hasOwnProperty.call(entry.texts, key)) merged[key] = entry.texts[key];
+    if (Object.hasOwn(entry.texts, key)) merged[key] = entry.texts[key];
     else delete merged[key];
   }
   entry.raw = raw;
@@ -38756,7 +38853,7 @@ function commitFailedSendOps(chatKeys = null, storage = globalThis.localStorage)
         }
       }
       if (nextList.length > 0) disk[key] = nextList;
-      else if (Object.prototype.hasOwnProperty.call(disk, key)) {
+      else if (Object.hasOwn(disk, key)) {
         delete disk[key];
         diskChanged = true;
       }
@@ -40905,6 +41002,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         sessionId: partFor(sessionId),
         text,
         requestId: request2.requestId,
+        ...options.fresh === true ? { fresh: true } : {},
         ...options.mode === "steer" || options.mode === "queue" ? { mode: options.mode } : {},
         ...options.images?.length ? { images: options.images } : {},
         ...options.files?.length ? { files: options.files } : {}
@@ -40923,7 +41021,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           }
           if (!updateSendRequest(request2, error) || explicitRequestId) throw error;
           try {
-            return await dispatch({ ...payload, requestId: request2.requestId });
+            const { fresh: _fresh, ...retryPayload } = payload;
+            return await dispatch({ ...retryPayload, requestId: request2.requestId });
           } catch (retryError) {
             if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
               request2.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
@@ -42135,6 +42234,8 @@ function assembleTeamActions({
     openFiles: () => host.openFiles?.(actions),
     canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
     newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: (sessionId) => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {
     }),
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
@@ -42406,6 +42507,7 @@ var BUILT_IN_THEMES = {
   }
 };
 var DARK_INK = "#141414";
+var DANGER_DARK = "#ff6b72";
 var accentInk = (accent) => contrast("#ffffff", accent) >= 4.2 ? "#ffffff" : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : "#ffffff";
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
 var darkAccent = (accent) => {
@@ -42438,7 +42540,9 @@ function derivePaletteTokens(mode, dark, accent = mode.accent) {
     tagBg: rgba(mode.text, dark ? 0.09 : 0.06),
     tagInk: rgba(mode.text, 0.58),
     // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
-    warn: dark ? "#f0b84a" : "#8a5a00"
+    warn: dark ? "#f0b84a" : "#8a5a00",
+    // Text and icons on a --bt-danger fill, computed for contrast in both modes.
+    dangerInk: accentInk(dark ? DANGER_DARK : INKS.red[1])
   };
 }
 function resolveThemes(prefs, custom = {}) {
@@ -42578,7 +42682,8 @@ function themeVars(mode, dark, accent = mode.accent) {
     "--bt-user-ink": tokens.userInk,
     "--bt-tag-bg": tokens.tagBg,
     "--bt-tag-ink": tokens.tagInk,
-    "--bt-warn": tokens.warn
+    "--bt-warn": tokens.warn,
+    "--bt-danger-ink": tokens.dangerInk
   };
 }
 var declarations = (vars) => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(";");
@@ -44564,11 +44669,12 @@ function installCompiledStyles(source, tag) {
 // src/client/styles.js
 init_text();
 var SHELL_CSS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body{--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
 ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-ink-${name}:${dark}}`).join("")}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
@@ -44598,7 +44704,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-badge-main{right:calc(var(--bt-size,36px) * -.07);bottom:calc(var(--bt-size,36px) * -.07);width:clamp(14px,calc(var(--bt-size,36px) * .36),22px);height:clamp(14px,calc(var(--bt-size,36px) * .36),22px);border-radius:0;box-shadow:none}
 .bt-badge-main svg{width:100%;height:100%;overflow:visible}
 .bt-badge-main path{fill:var(--bt-star);stroke:var(--bt-sidebar);stroke-width:2.6;stroke-linejoin:round;paint-order:stroke}
-.bt-badge-alert{background:color-mix(in srgb,var(--bt-accent) 78%,var(--bt-sidebar));color:var(--bt-accent-ink,#fff);font-size:8.5px;line-height:12px;font-weight:600;font-family:var(--bt-font)}
+.bt-badge-alert{background:color-mix(in srgb,var(--bt-accent) 78%,var(--bt-sidebar));color:var(--bt-accent-ink);font-size:8.5px;line-height:12px;font-weight:600;font-family:var(--bt-font)}
 .bt-badge-working{background:color-mix(in srgb,var(--bt-green) 82%,var(--bt-sidebar));width:8px;height:8px;right:1px;bottom:1px}
 .bt-cluster{position:relative;display:inline-block;flex:none;line-height:0}
 .bt-cluster>*{position:absolute}
@@ -44807,7 +44913,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-nc-card{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;width:100%;max-width:var(--bt-chat-w,748px);min-height:44px;padding:4px 6px;border-radius:22px;border:1px solid var(--bt-line-2);background:var(--bt-main);box-shadow:0 2px 8px -2px rgba(0,0,0,.06);box-sizing:border-box}
 .bt-nc-plus{width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2);background:var(--bt-hover);flex:none}
 .bt-nc-card textarea{flex:1;resize:none;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;padding:7px 4px;min-height:34px;max-height:140px;box-sizing:border-box}
-.bt-nc-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.bt-nc-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
 .bt-nc-send:disabled{opacity:.3;cursor:default}
 .bt-create{flex:1;display:flex;flex-direction:column;min-width:0}
 .bt-create-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:6px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
@@ -44835,7 +44941,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:4px}
 .bt-create-go{height:36px;padding:0 20px}
 @media (prefers-reduced-motion:reduce){.bt-create-card,.bt-create-pop{animation:none}}
-.bt-send{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:40px;min-width:40px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font-size:14px;padding:0 14px;text-decoration:none;cursor:pointer;flex:none;white-space:nowrap}
+.bt-send{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:40px;min-width:40px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:14px;padding:0 14px;text-decoration:none;cursor:pointer;flex:none;white-space:nowrap}
 .bt-send:disabled{opacity:.35;cursor:default}
 .bt-error{padding:0 14px 10px;color:var(--bt-danger);font-size:12px}
 
@@ -45385,6 +45491,19 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-cats button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-cats button:hover{background:var(--bt-active)}
 .bt-plg-cats button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
+.bt-plg-toolbar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.bt-plg-search{position:relative;flex:1 1 220px;min-width:180px;max-width:340px;display:flex;align-items:center}
+.bt-plg-search-icon{position:absolute;left:10px;width:14px;height:14px;color:var(--bt-ink-3);pointer-events:none;display:inline-flex;align-items:center;justify-content:center}
+.bt-plg-search-icon svg{width:14px;height:14px}
+.bt-plg-search-input{width:100%;height:32px;padding:0 28px 0 30px;border-radius:8px;font-size:13px;-webkit-appearance:none;appearance:none}
+.bt-plg-search-input::-webkit-search-cancel-button,.bt-plg-search-input::-webkit-search-decoration{display:none}
+.bt-plg-search-clear{position:absolute;right:4px;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-search-clear:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-sources{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.bt-plg-sources button{height:28px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-sources button:hover{background:var(--bt-active);color:var(--bt-ink)}
+.bt-plg-sources button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
+.bt-plg-more{display:flex;justify-content:center;margin-top:4px}
 .bt-plg-engine-link{flex:none;display:inline-flex;align-items:center;gap:3px;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-engine-link:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-plg-engine-link svg{width:12px;height:12px}
@@ -45400,16 +45519,16 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-stage-body{display:flex;align-items:center;gap:14px;padding:14px 16px}
+.bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:10px 12px}
 .bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
-.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:flex-start;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.bt-plg-stage-main:focus-visible,.bt-plg-stage-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
-.bt-plg-stage .bt-plg-icon{margin-top:1px;border-radius:10px}
+.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-stage-main:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
+.bt-plg-stage .bt-plg-icon{border-radius:10px}
 .bt-plg-stage .bt-plg-icon svg{width:22px;height:22px}
 .bt-plg-stage[data-tone=off] .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-stage[data-tone=error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
-.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .bt-plg-stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
-.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-plg-stage-status{flex:none;display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-hover);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2);white-space:nowrap}
 .bt-plg-stage[data-tone=ready] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
@@ -45418,27 +45537,22 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
-.bt-plg-stage-desc{font-size:12.5px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.bt-plg-stage-traits{margin-top:1px;font-size:11.5px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-btn{flex:none;display:inline-flex;align-items:center;gap:3px;height:28px;padding:0 12px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:12.5px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-plg-stage-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-plg-stage-btn svg{width:12px;height:12px}
-.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 22%,var(--bt-line));background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
+.bt-plg-stage-traits{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;margin-top:4px;border:.5px solid color-mix(in srgb,var(--bt-danger) 24%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
 .bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
 .bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop .5s cubic-bezier(.3,1.5,.5,1)}
 .bt-plg-stage[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
 .bt-plg-list{display:flex;flex-direction:column;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
 .bt-plg-list>.bt-plg-tile{margin:0;min-height:60px;padding:12px 16px;border-radius:0}
 .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:.5px solid var(--bt-line)}
-.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:stretch}
-.bt-plg-grid>.bt-plg-tile{margin:0;padding:12px 14px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-plg-grid>.bt-plg-tile .bt-plg-sub{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;text-wrap:pretty}
+.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
+.bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
-@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:12px;min-height:60px;padding:12px 14px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -45450,10 +45564,11 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 @keyframes bt-plg-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-plg-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-plg-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
+.bt-plg-name{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0;font-size:14px;line-height:20px;font-weight:400;color:var(--bt-ink)}
 .bt-plg-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-name .bt-tag{flex:none}
 .bt-plg-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;padding-top:4px}
 .bt-plg-tile[data-error] .bt-plg-sub{color:var(--bt-danger)}
 .bt-plg-tile[data-warn] .bt-plg-sub{color:var(--bt-warn)}
 .bt-plg-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -45479,7 +45594,7 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
-.bt-plg-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 .bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
@@ -45492,6 +45607,12 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-danger-btn:hover{background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
 .bt-plg-form>.bt-set-row>.bt-set-control{flex:0 1 72%;min-width:0;justify-content:flex-end}
 .bt-plg-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
+.bt-plg-quick-install{display:flex;align-items:center;gap:8px;padding:12px 16px}
+.bt-plg-quick-install>.bt-input{flex:1 1 auto;min-width:0}
+.bt-plg-adv-row{display:flex;align-items:center;padding:0 10px 8px}
+.bt-plg-adv-toggle{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-adv-toggle:hover{color:var(--bt-ink);background:var(--bt-hover)}
+.bt-plg-adv-toggle svg{width:12px;height:12px}
 .bt-plg-field{width:min(360px,100%)}
 .bt-plg-source-form{display:flex;align-items:center;gap:8px;padding:12px 16px;flex-wrap:wrap}
 .bt-plg-source-form>.bt-input{flex:1 1 160px;min-width:140px}
@@ -45746,8 +45867,8 @@ html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:
 .bt-voice-btn:active{transform:scale(.94)}
 .bt-voice-btn[aria-pressed=true]{background:var(--bt-user);color:var(--bt-user-ink)}
 .bt-voice-slash{position:absolute;width:24px;height:2px;border-radius:1px;background:currentColor;transform:rotate(-45deg)}
-.bt-voice-end{background:#ff3e51;color:#fff}
-.bt-voice-end:hover{background:#e02135}
+.bt-voice-end{background:var(--bt-danger);color:var(--bt-danger-ink)}
+.bt-voice-end:hover{background:color-mix(in srgb,var(--bt-danger) 88%,var(--bt-ink))}
 @keyframes bt-fade{from{opacity:0}to{opacity:1}}
 @keyframes bt-blur-in{from{opacity:0;filter:var(--bt-fx-blur-2,blur(2px))}to{opacity:1;filter:none}}
 @media (prefers-reduced-motion:reduce){.bt-voice-pane,.bt-voice-caption,.bt-voice-ring{animation:none!important}}
@@ -45816,7 +45937,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 .bt-you-wrap{display:inline-flex;padding:0}
 
-.bt-menu{position:fixed;pointer-events:auto;z-index:var(--bt-z-popover);min-width:200px;max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain;padding:6px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow),0 0 0 1px rgba(228,228,228,.04);display:flex;flex-direction:column;gap:2px;transform-origin:var(--bt-origin,top left);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .14s ease-out;font-family:var(--bt-font);box-sizing:border-box}
+.bt-menu{position:fixed;pointer-events:auto;z-index:var(--bt-z-popover);min-width:200px;max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain;padding:6px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow),0 0 0 1px color-mix(in srgb,var(--bt-ink) 4%,transparent);display:flex;flex-direction:column;gap:2px;transform-origin:var(--bt-origin,top left);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .14s ease-out;font-family:var(--bt-font);box-sizing:border-box}
 body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96%,var(--bt-ink) 4%)}
 .bt-menu button{display:flex;align-items:center;gap:4px;width:100%;min-height:30px;text-align:left;border:0;background:none;border-radius:6px;padding:6px 8px;font:inherit;font-size:13px;line-height:18px;color:var(--bt-ink);cursor:pointer;box-sizing:border-box}
 .bt-menu button:hover{background:var(--bt-hover)}
@@ -46120,7 +46241,7 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:no
 .bt-panel-view>.bt-drawer-body[data-move=tab]{animation:bt-veil-in .2s ease-out}
 .bt-drawer-name-input{animation:bt-veil-in .16s ease-out}
 .bt-pop-in{display:inline-flex;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
-:is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,${spring(SPRING_TAP, "scale")}}
+:is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,var(--bt-tap-scale-transition)}
 :is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
 :is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
 @media (prefers-reduced-motion:reduce){.bt-thumb,.bt-tour-spot,.bt-tour-card{transition:none}.bt-panel-view>[data-move],.bt-drawer-name-input,.bt-veil,.bt-pop-in,.bt-token,.bt-drop,.bt-newchat,.bt-option-hint,.bt-connector-form,.bt-settings-head>*,.bt-tour-spot,.bt-tour-card,.bt-main-pill[data-confirm],.bt-main-pill[aria-pressed=true] .bt-main-pill-mark{animation:none}}
@@ -46432,7 +46553,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 }
 @keyframes bt-fade-in{from{opacity:0}to{opacity:1}}
 @keyframes bt-fade-out{from{opacity:1}to{opacity:0}}
-[data-bt-composer]{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;align-items:center!important;gap:0!important;min-height:44px!important;border-radius:22px!important;padding:7.5px!important;box-sizing:border-box;background:var(--bt-glass-bg)!important;border:.5px solid var(--bt-glass-rim)!important;box-shadow:var(--bt-glass-shadow),0 0 0 1px rgba(228,228,228,.04)!important;transition:border-color .15s ease,background-color .15s ease,${spring(SPRING_SHAPE, "border-radius")}!important}
+[data-bt-composer]{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;align-items:center!important;gap:0!important;min-height:44px!important;border-radius:22px!important;padding:7.5px!important;box-sizing:border-box;background:var(--bt-glass-bg)!important;border:.5px solid var(--bt-glass-rim)!important;box-shadow:var(--bt-glass-shadow),0 0 0 1px color-mix(in srgb,var(--bt-ink) 4%,transparent)!important;transition:border-color .15s ease,background-color .15s ease,${spring(SPRING_SHAPE, "border-radius")}!important}
 [data-bt-composer]:hover,[data-bt-composer]:focus-within{border-color:var(--bt-line-2)!important}
 /* Embedded phone browsers may report zero safe-area insets even when the screen
    corners clip content. Keep a minimum gutter as well as honoring larger insets. */
@@ -46449,11 +46570,11 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-mic,.bt-voice{position:relative;flex:none;width:28px;height:28px;border-radius:50%;border:0;padding:0;display:inline-grid;place-items:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
 .bt-mic{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2)}
 .bt-mic:hover{background:color-mix(in srgb,var(--bt-ink) 10%,transparent);color:var(--bt-ink)}
-.bt-mic[aria-pressed=true]{background:#ff3e51;color:#fff;isolation:isolate}
+.bt-mic[aria-pressed=true]{background:var(--bt-danger);color:var(--bt-danger-ink);isolation:isolate}
 .bt-mic[aria-pressed=true]::after{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:inherit;pointer-events:none;animation:bt-mic-pulse 1.4s ease-in-out infinite}
 @keyframes bt-mic-pulse{0%,100%{transform:scale(1);opacity:.35}50%{transform:scale(1.36);opacity:0}}
 @media (prefers-reduced-motion:reduce){.bt-mic[aria-pressed=true]::after{animation:none;opacity:0}}
-.bt-voice{display:none;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-voice{display:none;background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-voice:hover{background-color:color-mix(in srgb,var(--bt-accent) 90%,transparent)}
 .bt-mic:active,.bt-voice:active{scale:.9}
 /* Touch devices never hover: tap-open toolbars (data-open on the message), always
@@ -46483,7 +46604,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-rec-cancel,.bt-rec-done{width:24px;height:24px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;cursor:pointer;flex:none;transition:background-color .12s ease,color .12s ease}
 .bt-rec-cancel{background:none;color:var(--bt-ink-2)}
 .bt-rec-cancel:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-rec-done{background:var(--bt-danger);color:var(--bt-accent-ink)}
+.bt-rec-done{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-rec-done:hover{opacity:.9}
 .bt-rec-cancel:focus-visible,.bt-rec-done:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-rec-cancel svg,.bt-rec-done svg{width:12px;height:12px}
@@ -46520,7 +46641,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-to-bottom svg{width:18px;height:18px}
 :has(>[data-bt-scroll][data-bt-news])>.bt-to-bottom{visibility:hidden;pointer-events:none}
 @keyframes bt-tobottom-in{from{translate:0 8px;scale:.8}}
-.bt-news{position:fixed;z-index:30;transform:translateX(-50%);display:inline-flex;align-items:center;overflow:hidden;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);box-shadow:inset 0 0 0 1px rgba(20,20,20,.05),0 1px 3px 0 rgba(0,0,0,.12);font-family:var(--bt-font);animation:bt-news-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
+.bt-news{position:fixed;z-index:30;transform:translateX(-50%);display:inline-flex;align-items:center;overflow:hidden;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-ink) 5%,transparent),0 1px 3px 0 rgba(0,0,0,.12);font-family:var(--bt-font);animation:bt-news-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
 @keyframes bt-news-in{from{translate:0 8px;scale:.9}}
 .bt-news[data-direction=up]{animation-name:bt-news-in-up,bt-veil-in}
 @keyframes bt-news-in-up{from{translate:0 -8px;scale:.9}}
@@ -46648,7 +46769,8 @@ function botOwnCss(css) {
   return out;
 }
 var RETURN_TOKENS = `
-body{--bt-return-fill:rgba(127,127,127,.08);--bt-return-fill-hover:rgba(127,127,127,.14)}
+body{--bt-return-fill:rgba(127,127,127,.08);--bt-return-fill-hover:rgba(127,127,127,.14);--bt-ink-deepseek:${INKS.deepseek[0]}}
+body[data-ds-dark-theme]{--bt-ink-deepseek:${INKS.deepseek[1]}}
 `;
 
 // src/client/icons.js
@@ -47948,6 +48070,7 @@ var ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100
 };
 var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
@@ -49450,6 +49573,7 @@ var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mas
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
+  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", trap: true, size: "sm" },
   console: mask("CONSOLE", "blur", ESCAPE_PRIORITY.DIALOG),
   palette: mask("PALETTE", "dim", ESCAPE_PRIORITY.PALETTE),
   sheet: bare2(null, ESCAPE_PRIORITY.DIALOG, "none"),
@@ -49482,8 +49606,9 @@ function Dialog({
   as = "div",
   label = void 0,
   ariaLabelledBy = void 0,
+  ariaDescribedBy = void 0,
   title = null,
-  size = "md",
+  size = void 0,
   onClose = null,
   onSubmit = void 0,
   closeOnBackdrop = true,
@@ -49504,7 +49629,7 @@ function Dialog({
   footer = null,
   dataAttrs = null,
   variant = "modal",
-  role = "dialog",
+  role = void 0,
   layer = void 0,
   local = false,
   anchor = null,
@@ -49522,6 +49647,8 @@ function Dialog({
   children = null
 }) {
   const cfg = DIALOG_VARIANTS[variant] ?? DIALOG_VARIANTS.modal;
+  const effectiveRole = role ?? cfg.role ?? "dialog";
+  const effectiveSize = size ?? cfg.size ?? "md";
   const effectiveLayer = layer === void 0 ? cfg.layer : layer;
   const effectiveScrim = scrim ?? cfg.scrim;
   const effectiveFrame = frame3 ?? cfg.frame;
@@ -49589,7 +49716,7 @@ function Dialog({
     };
   }, [open, leaving, outsideEnabled, ref]);
   if (!open && !leaving) return null;
-  const sizeClass = size === "sm" ? "bt-ui-dialog-sm" : size === "lg" ? "bt-ui-dialog-lg" : size === "xl" ? "bt-ui-dialog-xl" : "";
+  const sizeClass = effectiveSize === "sm" ? "bt-ui-dialog-sm" : effectiveSize === "lg" ? "bt-ui-dialog-lg" : effectiveSize === "xl" ? "bt-ui-dialog-xl" : "";
   const dialogClasses = ["bt-ui-dialog", sizeClass, className].filter(Boolean).join(" ");
   const maskClasses = ["bt-ui-dialog-mask", maskClassName].filter(Boolean).join(" ");
   const handleBackdrop = () => {
@@ -49607,7 +49734,7 @@ function Dialog({
       ref: layerRef ? setBareRef : ref,
       tabIndex: -1,
       className: dialogClasses,
-      role,
+      role: effectiveRole,
       "aria-modal": ariaModalEffective ? true : void 0,
       "aria-label": label,
       "aria-labelledby": ariaLabelledBy,
@@ -49618,6 +49745,7 @@ function Dialog({
       "aria-busy": busy || void 0,
       "data-busy": busy ? "" : void 0,
       ...dataAttrs,
+      "aria-describedby": ariaDescribedBy ?? dataAttrs?.["aria-describedby"],
       onSubmit,
       onMouseDown: (event) => {
         downInside.current = true;
@@ -50436,11 +50564,9 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (!content || typeof ResizeObserver !== "function") return void 0;
     const observer2 = new ResizeObserver(() => pour());
     observer2.observe(content);
-    return () => {
-      observer2.disconnect();
-      springs.current.stop();
-    };
+    return () => observer2.disconnect();
   }, []);
+  (0, import_react14.useEffect)(() => () => springs.current.stop(), []);
   return (0, import_react14.createElement)(
     "div",
     {
@@ -50589,6 +50715,8 @@ function useHoverIntent({
       }
     };
     const openNow = (reason = "hover") => {
+      if (s.opts.disabled) return;
+      if (reason !== "pin" && typeof window !== "undefined" && noHover()) return;
       clearOpen();
       clearClose();
       if (s.open) return;
@@ -51149,32 +51277,206 @@ var margin = (side2, width, style) => {
   else style.removeProperty("width");
 };
 var roomHold = 0;
+var leftOwner = null;
+var DEFAULT_HOLD_OWNER = /* @__PURE__ */ Symbol("default-hold");
+var holdOwners = /* @__PURE__ */ new Set();
+var inlineTransitionOwners = /* @__PURE__ */ new Set();
+var touchedPanes = /* @__PURE__ */ new Map();
+var leftStack = [];
+var pruneLeftStack = () => {
+  const currentDoc = typeof document === "undefined" ? null : document;
+  for (let i = leftStack.length - 1; i >= 0; i -= 1) {
+    const entry = leftStack[i];
+    const staleDoc = currentDoc !== null && entry.doc !== null && entry.doc !== currentDoc;
+    const dead = typeof entry.isAlive === "function" && !entry.isAlive();
+    if (staleDoc || dead) leftStack.splice(i, 1);
+  }
+};
+var pickLeftEntry = () => {
+  pruneLeftStack();
+  for (let i = leftStack.length - 1; i >= 0; i -= 1) {
+    if (leftStack[i].visible) return leftStack[i];
+  }
+  return leftStack.at(-1) ?? null;
+};
+var canWriteLeft = (owner) => owner === void 0 || owner !== null && leftOwner === owner;
+var clearColumnLeft = (clearTransition = false) => {
+  if (typeof document === "undefined") return;
+  for (const col of document.querySelectorAll("[data-bt-center]")) {
+    writeMargin("left", null, col.style);
+    if (clearTransition && inlineTransitionOwners.size === 0) col.style.removeProperty("transition");
+  }
+};
+var restoreTrackedPanes = () => {
+  for (const [pane, entry] of touchedPanes) {
+    if (pane.isConnected && pane.style.left === entry.written) {
+      pane.style.left = entry.saved;
+    }
+  }
+  touchedPanes.clear();
+};
+var clearRuleHoldIfIdle = () => {
+  if (holdOwners.size > 0 || typeof document === "undefined") return;
+  cancelAnimationFrame(roomHold);
+  roomHold = 0;
+  roomRule().style.removeProperty("transition");
+};
 var chatRoom = {
   /** The margin the Bot panel takes on the right, in px, or null for the shell's own. */
   setRight(width) {
     margin("right", width, roomRule().style);
   },
+  /** Claim or update ownership of the left-column offset; visible owners take priority over hidden ones. */
+  claimLeft(owner, options = {}) {
+    if (owner === void 0 || owner === null) return false;
+    const { visible = true, onRestore, isAlive } = typeof options === "function" ? { visible: true, onRestore: options } : options;
+    const doc = typeof document === "undefined" ? null : document;
+    pruneLeftStack();
+    const prev = leftOwner;
+    const idx = leftStack.findIndex((entry) => entry.owner === owner);
+    if (idx !== -1) {
+      leftStack[idx].visible = visible;
+      leftStack[idx].doc = doc;
+      if (onRestore !== void 0) leftStack[idx].onRestore = onRestore;
+      if (isAlive !== void 0) leftStack[idx].isAlive = isAlive;
+    } else {
+      leftStack.push({ owner, visible, onRestore, isAlive, doc });
+    }
+    const nextEntry = pickLeftEntry();
+    const next = nextEntry?.owner ?? null;
+    const changed = prev !== next;
+    leftOwner = next;
+    if (changed && prev !== null) {
+      const hadRuleHold = holdOwners.delete(prev);
+      const hadInlineTransition = inlineTransitionOwners.delete(prev);
+      clearColumnLeft(hadInlineTransition);
+      restoreTrackedPanes();
+      if (hadRuleHold) clearRuleHoldIfIdle();
+      if (nextEntry !== null && next !== owner) nextEntry.onRestore?.();
+    }
+    return leftOwner === owner;
+  },
+  /** Whether `owner` is currently registered in the left-owner stack. */
+  isLeftTracked(owner) {
+    return owner !== void 0 && owner !== null && leftStack.some((entry) => entry.owner === owner);
+  },
+  /** Whether `owner` currently holds the left-column offset. */
+  isLeftOwner(owner) {
+    return owner !== void 0 && owner !== null && leftOwner === owner;
+  },
+  /**
+   * Release the left-column offset while `owner` is tracked (or active),
+   * handing ownership back to the highest-priority remaining live owner if any,
+   * or resetting unconditionally when `owner` is omitted (`undefined`).
+   */
+  releaseLeft(owner) {
+    if (owner === null) return false;
+    if (owner === void 0) {
+      const prev = leftOwner;
+      leftOwner = null;
+      leftStack.length = 0;
+      const hadRuleHold2 = prev !== null && holdOwners.delete(prev);
+      const hadInlineTransition2 = prev !== null && inlineTransitionOwners.delete(prev);
+      if (typeof document !== "undefined") {
+        clearColumnLeft(hadInlineTransition2);
+        restoreTrackedPanes();
+        if (hadRuleHold2) clearRuleHoldIfIdle();
+        margin("left", null, roomRule().style);
+        document.documentElement?.style?.setProperty("--bt-left-inset", "0px");
+      }
+      return true;
+    }
+    const idx = leftStack.findIndex((entry) => entry.owner === owner);
+    if (idx !== -1) leftStack.splice(idx, 1);
+    if (leftOwner !== owner) return false;
+    const hadRuleHold = holdOwners.delete(owner);
+    const hadInlineTransition = inlineTransitionOwners.delete(owner);
+    const next = pickLeftEntry();
+    if (next !== null) {
+      leftOwner = next.owner;
+      if (typeof document !== "undefined") {
+        clearColumnLeft(hadInlineTransition);
+        restoreTrackedPanes();
+        if (hadRuleHold) clearRuleHoldIfIdle();
+      }
+      next.onRestore?.();
+      return true;
+    }
+    leftOwner = null;
+    if (typeof document !== "undefined") {
+      clearColumnLeft(hadInlineTransition);
+      restoreTrackedPanes();
+      if (hadRuleHold) clearRuleHoldIfIdle();
+      margin("left", null, roomRule().style);
+      document.documentElement?.style?.setProperty("--bt-left-inset", "0px");
+    }
+    return true;
+  },
   /** The margin our own left column takes while the shell sidebar is collapsed. */
-  setLeft(width) {
+  setLeft(width, owner) {
+    if (!canWriteLeft(owner)) return;
+    if (owner === void 0 && width === null) leftOwner = null;
     margin("left", width, roomRule().style);
   },
   /** The width full-width host rows must leave clear for our docked left column. */
-  setLeftInset(width) {
+  setLeftInset(width, owner) {
+    if (!canWriteLeft(owner)) return;
     if (typeof document === "undefined") return;
     document.documentElement?.style?.setProperty("--bt-left-inset", `${Math.max(0, Math.round(width))}px`);
   },
-  setColumnLeft(column, width) {
+  setColumnLeft(column, width, owner) {
+    if (!canWriteLeft(owner)) return;
     writeMargin("left", width, column.style);
   },
+  /** Write an inline transition on a center column, tracked separately from rule-level holds. */
+  setColumnTransition(column, value, owner = DEFAULT_HOLD_OWNER) {
+    if (owner === null) return;
+    if (owner !== DEFAULT_HOLD_OWNER && !canWriteLeft(owner)) return;
+    inlineTransitionOwners.add(owner);
+    column.style.setProperty("transition", value, "important");
+  },
+  /** Release an owner's inline transition claim and remove the inline property when no owner remains. */
+  clearColumnTransitions(columns2, owner = DEFAULT_HOLD_OWNER) {
+    if (owner === null) return;
+    const hadOwner = inlineTransitionOwners.delete(owner);
+    if (owner !== DEFAULT_HOLD_OWNER && !canWriteLeft(owner) && !hadOwner) return;
+    if (inlineTransitionOwners.size > 0) return;
+    for (const column of columns2) column.style.removeProperty("transition");
+  },
+  /** Write a pane's inline `left` during left-column drag/spring while recording its pre-drag baseline. */
+  setPaneLeft(pane, leftPx, owner) {
+    if (!canWriteLeft(owner)) return;
+    const next = `${leftPx}px`;
+    const existing = touchedPanes.get(pane);
+    if (existing === void 0) touchedPanes.set(pane, { saved: pane.style.left, written: next });
+    else existing.written = next;
+    pane.style.left = next;
+  },
+  /** Restore any panes still holding this owner's transient inline `left`, or drop tracking when landed. */
+  finishPanes(owner, { restore = false } = {}) {
+    if (!canWriteLeft(owner)) return;
+    if (restore) restoreTrackedPanes();
+    else touchedPanes.clear();
+  },
   /** While on, a margin change lands at once instead of gliding. */
-  hold(on2) {
-    cancelAnimationFrame(roomHold);
+  hold(on2, owner = DEFAULT_HOLD_OWNER) {
+    if (owner === null) return;
     if (on2) {
-      roomRule().style.setProperty("transition", "none", "important");
+      if (owner !== DEFAULT_HOLD_OWNER && !canWriteLeft(owner)) return;
+      holdOwners.add(owner);
+      cancelAnimationFrame(roomHold);
+      roomHold = 0;
+      if (typeof document !== "undefined") roomRule().style.setProperty("transition", "none", "important");
       return;
     }
+    holdOwners.delete(owner);
+    if (holdOwners.size > 0 || typeof document === "undefined") return;
+    cancelAnimationFrame(roomHold);
     roomHold = requestAnimationFrame(() => {
-      roomHold = requestAnimationFrame(() => roomRule().style.removeProperty("transition"));
+      roomHold = requestAnimationFrame(() => {
+        roomHold = 0;
+        if (holdOwners.size === 0) roomRule().style.removeProperty("transition");
+      });
     });
   },
   /** The columns themselves, for a drag's per-frame writes. */
@@ -51589,6 +51891,14 @@ function modelsFor(models2, ref) {
   const list = models2 ?? [];
   return isLocalRoute(ref) ? list.filter((model) => routeOf(model.ref) === routeOf(ref)) : list.filter((model) => !isLocalRoute(model.ref));
 }
+function utf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary2 = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary2 += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary2);
+}
 function agentAvatar(engine) {
   const logo = logoOf(engine);
   if (logo?.kind === "image") return { image: logo.src };
@@ -51597,7 +51907,7 @@ function agentAvatar(engine) {
   const [glyph, ink] = badge;
   const mark2 = logo?.kind === "path" ? `<rect width="64" height="64" rx="16" fill="${INKS.black[1]}"/><g transform="translate(14 14) scale(1.5)"><path d="${logo.d}" fill="#${logo.hex}"/></g>` : `<rect width="64" height="64" rx="16" fill="${INKS[ink][0]}"/><text x="32" y="41" text-anchor="middle" font-size="26" font-weight="700" fill="${INKS.black[1]}" font-family="system-ui,sans-serif">${glyph}</text>`;
   const svg3 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${mark2}</svg>`;
-  return { image: `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg3)))}` };
+  return { image: `data:image/svg+xml;base64,${utf8ToBase64(svg3)}` };
 }
 
 // src/client/agent-badge.js
@@ -71815,12 +72125,28 @@ function FolderMenu({
   const [draftSel, setDraftSel] = (0, import_react48.useState)(committedSel);
   const [sessionFolders, setSessionFolders] = (0, import_react48.useState)([]);
   const rememberedRef = (0, import_react48.useRef)([]);
+  const mountedRef = (0, import_react48.useRef)(true);
+  const openEpochRef = (0, import_react48.useRef)(0);
+  const browseSeqRef = (0, import_react48.useRef)(0);
   const activeRef = (0, import_react48.useRef)(false);
   const initialRef = (0, import_react48.useRef)(committedSel);
   const draftRef = (0, import_react48.useRef)(committedSel);
   const multiRef = (0, import_react48.useRef)(multiMode);
   const onCommitRef = (0, import_react48.useRef)(onCommit);
   onCommitRef.current = onCommit;
+  (0, import_react48.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openEpochRef.current += 1;
+      browseSeqRef.current += 1;
+    };
+  }, []);
+  const closeSession = () => {
+    activeRef.current = false;
+    openEpochRef.current += 1;
+    browseSeqRef.current += 1;
+  };
   const rememberEntries = (entries3) => {
     const next = mergeFolderEntries(rememberedRef.current, entries3);
     rememberedRef.current = next.length > MAX_REMEMBERED ? next.slice(next.length - MAX_REMEMBERED) : next;
@@ -71848,7 +72174,7 @@ function FolderMenu({
   }, [actions]);
   const commitStaged = () => {
     if (!activeRef.current) return;
-    activeRef.current = false;
+    closeSession();
     if (!allowMultiple) return;
     const finalSel = multiRef.current ? draftRef.current : { workDir: draftRef.current.workDir, extraDirs: [] };
     draftRef.current = finalSel;
@@ -71860,7 +72186,7 @@ function FolderMenu({
   };
   const cancelStaged = () => {
     if (!activeRef.current) return;
-    activeRef.current = false;
+    closeSession();
     draftRef.current = initialRef.current;
     setDraftSel(initialRef.current);
   };
@@ -71891,23 +72217,32 @@ function FolderMenu({
   };
   const openMenu = () => {
     const startMulti = allowMultiple && committedSel.extraDirs.length > 0;
+    const openEpoch = ++openEpochRef.current;
+    browseSeqRef.current += 1;
     initialRef.current = committedSel;
     draftRef.current = committedSel;
     multiRef.current = startMulti;
     activeRef.current = true;
     setView("list");
     setProblem("");
+    setCreatingBusy(false);
+    setCreatingFolder(false);
+    setNewFolderName("");
     setDraftSel(committedSel);
     setMultiMode(startMulti);
     setSessionFolders(snapshotFolders(info, committedSel));
     if (typeof actions?.folders === "function") {
       void Promise.resolve(actions.folders()).then((next) => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch) return;
         if (!next) return;
         rememberEntries(next.folders ?? []);
         setInfo(next);
         const skip = !group && !team && next.team ? next.team : "";
         setSessionFolders((prev) => mergeFolderEntries(prev, next.folders ?? [], skip));
-      }).catch(() => setInfo((last) => last ?? { team: null, picker: null, folders: [] }));
+      }).catch(() => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch) return;
+        setInfo((last) => last ?? { team: null, picker: null, folders: [] });
+      });
     }
     open();
   };
@@ -71920,7 +72255,7 @@ function FolderMenu({
     openMenu();
   };
   const commitSingle = (path2) => {
-    activeRef.current = false;
+    closeSession();
     const next = applyFolderOp(initialRef.current, { type: "pickSingle", path: path2, teamPath });
     draftRef.current = next;
     setDraftSel(next);
@@ -71977,27 +72312,39 @@ function FolderMenu({
   const isLocalElectron = typeof window !== "undefined" && Boolean(window.dsBotApp);
   const browse = (path2, hiddenOverride) => {
     const nextHidden = hiddenOverride !== void 0 ? hiddenOverride : showHidden;
+    const openEpoch = openEpochRef.current;
+    const seq = ++browseSeqRef.current;
     setProblem("");
+    setCreatingBusy(false);
     setCreatingFolder(false);
     setNewFolderName("");
     void Promise.resolve(actions.folderList(path2, nextHidden ? { includeHidden: true } : void 0)).then((next) => {
+      if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
       setListing(next);
       setView("browse");
-    }).catch((failure) => setProblem(failure?.message ?? String(failure)));
+    }).catch((failure) => {
+      if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
+      setProblem(failure?.message ?? String(failure));
+    });
   };
   const createFolder = () => {
     const name = newFolderName.trim();
     if (!name || !listing?.path || creatingBusy || typeof actions?.folderMkdir !== "function") return;
+    const openEpoch = openEpochRef.current;
+    const seq = ++browseSeqRef.current;
+    const basePath = listing.path;
     setProblem("");
     setCreatingBusy(true);
-    void Promise.resolve(actions.folderMkdir(listing.path, name)).then(
+    void Promise.resolve(actions.folderMkdir(basePath, name)).then(
       (res) => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
         setCreatingBusy(false);
         setCreatingFolder(false);
         setNewFolderName("");
-        browse(res?.path || listing.path);
+        browse(res?.path || basePath);
       },
       (failure) => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
         setCreatingBusy(false);
         setProblem(failure?.message ?? String(failure));
       }
@@ -72012,7 +72359,7 @@ function FolderMenu({
     const initial = initialRef.current;
     const tp = teamPath;
     const isMulti = multiRef.current;
-    activeRef.current = false;
+    closeSession();
     close();
     const invoke = typeof run2 === "function" ? run2 : (task) => Promise.resolve(task).catch(() => {
     });
@@ -72145,7 +72492,11 @@ function FolderMenu({
     info?.picker === "native" && isLocalElectron ? (0, import_react48.createElement)("button", { type: "button", role: "menuitem", disabled: atLimit, onClick: pickNative }, (0, import_react48.createElement)(FolderIcon), (0, import_react48.createElement)("span", { className: "bt-menu-label" }, t("Choose a folder…"))) : null,
     info?.picker === "browse" || !isLocalElectron && typeof actions?.folderList === "function" || info?.picker !== "native" && typeof actions?.folderList === "function" ? (0, import_react48.createElement)("button", { type: "button", role: "menuitem", onClick: () => browse(menuSel.workDir || (teamPath || void 0)) }, (0, import_react48.createElement)(FolderIcon), (0, import_react48.createElement)("span", { className: "bt-menu-label" }, t("Browse folders…"))) : null,
     (0, import_react48.createElement)("button", { type: "button", role: "menuitem", disabled: atLimit, onClick: () => {
+      browseSeqRef.current += 1;
       setProblem("");
+      setCreatingBusy(false);
+      setCreatingFolder(false);
+      setNewFolderName("");
       setTypedDraft(multi ? "" : menuSel.workDir || "");
       setView("type");
     } }, (0, import_react48.createElement)(PencilIcon), (0, import_react48.createElement)("span", { className: "bt-menu-label" }, multi ? t("Enter paths…") : t("Enter a path…"))),
@@ -72208,8 +72559,11 @@ function FolderMenu({
       "div",
       { className: "bt-folder-browse-head" },
       (0, import_react48.createElement)("button", { type: "button", className: "bt-folder-back", onClick: () => {
+        browseSeqRef.current += 1;
         setProblem("");
+        setCreatingBusy(false);
         setCreatingFolder(false);
+        setNewFolderName("");
         setView("list");
       } }, (0, import_react48.createElement)(ChevronLeftIcon), (0, import_react48.createElement)("span", { className: "bt-menu-label" }, t("Back"))),
       (0, import_react48.createElement)(
@@ -74090,21 +74444,38 @@ function History({ owner, actions, undo, now: now3 }) {
   const [more, setMore] = (0, import_react52.useState)(null);
   const [paging, setPaging] = (0, import_react52.useState)(false);
   const [loadError, setLoadError] = (0, import_react52.useState)("");
+  const latest = (0, import_react52.useRef)(0);
+  const alive = (0, import_react52.useRef)(true);
   const load = (0, import_react52.useCallback)(async (before) => {
+    const ticket = ++latest.current;
     try {
       setLoadError("");
       const page = await actions.memoryHistory(owner.id, before);
+      if (!alive.current || ticket !== latest.current) return ticket;
       setRows((prev) => before === void 0 ? page.rows : [...prev ?? [], ...page.rows]);
       setMore(page.more);
     } catch (failure) {
+      if (!alive.current || ticket !== latest.current) return ticket;
       setLoadError(failure?.message ?? String(failure));
       setRows((prev) => prev ?? []);
     }
+    return ticket;
   }, [owner.id]);
   (0, import_react52.useEffect)(() => {
+    alive.current = true;
+    setRows(null);
+    setMore(null);
+    setPaging(false);
     void load();
+    return () => {
+      alive.current = false;
+      latest.current += 1;
+    };
   }, [owner.id]);
   const reload = async () => {
+    if (!alive.current) return;
+    latest.current += 1;
+    setPaging(false);
     setRows(null);
     setMore(null);
     await load();
@@ -74112,10 +74483,11 @@ function History({ owner, actions, undo, now: now3 }) {
   const undoRow = async (row) => await undo(row) ? reload() : false;
   const moreClick = async () => {
     setPaging(true);
+    let ticket;
     try {
-      await load(more);
+      ticket = await load(more);
     } finally {
-      setPaging(false);
+      if (alive.current && ticket === latest.current) setPaging(false);
     }
   };
   if (rows2 === null) return (0, import_react52.createElement)(Skeleton);
@@ -74610,7 +74982,8 @@ function useResting(value, save, delay = 350, scope = void 0) {
     setShown(next);
     pending.current = { value: next, save };
     clearTimeout(timer3.current);
-    timer3.current = setTimeout(flush, delay);
+    if (delay === 0) flush();
+    else timer3.current = setTimeout(flush, delay);
   };
   const cancel = () => {
     clearTimeout(timer3.current);
@@ -76246,6 +76619,78 @@ function openPage(url) {
   return Boolean(window.open(url, "_blank", "noopener,noreferrer"));
 }
 
+// src/client/clipboard.js
+function fallbackCopyText(text) {
+  if (typeof document === "undefined" || !document.body || typeof document.execCommand !== "function") return false;
+  const area = document.createElement("textarea");
+  area.value = String(text ?? "");
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  const previous = document.activeElement;
+  area.focus();
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy") === true;
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  if (previous && typeof previous.focus === "function") previous.focus();
+  return ok;
+}
+async function writeClipboardText(text) {
+  const value = String(text ?? "");
+  if (value === "") return false;
+  const nativeCopy = typeof window !== "undefined" ? window.dsBotApp?.copyText : void 0;
+  if (typeof nativeCopy === "function") {
+    try {
+      const result = await nativeCopy(value);
+      if (result?.ok === true) return true;
+    } catch {
+    }
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+    }
+  }
+  return fallbackCopyText(value);
+}
+var MAX_CODE_COPIES = 50;
+var codeCopies = /* @__PURE__ */ new Map();
+var autoCopyInFlight = /* @__PURE__ */ new Map();
+var copyWatchers = /* @__PURE__ */ new Set();
+var copyCode = (code) => {
+  if (!code) return Promise.resolve(false);
+  return writeClipboardText(code).then((ok) => {
+    if (!ok) return false;
+    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
+    for (const watcher of copyWatchers) watcher();
+    return true;
+  });
+};
+var autoCopyCode = (code) => {
+  if (!code) return Promise.resolve(false);
+  if ((codeCopies.get(code) ?? 0) > 0) return Promise.resolve(true);
+  const existing = autoCopyInFlight.get(code);
+  if (existing) return existing;
+  const pending = copyCode(code).finally(() => {
+    if (autoCopyInFlight.get(code) === pending) autoCopyInFlight.delete(code);
+  });
+  autoCopyInFlight.set(code, pending);
+  return pending;
+};
+var watchCopies = (watcher) => {
+  copyWatchers.add(watcher);
+  return () => copyWatchers.delete(watcher);
+};
+
 // src/client/connector-marks.js
 var import_react58 = require("react");
 var svg = (...kids) => (0, import_react58.createElement)("svg", { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
@@ -76457,7 +76902,10 @@ function BrowserPanel({ connector, actions, run: run2 }) {
     "span",
     { className: "bt-connector-form-actions" },
     (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-    (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+    (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+      cancelSignInEpoch(connector.id);
+      void run2(actions.connectorCancel(connector.id));
+    } }, t("Cancel"))
   );
   return (0, import_react59.createElement)(
     "div",
@@ -76479,30 +76927,39 @@ function BrowserPanel({ connector, actions, run: run2 }) {
     )
   );
 }
-var MAX_CODE_COPIES = 50;
-var codeCopies = /* @__PURE__ */ new Map();
-var copyWatchers = /* @__PURE__ */ new Set();
-var copyCode = (code) => navigator.clipboard?.writeText(code).then(() => {
-  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
-  for (const watcher of copyWatchers) watcher();
-}, () => {
-});
-var watchCopies = (watcher) => {
-  copyWatchers.add(watcher);
-  return () => copyWatchers.delete(watcher);
-};
+function detailStatusText(connector) {
+  if (connector.state === "off" && !(connector.auth?.allowlist && !connector.auth.client?.id)) return t("Not connected");
+  return statusText2(connector);
+}
 function DevicePanel({ connector, actions, run: run2, onUseToken }) {
   const { userCode, verificationUri, verificationUriComplete } = connector.pending;
   const openUrl = verificationUriComplete || verificationUri;
   const hostLabel = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
   const copies = (0, import_react59.useSyncExternalStore)(watchCopies, () => codeCopies.get(userCode) ?? 0);
+  (0, import_react59.useEffect)(() => {
+    if (!userCode) return void 0;
+    void autoCopyCode(userCode);
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const onFocus = () => {
+      if ((codeCopies.get(userCode) ?? 0) === 0) void autoCopyCode(userCode);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [userCode]);
   return (0, import_react59.createElement)(
     "div",
-    { className: "bt-connector-form" },
+    { className: "bt-connector-form bt-connector-device-panel" },
     (0, import_react59.createElement)(
       "div",
       { className: "bt-connector-device" },
-      (0, import_react59.createElement)("code", { className: "bt-connector-code" }, userCode),
+      (0, import_react59.createElement)("button", {
+        type: "button",
+        className: "bt-connector-code-btn",
+        title: t("Copy"),
+        onClick: () => void copyCode(userCode)
+      }, (0, import_react59.createElement)("code", { className: "bt-connector-code" }, userCode)),
       (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(userCode) }, t("Copy")),
       (0, import_react59.createElement)(
         "span",
@@ -76514,9 +76971,22 @@ function DevicePanel({ connector, actions, run: run2, onUseToken }) {
       "div",
       { className: "bt-connector-form-row" },
       (0, import_react59.createElement)("span", { className: "bt-connector-wait" }, t("Paste the code on {host} and authorize.", { host: hostLabel })),
-      (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(openUrl) }, t("Open again")),
-      connector.auth?.token === true && onUseToken ? (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id), onUseToken) }, t("Use a token instead")) : null,
-      (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+      (0, import_react59.createElement)(
+        "span",
+        { className: "bt-connector-form-actions" },
+        (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
+          void copyCode(userCode);
+          openPage(openUrl);
+        } }, t("Open again")),
+        connector.auth?.token === true && onUseToken ? (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
+          cancelSignInEpoch(connector.id);
+          void run2(actions.connectorCancel(connector.id), onUseToken);
+        } }, t("Use a token instead")) : null,
+        (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          cancelSignInEpoch(connector.id);
+          void run2(actions.connectorCancel(connector.id));
+        } }, t("Cancel"))
+      )
     )
   );
 }
@@ -76635,12 +77105,28 @@ function TokenPanel({ connector, actions, run: run2, onDone }) {
     )
   );
 }
-var openSignIn = (win, id, view) => {
+var signInEpochs = /* @__PURE__ */ new Map();
+var epochOf = (id) => signInEpochs.get(id) ?? 0;
+var cancelSignInEpoch = (id) => {
+  signInEpochs.set(id, epochOf(id) + 1);
+};
+var openSignIn = (win, id, view, isActive = null) => {
+  if (isActive && !isActive()) {
+    win.close();
+    return;
+  }
   const pending = view?.connectors?.find((entry) => entry.id === id)?.pending;
   if (pending?.kind === "browser") return void win.go(pending.url);
   if (pending?.kind === "device") {
     const target = pending.verificationUriComplete || pending.verificationUri;
-    return void Promise.resolve(copyCode(pending.userCode)).then(() => win.go(target));
+    const epoch = epochOf(id);
+    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
+      if (epochOf(id) !== epoch || isActive && !isActive()) {
+        win.close();
+        return;
+      }
+      win.go(target);
+    });
   }
   win.close();
 };
@@ -76650,24 +77136,29 @@ function useAutoOpenCliSignIn(connector, enabled = true) {
   const phase = connector?.cli?.setup?.phase;
   const pending = connector?.pending;
   (0, import_react59.useEffect)(() => {
-    if (!enabled) return;
+    if (!enabled) return void 0;
+    let active = true;
     if (phase === "downloading" || phase === "verifying") {
       sawInstall.current = true;
-      return;
+      return void 0;
     }
     if (sawInstall.current && pending?.kind === "device" && pending.userCode && openedCode.current !== pending.userCode) {
       sawInstall.current = false;
       openedCode.current = pending.userCode;
       const target = pending.verificationUriComplete || pending.verificationUri;
-      void Promise.resolve(copyCode(pending.userCode)).then(() => {
-        if (target) openPage(target);
+      const epoch = epochOf(connector.id);
+      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
+        if (active && epochOf(connector.id) === epoch && target) openPage(target);
       });
-      return;
+      return () => {
+        active = false;
+      };
     }
     if (!pending && connector?.state !== "connecting") {
       sawInstall.current = false;
     }
-  }, [enabled, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
+    return void 0;
+  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
 }
 var X_MODES = [["cli", "Grok CLI"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
@@ -76923,7 +77414,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
+function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null, detail = false }) {
   const [form, setForm] = (0, import_react59.useState)(null);
   const [busy, setBusy] = (0, import_react59.useState)(false);
   const [error, setError] = (0, import_react59.useState)(initialError);
@@ -76956,11 +77447,18 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
   const locked = busy || readOnly;
   const row = (0, import_react59.useRef)(null);
+  const liveRef = (0, import_react59.useRef)(true);
+  (0, import_react59.useEffect)(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
   const signIn = () => {
     if (readOnly) return;
     const win = reserveWindow();
-    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
+    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view, () => liveRef.current), () => win.close());
   };
   const connect = () => {
     if (readOnly || allowlistBlocked) return void 0;
@@ -76970,28 +77468,91 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (connector.auth?.kind === "oauth") return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm("token");
     return void 0;
   };
-  const button = (label, onClick) => (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+  const button = (label, onClick, primary = false) => (0, import_react59.createElement)("button", { type: "button", className: primary ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
     if (!readOnly) onClick();
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
   else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
+  else if (installingCli) actionsNode = button(t("Cancel"), () => {
+    cancelSignInEpoch(connector.id);
+    void run2(actions.connectorCancel(connector.id));
+  });
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id))), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
   else {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react59.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: locked, onClick: () => {
         if (!readOnly) setForm("token");
       } }, t("Use a token instead")) : null,
-      (0, import_react59.createElement)("button", { key: "connect", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
+      (0, import_react59.createElement)("button", { key: "connect", type: "button", className: detail ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
       // An added server that has no sign-in token yet still needs a way to be removed.
       connector.custom ? (0, import_react59.createElement)("button", { key: "remove", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
         if (!readOnly) void run2(actions.connectorDisconnect(connector.id));
       } }, t("Remove")) : null
     ];
+  }
+  const showReadOnly = connector.readOnly !== void 0 && on2 && connector.state === "ready";
+  const showCliPanel = connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
+  const showAllowlist = allowlistBlocked && !pending?.kind;
+  const showClient = !readOnly && connector.state === "needs-client" && !pending?.kind;
+  const showToken = !readOnly && form === "token";
+  const hasPanel = Boolean(pending?.kind || showCliPanel || showAllowlist || showClient || showToken);
+  if (detail) {
+    return (0, import_react59.createElement)(
+      "div",
+      { ref: row, className: "bt-conn-detail", "data-state": connector.state },
+      (0, import_react59.createElement)(
+        "div",
+        { className: "bt-conn-hero", "data-state": connector.state },
+        (0, import_react59.createElement)("span", { className: "bt-conn-hero-icon" }, (0, import_react59.createElement)(ConnectorMark, { connector })),
+        (0, import_react59.createElement)(
+          "div",
+          { className: "bt-conn-hero-copy" },
+          (0, import_react59.createElement)(
+            "div",
+            { className: "bt-conn-hero-head" },
+            (0, import_react59.createElement)("span", { className: "bt-conn-hero-name" }, connector.name),
+            connector.custom ? (0, import_react59.createElement)("span", { className: "bt-tag" }, t("Added")) : null
+          ),
+          connector.about ? (0, import_react59.createElement)("p", { className: "bt-conn-hero-about" }, t(connector.about)) : null,
+          (0, import_react59.createElement)(
+            "div",
+            { className: "bt-conn-hero-meta", "data-state": connector.state },
+            (0, import_react59.createElement)("span", { className: "bt-conn-dot", "data-state": connector.state, "aria-hidden": true }),
+            (0, import_react59.createElement)("span", { className: "bt-conn-hero-status" }, detailStatusText(connector))
+          )
+        ),
+        actionsNode ? (0, import_react59.createElement)("div", { className: "bt-conn-hero-actions" }, actionsNode) : null
+      ),
+      hasPanel ? (0, import_react59.createElement)(
+        "div",
+        { className: "bt-set-card bt-conn-panel-card" },
+        (0, import_react59.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
+          if (!readOnly) setForm("token");
+        } }),
+        showCliPanel ? (0, import_react59.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
+          setXMode(next);
+          setError(null);
+        } }) : null,
+        showAllowlist ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
+        showClient ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+        showToken ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+          setForm(null);
+          setError(null);
+        } }) : null
+      ) : null,
+      error ? (0, import_react59.createElement)("div", { className: "bt-conn-error", role: "alert" }, hostText(error)) : null,
+      showReadOnly ? (0, import_react59.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react59.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, disabled: readOnly, onChange: (checked) => {
+          if (!readOnly) void run2(actions.connectorSet(connector.id, { readOnly: checked }));
+        } })
+      ) : null
+    );
   }
   return (0, import_react59.createElement)(
     "div",
@@ -77008,7 +77569,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       ),
       actionsNode ? (0, import_react59.createElement)("span", { className: "bt-connector-actions" }, actionsNode) : null
     ),
-    connector.readOnly !== void 0 && on2 && connector.state === "ready" ? (0, import_react59.createElement)(
+    showReadOnly ? (0, import_react59.createElement)(
       "div",
       { className: "bt-connector-ro" },
       (0, import_react59.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, disabled: readOnly, onChange: (checked) => {
@@ -77022,9 +77583,9 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
-    allowlistBlocked && !pending?.kind ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-    !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-    !readOnly && form === "token" ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+    showAllowlist ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
+    showClient ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+    showToken ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
       setError(null);
     } }) : null,
@@ -77643,12 +78204,16 @@ var CONNECTOR_CSS = `
 .bt-connector-chips{display:flex;flex-wrap:wrap;gap:6px}
 .bt-connector-chips .bt-secret-seg{height:26px;padding:0 10px;border:.5px solid var(--bt-line)}
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
-.bt-connector-ro{padding-left:48px}
-.bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.bt-connector-ro{margin:2px -16px 0;border-top:.5px solid var(--bt-line)}
+.bt-connector-ro:last-child{margin-bottom:-14px}
+.bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}
 .bt-connector-copied-text svg{flex:none;width:13px;height:13px;color:var(--bt-green)}
-.bt-connector-code{font-family:ui-monospace,Menlo,monospace;font-size:16px;letter-spacing:.12em;padding:4px 10px;border-radius:8px;background:var(--bt-hover)}
+.bt-connector-code-btn{display:inline-flex;align-items:center;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}
+.bt-connector-code-btn:hover .bt-connector-code{background:var(--bt-active)}
+.bt-connector-code-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-connector-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;line-height:20px;font-weight:600;letter-spacing:.14em;padding:5px 12px;border-radius:8px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink);transition:background-color .12s ease}
 .bt-connector-bot .bt-set-copy{min-width:0}
 .bt-x-form{gap:10px}
 .bt-x-seg{align-self:flex-start}
@@ -81255,14 +81820,14 @@ var USER_MESSAGE_CSS = `
 .bt-umention[data-static]:hover{text-decoration:none}
 .bt-umention>:first-child{flex:none}
 .bt-uattach{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;max-width:100%}
-.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
+.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;max-width:100%;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
 .bt-ufile-icon{flex:none;width:28px;height:28px}
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
+.bt-uimg-btn{box-sizing:border-box;padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:min(240px,100%);max-height:220px;line-height:0}
 .bt-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
+.bt-uimg{display:block;max-width:min(240px,100%);max-height:220px;width:auto;height:auto;object-fit:cover}
 .bt-lightbox{display:grid;place-items:center}
 .bt-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .bt-lightbox-close:hover{background:var(--bt-hover)}
@@ -84850,6 +85415,8 @@ function TeamSidebar(props) {
   const settleTimer = (0, import_react71.useRef)(0);
   const springTimer = (0, import_react71.useRef)(0);
   const activeDrag = (0, import_react71.useRef)(null);
+  const roomOwner = (0, import_react71.useRef)(null);
+  if (roomOwner.current === null) roomOwner.current = {};
   const dragRef = (0, import_react71.useRef)(drag);
   dragRef.current = drag;
   const collapsedWidthRef = (0, import_react71.useRef)(collapsedWidth);
@@ -84859,15 +85426,16 @@ function TeamSidebar(props) {
   const correctRoom = () => {
     const m = modeRef.current;
     const state = slideRef.current;
-    if (typeof document === "undefined" || m !== "open" && m !== "rail" || activeDrag.current || state?.springs?.isRunning()) return;
-    const panel = document.querySelector?.(".bt-leftcol");
+    if (typeof document === "undefined" || !chatRoom.isLeftOwner(roomOwner.current) || m !== "open" && m !== "rail" || activeDrag.current || state?.springs?.isRunning()) return;
+    const panel = leftColRef.current;
+    if (!panel || panel.isConnected === false || panel.hasAttribute?.("data-leaving")) return;
     const column = document.querySelector?.("[data-bt-center]");
-    if (!panel || !column) return;
+    if (!column) return;
     const current2 = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0;
     const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current2);
     if (next - current2 < 0.5) return;
     if (state) state.finalMargin = next;
-    chatRoom.setLeft(next);
+    chatRoom.setLeft(next, roomOwner.current);
   };
   const slideRef = (0, import_react71.useRef)(null);
   if (slideRef.current === null) {
@@ -84888,16 +85456,19 @@ function TeamSidebar(props) {
       activePanes: [],
       snapPx: snapPx2,
       clearInline(restorePanes) {
-        for (const col of state.activeCols) chatRoom.setColumnLeft(col, null);
+        for (const col of state.activeCols) chatRoom.setColumnLeft(col, null, roomOwner.current);
         state.activeCols = [];
-        for (const pane of state.activePanes) {
-          if (restorePanes && pane.isConnected) pane.style.left = `${state.finalPushed}px`;
+        if (restorePanes && chatRoom.isLeftOwner(roomOwner.current)) {
+          for (const pane of state.activePanes) {
+            if (pane.isConnected) pane.style.left = `${state.finalPushed}px`;
+          }
+          chatRoom.finishPanes(roomOwner.current, { restore: false });
         }
         state.activePanes = [];
       },
       settle() {
         state.springs.stop();
-        if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin);
+        if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin, roomOwner.current);
         state.clearInline(true);
         const col = leftColRef.current;
         if (col) {
@@ -84934,14 +85505,14 @@ function TeamSidebar(props) {
           col.style.transform = `translate3d(${Math.min(0, slide - width)}px,0,0)`;
         }
         if (state.activeCols.length > 0) {
-          for (const center of state.activeCols) chatRoom.setColumnLeft(center, margin2);
+          for (const center of state.activeCols) chatRoom.setColumnLeft(center, margin2, roomOwner.current);
         } else if (typeof document !== "undefined") {
-          chatRoom.setLeft(margin2);
+          chatRoom.setLeft(margin2, roomOwner.current);
         }
-        for (const pane of state.activePanes) pane.style.left = `${paneLeft}px`;
+        for (const pane of state.activePanes) chatRoom.setPaneLeft(pane, paneLeft, roomOwner.current);
         return;
       }
-      if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin);
+      if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin, roomOwner.current);
       state.clearInline(true);
       if (col) {
         delete col.dataset.sliding;
@@ -84952,10 +85523,31 @@ function TeamSidebar(props) {
     });
     slideRef.current = state;
   }
+  const restoreOwnRoom = () => {
+    const state = slideRef.current;
+    if (!state || typeof document === "undefined" || typeof document.createElement !== "function") return;
+    chatRoom.setLeftInset(modeRef.current === "hidden" ? 0 : state.finalPushed, roomOwner.current);
+    chatRoom.setLeft(state.finalMargin, roomOwner.current);
+    correctRoom();
+  };
+  const releasedRef = (0, import_react71.useRef)(false);
+  const isOwnerAlive = () => {
+    const col = leftColRef.current;
+    return col === null || col.isConnected && (typeof document === "undefined" || col.ownerDocument === document);
+  };
+  (0, import_react71.useLayoutEffect)(() => {
+    if (typeof document !== "undefined") {
+      chatRoom.claimLeft(roomOwner.current, { visible: modeRef.current !== "hidden", onRestore: restoreOwnRoom, isAlive: isOwnerAlive });
+    }
+  }, []);
   (0, import_react71.useLayoutEffect)(() => {
     if (typeof document === "undefined") return;
+    chatRoom.claimLeft(roomOwner.current, { visible: mode !== "hidden", onRestore: restoreOwnRoom, isAlive: isOwnerAlive });
     const state = slideRef.current;
     const current2 = activeDrag.current;
+    if (state.initialized && state.finalPushed !== pushed && (current2 === null || current2.settling)) {
+      chatRoom.finishPanes(roomOwner.current, { restore: false });
+    }
     let abortedDrag = false;
     if (current2 !== null && (mode === "hidden" || current2.settling && (mode !== current2.landedMode || pushed !== current2.landedPushed))) {
       current2.cancel(false);
@@ -84963,7 +85555,9 @@ function TeamSidebar(props) {
     }
     if (mode !== "hidden") setHeldMode(mode);
     const docked = shown !== "drawer";
-    chatRoom.setLeftInset(mode === "hidden" ? 0 : pushed);
+    if (mode !== "hidden" || chatRoom.isLeftOwner(roomOwner.current)) {
+      chatRoom.setLeftInset(mode === "hidden" ? 0 : pushed, roomOwner.current);
+    }
     if (activeDrag.current !== null) {
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed });
       state.docked = docked;
@@ -84973,7 +85567,7 @@ function TeamSidebar(props) {
       state.finalPushed = pushed;
       state.prevHidden = mode === "hidden";
       state.prevViewport = frameSnap.viewport;
-      chatRoom.setLeft(targetMargin);
+      chatRoom.setLeft(targetMargin, roomOwner.current);
       return;
     }
     const isHidden = mode === "hidden";
@@ -85013,14 +85607,14 @@ function TeamSidebar(props) {
       const startPushed = docked ? ourWidth : RAIL_WIDTH;
       const startMargin = Math.max(0, startPushed - collapsedWidth);
       state.springs.seed({ slide: ourWidth, margin: startMargin, pane: startPushed });
-      chatRoom.setLeft(startMargin);
+      chatRoom.setLeft(startMargin, roomOwner.current);
     }
     state.activeCols = chatRoom.columns();
     state.activePanes = [...document.querySelectorAll(".bt-pane")];
     const liveNow = state.springs.current();
-    if (liveNow !== null && state.activePanes.length > 0) {
+    if (liveNow !== null && state.activePanes.length > 0 && chatRoom.isLeftOwner(roomOwner.current)) {
       const paneNow = docked ? Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide))) : Math.max(0, state.snapPx(liveNow.pane));
-      for (const pane of state.activePanes) pane.style.left = `${paneNow}px`;
+      for (const pane of state.activePanes) chatRoom.setPaneLeft(pane, paneNow, roomOwner.current);
     }
     if (!isHidden && !inFlight && col) {
       col.dataset.sliding = "";
@@ -85032,23 +85626,40 @@ function TeamSidebar(props) {
     if (typeof document === "undefined" || mode !== "open" && mode !== "rail") return;
     correctRoom();
     const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(correctRoom) : null;
-    if (observer2) for (const el of document.querySelectorAll(".bt-leftcol,[data-bt-center]")) observer2.observe(el);
+    if (observer2) {
+      if (leftColRef.current) observer2.observe(leftColRef.current);
+      const center = document.querySelector?.("[data-bt-center]");
+      if (center) observer2.observe(center);
+    }
     const timer3 = setTimeout(correctRoom, 500);
     return () => {
       observer2?.disconnect();
       clearTimeout(timer3);
     };
   }, [mode, shown, pushed, ourWidth, frameSnap.viewport]);
-  (0, import_react71.useEffect)(() => () => {
-    activeDrag.current?.cancel(false);
-    slideRef.current?.stop(true);
-    if (typeof document !== "undefined") {
-      chatRoom.setLeft(null);
-      chatRoom.setLeftInset(0);
+  (0, import_react71.useEffect)(() => {
+    const owner = roomOwner.current;
+    if (releasedRef.current && typeof document !== "undefined" && !chatRoom.isLeftTracked(owner)) {
+      releasedRef.current = false;
+      if (chatRoom.claimLeft(owner, { visible: modeRef.current !== "hidden", onRestore: restoreOwnRoom, isAlive: isOwnerAlive })) {
+        restoreOwnRoom();
+      }
     }
+    return () => {
+      releasedRef.current = true;
+      const ownsLeft = chatRoom.isLeftOwner(owner);
+      activeDrag.current?.cancel(false);
+      slideRef.current?.stop(ownsLeft);
+      if (typeof document !== "undefined") chatRoom.releaseLeft(owner);
+    };
   }, []);
   const startDrag = (event) => {
     if (event.button !== 0) return;
+    if (!chatRoom.isLeftOwner(roomOwner.current)) {
+      if (chatRoom.isLeftTracked(roomOwner.current) || !chatRoom.claimLeft(roomOwner.current, { visible: true, onRestore: restoreOwnRoom, isAlive: isOwnerAlive })) {
+        return;
+      }
+    }
     event.preventDefault();
     slideRef.current?.settle();
     activeDrag.current?.cancel(false);
@@ -85056,9 +85667,9 @@ function TeamSidebar(props) {
     const column = grip.parentElement;
     delete column.dataset.folding;
     grip.setPointerCapture?.(event.pointerId);
-    chatRoom.hold(true);
+    chatRoom.hold(true, roomOwner.current);
     const columns2 = chatRoom.columns();
-    for (const col of columns2) col.style.setProperty("transition", "none", "important");
+    for (const col of columns2) chatRoom.setColumnTransition(col, "none", roomOwner.current);
     const panes = [...document.querySelectorAll(".bt-pane")];
     let last = null;
     let liveLeft = mode;
@@ -85069,8 +85680,8 @@ function TeamSidebar(props) {
       column.style.setProperty("--bt-lc-w", `${width}px`);
       const occupied = at3.left === "open" ? width : RAIL_WIDTH;
       const push = Math.max(0, occupied - collapsedWidthRef.current);
-      for (const col of columns2) chatRoom.setColumnLeft(col, push);
-      for (const pane of panes) pane.style.left = `${occupied}px`;
+      for (const col of columns2) chatRoom.setColumnLeft(col, push, roomOwner.current);
+      for (const pane of panes) chatRoom.setPaneLeft(pane, occupied, roomOwner.current);
     };
     let springUntil = 0;
     const springOff = () => {
@@ -85080,11 +85691,11 @@ function TeamSidebar(props) {
       }
       springUntil = 0;
       delete column.dataset.folding;
-      for (const col of columns2) col.style.setProperty("transition", "none", "important");
+      for (const col of columns2) chatRoom.setColumnTransition(col, "none", roomOwner.current);
     };
     const springOn = () => {
       column.dataset.folding = "";
-      for (const col of columns2) col.style.setProperty("transition", `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, "important");
+      for (const col of columns2) chatRoom.setColumnTransition(col, `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, roomOwner.current);
       springUntil = performance.now() + SPRING_SLIDE.duration;
       if (springTimer.current) clearTimeout(springTimer.current);
       springTimer.current = setTimeout(springOff, SPRING_SLIDE.duration);
@@ -85123,16 +85734,18 @@ function TeamSidebar(props) {
           springTimer.current = 0;
         }
         if (activeDrag.current === dragState) activeDrag.current = null;
-        if (commitLanded && column.isConnected && !column.hasAttribute("data-leaving") && modeRef.current !== "hidden" && dragState.landedPushed !== null) {
-          chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current));
+        const ownsLeft = chatRoom.isLeftOwner(roomOwner.current);
+        if (commitLanded && ownsLeft && column.isConnected && !column.hasAttribute("data-leaving") && modeRef.current !== "hidden" && dragState.landedPushed !== null) {
+          chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current), roomOwner.current);
         }
         for (const col of columns2) {
-          chatRoom.setColumnLeft(col, null);
-          col.style.removeProperty("transition");
+          chatRoom.setColumnLeft(col, null, roomOwner.current);
         }
+        chatRoom.clearColumnTransitions(columns2, roomOwner.current);
+        chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded });
         column.style.removeProperty("--bt-lc-w");
         delete column.dataset.folding;
-        chatRoom.hold(false);
+        chatRoom.hold(false, roomOwner.current);
       }
     };
     activeDrag.current = dragState;
@@ -85143,10 +85756,11 @@ function TeamSidebar(props) {
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
       setDrag(null);
-      if (last === null) {
+      if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) {
         dragState.cancel(false);
         return;
       }
+      chatRoom.finishPanes(roomOwner.current, { restore: false });
       actions.setPanelYield?.(false);
       if (last.left === "rail") {
         actions.setLeftDrawer?.(false);
@@ -85875,8 +86489,6 @@ var RETURN_CSS = `
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
-/* Shell styles carry --bt-ink-deepseek and Agent mode withdraws them; pin it here. */
-.bt-return .bt-mark{--bt-ink-deepseek:#4D6BFE}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}
@@ -85905,13 +86517,13 @@ var SIDEBAR_CSS = `
 
 /* The update cloud springs in when a newer DS Bot shows up; its arrow drops in a
    loop while the install runs. */
-.bt-round.bt-update{position:relative;color:var(--bt-accent,#4D6BFE);animation:bt-update-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-round.bt-update{position:relative;color:var(--bt-accent);animation:bt-update-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-round.bt-update svg{width:17px;height:17px}
 .bt-round.bt-update[data-phase=installed]{color:var(--bt-ink-2)}
 @keyframes bt-update-in{from{opacity:0;transform:scale(.6);filter:var(--bt-fx-blur-4,blur(4px))}}
 .bt-update[data-phase=installing] .bt-cloud-arrow{animation:bt-cloud-drop 1.1s cubic-bezier(.45,0,.55,1) infinite}
 @keyframes bt-cloud-drop{0%{transform:translateY(-3px);opacity:0}35%{opacity:1}70%{transform:translateY(1px);opacity:1}100%{transform:translateY(2px);opacity:0}}
-.bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#E5484D;box-shadow:0 0 0 1.5px var(--bt-sidebar)}
+.bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--bt-danger);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-update-pop{position:fixed;z-index:var(--bt-z-popover);width:280px;padding:14px 14px 12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-update-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 @keyframes bt-update-pop{from{opacity:0;transform:scale(.96);filter:var(--bt-fx-blur-4,blur(4px))}}
@@ -85921,7 +86533,7 @@ var SIDEBAR_CSS = `
 .bt-update-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
 .bt-update-notes{margin-right:auto;font-size:12px;color:var(--bt-ink-2);text-decoration:none}
 .bt-update-notes:hover{color:var(--bt-ink);text-decoration:underline}
-.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent,#4D6BFE);color:var(--bt-accent-ink,#fff);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
+.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
 .bt-update-go:hover:not(:disabled){opacity:.9}
 .bt-update-go:active:not(:disabled){transform:scale(.96)}
 .bt-update-go:disabled{opacity:.6;cursor:default}
@@ -86336,22 +86948,22 @@ var FEEDBACK_CSS = `
 .bt-fb-what .bt-input-area{min-height:80px}
 .bt-fb-preview{cursor:default;padding:0}
 .bt-fb-preview pre{margin:0;width:100%;max-height:240px;overflow:auto;padding:10px 12px;box-sizing:border-box;font:11px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--bt-ink-2);white-space:pre-wrap;word-break:break-word;outline:none}
-.bt-fb-primary{height:28px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);padding:0 14px;font-size:12px;cursor:pointer;transition:filter .12s ease;flex:none;white-space:nowrap}
+.bt-fb-primary{height:28px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);padding:0 14px;font-size:12px;cursor:pointer;transition:filter .12s ease;flex:none;white-space:nowrap}
 .bt-fb-primary:hover{filter:brightness(1.08)}
 .bt-fb-primary:active{filter:brightness(.94)}
 .bt-fb-primary:disabled{opacity:.6;cursor:default;filter:none}
 .bt-fb-note{margin:-8px 4px 0}
 .bt-fb-entry{cursor:default;align-items:flex-start}
-.bt-fb-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;margin-top:6px;background:var(--bt-danger,#e02135)}
+.bt-fb-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;margin-top:6px;background:var(--bt-danger)}
 .bt-fb-dot[data-level=warn]{background:var(--bt-warn)}
 .bt-fb-text{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
 .bt-fb-code{flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
-.bt-event-error{color:var(--bt-danger,#e02135)}
-.bt-toast{position:fixed;left:50%;bottom:74px;z-index:var(--bt-z-toast);display:flex;align-items:center;gap:8px;max-width:min(560px,calc(100vw - 32px));padding:8px 8px 8px 14px;border-radius:12px;background:var(--bt-card,#fff);color:var(--bt-ink,#141414);border:1px solid var(--bt-line-2,rgba(0,0,0,.15));box-shadow:0 8px 28px rgba(0,0,0,.14);font-size:13px;line-height:18px;transform:translateX(-50%);animation:bt-toast-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
+.bt-event-error{color:var(--bt-danger)}
+.bt-toast{position:fixed;left:50%;bottom:74px;z-index:var(--bt-z-toast);box-sizing:border-box;display:flex;align-items:center;gap:8px;max-width:min(560px,calc(100vw - 32px));padding:8px 8px 8px 14px;border-radius:12px;background:var(--bt-card);color:var(--bt-ink);border:1px solid var(--bt-line-2);box-shadow:0 8px 28px rgba(0,0,0,.14);font-size:13px;line-height:18px;transform:translateX(-50%);animation:bt-toast-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
 .bt-toast{bottom:calc(74px + env(safe-area-inset-bottom,0px))}
 .bt-toast[data-leaving]{opacity:0;transform:translate(-50%,6px) scale(.98);filter:blur(3px);transition:opacity .18s ease-in,transform .18s ease-in,filter .18s ease-in}
-.bt-toast-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
-.bt-toast-text::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-danger,#e02135);margin:0 8px 1px 0}
+.bt-toast-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.bt-toast-text::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-danger);margin:0 8px 1px 0}
 .bt-toast[data-tone=success] .bt-toast-text::before{background:var(--bt-green)}
 .bt-toast[data-tone=info] .bt-toast-text::before{background:var(--bt-accent)}
 .bt-toast[data-tone=warn] .bt-toast-text::before{background:var(--bt-warn)}
@@ -90514,6 +91126,14 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
 // src/client/connectors-page.js
 var import_react83 = require("react");
 init_i18n();
+var ROUTE_STATE_TTL_MS = 5e3;
+function peekRouteState(routeStateRef, route) {
+  const nav = routeStateRef?.current?.nav;
+  if (!nav) return null;
+  if (typeof nav.at === "number" && Date.now() - nav.at > ROUTE_STATE_TTL_MS) return null;
+  if (nav.route !== route) return null;
+  return nav;
+}
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
 var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
@@ -90549,6 +91169,13 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const [busy, setBusy] = (0, import_react83.useState)(false);
   const [error, setError] = (0, import_react83.useState)(null);
   const fresh = useJustConnected(app.state);
+  const liveRef = (0, import_react83.useRef)(true);
+  (0, import_react83.useEffect)(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
   useAutoOpenCliSignIn(app, app.auth?.kind === "cli" && showsSignIn);
   const run2 = (task, after, failed) => {
     setBusy(true);
@@ -90566,7 +91193,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
       const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view), (failure) => {
+      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view, () => liveRef.current), (failure) => {
         win.close();
         onOpen(failure?.message ?? String(failure));
       });
@@ -90574,7 +91201,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (auth.kind === "oauth") {
       onSignIn();
       const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view), () => win.close());
+      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view, () => liveRef.current), () => win.close());
     }
     return void run2(actions.connectorConnect(app.id, {}));
   };
@@ -90591,7 +91218,10 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (actionDisabled) return void 0;
     if (allowlistBlocked) return onOpen();
     if (off || canCliSignIn) return connect();
-    if (installingCli) return void run2(actions.connectorCancel(app.id));
+    if (installingCli) {
+      cancelSignInEpoch(app.id);
+      return void run2(actions.connectorCancel(app.id));
+    }
     if (canRetry) {
       if (app.auth?.kind === "cli") return connect();
       return void run2(actions.connectorRetry(app.id), void 0, (failure) => onOpen(failure?.message ?? String(failure)));
@@ -90652,17 +91282,92 @@ function Section({ title, apps, actions, open, onAll, place, signInPlaces, readO
     (0, import_react83.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly })
   );
 }
-function Subview({ title, onBack, rootRef, children }) {
+function Subview({ title, onBack, rootRef, bare: bare3 = false, children }) {
   return (0, import_react83.createElement)(
     "div",
     { ref: rootRef, className: "bt-app-sub" },
-    (0, import_react83.createElement)(
+    bare3 ? null : (0, import_react83.createElement)(
       "div",
       { className: "bt-app-sub-head" },
       (0, import_react83.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react83.createElement)(ChevronLeftIcon)),
       (0, import_react83.createElement)("h3", null, title)
     ),
     children
+  );
+}
+function ConnectorBotsSection({ connector, bots, actions, run: run2, readOnly = false }) {
+  const [overrides, setOverrides] = (0, import_react83.useState)({});
+  const seqRef = (0, import_react83.useRef)(0);
+  const queueRef = (0, import_react83.useRef)(Promise.resolve());
+  const mountedRef = (0, import_react83.useRef)(true);
+  (0, import_react83.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react83.useEffect)(() => {
+    setOverrides({});
+  }, [connector.id]);
+  if (connector.state !== "ready") return null;
+  const list = Array.isArray(bots) ? bots : [];
+  if (list.length === 0) return null;
+  const bridged = connector.bridged === true || connector.id === "x";
+  const eligible = bridged ? list : list.filter((bot) => !isLocalAgentBot(bot));
+  if (eligible.length === 0) return null;
+  const offFor = Array.isArray(connector.offFor) ? connector.offFor : [];
+  const toggleBot = (botId, checked) => {
+    if (readOnly) return;
+    const seq = ++seqRef.current;
+    setOverrides((cur) => ({ ...cur, [botId]: { enabled: checked, seq } }));
+    const connectorId = connector.id;
+    const clear = () => {
+      if (!mountedRef.current) return;
+      setOverrides((cur) => {
+        if (cur[botId]?.seq !== seq) return cur;
+        const next = { ...cur };
+        delete next[botId];
+        return next;
+      });
+    };
+    const job = queueRef.current.then(
+      () => run2(actions.connectorSet(connectorId, { botId, enabled: checked })),
+      () => run2(actions.connectorSet(connectorId, { botId, enabled: checked }))
+    );
+    queueRef.current = job.finally(clear);
+  };
+  return (0, import_react83.createElement)(
+    "section",
+    { className: "bt-set-section" },
+    (0, import_react83.createElement)("h3", null, t("Bots")),
+    (0, import_react83.createElement)(
+      "div",
+      { className: "bt-set-card" },
+      eligible.map((bot) => {
+        const enabled = Object.hasOwn(overrides, bot.id) ? overrides[bot.id].enabled : !offFor.includes(bot.id);
+        return (0, import_react83.createElement)(
+          "div",
+          { key: bot.id, className: "bt-set-row bt-conn-bot-row" },
+          (0, import_react83.createElement)(BotAvatar, { bot, size: 24, badge: false, live: false }),
+          (0, import_react83.createElement)(
+            "span",
+            { className: "bt-conn-bot-info" },
+            (0, import_react83.createElement)("span", { className: "bt-conn-bot-name" }, bot.name),
+            bot.role ? (0, import_react83.createElement)("span", { className: "bt-tag" }, bot.role) : null
+          ),
+          (0, import_react83.createElement)(
+            "span",
+            { className: "bt-set-control" },
+            (0, import_react83.createElement)(Switch, {
+              label: bot.name,
+              on: enabled,
+              disabled: readOnly,
+              onChange: (checked) => toggleBot(bot.id, checked)
+            })
+          )
+        );
+      })
+    )
   );
 }
 function ConnectedSummary({ apps, count, onClick }) {
@@ -90675,15 +91380,43 @@ function ConnectedSummary({ apps, count, onClick }) {
     (0, import_react83.createElement)(ChevronRightIcon)
   );
 }
-function ConnectorsPage({ roster, actions, only = null }) {
+function viewFromRoute(route, extra = null) {
+  if (!route) return null;
+  if (route === "connected") return "connected";
+  if (route === "custom") return { kind: "custom", name: extra?.name ?? "", url: extra?.url ?? "" };
+  if (route.startsWith("app:")) return { app: route.slice(4), ...extra?.initialError ? { initialError: extra.initialError } : {} };
+  return null;
+}
+function routeFromView(next) {
+  if (next === null || next === void 0) return null;
+  if (next === "connected") return "connected";
+  if (next === "custom" || next?.kind === "custom") return "custom";
+  if (next?.app) return `app:${next.app}`;
+  return null;
+}
+function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null }) {
   const readOnly = Boolean(roster?.readOnly);
+  const useSettingsRoute = only === null && typeof actions?.openSettings === "function";
+  const routed = route !== null && route !== "";
   const [category, setCategory] = (0, import_react83.useState)("");
-  const [view, setView] = (0, import_react83.useState)(null);
+  const [localView, setLocalView] = (0, import_react83.useState)(null);
+  const [routeExtra, setRouteExtra] = (0, import_react83.useState)(() => routed ? peekRouteState(routeStateRef, route) : null);
   const [error, setError] = (0, import_react83.useState)(null);
   const signInPlaces = (0, import_react83.useRef)({});
   const rootRef = (0, import_react83.useRef)(null);
   const savedScroll = (0, import_react83.useRef)(null);
   const scrollIntent = (0, import_react83.useRef)(null);
+  (0, import_react83.useEffect)(() => {
+    if (!routed) {
+      setRouteExtra(null);
+      if (routeStateRef?.current) routeStateRef.current.nav = null;
+      return;
+    }
+    const next = peekRouteState(routeStateRef, route);
+    if (routeStateRef?.current) routeStateRef.current.nav = null;
+    setRouteExtra((prev) => next ?? (prev?.route === route ? prev : null));
+  }, [routed, route, routeStateRef]);
+  const view = routed ? viewFromRoute(route, routeExtra) : localView;
   const scrollBox = () => rootRef.current?.closest?.(".bt-settings-scroll") ?? null;
   (0, import_react83.useLayoutEffect)(() => {
     const intent = scrollIntent.current;
@@ -90698,9 +91431,28 @@ function ConnectorsPage({ roster, actions, only = null }) {
     else box.scrollTop = clamped;
   }, [view, category]);
   const enterView = (next) => {
-    if (view === null) savedScroll.current = scrollBox()?.scrollTop ?? null;
+    const targetRoute = routeFromView(next);
+    if (useSettingsRoute && targetRoute) {
+      if (routeStateRef?.current) {
+        if (!routed) routeStateRef.current.scrollTop = scrollBox()?.scrollTop ?? null;
+        if (typeof next === "object" && next !== null && (next.initialError || next.name || next.url)) {
+          routeStateRef.current.nav = {
+            route: targetRoute,
+            at: Date.now(),
+            ...next.initialError ? { initialError: next.initialError } : {},
+            ...next.name ? { name: next.name } : {},
+            ...next.url ? { url: next.url } : {}
+          };
+        } else {
+          routeStateRef.current.nav = null;
+        }
+      }
+      actions.openSettings("connectors", targetRoute);
+      return;
+    }
+    if (localView === null) savedScroll.current = scrollBox()?.scrollTop ?? null;
     scrollIntent.current = { kind: "top" };
-    setView(next);
+    setLocalView(next);
   };
   const selectCategory = (next) => {
     if (next !== category) scrollIntent.current = { kind: "top" };
@@ -90727,9 +91479,13 @@ function ConnectorsPage({ roster, actions, only = null }) {
   const count = accounts.length + connected.filter((app) => app.id !== "mail").length;
   const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
   const back = () => {
+    if (routed && useSettingsRoute) {
+      actions.openSettings("connectors");
+      return;
+    }
     scrollIntent.current = { kind: "restore", top: savedScroll.current };
     savedScroll.current = null;
-    setView(null);
+    setLocalView(null);
   };
   const banner = error ? (0, import_react83.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   const mailCard = () => (0, import_react83.createElement)(
@@ -90749,27 +91505,29 @@ function ConnectorsPage({ roster, actions, only = null }) {
       (0, import_react83.createElement)(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url }) })
     ));
   }
-  if (view?.app === "mail") return (0, import_react83.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef }, banner, mailCard());
+  if (view?.app === "mail") return (0, import_react83.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef, bare: routed }, banner, mailCard());
   const shown = view?.app ? apps.find((app) => app.id === view.app) : null;
   if (shown) {
     return (0, import_react83.createElement)(
       Subview,
-      { title: shown.name, onBack: back, rootRef },
-      (0, import_react83.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react83.createElement)(ConnectorRow, {
+      { title: shown.name, onBack: back, rootRef, bare: routed },
+      banner,
+      (0, import_react83.createElement)(ConnectorRow, {
         connector: shown,
         actions,
         readOnly,
+        detail: true,
         initialError: view.initialError ?? null,
         onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
-      })),
-      shown.about && shown.state !== "off" ? (0, import_react83.createElement)("p", { className: "bt-app-about" }, t(shown.about)) : null
+      }),
+      (0, import_react83.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly })
     );
   }
   if (view === "connected") {
     const rows2 = connected.filter((app) => app.id !== "mail");
     return (0, import_react83.createElement)(
       Subview,
-      { title: t("Connected"), onBack: back, rootRef },
+      { title: t("Connected"), onBack: back, rootRef, bare: routed },
       banner,
       (0, import_react83.createElement)(
         "div",
@@ -90785,7 +91543,7 @@ function ConnectorsPage({ roster, actions, only = null }) {
   if (view === "custom" || view?.kind === "custom") {
     return (0, import_react83.createElement)(
       Subview,
-      { title: t("Other MCP server"), onBack: back, rootRef },
+      { title: t("Other MCP server"), onBack: back, rootRef, bare: routed },
       banner,
       (0, import_react83.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react83.createElement)(AddMenu, {
         key: `${view?.name ?? ""}:${view?.url ?? ""}`,
@@ -90889,13 +91647,42 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-app-sub{display:flex;flex-direction:column;gap:12px}
+.bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.bt-app-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-conn-detail{display:flex;flex-direction:column;gap:16px}
+.bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
+.bt-conn-hero-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:44px;height:44px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-card-shadow);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
+.bt-conn-hero-icon svg{width:24px;height:24px;transition:filter .3s ease,opacity .3s ease}
+.bt-conn-hero:not([data-state=ready]) .bt-conn-hero-icon svg{filter:grayscale(1);opacity:.6}
+.bt-conn-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-conn-hero-head{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-conn-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-about{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-conn-hero-meta{display:flex;align-items:center;gap:6px;margin-top:2px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-conn-hero-meta[data-state=ready]{color:var(--bt-ink-2)}
+.bt-conn-hero-meta[data-state=error]{color:var(--bt-danger)}
+.bt-conn-hero-status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-meta[data-state=error] .bt-conn-hero-status{white-space:normal}
+.bt-conn-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-conn-dot[data-state=ready]{background:var(--bt-green)}
+.bt-conn-dot[data-state=error]{background:var(--bt-danger)}
+.bt-conn-dot[data-state=needs-sign-in],.bt-conn-dot[data-state=needs-client]{background:var(--bt-star)}
+.bt-conn-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
+.bt-conn-dot[data-state=connecting]{background:var(--bt-accent);animation:bt-conn-breathe 1.4s ease-in-out infinite}
+@keyframes bt-conn-breathe{50%{opacity:.35}}
+.bt-conn-hero-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+@container (max-width:460px){.bt-conn-hero{flex-wrap:wrap}.bt-conn-hero-actions{flex-basis:100%;justify-content:flex-end;padding-top:4px}}
+.bt-conn-panel-card .bt-connector-form{padding:14px 16px}
+.bt-conn-panel-card .bt-connector-device-panel{gap:10px}
+.bt-conn-panel-card .bt-connector-code{font-size:17px;line-height:22px;padding:6px 14px}
+.bt-conn-error{padding:10px 14px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:17px}
+.bt-conn-bot-row{gap:12px;flex-direction:row;align-items:center}
+.bt-conn-bot-info{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+.bt-conn-bot-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
-[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done{animation:none}}
+[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after,[data-bt-effects=off] .bt-conn-dot{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done,.bt-conn-dot{animation:none}}
 `;
 
 // src/client/create-bot.js
@@ -91394,14 +92181,19 @@ function GroupTodos({ room: room2, actions }) {
       (0, import_react86.createElement)(
         "label",
         { className: "bt-gt-main" },
-        (0, import_react86.createElement)("input", {
-          type: "checkbox",
-          checked: item.done === true,
-          onChange: () => {
-            void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
-            });
-          }
-        }),
+        (0, import_react86.createElement)(
+          "span",
+          { className: "bt-gt-check" },
+          (0, import_react86.createElement)("input", {
+            type: "checkbox",
+            checked: item.done === true,
+            onChange: () => {
+              void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
+              });
+            }
+          }),
+          (0, import_react86.createElement)("span", { className: "bt-gt-box", "aria-hidden": true }, item.done === true ? (0, import_react86.createElement)(CheckIcon) : null)
+        ),
         (0, import_react86.createElement)("span", { className: "bt-gt-text" }, item.text)
       ),
       (0, import_react86.createElement)("button", {
@@ -91679,7 +92471,13 @@ var GROUP_SETTINGS_CSS = `
 .bt-gt-head>.bt-mini{flex:none}
 .bt-gt-row{display:flex;align-items:flex-start;gap:4px;padding:3px 0;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-gt-main{flex:1;display:flex;align-items:flex-start;gap:8px;min-width:0;cursor:pointer}
-.bt-gt-row input{margin:2px 0 0;flex:none;accent-color:var(--bt-accent);cursor:pointer}
+.bt-gt-check{position:relative;flex:none;display:inline-flex}
+.bt-gt-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.bt-gt-box{display:inline-grid;place-items:center;width:18px;height:18px;box-sizing:border-box;border:.5px solid var(--bt-line-2);border-radius:6px;background:var(--bt-main);color:var(--bt-accent-ink);transition:background-color .12s ease,border-color .12s ease}
+.bt-gt-box svg{width:12px;height:12px}
+.bt-gt-main:hover input:not(:checked)+.bt-gt-box{border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
+.bt-gt-check input:checked+.bt-gt-box{background:var(--bt-accent);border-color:var(--bt-accent)}
+.bt-gt-check input:focus-visible+.bt-gt-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-gt-text{min-width:0;overflow-wrap:anywhere}
 .bt-gt-row.is-done .bt-gt-text{color:var(--bt-ink-3);text-decoration:line-through}
 .bt-gt-row .bt-x{flex:none;margin-top:-3px}
@@ -95758,14 +96556,130 @@ var ModularPluginMark = () => svg2(
   (0, import_react92.createElement)("path", { d: "M12 4.6 18.4 8.3v7.4L12 19.4l-6.4-3.7V8.3L12 4.6Z", stroke: "#6366F1", strokeWidth: 1.6, strokeLinejoin: "round" }),
   (0, import_react92.createElement)("path", { d: "M12 12v7.4M5.6 8.3 12 12l6.4-3.7", stroke: "#6366F1", strokeWidth: 1.4, strokeLinejoin: "round" })
 );
+var StarboardMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M6.5 16.5 11.5 7.5l6 4.5-5 5.5-6-1Z", stroke: "#6366F1", strokeWidth: 1.45, strokeLinejoin: "round" }),
+  (0, import_react92.createElement)("path", { d: "m12 4.2.9 2.3 2.4.9-2.4.9-.9 2.3-.9-2.3-2.4-.9 2.4-.9.9-2.3Z", fill: "#F59E0B" }),
+  (0, import_react92.createElement)("circle", { cx: 6.5, cy: 16.5, r: 2, fill: "#10B981" }),
+  (0, import_react92.createElement)("circle", { cx: 17.5, cy: 12, r: 1.9, fill: "#3B82F6" }),
+  (0, import_react92.createElement)("circle", { cx: 12.5, cy: 17.5, r: 1.8, fill: "#8B5CF6" })
+);
+var ThreadMapMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M6.5 5.5v13M6.5 9.5h4.5a3 3 0 0 1 3 3v3a3 3 0 0 0 3 3", stroke: "#0EA5E9", strokeWidth: 1.65, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("circle", { cx: 6.5, cy: 5.5, r: 2.1, fill: "#2563EB" }),
+  (0, import_react92.createElement)("circle", { cx: 6.5, cy: 18.5, r: 2.1, fill: "#10B981" }),
+  (0, import_react92.createElement)("circle", { cx: 17, cy: 18.5, r: 2.1, fill: "#6366F1" }),
+  (0, import_react92.createElement)("circle", { cx: 14, cy: 12.5, r: 1.7, fill: "#0EA5E9" })
+);
+var HeadbotMark = () => svg2(
+  (0, import_react92.createElement)("rect", { x: 8.5, y: 4, width: 7, height: 5.5, rx: 1.8, stroke: "#4F46E5", strokeWidth: 1.55 }),
+  (0, import_react92.createElement)("path", { d: "M12 9.5v3.2M6.5 15.2v-2.5h11v2.5", stroke: "#6366F1", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react92.createElement)("rect", { x: 3.5, y: 15.2, width: 6, height: 4.8, rx: 1.6, fill: "#10B981" }),
+  (0, import_react92.createElement)("rect", { x: 14.5, y: 15.2, width: 6, height: 4.8, rx: 1.6, fill: "#0EA5E9" })
+);
+var EnhanceMark = () => svg2(
+  (0, import_react92.createElement)("rect", { x: 4, y: 4, width: 12.5, height: 16, rx: 2.5, stroke: "#2563EB", strokeWidth: 1.55 }),
+  (0, import_react92.createElement)("path", { d: "M7.2 8.8h6M7.2 12.2h4.5M7.2 15.6h3.5", stroke: "#3B82F6", strokeWidth: 1.5, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("path", { d: "m18 11.2.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z", fill: "#F59E0B" })
+);
+var ReflexMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M5 12a7 7 0 0 1 12.2-4.7M19 12a7 7 0 0 1-12.2 4.7", stroke: "#0EA5E9", strokeWidth: 1.55, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("path", { d: "M13 6.5 8.8 12.5h3.4L11 17.5l4.2-6h-3.4L13 6.5Z", fill: "#F59E0B", stroke: "#D97706", strokeWidth: 0.9, strokeLinejoin: "round" })
+);
+var ChannelMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M4.5 6.8A2.8 2.8 0 0 1 7.3 4h9.4a2.8 2.8 0 0 1 2.8 2.8v6.4a2.8 2.8 0 0 1-2.8 2.8H11l-4 3.5V16h-.3a2.2 2.2 0 0 1-2.2-2.2V6.8Z", stroke: "#10B981", strokeWidth: 1.6, strokeLinejoin: "round" }),
+  (0, import_react92.createElement)("path", { d: "M8.5 9.2h7M8.5 12.4h4.8", stroke: "#059669", strokeWidth: 1.6, strokeLinecap: "round" })
+);
+var ModelPanelMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M5 7h14M5 12h14M5 17h14", stroke: "#94A3B8", strokeWidth: 1.55, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("circle", { cx: 9, cy: 7, r: 2.2, fill: "#4F46E5" }),
+  (0, import_react92.createElement)("circle", { cx: 15, cy: 12, r: 2.2, fill: "#0EA5E9" }),
+  (0, import_react92.createElement)("circle", { cx: 11, cy: 17, r: 2.2, fill: "#10B981" })
+);
+var ChartsMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M4.5 19h15", stroke: "#64748B", strokeWidth: 1.5, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("rect", { x: 6, y: 12, width: 2.8, height: 5.5, rx: 1, fill: "#3B82F6" }),
+  (0, import_react92.createElement)("rect", { x: 10.6, y: 8.5, width: 2.8, height: 9, rx: 1, fill: "#6366F1" }),
+  (0, import_react92.createElement)("rect", { x: 15.2, y: 5.5, width: 2.8, height: 12, rx: 1, fill: "#10B981" })
+);
+var PomodoroMark = () => svg2(
+  (0, import_react92.createElement)("circle", { cx: 12, cy: 13, r: 7.2, stroke: "#EF4444", strokeWidth: 1.65 }),
+  (0, import_react92.createElement)("path", { d: "M9.5 3.5h5M12 13V9.2M12 13l2.6 1.8", stroke: "#F97316", strokeWidth: 1.65, strokeLinecap: "round", strokeLinejoin: "round" })
+);
+var TimezoneMark = () => svg2(
+  (0, import_react92.createElement)("circle", { cx: 12, cy: 12, r: 8.2, stroke: "#0EA5E9", strokeWidth: 1.6 }),
+  (0, import_react92.createElement)("path", { d: "M12 3.8a12 12 0 0 1 0 16.4M4.2 12h15.6", stroke: "#38BDF8", strokeWidth: 1.35 }),
+  (0, import_react92.createElement)("path", { d: "M12 7.8V12l3 1.8", stroke: "#2563EB", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round" })
+);
+var TrajectoryMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M4 15.5 8.2 10l3.6 3.5 4.2-6.5 4 4", stroke: "#6366F1", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react92.createElement)("circle", { cx: 8.2, cy: 10, r: 1.8, fill: "#0EA5E9" }),
+  (0, import_react92.createElement)("circle", { cx: 16, cy: 7, r: 1.8, fill: "#10B981" })
+);
+var LensMark = () => svg2(
+  (0, import_react92.createElement)("circle", { cx: 10.8, cy: 10.8, r: 6.2, stroke: "#7C3AED", strokeWidth: 1.65 }),
+  (0, import_react92.createElement)("path", { d: "m15.5 15.5 4 4", stroke: "#7C3AED", strokeWidth: 1.85, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("circle", { cx: 10.8, cy: 10.8, r: 2.1, fill: "#0EA5E9" })
+);
+var GitTreeMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M7.5 6.5v11M16.5 8.5v2a3 3 0 0 1-3 3H7.5", stroke: "#F97316", strokeWidth: 1.7, strokeLinecap: "round" }),
+  (0, import_react92.createElement)("circle", { cx: 7.5, cy: 6.2, r: 2.1, fill: "#EA580C" }),
+  (0, import_react92.createElement)("circle", { cx: 7.5, cy: 17.8, r: 2.1, fill: "#10B981" }),
+  (0, import_react92.createElement)("circle", { cx: 16.5, cy: 7.5, r: 2.1, fill: "#3B82F6" })
+);
+var RepoXrayMark = () => svg2(
+  (0, import_react92.createElement)("rect", { x: 4, y: 4.5, width: 7.2, height: 15, rx: 1.8, stroke: "#4F46E5", strokeWidth: 1.55 }),
+  (0, import_react92.createElement)("rect", { x: 13.2, y: 4.5, width: 6.8, height: 6.5, rx: 1.8, fill: "#0EA5E9" }),
+  (0, import_react92.createElement)("rect", { x: 13.2, y: 13, width: 6.8, height: 6.5, rx: 1.8, fill: "#10B981" })
+);
+var VaultMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M12 3.8 18.8 6.5v5.3c0 4.2-2.8 7.5-6.8 8.7-4-1.2-6.8-4.5-6.8-8.7V6.5L12 3.8Z", stroke: "#2563EB", strokeWidth: 1.6, strokeLinejoin: "round" }),
+  (0, import_react92.createElement)("circle", { cx: 12, cy: 11, r: 1.8, fill: "#10B981" }),
+  (0, import_react92.createElement)("path", { d: "M12 12.8v2.6", stroke: "#10B981", strokeWidth: 1.7, strokeLinecap: "round" })
+);
+var DeckMark = () => svg2(
+  (0, import_react92.createElement)("rect", { x: 4.5, y: 6, width: 11.5, height: 13, rx: 2.2, stroke: "#6366F1", strokeWidth: 1.55 }),
+  (0, import_react92.createElement)("path", { d: "M9 4.2h8.2a2.2 2.2 0 0 1 2.2 2.2v10.5", stroke: "#0EA5E9", strokeWidth: 1.55, strokeLinecap: "round" })
+);
+var DivinationMark = () => svg2(
+  (0, import_react92.createElement)("path", { d: "M5.5 7h13M5.5 12h4.8M13.7 12h4.8M5.5 17h13", stroke: "#D97706", strokeWidth: 2, strokeLinecap: "round" })
+);
 var PLUGIN_MARKS = {
   "builtin:bot-browser": BotBrowserMark,
-  "builtin:readonly": ReadonlyBrowserMark
+  "builtin:readonly": ReadonlyBrowserMark,
+  "dsh:dsbot-starboard": StarboardMark,
+  "dsh:dsbot-thread-map": ThreadMapMark,
+  "dsh:ds-headbot": HeadbotMark,
+  "dsh:dsh-enhance": EnhanceMark,
+  "dsh:dsh-reflex": ReflexMark,
+  "dsh:dsbot-channel": ChannelMark,
+  "dsh:ds-bot-plugin-model-panel": ModelPanelMark,
+  "dsh:ds-bot-plugin-rhp-charts": ChartsMark,
+  "dsh:ds-bot-plugin-pomodoro-timer": PomodoroMark,
+  "dsh:ds-bot-plugin-timezone-guard": TimezoneMark,
+  "dsh:ds-bot-plugin-session-trajectory": TrajectoryMark,
+  "dsh:ds-bot-plugin-mcp-call-lens": LensMark,
+  "dsh:ds-bot-plugin-git-commit-tree": GitTreeMark,
+  "dsh:ds-bot-plugin-repo-xray": RepoXrayMark,
+  "dsh:ds-bot-bitwarden-secrets": VaultMark,
+  "dsh:ds-bot-plugin-adeck": DeckMark,
+  "dsh:ds-bot-plugin-divination": DivinationMark,
+  "mcp:grok-bot-bridge": ProtocolMark
 };
 var DOMAIN_HINT_RULES = [
+  [/(?:^|[-_:/\s])(git|commit|branch|diff)(?:$|[-_:/\s])/i, GitTreeMark],
+  [/(?:^|[-_:/\s])(chart|charts|graph|plot|metrics|usage)(?:$|[-_:/\s])/i, ChartsMark],
+  [/(?:^|[-_:/\s])(timer|pomodoro|focus|clock)(?:$|[-_:/\s])/i, PomodoroMark],
+  [/(?:^|[-_:/\s])(timezone|world[-_]?clock|tz)(?:$|[-_:/\s])/i, TimezoneMark],
+  [/(?:^|[-_:/\s])(secret|secrets|vault|bitwarden|password|key)(?:$|[-_:/\s])/i, VaultMark],
+  [/(?:^|[-_:/\s])(channel|im|gateway|qqbot|wechat|weixin|lark|feishu|dingtalk|telegram|slack)(?:$|[-_:/\s])/i, ChannelMark],
+  [/(?:^|[-_:/\s])(reflex|watchdog|wake|event|trigger)(?:$|[-_:/\s])/i, ReflexMark],
+  [/(?:^|[-_:/\s])(markdown|enhance|theme|annotation|editor)(?:$|[-_:/\s])/i, EnhanceMark],
+  [/(?:^|[-_:/\s])(trace|trajectory|timeline|thread[-_]?map)(?:$|[-_:/\s])/i, TrajectoryMark],
+  [/(?:^|[-_:/\s])(lens|xray|x-ray|search|inspect)(?:$|[-_:/\s])/i, LensMark],
+  [/(?:^|[-_:/\s])(model|models|provider|router)(?:$|[-_:/\s])/i, ModelPanelMark],
   [/(?:^|[-_:/\s])(acp|protocol|rpc|bridge)(?:$|[-_:/\s])/i, ProtocolMark],
-  [/(?:^|[-_:/\s])(team|swarm|multi[-_]?agent|agents?)(?:$|[-_:/\s])/i, TeamMark],
-  [/(?:^|[-_:/\s])(dev|debug|diag|devtools|developer|inspect)(?:$|[-_:/\s])/i, DevCodeMark],
+  [/(?:^|[-_:/\s])(team|swarm|multi[-_]?agent|agents?|headbot|starboard)(?:$|[-_:/\s])/i, TeamMark],
+  [/(?:^|[-_:/\s])(dev|debug|diag|devtools|developer)(?:$|[-_:/\s])/i, DevCodeMark],
   [/(?:^|[-_:/\s])(headless|cli|shell|daemon|runtime|terminal)(?:$|[-_:/\s])/i, TerminalMark]
 ];
 function hashHue(id) {
@@ -95906,7 +96820,7 @@ function DelayedLoading({ children }) {
 // src/client/plugins-page.js
 var import_react94 = require("react");
 init_i18n();
-var PREVIEW_COUNT = 6;
+var DISCOVER_PAGE_SIZE = 24;
 var CATEGORIES2 = [
   ["all", "All"],
   ["browser", "Browser"],
@@ -95929,6 +96843,7 @@ var SLOT_CHOICES = [
   ["browser", "Browser slot"]
 ];
 var SAFE_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+$/;
+var SAFE_QUOTED_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+&path:[A-Za-z0-9._/-]+$/;
 function pluginErrorText(raw) {
   if (!raw) return "";
   const text = String(raw).trim();
@@ -95948,9 +96863,43 @@ function safeExternalUrl(raw) {
   }
 }
 function installCommandFor(plugin) {
+  if (plugin.installRegistry) return null;
   const value = String(plugin.installSpec || plugin.packageName || "").trim();
-  if (!value || !SAFE_CLI_SPEC_RE.test(value)) return null;
-  return `dsh plugin add ${value}`;
+  if (!value || value.startsWith("-")) return null;
+  if (SAFE_CLI_SPEC_RE.test(value)) return `dsh plugin add ${value}`;
+  if (SAFE_QUOTED_CLI_SPEC_RE.test(value)) {
+    const subpath = value.slice(value.indexOf("&path:") + 6);
+    const segs = subpath.split("/");
+    if (segs.every((seg) => seg && seg !== "." && seg !== "..")) {
+      return `dsh plugin add "${value}"`;
+    }
+  }
+  return null;
+}
+function sourceKeyOf(plugin) {
+  if (!plugin) return "official";
+  if (plugin.sourceId === "official") return "official";
+  if (plugin.sourceId === "bundled") return plugin.featured === true ? "official" : "bundled-community";
+  if (plugin.sourceId === "builtin" || plugin.sourceId === "installed" || plugin.sourceId === "runtime" || plugin.sourceId === "custom") return null;
+  return plugin.sourceId || null;
+}
+function isRecommendedPlugin(plugin) {
+  return plugin?.featured === true && (plugin.sourceId === "official" || plugin.sourceId === "bundled");
+}
+function pluginMatchesQuery(plugin, needle) {
+  if (!needle) return true;
+  const hay = [
+    pluginText(plugin, "name"),
+    pluginText(plugin, "description"),
+    plugin.name,
+    plugin.description,
+    plugin.author,
+    plugin.packageName,
+    plugin.id,
+    plugin.sourceName,
+    ...plugin.tags ?? []
+  ].filter(Boolean).join(" ").toLowerCase();
+  return hay.includes(needle);
 }
 function pluginKindLabel(kind) {
   if (kind === "builtin") return t("Built-in");
@@ -96022,6 +96971,7 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
+  const modeTrait = meta.traits[0] ? t(meta.traits[0]) : "";
   const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
   const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
   return (0, import_react94.createElement)(
@@ -96039,9 +96989,10 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
         {
           type: "button",
           className: "bt-plg-stage-main",
+          title: desc || void 0,
           onClick: () => onOpen(plugin.id)
         },
-        (0, import_react94.createElement)(PluginIcon, { plugin, size: 40 }),
+        (0, import_react94.createElement)(PluginIcon, { plugin, size: 36 }),
         (0, import_react94.createElement)(
           "div",
           { className: "bt-plg-stage-copy" },
@@ -96056,29 +97007,19 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
               statusLabel
             )
           ),
-          desc ? (0, import_react94.createElement)("span", { className: "bt-plg-stage-desc" }, desc) : null,
-          meta.traits.length > 0 ? (0, import_react94.createElement)(
-            "span",
-            { className: "bt-plg-stage-traits" },
-            meta.traits.map((tr3) => t(tr3)).join(" · ")
-          ) : null
+          modeTrait ? (0, import_react94.createElement)("span", { className: "bt-plg-stage-traits" }, modeTrait) : null
         )
       ),
-      (0, import_react94.createElement)(
+      onToggle ? (0, import_react94.createElement)(
         "div",
         { className: "bt-plg-stage-end" },
-        onToggle ? (0, import_react94.createElement)(Switch, {
+        (0, import_react94.createElement)(Switch, {
           on: Boolean(plugin.desired ?? !isOff),
           label: name,
           disabled: toggleDisabled,
           onChange: (next) => onToggle(plugin.id, next)
-        }) : null,
-        (0, import_react94.createElement)("button", {
-          type: "button",
-          className: "bt-plg-stage-btn",
-          onClick: () => onOpen(plugin.id)
-        }, t("Details"), (0, import_react94.createElement)(ChevronRightIcon))
-      )
+        })
+      ) : null
     ),
     slotError ? (0, import_react94.createElement)(
       "div",
@@ -96200,7 +97141,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -96211,7 +97152,9 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
   const showConsentNeeded = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !reservedCua);
   const fresh = useJustActivated(isActive);
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : desc;
+  const tileSourceKey = sourceKeyOf(plugin);
+  const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react94.createElement)(
@@ -96228,6 +97171,7 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
       {
         type: "button",
         className: "bt-plg-main",
+        title: desc || void 0,
         onClick: () => onOpen(plugin.id)
       },
       (0, import_react94.createElement)(PluginIcon, { plugin }),
@@ -96259,11 +97203,14 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const offSet = (0, import_react94.useMemo)(() => new Set(plugin.offFor ?? []), [plugin.offFor]);
   const homepageUrl = safeExternalUrl(plugin.homepage);
   const repoUrl = safeExternalUrl(plugin.repository);
+  const sourceKey = sourceKeyOf(plugin);
+  const sourceLabel = sourceKey === "bundled-community" ? t("Community plugins") : sourceKey && sourceKey !== "official" ? plugin.sourceName || plugin.sourceId : null;
   const metaParts = [
     pluginKindLabel(plugin.kind),
     plugin.version ? `v${plugin.version}` : null,
     plugin.verified ? t("Verified") : null,
-    plugin.author || null
+    plugin.author || null,
+    sourceLabel
   ].filter(Boolean).join(" · ");
   const hasDetailRows = Boolean(
     plugin.slot === "browser" || plugin.packageName || plugin.installSpec && plugin.installSpec !== plugin.packageName || plugin.mcp?.url || plugin.mcp?.command || plugin.toolPrefixes?.length || homepageUrl || repoUrl || plugin.updatable && plugin.installed || plugin.removable
@@ -96382,6 +97329,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
 }
 function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react94.useState)("dsh");
+  const [showAdvanced, setShowAdvanced] = (0, import_react94.useState)(false);
   const [name, setName] = (0, import_react94.useState)("");
   const [slot, setSlot] = (0, import_react94.useState)("");
   const [spec, setSpec] = (0, import_react94.useState)("");
@@ -96407,26 +97355,29 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
           setLocalError(t("Enter a package name, GitHub repository, or local path."));
           return;
         }
-        const hasMeta = Boolean(name.trim() || slot || prefixes.trim());
+        const visibleName = showAdvanced ? name.trim() : "";
+        const visibleSlot = showAdvanced ? slot || null : null;
+        const visiblePrefixes = showAdvanced ? prefixes : "";
+        const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
           await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
-                name: name.trim() || cleanSpec2,
-                slot: slot || null,
-                toolPrefixes: prefixes
+                name: visibleName || cleanSpec2,
+                slot: visibleSlot,
+                toolPrefixes: visiblePrefixes
               }
             } : {}
           });
         } else {
           await onSaveCustom({
             kind: "dsh",
-            name: name.trim() || cleanSpec2,
+            name: visibleName || cleanSpec2,
             spec: cleanSpec2,
             packageName: cleanSpec2,
-            slot: slot || null,
-            toolPrefixes: prefixes
+            slot: visibleSlot,
+            toolPrefixes: visiblePrefixes
           });
         }
       } else {
@@ -96464,9 +97415,10 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       setLocalError(hostText(error?.message ?? String(error)));
     }
   };
+  const customSources = view?.sources ?? [];
   return (0, import_react94.createElement)(
     Subview3,
-    { title: t("Add plugin"), onBack },
+    { title: t("Custom plugin"), onBack },
     localError ? (0, import_react94.createElement)(
       "div",
       { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
@@ -96474,144 +97426,161 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
     ) : null,
     (0, import_react94.createElement)(
       Section2,
-      { title: t("Install or add a plugin") },
+      { title: t("Package or repository") },
       (0, import_react94.createElement)(
         "form",
         { className: "bt-plg-form", onSubmit: submitCustom },
-        (0, import_react94.createElement)(
-          Row4,
-          { label: t("Type") },
-          (0, import_react94.createElement)(
-            Segmented,
-            { label: t("Type"), value: kind },
-            CUSTOM_KINDS.map(([id, label]) => (0, import_react94.createElement)("button", {
-              key: id,
-              type: "button",
-              "aria-pressed": kind === id,
-              disabled,
-              onClick: () => setKind(id)
-            }, t(label)))
-          )
-        ),
-        (0, import_react94.createElement)(
-          Row4,
-          { label: t("Slot") },
-          (0, import_react94.createElement)(
-            Segmented,
-            { label: t("Slot"), value: slot },
-            SLOT_CHOICES.map(([id, label]) => (0, import_react94.createElement)("button", {
-              key: id || "general",
-              type: "button",
-              "aria-pressed": slot === id,
-              disabled,
-              onClick: () => setSlot(id)
-            }, t(label)))
-          )
-        ),
-        (0, import_react94.createElement)(
-          Row4,
-          { label: t("Name") },
-          (0, import_react94.createElement)("input", {
-            className: "bt-input bt-plg-field",
-            type: "text",
-            "aria-label": t("Name"),
-            disabled,
-            value: name,
-            placeholder: kind === "dsh" ? t("Optional display name") : t("Plugin name"),
-            onChange: (e) => setName(e.target.value)
-          })
-        ),
         kind === "dsh" ? (0, import_react94.createElement)(
-          Row4,
-          { label: t("Package or repository") },
+          "div",
+          { className: "bt-plg-quick-install" },
           (0, import_react94.createElement)("input", {
-            className: "bt-input bt-plg-field",
+            className: "bt-input",
             type: "text",
             "aria-label": t("Package or repository"),
             disabled,
             value: spec,
-            placeholder: "my-dsh-plugin / github:owner/repo / /path/to/plugin",
+            placeholder: "npm-package / github:owner/repo",
             onChange: (e) => setSpec(e.target.value)
-          })
-        ) : [
-          (0, import_react94.createElement)(
-            Row4,
-            { key: "transport", label: t("Transport") },
-            (0, import_react94.createElement)(
-              Segmented,
-              { label: t("Transport"), value: transport },
-              MCP_TRANSPORTS.map(([id, label]) => (0, import_react94.createElement)("button", {
-                key: id,
-                type: "button",
-                "aria-pressed": transport === id,
-                disabled,
-                onClick: () => setTransport(id)
-              }, t(label)))
-            )
-          ),
-          ...transport === "stdio" ? [
-            (0, import_react94.createElement)(
-              Row4,
-              { key: "cmd", label: t("Command") },
-              (0, import_react94.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Command"), disabled, value: command, placeholder: "npx", onChange: (e) => setCommand(e.target.value) })
-            ),
-            (0, import_react94.createElement)(
-              Row4,
-              { key: "args", label: t("Arguments") },
-              (0, import_react94.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Arguments"), disabled, value: args, placeholder: "-y @org/mcp-server", onChange: (e) => setArgs(e.target.value) })
-            ),
-            (0, import_react94.createElement)(
-              Row4,
-              { key: "env", label: t("Environment") },
-              (0, import_react94.createElement)("textarea", { className: "bt-input bt-input-area bt-plg-field", rows: 2, "aria-label": t("Environment"), disabled, value: envText, placeholder: "API_TOKEN=$DSH_SECRET_MY_TOKEN", onChange: (e) => setEnvText(e.target.value) })
-            )
-          ] : [
-            (0, import_react94.createElement)(
-              Row4,
-              { key: "url", label: t("Server URL") },
-              (0, import_react94.createElement)("input", { className: "bt-input bt-plg-field", type: "url", "aria-label": t("Server URL"), disabled, value: url, placeholder: "https://example.com/mcp", onChange: (e) => setUrl(e.target.value) })
-            ),
-            (0, import_react94.createElement)(
-              Row4,
-              { key: "headers", label: t("Headers") },
-              (0, import_react94.createElement)("textarea", { className: "bt-input bt-input-area bt-plg-field", rows: 2, "aria-label": t("Headers"), disabled, value: headersText, placeholder: "Authorization=Bearer $DSH_SECRET_TOKEN", onChange: (e) => setHeadersText(e.target.value) })
-            )
-          ]
-        ],
-        (0, import_react94.createElement)(
-          Row4,
-          { label: t("Tool prefixes") },
-          (0, import_react94.createElement)("input", {
-            className: "bt-input bt-plg-field",
-            type: "text",
-            "aria-label": t("Tool prefixes"),
-            disabled,
-            value: prefixes,
-            placeholder: "my_tool_, browser_",
-            onChange: (e) => setPrefixes(e.target.value)
-          })
-        ),
-        (0, import_react94.createElement)(
-          "div",
-          { className: "bt-browser-form-foot" },
+          }),
           (0, import_react94.createElement)(
             "button",
             { type: "submit", className: "bt-send bt-soft-sm bt-with-icon", disabled },
             (0, import_react94.createElement)(PlusIcon),
-            kind === "dsh" && view?.managerAvailable ? t("Install") : t("Add")
+            view?.managerAvailable ? t("Install") : t("Add")
           )
-        )
+        ) : null,
+        (0, import_react94.createElement)(
+          "div",
+          { className: "bt-plg-adv-row" },
+          (0, import_react94.createElement)("button", {
+            type: "button",
+            className: "bt-plg-adv-toggle",
+            "aria-expanded": showAdvanced,
+            onClick: () => {
+              if (showAdvanced) setKind("dsh");
+              setShowAdvanced((open) => !open);
+            }
+          }, showAdvanced ? (0, import_react94.createElement)(ChevronDownIcon) : (0, import_react94.createElement)(ChevronRightIcon), t("Advanced"))
+        ),
+        showAdvanced ? [
+          (0, import_react94.createElement)(
+            Row4,
+            { key: "kind", label: t("Type") },
+            (0, import_react94.createElement)(
+              Segmented,
+              { label: t("Type"), value: kind },
+              CUSTOM_KINDS.map(([id, label]) => (0, import_react94.createElement)("button", {
+                key: id,
+                type: "button",
+                "aria-pressed": kind === id,
+                disabled,
+                onClick: () => setKind(id)
+              }, t(label)))
+            )
+          ),
+          (0, import_react94.createElement)(
+            Row4,
+            { key: "name", label: t("Name") },
+            (0, import_react94.createElement)("input", {
+              className: "bt-input bt-plg-field",
+              type: "text",
+              "aria-label": t("Name"),
+              disabled,
+              value: name,
+              placeholder: kind === "dsh" ? t("Optional display name") : t("Plugin name"),
+              onChange: (e) => setName(e.target.value)
+            })
+          ),
+          ...kind === "mcp" ? [
+            (0, import_react94.createElement)(
+              Row4,
+              { key: "transport", label: t("Transport") },
+              (0, import_react94.createElement)(
+                Segmented,
+                { label: t("Transport"), value: transport },
+                MCP_TRANSPORTS.map(([id, label]) => (0, import_react94.createElement)("button", {
+                  key: id,
+                  type: "button",
+                  "aria-pressed": transport === id,
+                  disabled,
+                  onClick: () => setTransport(id)
+                }, t(label)))
+              )
+            ),
+            ...transport === "stdio" ? [
+              (0, import_react94.createElement)(
+                Row4,
+                { key: "cmd", label: t("Command") },
+                (0, import_react94.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Command"), disabled, value: command, placeholder: "npx", onChange: (e) => setCommand(e.target.value) })
+              ),
+              (0, import_react94.createElement)(
+                Row4,
+                { key: "args", label: t("Arguments") },
+                (0, import_react94.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Arguments"), disabled, value: args, placeholder: "-y @org/mcp-server", onChange: (e) => setArgs(e.target.value) })
+              ),
+              (0, import_react94.createElement)(
+                Row4,
+                { key: "env", label: t("Environment") },
+                (0, import_react94.createElement)("textarea", { className: "bt-input bt-input-area bt-plg-field", rows: 2, "aria-label": t("Environment"), disabled, value: envText, placeholder: "API_TOKEN=$DSH_SECRET_MY_TOKEN", onChange: (e) => setEnvText(e.target.value) })
+              )
+            ] : [
+              (0, import_react94.createElement)(
+                Row4,
+                { key: "url", label: t("Server URL") },
+                (0, import_react94.createElement)("input", { className: "bt-input bt-plg-field", type: "url", "aria-label": t("Server URL"), disabled, value: url, placeholder: "https://example.com/mcp", onChange: (e) => setUrl(e.target.value) })
+              ),
+              (0, import_react94.createElement)(
+                Row4,
+                { key: "headers", label: t("Headers") },
+                (0, import_react94.createElement)("textarea", { className: "bt-input bt-input-area bt-plg-field", rows: 2, "aria-label": t("Headers"), disabled, value: headersText, placeholder: "Authorization=Bearer $DSH_SECRET_TOKEN", onChange: (e) => setHeadersText(e.target.value) })
+              )
+            ]
+          ] : [],
+          (0, import_react94.createElement)(
+            Row4,
+            { key: "slot", label: t("Slot") },
+            (0, import_react94.createElement)(
+              Segmented,
+              { label: t("Slot"), value: slot },
+              SLOT_CHOICES.map(([id, label]) => (0, import_react94.createElement)("button", {
+                key: id || "general",
+                type: "button",
+                "aria-pressed": slot === id,
+                disabled,
+                onClick: () => setSlot(id)
+              }, t(label)))
+            )
+          ),
+          (0, import_react94.createElement)(
+            Row4,
+            { key: "prefixes", label: t("Tool prefixes") },
+            (0, import_react94.createElement)("input", {
+              className: "bt-input bt-plg-field",
+              type: "text",
+              "aria-label": t("Tool prefixes"),
+              disabled,
+              value: prefixes,
+              placeholder: "my_tool_, browser_",
+              onChange: (e) => setPrefixes(e.target.value)
+            })
+          ),
+          kind === "mcp" ? (0, import_react94.createElement)(
+            "div",
+            { key: "foot", className: "bt-browser-form-foot" },
+            (0, import_react94.createElement)(
+              "button",
+              { type: "submit", className: "bt-send bt-soft-sm bt-with-icon", disabled },
+              (0, import_react94.createElement)(PlusIcon),
+              t("Add")
+            )
+          ) : null
+        ] : null
       )
     ),
     (0, import_react94.createElement)(
       Section2,
       { title: t("Plugin registries") },
-      (0, import_react94.createElement)(
-        Row4,
-        { label: t("Official registry"), hint: view?.officialRegistryUrl ?? "" },
-        (0, import_react94.createElement)("span", { className: "bt-chip" }, t("Built-in"))
-      ),
-      ...(view?.sources ?? []).map((src) => (0, import_react94.createElement)(
+      ...customSources.map((src) => (0, import_react94.createElement)(
         Row4,
         { key: src.id, label: src.name, hint: src.url },
         (0, import_react94.createElement)("button", {
@@ -96652,7 +97621,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const [pendingApproval, setPendingApproval] = (0, import_react94.useState)(null);
   const [subview, setSubview] = (0, import_react94.useState)(null);
   const [category, setCategory] = (0, import_react94.useState)(initialFilter === "browser" ? "browser" : "all");
-  const [showAllDiscover, setShowAllDiscover] = (0, import_react94.useState)(false);
+  const [sourceFilter, setSourceFilter] = (0, import_react94.useState)("all");
+  const [query, setQuery] = (0, import_react94.useState)("");
+  const [discoverLimit, setDiscoverLimit] = (0, import_react94.useState)(DISCOVER_PAGE_SIZE);
   const [busyId, setBusyId] = (0, import_react94.useState)(null);
   const [refreshing, setRefreshing] = (0, import_react94.useState)(false);
   const aliveRef = (0, import_react94.useRef)(true);
@@ -96752,7 +97723,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     });
   };
   const handleInstall = (plugin) => {
-    void runInstall({ id: plugin.id, spec: plugin.installSpec }, plugin.id).catch(() => {
+    void runInstall({
+      id: plugin.id,
+      spec: plugin.installSpec,
+      ...plugin.installRegistry ? { registry: plugin.installRegistry } : {}
+    }, plugin.id).catch(() => {
     });
   };
   const handleApproveBuilds = () => {
@@ -96841,9 +97816,37 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => installedAll.filter((p) => p.active || !p.slot && p.enabled).concat(installedAll.filter((p) => !p.active && (p.slot || !p.enabled))),
     [installedAll]
   );
+  const availableSources = (0, import_react94.useMemo)(() => {
+    const map = /* @__PURE__ */ new Map();
+    let hasThirdPartySource = false;
+    for (const p of plugins) {
+      const key = sourceKeyOf(p);
+      if (!key) continue;
+      if (key !== "official" && key !== "bundled-community") hasThirdPartySource = true;
+      if (map.has(key)) continue;
+      map.set(key, key === "official" ? t("Official") : key === "bundled-community" ? t("Community plugins") : p.sourceName || key);
+    }
+    if (!hasThirdPartySource || map.size <= 1) return [];
+    return [["all", t("All sources")], ...map.entries()];
+  }, [plugins]);
+  (0, import_react94.useEffect)(() => {
+    if (!view || loading) return;
+    if (sourceFilter !== "all" && !availableSources.some(([id]) => id === sourceFilter)) {
+      setSourceFilter("all");
+    }
+  }, [view, loading, sourceFilter, availableSources]);
+  const normalizedQuery = query.trim().toLowerCase();
   const filtered = (0, import_react94.useMemo)(
-    () => plugins.filter((p) => category === "all" || p.category === category || p.slot === category),
-    [plugins, category]
+    () => plugins.filter((p) => {
+      if (category !== "all" && p.category !== category && p.slot !== category) return false;
+      if (sourceFilter !== "all") {
+        const key = sourceKeyOf(p);
+        if (key !== sourceFilter) return false;
+      }
+      if (normalizedQuery && !pluginMatchesQuery(p, normalizedQuery)) return false;
+      return true;
+    }),
+    [plugins, category, sourceFilter, normalizedQuery]
   );
   const browserList = (0, import_react94.useMemo)(
     () => filtered.filter((p) => p.slot === "browser" && p.id !== "builtin:readonly"),
@@ -96857,10 +97860,18 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => filtered.filter((p) => !p.slot && !p.installed && !p.builtin),
     [filtered]
   );
+  const recommendedDiscover = (0, import_react94.useMemo)(
+    () => generalDiscover.filter(isRecommendedPlugin),
+    [generalDiscover]
+  );
+  const communityDiscover = (0, import_react94.useMemo)(
+    () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
+    [generalDiscover]
+  );
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
-  const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin);
+  const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
   const banners = [
     readOnly ? (0, import_react94.createElement)(
@@ -96940,9 +97951,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         busy: busyId !== null,
         readOnly,
         onBack: () => setSubview(null),
-        onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body)),
+        onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body) => runInstall(body, "custom"),
-        onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body)),
+        onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
         Section: Section2,
@@ -97030,8 +98041,12 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     }) : null);
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
-  const visibleDiscover = category !== "all" || showAllDiscover ? generalDiscover : generalDiscover.slice(0, PREVIEW_COUNT);
-  const hasMoreDiscover = category === "all" && !showAllDiscover && generalDiscover.length > PREVIEW_COUNT;
+  const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
+  const multiSourceActive = availableSources.length > 0;
+  const showInlineSearch = visibleCatalogCount > 12 || normalizedQuery.length > 0;
+  const showToolbar = showInlineSearch || multiSourceActive;
+  const visibleCommunity = communityDiscover.slice(0, discoverLimit);
+  const remainingCommunity = Math.max(0, communityDiscover.length - visibleCommunity.length);
   return (0, import_react94.createElement)(
     "div",
     { className: "bt-plugins-page", "aria-busy": loading || void 0 },
@@ -97049,18 +98064,13 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           "aria-pressed": category === id,
           onClick: () => {
             setCategory(id);
-            setShowAllDiscover(false);
+            setDiscoverLimit(DISCOVER_PAGE_SIZE);
           }
         }, t(label)))
       ) : null,
       (0, import_react94.createElement)(
         "div",
         { className: "bt-plg-bar-end" },
-        openEnginePlugins ? (0, import_react94.createElement)("button", {
-          type: "button",
-          className: "bt-plg-engine-link",
-          onClick: openEnginePlugins
-        }, t("Engine plugins"), (0, import_react94.createElement)(ChevronRightIcon)) : null,
         (0, import_react94.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
           count: installedAll.length,
@@ -97068,21 +98078,57 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         }),
         (0, import_react94.createElement)("button", {
           type: "button",
-          className: "bt-icon-btn bt-plg-refresh",
-          "aria-label": t("Refresh"),
-          title: t("Refresh"),
-          "data-spinning": refreshing ? "" : void 0,
-          disabled: refreshing || loading || busyId !== null,
-          onClick: () => void load(true)
-        }, (0, import_react94.createElement)(RefreshGlyph, { spinning: refreshing })),
-        (0, import_react94.createElement)("button", {
-          type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
-          onClick: () => setSubview("add")
-        }, (0, import_react94.createElement)(PlusIcon), t("Add plugin"))
+          disabled: readOnly,
+          onClick: () => {
+            if (!readOnly) setSubview("add");
+          }
+        }, (0, import_react94.createElement)(PlusIcon), t("Custom"))
       )
     ),
-    category === "all" ? windowPlugins : null,
+    showToolbar ? (0, import_react94.createElement)(
+      "div",
+      { className: "bt-plg-toolbar" },
+      showInlineSearch ? (0, import_react94.createElement)(
+        "div",
+        { className: "bt-plg-search" },
+        (0, import_react94.createElement)("span", { className: "bt-plg-search-icon", "aria-hidden": true }, (0, import_react94.createElement)(SearchIcon)),
+        (0, import_react94.createElement)("input", {
+          className: "bt-input bt-plg-search-input",
+          type: "search",
+          "aria-label": t("Search plugins…"),
+          placeholder: t("Search plugins…"),
+          value: query,
+          onChange: (e) => {
+            setQuery(e.target.value);
+            setDiscoverLimit(DISCOVER_PAGE_SIZE);
+          }
+        }),
+        query ? (0, import_react94.createElement)("button", {
+          type: "button",
+          className: "bt-plg-search-clear",
+          "aria-label": t("Clear search"),
+          onClick: () => {
+            setQuery("");
+            setDiscoverLimit(DISCOVER_PAGE_SIZE);
+          }
+        }, "×") : null
+      ) : null,
+      multiSourceActive ? (0, import_react94.createElement)(
+        "div",
+        { className: "bt-plg-sources", role: "group", "aria-label": t("Plugin registries") },
+        availableSources.map(([id, label]) => (0, import_react94.createElement)("button", {
+          key: id,
+          type: "button",
+          "aria-pressed": sourceFilter === id,
+          onClick: () => {
+            setSourceFilter(id);
+            setDiscoverLimit(DISCOVER_PAGE_SIZE);
+          }
+        }, label))
+      ) : null
+    ) : null,
+    category === "all" && !normalizedQuery && sourceFilter === "all" ? windowPlugins : null,
     loading && !view ? (0, import_react94.createElement)(DelayedLoading, null, (0, import_react94.createElement)("p", { className: "bt-plg-empty" }, t("Loading…"))) : [
       showBrowserSection ? (0, import_react94.createElement)(
         "section",
@@ -97092,7 +98138,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           { className: "bt-plg-sec-head" },
           (0, import_react94.createElement)("h3", null, t("Browser control"))
         ),
-        stagePlugin ? (0, import_react94.createElement)(BrowserStage, {
+        stagePlugin && !normalizedQuery && sourceFilter === "all" ? (0, import_react94.createElement)(BrowserStage, {
           plugin: stagePlugin,
           slotStatus: stageSlotStatus,
           slotError: browserSlotError,
@@ -97103,7 +98149,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
-        browserList.length > 1 ? (0, import_react94.createElement)(
+        browserList.length > 1 || normalizedQuery || sourceFilter !== "all" ? (0, import_react94.createElement)(
           "div",
           { className: "bt-plg-grid" },
           browserList.map((plugin) => (0, import_react94.createElement)(PluginTile, {
@@ -97148,19 +98194,18 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }))
         )
       ) : null,
-      visibleDiscover.length > 0 ? (0, import_react94.createElement)(
+      recommendedDiscover.length > 0 ? (0, import_react94.createElement)(
         "section",
-        { key: "discover", className: "bt-plg-section" },
+        { key: "recommended", className: "bt-plg-section", "data-section": "recommended" },
         (0, import_react94.createElement)(
           "div",
           { className: "bt-plg-sec-head" },
-          (0, import_react94.createElement)("h3", null, t("Discover")),
-          hasMoreDiscover ? (0, import_react94.createElement)("button", { type: "button", className: "bt-plg-all", onClick: () => setShowAllDiscover(true) }, t("See all")) : null
+          (0, import_react94.createElement)("h3", null, t("Recommended"))
         ),
         (0, import_react94.createElement)(
           "div",
-          { className: visibleDiscover.length > 1 ? "bt-plg-grid" : "bt-plg-list" },
-          visibleDiscover.map((plugin) => (0, import_react94.createElement)(PluginTile, {
+          { className: "bt-plg-grid" },
+          recommendedDiscover.map((plugin) => (0, import_react94.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
             managerAvailable: view?.managerAvailable === true,
@@ -97175,8 +98220,62 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }))
         )
       ) : null,
-      !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0 ? (0, import_react94.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
+      visibleCommunity.length > 0 ? (0, import_react94.createElement)(
+        "section",
+        { key: "community", className: "bt-plg-section", "data-section": "community" },
+        (0, import_react94.createElement)(
+          "div",
+          { className: "bt-plg-sec-head" },
+          (0, import_react94.createElement)("h3", null, t("Community plugins"))
+        ),
+        (0, import_react94.createElement)(
+          "div",
+          { className: "bt-plg-grid" },
+          visibleCommunity.map((plugin) => (0, import_react94.createElement)(PluginTile, {
+            key: plugin.id,
+            plugin,
+            showSourceMeta: multiSourceActive && sourceFilter === "all",
+            managerAvailable: view?.managerAvailable === true,
+            busyId,
+            readOnly,
+            onOpen: (id) => setSubview({ plugin: id }),
+            onActivateSlot: handleActivateSlot,
+            onInstall: handleInstall,
+            onToggle: handleToggle,
+            onCopy: handleCopy,
+            onConsent: handleConsent
+          }))
+        ),
+        remainingCommunity > 0 ? (0, import_react94.createElement)(
+          "div",
+          { className: "bt-plg-more" },
+          (0, import_react94.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            onClick: () => setDiscoverLimit((n) => n + DISCOVER_PAGE_SIZE)
+          }, t("Show more ({count})", { count: remainingCommunity }))
+        ) : null
+      ) : null,
+      !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 ? (0, import_react94.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
     ],
+    openEnginePlugins || actions.pluginsList ? (0, import_react94.createElement)(
+      "div",
+      { className: "bt-plg-foot" },
+      openEnginePlugins ? (0, import_react94.createElement)("button", {
+        type: "button",
+        className: "bt-plg-engine-link",
+        onClick: openEnginePlugins
+      }, t("Engine plugins"), (0, import_react94.createElement)(ChevronRightIcon)) : null,
+      (0, import_react94.createElement)("button", {
+        type: "button",
+        className: "bt-icon-btn bt-plg-refresh",
+        "aria-label": t("Refresh"),
+        title: t("Refresh"),
+        "data-spinning": refreshing ? "" : void 0,
+        disabled: refreshing || loading || busyId !== null,
+        onClick: () => void load(true)
+      }, (0, import_react94.createElement)(RefreshGlyph, { spinning: refreshing }))
+    ) : null,
     engineDiagnostics
   );
 }
@@ -97415,13 +98514,13 @@ function TelemetryNotice({ actions, leaving = false, onDone }) {
 var PRIVACY_CSS = `
 .bt-priv-banner{margin:0 4px 12px;color:var(--bt-warn)}
 .bt-ui-dialog-mask[data-leaving]>.bt-priv-dialog{animation:bt-dialog-sink .16s ease forwards}
-.bt-priv-dialog{position:relative;z-index:1;width:min(460px,100%);background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);padding:20px;display:flex;flex-direction:column;gap:14px;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-priv-dialog{position:relative;z-index:1;box-sizing:border-box;width:min(460px,100%);max-height:min(760px,calc(100% - 16px));overflow-y:auto;background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);padding:20px;display:flex;flex-direction:column;gap:14px;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-priv-head{display:flex;align-items:flex-start;gap:12px}
 .bt-priv-icon{flex:none;width:36px;height:36px;border-radius:10px;background:var(--bt-hover);color:var(--bt-accent);display:inline-flex;align-items:center;justify-content:center}
 .bt-priv-head-copy{min-width:0;display:flex;flex-direction:column;gap:4px}
 .bt-priv-title{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-priv-sub{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-priv-card{overflow:hidden}
+.bt-priv-card{flex-shrink:0;overflow:hidden}
 .bt-priv-row{cursor:default}
 .bt-priv-row:hover{background:none}
 .bt-priv-foot-note{margin:0 2px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
@@ -99356,13 +100455,22 @@ function XaiPlanSettings({ actions, apply: apply2, provider }) {
         retry: () => actions.xaiPlan()
       }[kind]();
       if (win) {
-        if (windowRef.current === win) windowRef.current = null;
         if (!live2.current || version2 !== generation.current) {
+          if (windowRef.current === win) windowRef.current = null;
           win.close();
         } else {
           const target = next?.pending?.kind === "device" ? next.pending.verificationUriComplete || next.pending.verificationUri : next?.pending?.kind === "browser" ? next.pending.url : "";
-          if (target) win.go(target);
-          else win.close();
+          if (next?.pending?.kind === "device" && next.pending.userCode) {
+            await autoCopyCode(next.pending.userCode).catch(() => false);
+          }
+          if (windowRef.current === win) windowRef.current = null;
+          if (!live2.current || version2 !== generation.current) {
+            win.close();
+          } else if (target) {
+            win.go(target);
+          } else {
+            win.close();
+          }
         }
       }
       if (live2.current && version2 === generation.current) {
@@ -99421,7 +100529,6 @@ function XaiPlanSettings({ actions, apply: apply2, provider }) {
   });
 }
 function XaiPlanControls({ status, pending = null, error = "", notice = "", models: models2 = [], showEmptyModels = true, operate }) {
-  const [copiedCode, setCopiedCode] = (0, import_react98.useState)("");
   const [pasting, setPasting] = (0, import_react98.useState)(false);
   const [pasteInput, setPasteInput] = (0, import_react98.useState)("");
   const state = status?.state;
@@ -99429,16 +100536,29 @@ function XaiPlanControls({ status, pending = null, error = "", notice = "", mode
   const flow = status?.pending;
   const working = pending !== null;
   const isBrowserSigningIn = state === "signing-in" && flow?.kind === "browser";
+  const deviceCode = state === "signing-in" && flow?.kind === "device" ? flow.userCode ?? "" : "";
+  const codeCopyCount = (0, import_react98.useSyncExternalStore)(watchCopies, () => deviceCode ? codeCopies.get(deviceCode) ?? 0 : 0);
   (0, import_react98.useEffect)(() => {
     if (!isBrowserSigningIn) {
       setPasting(false);
       setPasteInput("");
     }
   }, [isBrowserSigningIn]);
+  (0, import_react98.useEffect)(() => {
+    if (!deviceCode) return void 0;
+    void autoCopyCode(deviceCode);
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const onFocus = () => {
+      if ((codeCopies.get(deviceCode) ?? 0) === 0) void autoCopyCode(deviceCode);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [deviceCode]);
   const copyUserCode = (code) => {
     if (!code) return;
-    void navigator?.clipboard?.writeText?.(code).then(() => setCopiedCode(code), () => {
-    });
+    void copyCode(code);
   };
   const button = (label, kind, body, disabled = working, extraClass = "") => (0, import_react98.createElement)("button", {
     key: `${kind}:${body?.method ?? ""}`,
@@ -99500,10 +100620,10 @@ function XaiPlanControls({ status, pending = null, error = "", notice = "", mode
           { className: "bt-connector-device" },
           (0, import_react98.createElement)("code", { className: "bt-connector-code" }, flow.userCode),
           (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUserCode(flow.userCode) }, t("Copy")),
-          copiedCode === flow.userCode ? (0, import_react98.createElement)(
+          codeCopyCount > 0 ? (0, import_react98.createElement)(
             "span",
             { className: "bt-connector-copied", role: "status" },
-            (0, import_react98.createElement)("span", { className: "bt-connector-copied-text" }, (0, import_react98.createElement)(CheckIcon), t("Copied to clipboard"))
+            (0, import_react98.createElement)("span", { key: codeCopyCount, className: "bt-connector-copied-text" }, (0, import_react98.createElement)(CheckIcon), t("Copied to clipboard"))
           ) : null
         )
       ) : null,
@@ -100016,6 +101136,7 @@ function ModelsEditor({
   const list = (0, import_react99.useRef)(null);
   const box = (0, import_react99.useRef)(null);
   const mounted2 = (0, import_react99.useRef)(true);
+  const askEpoch = (0, import_react99.useRef)(0);
   (0, import_react99.useEffect)(() => {
     mounted2.current = true;
     return () => {
@@ -100023,6 +101144,8 @@ function ModelsEditor({
     };
   }, []);
   (0, import_react99.useEffect)(() => {
+    askEpoch.current += 1;
+    setAsking(false);
     setAskError("");
     setAskSource(null);
     setPicker(null);
@@ -100108,12 +101231,14 @@ function ModelsEditor({
       onNeedEndpoint?.();
       return;
     }
+    const epoch = ++askEpoch.current;
+    const current2 = () => mounted2.current && askEpoch.current === epoch;
     setAsking(true);
     setAskError("");
     setAskSource(source);
     const runDiscover = source === "catalog" && typeof discoverCatalog === "function" ? discoverCatalog : discover;
     void Promise.resolve(runDiscover()).then((candidates) => {
-      if (!mounted2.current) return;
+      if (!current2()) return;
       const seen = /* @__PURE__ */ new Set();
       const found = (Array.isArray(candidates) ? candidates : []).filter((model) => {
         if (typeof model?.id !== "string" || model.id === "" || seen.has(model.id)) return false;
@@ -100127,9 +101252,9 @@ function ModelsEditor({
       setAskSource(null);
       setPicker(found);
     }).catch((error) => {
-      if (mounted2.current) setAskError(error?.message ?? String(error));
+      if (current2()) setAskError(error?.message ?? String(error));
     }).finally(() => {
-      if (mounted2.current) setAsking(false);
+      if (current2()) setAsking(false);
     });
   };
   const keepUnlisted = view.mode !== "catalog";
@@ -103648,7 +104773,7 @@ function validateBinding(binding, mac = isMacPlatform()) {
 function effectiveBinding(id, overrides = {}) {
   const def = SHORTCUT_BY_ID[id];
   if (!def) return null;
-  if (Object.prototype.hasOwnProperty.call(overrides, id)) {
+  if (Object.hasOwn(overrides, id)) {
     return overrides[id] ?? null;
   }
   return def.defaultBinding ?? null;
@@ -103680,7 +104805,7 @@ function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = 
     if (key) usedByExplicit.add(key);
   }
   for (const def of shortcutsForHost(host)) {
-    if (Object.prototype.hasOwnProperty.call(explicit, def.id)) continue;
+    if (Object.hasOwn(explicit, def.id)) continue;
     if (!def.defaultBinding) continue;
     const key = bindingKey(def.defaultBinding, mac);
     if (key && usedByExplicit.has(key)) effective[def.id] = null;
@@ -103780,7 +104905,7 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
       return () => listeners6.delete(listener);
     },
     bindingOf: (id) => effectiveBinding(id, effective),
-    isCustomized: (id) => Object.prototype.hasOwnProperty.call(explicit, id),
+    isCustomized: (id) => Object.hasOwn(explicit, id),
     hasCustomizations: () => Object.keys(explicit).length > 0,
     setBinding(id, binding, { replaceConflict = false } = {}) {
       const def = SHORTCUT_BY_ID[id];
@@ -103811,7 +104936,7 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
     resetBinding(id, { replaceConflict = false } = {}) {
       const def = SHORTCUT_BY_ID[id];
       if (!isDesktopDef(def)) return { ok: true };
-      if (!Object.prototype.hasOwnProperty.call(effective, id) && !Object.prototype.hasOwnProperty.call(explicit, id)) {
+      if (!Object.hasOwn(effective, id) && !Object.hasOwn(explicit, id)) {
         return { ok: true };
       }
       const nextExplicit = { ...explicit };
@@ -104235,7 +105360,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const binding = effectiveBinding(def.id, overrides);
         const caps = formatBindingCaps(binding, mac);
         const customized = store.isCustomized(def.id);
-        const suppressed = !customized && Object.prototype.hasOwnProperty.call(overrides, def.id);
+        const suppressed = !customized && Object.hasOwn(overrides, def.id);
         const isRecording = recordingId === def.id;
         const rowNotice = notice?.id === def.id ? notice : null;
         const label = labelForDef(def, classic);
@@ -104874,6 +105999,8 @@ var HEAT_LEVELS = [0.3, 0.52, 0.76, 1];
 var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
   const [hover, setHover] = (0, import_react105.useState)(null);
   const activeCell = (0, import_react105.useRef)(null);
+  const wrapRef = (0, import_react105.useRef)(null);
+  useScrollFade(wrapRef, { axis: "x", syncKey: view.now });
   const { today, daily, months, gridData, active } = (0, import_react105.useMemo)(() => {
     const day = hourMs(`${view.now.slice(0, 10)} 00`);
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
@@ -104929,26 +106056,32 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     const item = gridData[Number(cell.getAttribute("data-heat-i"))];
     if (item) setHoverCell(cell, item);
   };
+  const wrap3 = wrapRef.current;
+  const placeLeft = hover ? wrap3 && wrap3.clientWidth > 0 && wrap3.scrollWidth > wrap3.clientWidth ? (hover.week + 0.5) / HEAT_WEEKS * wrap3.scrollWidth - wrap3.scrollLeft >= wrap3.clientWidth / 2 : hover.week >= HEAT_WEEKS / 2 : false;
   const tipSide = hover ? {
-    ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
-    ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
+    ...placeLeft ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
+    ...hover.day < 3 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : hover.day === 3 ? { top: "50%", transform: "translateY(-50%)" } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
   } : null;
   const summary = active === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active });
   return (0, import_react105.createElement)(
     "section",
     { className: "bt-us-card bt-us-heat", style: { "--i": index } },
     (0, import_react105.createElement)("div", { className: "bt-us-card-head" }, (0, import_react105.createElement)("h3", null, t("Activity")), (0, import_react105.createElement)("span", { className: "bt-us-head-note" }, summary)),
-    (0, import_react105.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
     (0, import_react105.createElement)(
       "div",
-      { className: "bt-us-heat-plot", onMouseLeave: () => setHoverCell(null, null) },
-      (0, import_react105.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary, onMouseOver: onGridOver }, cells),
-      hover ? (0, import_react105.createElement)(
+      { ref: wrapRef, className: "bt-us-heat-wrap" },
+      (0, import_react105.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
+      (0, import_react105.createElement)(
         "div",
-        { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
-        (0, import_react105.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
-        (0, import_react105.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))
-      ) : null
+        { className: "bt-us-heat-plot", onMouseLeave: () => setHoverCell(null, null) },
+        (0, import_react105.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary, onMouseOver: onGridOver }, cells),
+        hover ? (0, import_react105.createElement)(
+          "div",
+          { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
+          (0, import_react105.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
+          (0, import_react105.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))
+        ) : null
+      )
     ),
     (0, import_react105.createElement)(
       "div",
@@ -105346,7 +106479,7 @@ function UsagePage({ roster, actions, focusId }) {
   );
 }
 var USAGE_CSS = `${PROVIDER_LOGO_CSS}
-.bt-us{--bt-us-ease:cubic-bezier(.22,1,.36,1);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
+.bt-us{--bt-us-ease:cubic-bezier(.22,1,.36,1);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px;container-type:inline-size}
 .bt-us-top{position:relative;z-index:4;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 /* Scrolls instead of running past the page when the column is narrower than the tabs. */
 .bt-us-tabs{position:relative;display:inline-flex;flex:none;max-width:100%;overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:var(--bt-hover)}
@@ -105383,8 +106516,8 @@ var USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-day[data-in][data-start]::before{left:50%;border-radius:0}
 .bt-us-day[data-in][data-end]::before{right:50%;border-radius:0}
 .bt-us-day[data-in][data-start][data-r]::before,.bt-us-day[data-in][data-end][data-l]::before,.bt-us-day[data-in][data-start][data-end]::before{display:none}
-.bt-us-day[data-start]>b,.bt-us-day[data-end]>b,.bt-us-day[data-start]:hover>b,.bt-us-day[data-end]:hover>b{background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font-weight:600}
-.bt-us-day[data-start][data-has]::after,.bt-us-day[data-end][data-has]::after{background:color-mix(in srgb,var(--bt-accent-ink,#fff) 75%,transparent)}
+.bt-us-day[data-start]>b,.bt-us-day[data-end]>b,.bt-us-day[data-start]:hover>b,.bt-us-day[data-end]:hover>b{background:var(--bt-accent);color:var(--bt-accent-ink);font-weight:600}
+.bt-us-day[data-start][data-has]::after,.bt-us-day[data-end][data-has]::after{background:color-mix(in srgb,var(--bt-accent-ink) 75%,transparent)}
 .bt-us-day:disabled{color:var(--bt-ink-3);opacity:.45;cursor:default}
 .bt-us-pick-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding-top:10px;border-top:1px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-us-pick-foot b{color:var(--bt-ink);font-weight:500}
@@ -105397,7 +106530,7 @@ var USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-sheet>.bt-us-stats,.bt-us-sheet>.bt-us-card,.bt-us-sheet>.bt-us-pair>.bt-us-card{border-radius:0}
 .bt-us-sheet>:first-child{border-radius:16px 16px 0 0}
 .bt-us-sheet>:last-child{border-radius:0 0 16px 16px}
-.bt-us-stats{display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;border-radius:16px;border:1px solid var(--bt-line);background:var(--bt-card);animation:bt-us-in .45s var(--bt-us-ease) backwards}
+.bt-us-stats{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));border-radius:16px;border:1px solid var(--bt-line);background:var(--bt-card);animation:bt-us-in .45s var(--bt-us-ease) backwards}
 .bt-us-stat{display:flex;flex-direction:column;justify-content:flex-end;gap:6px;min-width:0;padding:16px 18px}
 .bt-us-stat+.bt-us-stat{border-left:1px solid var(--bt-line)}
 .bt-us-stat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;min-height:20px}
@@ -105491,6 +106624,10 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-profile-sub{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-us-profile-share{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-us-heat{gap:8px}
+.bt-us-heat-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-us-heat-wrap[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
+.bt-us-heat-wrap[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
+.bt-us-heat-wrap[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
 .bt-us-heat-months,.bt-us-heat-grid{display:grid;grid-template-columns:repeat(${HEAT_WEEKS},1fr);gap:3px}
 .bt-us-heat-months{height:14px;font-size:10px;line-height:14px;color:var(--bt-ink-3)}
 .bt-us-heat-months span{white-space:nowrap}
@@ -105524,17 +106661,21 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 @keyframes bt-us-pulse{50%{opacity:.25}}
 @keyframes bt-us-shine{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 @media (prefers-reduced-motion:reduce){.bt-us *,.bt-us *::before,.bt-us *::after{animation:none!important;transition:none!important}}
-/* Narrow and mid-width viewports: stats take two columns, the calendar and heat map shrink or scroll. */
-@media (max-width:780px){
-  .bt-us-stats{grid-template-columns:repeat(2,1fr)}
+/* Narrow and mid-width panes: stats take two columns, the calendar wraps, and the heat map scrolls inside its wrapper. */
+@container (max-width:680px){
+  .bt-us-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bt-us-stat{padding:12px}
+  .bt-us-stat:nth-child(odd){border-left:0}
+  .bt-us-stat:nth-child(n+3){border-top:1px solid var(--bt-line)}
   .bt-us-stat-value{font-size:19px;line-height:24px;white-space:normal;flex-wrap:wrap}
   .bt-us-stat-main .bt-us-stat-value{font-size:26px;line-height:32px}
   .bt-us-month{width:min(252px,100%)}
   .bt-us-weekdays,.bt-us-days{grid-template-columns:repeat(7,minmax(0,1fr))}
+  .bt-us-pick-foot{flex-wrap:wrap;gap:4px 16px;white-space:normal}
   .bt-us-pair{grid-template-columns:1fr}
-  .bt-us-heat{overflow-x:auto}
-  .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(8px,1fr))}
+  .bt-us-heat-wrap{overflow-x:auto;overscroll-behavior-x:contain;padding:2px 2px 6px;margin:-2px -2px -6px;scrollbar-width:thin}
+  .bt-us-heat-months,.bt-us-heat-plot{min-width:${HEAT_WEEKS * 10 + (HEAT_WEEKS - 1) * 3}px}
+  .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(10px,1fr))}
 }
 `;
 
@@ -106429,6 +107570,10 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const bot = shown === "bots" && id && !creatingBot ? roster.byId[id] : void 0;
   const room2 = shown === "groups" && id ? roster.roomsById[id] : void 0;
   const provider = shown === "models" && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null;
+  const rawConnector = shown === "connectors" && (text === "connected" || text === "custom" || /^app:./.test(text)) ? text : null;
+  const connectorAppId = rawConnector?.startsWith("app:") ? rawConnector.slice(4) : null;
+  const connectorEntry = connectorAppId && connectorAppId !== "mail" ? (roster?.connectors?.connectors ?? []).find((entry) => entry.id === connectorAppId) : null;
+  const connector = rawConnector && (!connectorAppId || connectorAppId === "mail" || connectorEntry) ? rawConnector : null;
   return {
     shown,
     id,
@@ -106437,10 +107582,12 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
     bot,
     room: room2,
     provider,
+    connector,
+    connectorEntry,
     engine: engine && shown === "plugins",
     sub: rawSub,
     diagnostics: diagnostics ? rawSub ?? "" : null,
-    depth: bot || creatingBot || room2 || provider || engine && shown === "plugins" ? 1 : 0
+    depth: bot || creatingBot || room2 || provider || connector || engine && shown === "plugins" ? 1 : 0
   };
 }
 function settingsPage(page, id, env) {
@@ -106487,7 +107634,7 @@ function settingsPage(page, id, env) {
     case "schedules":
       return (0, import_react107.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0 });
     case "connectors":
-      return (0, import_react107.createElement)(ConnectorsPage, { roster, actions, only: env.only });
+      return (0, import_react107.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef });
     case "plugins":
       return (0, import_react107.createElement)(PluginsPage, {
         roster,
@@ -106536,6 +107683,7 @@ function settingsRoutePage(route, env) {
   if (route.engine) return (0, import_react107.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, jump: env.jump }, { only: "plugins" }));
   if (route.creatingBot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
   if (provider) return (0, import_react107.createElement)(ProviderPage, { key: provider, route: provider, actions, roster });
+  if (route.connector) return (0, import_react107.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
   return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
@@ -106590,6 +107738,7 @@ function useLive2({ env, start }) {
   const [trail, setTrail] = (0, import_react108.useState)([start]);
   const [error, setError] = (0, import_react108.useState)("");
   const pluginsView = (0, import_react108.useRef)(env.plugins ?? null);
+  const connectorStateRef = (0, import_react108.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
   const go = (0, import_react108.useCallback)((page, id = null) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
@@ -106612,7 +107761,7 @@ function useLive2({ env, start }) {
       setError("");
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, jump: trail.length },
+    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? (0, import_react108.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -106752,6 +107901,12 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
+.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
+.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
+.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
 `;
 
 // src/client/settings.js
@@ -106867,6 +108022,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [tour, setTour] = (0, import_react109.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react109.useRef)(null);
   const pluginsView = (0, import_react109.useRef)(null);
+  const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
   const tourNonceRef = (0, import_react109.useRef)(1);
   const tourRef = (0, import_react109.useRef)(tour);
   tourRef.current = tour;
@@ -106883,8 +108039,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       return hostActions.openSettings(...route2);
     };
     const same2 = (asked) => asked?.page === nextPage && (asked.id ?? null) === nextId;
+    if (nextPage !== "connectors" || !nextId) connectorStateRef.current.nav = null;
+    if (nextPage !== "connectors" || counted) connectorStateRef.current.scrollTop = null;
     if (tourRef.current || same2(routeRef.current)) {
-      if (transition.busy() && !same2(askedRef.current)) transition.cancel();
+      if (transition.busy() && !same2(askedRef.current)) {
+        connectorStateRef.current.nav = null;
+        transition.cancel();
+      }
       return apply2();
     }
     if (transition.busy() && same2(askedRef.current)) return void 0;
@@ -106911,6 +108072,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react109.useCallback)(() => {
+    connectorStateRef.current.nav = null;
+    connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
   }, [dismissTour, closeWindow]);
@@ -106955,14 +108118,16 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   })).filter((group) => group.pages.length > 0), [hasProviders, hasServices, hasAnyAccount, hasWebSearch, ownWindow]);
   const extra = dshPages(dsh);
   const opened = settingsRoute({ page, id, roster, actions, dsh });
-  const { shown, section, bot, room: room2, creatingBot, provider: providerRoute, engine: enginePlugins, depth } = opened;
+  const { shown, section, bot, room: room2, creatingBot, provider: providerRoute, connector: connectorRoute, connectorEntry, engine: enginePlugins, depth } = opened;
+  const connectorAppId = connectorRoute?.startsWith("app:") ? connectorRoute.slice(4) : null;
   const isDiagRoute = opened.diagnostics !== null;
   const diagSubTarget = opened.diagnostics;
   const activeGroup = section ? null : groups.find((group) => group.pages.some(([key]) => key === shown)) ?? groups[0];
   const usageFocus = shown === "usage" && id ? id : null;
   const atHome = shown === "overview";
-  const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
-  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
+  const connectorLabel = connectorRoute === "connected" ? t("Connected") : connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
+  const label = section ? section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
+  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
     pendingSettingRef.current = null;
     clearSearchHighlight();
@@ -107013,7 +108178,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react109.useEffect)(() => {
     anchors.box.current?.querySelector?.('[aria-selected="true"], [aria-current=location]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activePart]);
-  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
+  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
   const anchored = (0, import_react109.useRef)(null);
   const requests = (0, import_react109.useRef)({ pageKey, route: null, parts: {} });
   if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} };
@@ -107034,6 +108199,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react109.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
+      connectorStateRef.current.nav = null;
+      connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
     }
   }, [leaving, clearSearchHighlight]);
@@ -107148,7 +108315,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     const box = scrollRef.current;
     const target = box?.querySelector?.(`[data-part="${key}"]`);
     if (!box || !target) return;
-    const top = key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const saved = key === "connectors" && !smooth ? connectorStateRef.current.scrollTop : null;
+    const top = typeof saved === "number" ? saved : key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
     box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion2() ? "smooth" : "auto" });
   };
   const diagOpenToken = isDiagRoute ? jump + 1 : 0;
@@ -107306,7 +108474,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       scrollToPart(shown, false);
     };
     const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(settle) : 0;
-    const later = setTimeout(settle, 420);
+    const later = setTimeout(() => {
+      settle();
+      if (typeof ResizeObserver !== "function" && shown === "connectors") connectorStateRef.current.scrollTop = null;
+    }, 420);
     let observer2 = null;
     let stopObserve = 0;
     const box = scrollRef.current;
@@ -107324,6 +108495,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         observer2?.disconnect();
         observer2 = null;
         pendingAdvancedScroll.current = false;
+        connectorStateRef.current.scrollTop = null;
       }, 3e3);
     }
     return () => {
@@ -107345,11 +108517,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
     pendingSettingRef.current = null;
+    if (!connectorRoute) connectorStateRef.current.scrollTop = null;
     heading.current = null;
   };
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
+    connectorStateRef.current.scrollTop = null;
     clearSearchHighlight();
     if (tabbed) {
       userScrolled.current = false;
@@ -107460,6 +108634,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     deviceSaves,
     jump,
     pluginsView,
+    connectorStateRef,
     startTour: () => startTour("full"),
     openAdvanced: advancedToken,
     openMoreColors: moreColorsToken,
@@ -107578,7 +108753,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         "div",
         { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0 },
         back ? (0, import_react109.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react109.createElement)(ChevronLeftIcon)) : null,
-        (0, import_react109.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
+        (0, import_react109.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
         (0, import_react109.createElement)(
           "div",
           { className: "bt-settings-head-end" },
@@ -108678,7 +109853,18 @@ function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
   return [
     ...mail,
     ...apps.map((app) => entry("app", app.id, app.name, "Connectors", "connectors", { only: app.id, words: app.id })),
-    ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter((plugin) => plugin.id !== "builtin:readonly").map((plugin) => entry("plugin", plugin.id, pluginText(plugin, "name") || plugin.id, "Plugins", "plugins", { only: plugin.id, words: `${plugin.name ?? ""} ${plugin.packageName ?? ""}` })),
+    ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter((plugin) => plugin.id !== "builtin:readonly").map((plugin) => entry("plugin", plugin.id, pluginText(plugin, "name") || plugin.id, "Plugins", "plugins", {
+      only: plugin.id,
+      words: [
+        plugin.name,
+        plugin.packageName,
+        plugin.description,
+        pluginText(plugin, "description"),
+        plugin.author,
+        plugin.sourceName,
+        ...Array.isArray(plugin.tags) ? plugin.tags : []
+      ].filter(Boolean).join(" ")
+    })),
     ...(roster.im?.platforms ?? []).flatMap((id) => {
       const platform = IM_PLATFORMS.find((one) => one.id === id);
       return platform ? [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id}` })] : [];
@@ -109241,6 +110427,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       (0, import_react_dom20.flushSync)(() => {
         pagesRef?.current?.dismissTour();
       });
+      latest.current.leaveDone();
       toInput(true);
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -109434,16 +110621,19 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2("preview", rows2.map(({ id, hit }) => ({ id, hit })));
     }
   };
+  latest.current.leaveDone = () => {
+    if (phase === "done" && !paged) (0, import_react_dom20.flushSync)(() => {
+      setDone(null);
+      show2("idle");
+    });
+  };
   latest.current.catchLetter = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key?.length !== 1 && event.key !== "Process" || event.key === " ") return;
     if (phase === "thinking" || phase === "saving" || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return;
     if (event.target?.nodeType !== 1 || event.target !== document.body && !dialog.current?.contains(event.target)) return;
     if (event.target.closest("input,textarea,select,[contenteditable],[role=listbox],[role=menu],[aria-haspopup][aria-expanded=true],.bt-tour-layer")) return;
     if (dialog.current.querySelector(".bt-tour-layer")) return;
-    if (phase === "done" && !paged) (0, import_react_dom20.flushSync)(() => {
-      setDone(null);
-      show2("idle");
-    });
+    latest.current.leaveDone();
     toInput(true);
   };
   const walk2 = (event) => {
@@ -109715,6 +110905,40 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
 
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
+  {
+    "version": "0.4.15",
+    "date": "2026-12-20",
+    "notes": {
+      "zh": {
+        "items": [
+          "飞书聊天现在支持直接发送文件附件",
+          "手机端支持新建 Bot 对话，安卓支持局域网直连配对",
+          "修复长文和大图加载时聊天界面跳动、出现空白间距的问题",
+          "修复偶发图片上传卡住、冷启动发送超时与会话打开空白问题",
+          "修复侧栏切换偶发错位，优化桌面端文字选中、拖拽与防误触体验",
+          "内置浏览器代理连接更稳定，微信网络报错提示更清晰完整",
+          "优化记忆去重与资料整理，减少团队记录中的无效干扰信息",
+          "预编译桌面端内置 Python 运行环境并加固文件完整性校验",
+          "Bot 详情菜单新增开始页入口，支持主 Bot 清理空白侧栏分组"
+        ],
+        "intro": "飞书支持发文件，多项卡顿、滚动跳动与连接稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Send file attachments directly in Feishu chats",
+          "Start a new chat with a Bot on mobile and pair Android over LAN",
+          "Fixed transcript scroll jumps and blank gaps on long Markdown and big images",
+          "Fixed stalled image uploads, cold send stalls, and blank session openings",
+          "Fixed sidebar layout offset glitches and tightened desktop selection and drag feel",
+          "Improved built-in browser proxy stability and preserved clear WeChat network errors",
+          "Improved memory deduplication and cleanup to reduce noisy team records",
+          "Precompiled the bundled Python runtime on desktop for faster, safer startup",
+          "Added a Start page entry in Bot details and empty sidebar section cleanup"
+        ],
+        "intro": "Feishu file sending, smoother scrolling, mobile new chats, and key stability fixes."
+      }
+    }
+  },
   {
     "version": "0.4.14",
     "date": "2026-12-19",
@@ -111004,7 +112228,7 @@ function ReleaseNotesDialog({
       dialogRef,
       initialFocusRef: dialogRef,
       ariaLabelledBy: titleId,
-      escapePriority: 20,
+      escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
       focusTrap: true,
       variant: "modal",
       scrim: "blur",
@@ -111307,7 +112531,7 @@ function mergeSessionStatusAndPending(statusMap, pendingMap) {
 }
 function hasContextProperty(ctx, name) {
   const props = ctx?.reflect?.props;
-  return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
+  return Boolean(props && Object.hasOwn(props, name));
 }
 function readServiceMember(ctx, serviceName, propName) {
   const dotted = `${serviceName}.${propName}`;
@@ -115880,7 +117104,7 @@ function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles }) {
   if (keys.length > 0 && tail.length > 0) keys.push("sep");
   return [...keys, ...tail];
 }
-function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) {
+function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles, canStart }) {
   const keys = [];
   if (bot === true && canBrowse === true) keys.push("browser");
   if (bot === true) keys.push("side");
@@ -115888,6 +117112,7 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) 
   if (bot === true || room2 === true) {
     if (canTerminal === true) tail.push("terminal");
     if (canFiles === true) tail.push("files");
+    if (canStart === true) tail.push("start");
   }
   if (keys.length > 0 && tail.length > 0) keys.push("sep");
   return [...keys, ...tail];
@@ -116214,7 +117439,7 @@ var SIDE_APP_CSS = `
 .bt-sapp-menu button[aria-current]{color:var(--bt-accent);font-weight:500}
 .bt-sapp-pill{position:fixed;z-index:var(--bt-z-float);height:28px;padding:0 12px;border:.5px solid var(--bt-line-2);border-radius:999px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.12);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-sapp-pill:hover{background:var(--bt-hover)}
-.bt-sapp-ask{position:fixed;z-index:var(--bt-z-float);width:min(320px,calc(100vw - 16px));display:flex;flex-direction:column;gap:8px;padding:10px;border:.5px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);color:var(--bt-ink);box-shadow:0 8px 28px rgba(0,0,0,.18);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+.bt-sapp-ask{position:fixed;z-index:var(--bt-z-float);box-sizing:border-box;width:min(320px,calc(100vw - 16px));display:flex;flex-direction:column;gap:8px;padding:10px;border:.5px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);color:var(--bt-ink);box-shadow:0 8px 28px rgba(0,0,0,.18);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-sapp-ask[data-leaving]{opacity:0;transition:opacity .12s ease}
 .bt-sapp-ask-quote{margin:0;padding:2px 0 2px 8px;border-left:2px solid var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:17px;max-height:72px;overflow:auto}
 .bt-sapp-ask-input{box-sizing:border-box;width:100%;resize:none;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;line-height:19px;padding:6px 8px}
@@ -116537,7 +117762,7 @@ function buildSessionRecoveryCommands(logPath, { platform = "posix" } = {}) {
 // src/client/session-recovery-card.js
 var import_react126 = require("react");
 init_i18n();
-function fallbackCopyText(text) {
+function fallbackCopyText2(text) {
   if (typeof document === "undefined" || !document.body) return false;
   const area = document.createElement("textarea");
   area.value = String(text ?? "");
@@ -116561,9 +117786,9 @@ function fallbackCopyText(text) {
 }
 var defaultCopyText2 = (text) => {
   if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-    return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopyText(text));
+    return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopyText2(text));
   }
-  return Promise.resolve(fallbackCopyText(text));
+  return Promise.resolve(fallbackCopyText2(text));
 };
 var SESSION_RECOVERY_CSS = `
 .bt-sr-toggle{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;margin-left:-10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -120642,6 +121867,7 @@ var icon2 = (paths, strokeWidth = 1.5) => function BrowserIcon() {
 };
 var GlobeIcon2 = icon2(["M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M3 10h14", "M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z"]);
 var PlusTabIcon = icon2(["M10 4.5v11M4.5 10h11"], 1.75);
+var PanelStartIcon = icon2(["M3.5 4.5h13v11h-13z", "M3.5 7.5h13", "M7 11h2m2 0h2"]);
 function Favicon({ src, className }) {
   const [failed, setFailed] = (0, import_react139.useState)(null);
   if (!src || failed === src) return (0, import_react139.createElement)("span", { className: `${className} bt-ptab-globe` }, (0, import_react139.createElement)(GlobeIcon2));
@@ -120741,6 +121967,8 @@ function menuItemFor(key, actions, subject) {
       return { key, icon: TerminalIcon, label: t("Terminal"), onPick: report(() => actions.newTerminal()) };
     case "files":
       return { key, icon: FolderIcon, label: t("Files"), onPick: report(() => actions.openFiles()) };
+    case "start":
+      return { key, icon: PanelStartIcon, label: t("Start page"), onPick: report(() => actions.openRightStart()) };
     default:
       return { sep: true };
   }
@@ -121263,7 +122491,8 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     room: room2 !== void 0,
     canBrowse: bot !== void 0 && roster.browser === true && actions.openBrowser !== void 0,
     canTerminal: actions.canOpenTerminal?.() === true,
-    canFiles: actions.canOpenFiles?.() === true
+    canFiles: actions.canOpenFiles?.() === true,
+    canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, sessionId));
   const pluginMore = bot !== void 0 || room2 !== void 0 ? sideAppMenuItems(sessionId, actions, (id) => onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id), extraMenuItems) : [];
   const more = pluginMore.length > 0 ? baseMore.length > 0 ? [...baseMore, { sep: true }, ...pluginMore] : pluginMore : baseMore;
@@ -122326,16 +123555,29 @@ function sectionOfRange(headings, range) {
   }
   return found;
 }
+function clampAskPosition(left, top, width, height, viewportWidth, viewportHeight) {
+  return {
+    left: Math.max(8, Math.min(left, viewportWidth - width - 8)),
+    top: Math.max(8, Math.min(top, viewportHeight - height - 8))
+  };
+}
 function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
   const [request2, setRequest] = (0, import_react145.useState)("");
   const [leaving, setLeaving] = (0, import_react145.useState)(false);
   const field = (0, import_react145.useRef)(null);
   const box = (0, import_react145.useRef)(null);
-  const [top, setTop] = (0, import_react145.useState)(pick2.top);
+  const [pos, setPos] = (0, import_react145.useState)(() => ({ left: pick2.left, top: pick2.top }));
   (0, import_react145.useLayoutEffect)(() => {
-    const node = box.current;
-    if (node) setTop(Math.max(8, Math.min(pick2.top, window.innerHeight - node.offsetHeight - 8)));
-  }, [pick2.top]);
+    const clamp5 = () => {
+      const node = box.current;
+      if (!node) return;
+      const next = clampAskPosition(pick2.left, pick2.top, node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight);
+      setPos((prev) => prev.left === next.left && prev.top === next.top ? prev : next);
+    };
+    clamp5();
+    window.addEventListener("resize", clamp5);
+    return () => window.removeEventListener("resize", clamp5);
+  }, [pick2.left, pick2.top]);
   (0, import_react145.useEffect)(() => {
     field.current?.focus();
   }, []);
@@ -122355,7 +123597,7 @@ function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
       role: "region",
       "aria-label": t("Ask Bot about this passage"),
       "data-leaving": leaving || void 0,
-      style: { left: `${pick2.left}px`, top: `${top}px` },
+      style: { left: `${pos.left}px`, top: `${pos.top}px` },
       onMouseDown: (event) => event.stopPropagation()
     },
     (0, import_react145.createElement)("blockquote", { className: "bt-sapp-ask-quote" }, excerpt),
@@ -122424,7 +123666,7 @@ function ReadingBody({ tab, text, revision, scroller, headings, onHeadings, open
       return;
     }
     const rect = range.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320));
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320 - 8));
     const below = rect.bottom + 8;
     const top = below > window.innerHeight - 44 ? Math.max(8, rect.top - 36) : below;
     setPick({ quote: quote2, section: sectionOfRange(headings.current, range), left, top });
@@ -124732,7 +125974,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     setSettling(false);
     chatRoom.hold(true);
     const columns2 = chatRoom.columns();
-    for (const column of columns2) column.style.setProperty("transition", "none", "important");
+    for (const column of columns2) chatRoom.setColumnTransition(column, "none");
     const onMove = (move) => {
       next = fitWidth(from.width + from.x - move.clientX, range);
       panel.style.width = `${next}px`;
@@ -124744,10 +125986,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       dragCleanup.current = null;
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
-      for (const column of columns2) {
-        column.style.removeProperty("margin-right");
-        column.style.removeProperty("transition");
-      }
+      for (const column of columns2) column.style.removeProperty("margin-right");
+      chatRoom.clearColumnTransitions(columns2);
       panel?.style.removeProperty("width");
     };
     const onEnd = (end) => {
@@ -124913,7 +126153,7 @@ var BROWSER_CSS = `
 .bt-browser-address input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0;text-overflow:ellipsis}
 .bt-browser-address input::placeholder{color:var(--bt-ink-3)}
 .bt-browser-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none}
-.bt-browser-progress::after{content:"";position:absolute;inset:0;width:40%;background:var(--bt-accent,#4D6BFE);border-radius:2px;animation:bt-browser-load 1.1s cubic-bezier(.4,0,.2,1) infinite}
+.bt-browser-progress::after{content:"";position:absolute;inset:0;width:40%;background:var(--bt-accent);border-radius:2px;animation:bt-browser-load 1.1s cubic-bezier(.4,0,.2,1) infinite}
 @keyframes bt-browser-load{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 .bt-browser-frame{position:relative;flex:1;min-height:0;background:var(--bt-main);display:flex;justify-content:center}
 .bt-browser-frame[data-guest]{background:#fff}
@@ -124982,7 +126222,7 @@ var BROWSER_CSS = `
 .bt-bcards{display:flex;flex-direction:column;gap:12px}
 .bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in .24s cubic-bezier(.16,1,.3,1) both;transition:border-color .12s ease,box-shadow .12s ease}
 @keyframes bt-bcard-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px));transform:translateY(4px)}}
-.bt-bcard[data-active]{border-color:var(--bt-accent,#4D6BFE);box-shadow:0 0 0 1px var(--bt-accent,#4D6BFE)}
+.bt-bcard[data-active]{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-bcard-shot{position:relative;display:block;width:100%;aspect-ratio:16/10;border:0;border-radius:12px 12px 0 0;background:var(--bt-hover);padding:0;cursor:pointer}
 .bt-bcard-shot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-bcard-blank{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--bt-ink-3);font-size:12px}
@@ -127125,6 +128365,34 @@ function singleFlight(map, key, run2) {
 // src/client/text-annotation.js
 var import_react152 = require("react");
 init_i18n();
+var hasFieldSizing = () => globalThis.CSS?.supports?.("field-sizing", "content");
+function fitAnnotationField(field) {
+  const scrollTop = field.scrollTop;
+  const overflowY = field.style.overflowY;
+  field.style.overflowY = "hidden";
+  field.style.height = "0px";
+  const border = field.offsetHeight - field.clientHeight;
+  field.style.height = `${field.scrollHeight + border}px`;
+  field.style.overflowY = overflowY;
+  field.scrollTop = scrollTop;
+}
+function useAnnotationFieldSize(ref, value, active) {
+  (0, import_react152.useLayoutEffect)(() => {
+    if (active && ref.current && !hasFieldSizing()) fitAnnotationField(ref.current);
+  }, [ref, value, active]);
+  (0, import_react152.useLayoutEffect)(() => {
+    const field = ref.current;
+    if (!active || !field || hasFieldSizing() || typeof ResizeObserver !== "function") return;
+    let width = field.offsetWidth;
+    const observer2 = new ResizeObserver(() => {
+      if (field.offsetWidth === width) return;
+      width = field.offsetWidth;
+      fitAnnotationField(field);
+    });
+    observer2.observe(field);
+    return () => observer2.disconnect();
+  }, [ref, active]);
+}
 var quoteMarkdown = (text) => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => `> ${line}`).join("\n");
 var annotatedMessage = (text, annotation) => [quoteMarkdown(text), annotation.trim()].filter(Boolean).join("\n\n");
 var annotationKey = (event) => event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.nativeEvent?.isComposing && event.keyCode !== 229 ? event.ctrlKey || event.metaKey ? "send" : "add" : null;
@@ -127191,6 +128459,7 @@ function TextSelectionAction({
   const pendingSend = (0, import_react152.useRef)(null);
   const closeTimer = (0, import_react152.useRef)(null);
   const mountedRef = (0, import_react152.useRef)(true);
+  useAnnotationFieldSize(field, annotation, allowAnnotate && editing);
   (0, import_react152.useEffect)(() => {
     if (!sessionEnabled && !onCopy) dismiss();
   }, [sessionEnabled, onCopy, dismiss]);
@@ -127353,11 +128622,11 @@ function TextSelectionAction({
     (0, import_react152.createElement)(
       "blockquote",
       { className: "bt-annotation-quote" },
-      (0, import_react152.createElement)("span", { className: "bt-annotation-mark", "aria-hidden": true }, "“"),
       (0, import_react152.createElement)("span", { className: "bt-annotation-quote-text" }, quoteText())
     ),
     (0, import_react152.createElement)("textarea", {
       id: "bt-annotation-field",
+      className: "bt-annotation-field",
       ref: field,
       value: annotation,
       rows: 2,
@@ -127380,8 +128649,8 @@ function TextSelectionAction({
 }
 var ANNOTATION_CSS = `
 .bt-selection-actions{display:inline-flex;align-items:stretch;overflow:hidden;border-radius:10px;background:var(--dsw-alias-button-floating-fill,var(--bt-card));border:.5px solid var(--bt-line-2);box-shadow:var(--dsw-elevation-panel,var(--bt-glass-shadow));animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .12s ease-out}
-.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:32px;border:0;border-radius:0;margin:0;padding:0 11px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12.5px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
-.bt-selection-action svg{width:13.5px;height:13.5px;flex:none;color:var(--bt-ink-2);transition:color .12s ease}
+.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:30px;border:0;border-radius:0;margin:0;padding:0 10px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12.5px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
+.bt-selection-action svg{width:13px;height:13px;flex:none;color:var(--bt-ink-2);transition:color .12s ease}
 .bt-selection-action:hover svg,.bt-selection-action:focus-visible svg{color:var(--bt-ink)}
 .bt-selection-action.bt-selection-quote svg{color:var(--bt-accent)}
 .bt-selection-action[data-copied]{color:var(--bt-green)}
@@ -127389,26 +128658,32 @@ var ANNOTATION_CSS = `
 .bt-selection-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-selection-action+.bt-selection-action{border-left:.5px solid var(--bt-line)}
 .bt-selection-action:focus-visible,.bt-selection-action:hover{background:var(--dsw-alias-button-floating-hover,var(--bt-hover))}
-.bt-annotation{display:flex;flex-direction:column;gap:8px;width:min(368px,calc(100vw - 32px));box-sizing:border-box;padding:10px 12px 12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
+.bt-annotation{display:flex;flex-direction:column;width:min(352px,calc(100vw - 32px));box-sizing:border-box;padding:0;overflow:hidden;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);transition:border-color .14s ease,box-shadow .14s ease;animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
+.bt-annotation:focus-within{border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2))}
 .bt-annotation[data-leaving]{animation:bt-annotation-out .16s cubic-bezier(.22,1,.36,1) forwards;pointer-events:none}
-.bt-annotation-quote{margin:0;padding:7px 10px;display:flex;align-items:flex-start;gap:6px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 9%,transparent);border:.5px solid color-mix(in srgb,var(--bt-accent) 18%,transparent);color:color-mix(in srgb,var(--bt-accent) 62%,var(--bt-ink));font:12.5px/18px var(--bt-font);max-height:88px;overflow:auto}
-body[data-ds-dark-theme] .bt-annotation-quote{background:color-mix(in srgb,var(--bt-accent) 16%,transparent);border-color:color-mix(in srgb,var(--bt-accent) 26%,transparent);color:color-mix(in srgb,var(--bt-accent) 34%,var(--bt-ink))}
-.bt-annotation-mark{flex:none;font:700 17px/16px Georgia,"Times New Roman",serif;color:var(--bt-accent);margin-top:2px;user-select:none}
+.bt-annotation-quote{position:relative;margin:0;padding:9px 14px 9px 22px;display:flex;align-items:flex-start;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);border-bottom:.5px solid var(--bt-line);color:var(--bt-ink-2);font:12px/17px var(--bt-font);max-height:68px;overflow:auto;overscroll-behavior:contain}
+.bt-annotation-quote::before{content:"";position:absolute;left:13px;top:10px;bottom:10px;width:2px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 62%,transparent)}
+body[data-ds-dark-theme] .bt-annotation-quote{background:color-mix(in srgb,var(--bt-ink) 4.5%,transparent)}
+body[data-ds-dark-theme] .bt-annotation-quote::before{background:color-mix(in srgb,var(--bt-accent) 72%,transparent)}
 .bt-annotation-quote-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.bt-annotation textarea{display:block;resize:vertical;width:100%;min-height:68px;max-height:160px;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bt-line);border-radius:10px;outline:none;background:var(--bt-main);color:var(--bt-ink);font:13.5px/20px var(--bt-font);transition:border-color .12s ease,box-shadow .12s ease}
-.bt-annotation textarea:focus{border-color:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-accent-soft)}
-.bt-annotation textarea::placeholder{color:var(--bt-ink-3)}
-.bt-annotation-actions{display:flex;justify-content:flex-end;gap:6px}
-.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:999px;padding:0 12px;background:var(--bt-main);color:var(--bt-ink);font:500 12px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,filter .12s ease}
-.bt-annotation-actions button:hover{background:var(--bt-hover)}
+.bt-annotation-field{box-sizing:border-box;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;color:var(--bt-ink)}
+.bt-annotation-field:focus{outline:none}
+.bt-annotation textarea{display:block;width:100%;min-height:54px;max-height:160px;padding:11px 14px 8px;border:0;border-radius:0;background:transparent;font:13.5px/20px var(--bt-font)}
+.bt-annotation-field::placeholder{color:var(--bt-ink-3)}
+.bt-annotation-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:4px 10px 10px 14px}
+.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:transparent;color:var(--bt-ink-2);font:500 12.5px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,border-color .12s ease,filter .12s ease,var(--bt-tap-scale-transition,scale .15s ease)}
+.bt-annotation-actions button:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-annotation-actions button:active:not(:disabled){scale:.96}
 .bt-annotation-actions button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-annotation-actions .bt-annotation-send{background:var(--bt-accent);border-color:var(--bt-accent);color:var(--bt-accent-ink)}
-.bt-annotation-actions .bt-annotation-send:hover{filter:brightness(1.06)}
-.bt-annotation-actions button:disabled{opacity:.55;cursor:default}
+.bt-annotation-actions .bt-annotation-send{border:0;padding:0 12px;background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-annotation-actions .bt-annotation-send:hover:not(:disabled){background:var(--bt-accent);color:var(--bt-accent-ink);filter:brightness(1.06)}
+.bt-annotation-actions button:disabled{opacity:.5;cursor:default}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) .bt-annotation-actions button{transition:none}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) .bt-annotation-actions button:active:not(:disabled){scale:none}
 @keyframes bt-annotation-in{from{transform:translateY(3px) scale(.98)}to{transform:none}}
 @keyframes bt-annotation-veil{from{opacity:0}to{opacity:1}}
 @keyframes bt-annotation-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(2px) scale(.98)}}
-@media (prefers-reduced-motion:reduce){.bt-selection-actions,.bt-annotation,.bt-annotation[data-leaving]{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-selection-actions,.bt-annotation,.bt-annotation[data-leaving]{animation:none}.bt-annotation-actions button:active:not(:disabled){scale:none}}
 `;
 
 // src/client/agent-fork.js
@@ -128340,6 +129615,15 @@ ${rules.join("\n")}` : rules.join("\n");
         a.closePanel();
         try {
           callServiceMethod(ctx, "sidebarRight", "openTab", "files");
+        } catch (error) {
+          a.reportError(error, "right-sidebar");
+        }
+      },
+      canOpenRightStart: () => typeof readServiceMember(ctx, "sidebarRight", "openTab") === "function" && ctx.get("sidebarRightTabs")?.get("guide") !== void 0,
+      openRightStart: (a) => {
+        a.closePanel();
+        try {
+          callServiceMethod(ctx, "sidebarRight", "openTab", "guide");
         } catch (error) {
           a.reportError(error, "right-sidebar");
         }
