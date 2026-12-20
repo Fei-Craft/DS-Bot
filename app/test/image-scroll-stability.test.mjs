@@ -1980,7 +1980,7 @@ test('WorkspaceImage onError drops its own cache ref immediately so deferred doe
       let resolveDelA
       let rejectDelB
       let resolveDelC
-      globalThis.__imgScrollCall = (_endpoint, _payload) => {
+      globalThis.__imgScrollCall = () => {
         delCallCount += 1
         if (delCallCount === 1) return new Promise((resolve) => { resolveDelA = resolve })
         if (delCallCount === 2) return new Promise((_, reject) => { rejectDelB = reject })
