@@ -196,26 +196,32 @@ function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props 
     return cached ? { status: 'ready', src: cached } : { status: 'loading', src: undefined }
   })
   const [attempt, setAttempt] = useState(0)
+  const effectReleaseRef = useRef(() => {})
   useEffect(() => {
     const controller = new AbortController()
-    let release = () => {}
+    const setRelease = (fn) => {
+      effectReleaseRef.current()
+      effectReleaseRef.current = fn
+    }
     const payload = { sessionId, path, ...(botId ? { botId } : {}) }
     const bindResult = (result, evictOnInvalid, expectedRev) => {
       const { mime, bytes, rev } = result ?? {}
       if (/^image\/[a-z\d.+-]+$/i.test(mime) && typeof bytes === 'string' && bytes !== '') {
+        const prevRev = previewImageCache.peekRev(cacheKey)
+        const nextRev = typeof rev === 'string' && rev !== '' ? rev : null
         const url = previewImageCache.set(cacheKey, { ...buildImageUrl(mime, bytes, { blob: false }), rev })
-        if (evictOnInvalid) imageSizeCache.delete(cacheKey)
-        release()
-        release = previewImageCache.acquire(cacheKey, url)
-        setState({ status: 'ready', src: url })
+        // Keep cached intrinsic dimensions when revalidation returned the same revision
+        // (e.g. a peer without knownRev support returning full bytes), avoiding a stuck pending box.
+        if (evictOnInvalid && (!nextRev || prevRev !== nextRev)) imageSizeCache.delete(cacheKey)
+        setRelease(previewImageCache.acquire(cacheKey, url))
+        setState(prev => (prev.status === 'ready' && prev.src === url ? prev : { status: 'ready', src: url }))
       } else {
         const sameRev = previewImageCache.peekRev(cacheKey) === expectedRev
         if (!expectedRev || sameRev || !previewImageCache.has(cacheKey)) {
           if (evictOnInvalid) {
             if (sameRev) previewImageCache.delete(cacheKey)
             imageSizeCache.delete(cacheKey)
-            release()
-            release = () => {}
+            setRelease(() => {})
           }
           setState({ status: 'error', src: undefined })
         }
@@ -224,9 +230,9 @@ function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props 
     if (attempt === 0) {
       const cached = previewImageCache.get(cacheKey)
       if (cached) {
-        release = previewImageCache.acquire(cacheKey, cached)
+        setRelease(previewImageCache.acquire(cacheKey, cached))
         setState(prev => (prev.status === 'ready' && prev.src === cached ? prev : { status: 'ready', src: cached }))
-        const knownRev = previewImageCache.peekRev(cacheKey)
+        const knownRev = previewImageCache.peekRev(cacheKey, cached)
         if (knownRev) {
           void call('markdown-image', { ...payload, knownRev }, controller.signal).then(result => {
             if (!controller.signal.aborted && result?.unchanged !== true) bindResult(result, true, knownRev)
@@ -234,7 +240,7 @@ function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props 
             if (!controller.signal.aborted && isAccessRevokedError(error)) bindResult(null, true, knownRev)
           })
         }
-        return () => { controller.abort(); release() }
+        return () => { controller.abort(); setRelease(() => {}) }
       }
     }
     setState({ status: 'loading', src: undefined })
@@ -243,7 +249,7 @@ function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props 
     }).catch(() => {
       if (!controller.signal.aborted) setState({ status: 'error', src: undefined })
     })
-    return () => { controller.abort(); release() }
+    return () => { controller.abort(); setRelease(() => {}) }
   }, [cacheKey, sessionId, botId, path, attempt])
 
   if (state.status === 'loading') {
@@ -261,8 +267,12 @@ function WorkspaceImage({ sessionId, botId, path, alt, inLink = false, ...props 
     src: state.src,
     onError: (event) => {
       const cur = previewImageCache.peek(cacheKey)
-      if (cur === state.src) previewImageCache.delete(cacheKey)
-      if (cur === state.src || cur === null) imageSizeCache.delete(cacheKey)
+      if (cur === state.src || cur === null) {
+        effectReleaseRef.current()
+        effectReleaseRef.current = () => {}
+        if (cur === state.src) previewImageCache.delete(cacheKey)
+        imageSizeCache.delete(cacheKey)
+      }
       props.onError?.(event)
     },
   })
