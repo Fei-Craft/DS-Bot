@@ -245,6 +245,8 @@ export interface HostRuntime {
   /** @owner src/host/secrets.js */
   canUseSecret: any
   /** @owner src/host/capabilities.js */
+  capabilitiesReady: any
+  /** @owner src/host/capabilities.js */
   capabilitiesStateSaved: any
   /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
   capabilityDelete: any
@@ -1390,6 +1392,8 @@ export interface HostRuntime {
   reconcileWedgedRoomWorks: any
   /** @owner src/host/handoffs.js */
   recordPairExchange: any
+  /** @owner src/host/bot-tasks.js */
+  recordSendAttempt: any
   /** @owner src/host/usage.js */
   recordUsage: any
   /** @owner src/host/handoffs.js */

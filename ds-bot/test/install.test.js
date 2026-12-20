@@ -94,6 +94,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: turns session cleanup',
     'on agent/inbox/inserted',
+    'on agent/disposed',
     'on agent/assistant-stream',
     'on session/event',
     'effect ds-bot: lost hand-offs',
