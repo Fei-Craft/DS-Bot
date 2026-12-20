@@ -9,12 +9,8 @@ on:
     # read-only on schedule so dev code never writes into main's release cache scope.
     - cron: '0 19 * * *'
 
-# Caller ceiling for test.yml. packages: write is only on the publish job, which does
-# not call test.yml. This workflow is not triggered by pull_request.
 permissions:
   contents: read
-  issues: read
-  pull-requests: read
 
 # Hold the lane until publish finishes. test.yml uses a private group for these events
 # so the two workflows do not deadlock on the same concurrency group.
@@ -27,6 +23,10 @@ concurrency:
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     secrets:
       SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
   publish-docker:

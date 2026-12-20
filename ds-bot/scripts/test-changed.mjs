@@ -411,6 +411,8 @@ function explicitTestFiles(repoPath) {
   if (
     repoPath.startsWith('.github/workflows/')
     || repoPath === 'scripts/alpha-version.mjs'
+    || repoPath === 'scripts/check-docs.mjs'
+    || repoPath === 'scripts/check-pr-hygiene.mjs'
     || repoPath === 'scripts/check-release-milestone.mjs'
     || repoPath === 'scripts/check-pure-base-sync.mjs'
   ) {

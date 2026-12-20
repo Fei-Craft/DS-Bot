@@ -9,7 +9,7 @@ import {
   discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT,
   mediaSignal, readCappedBytes, readJson,
 } from './media.js'
-import { retryDelay } from './retry.js'
+import { parseRetryAfter, retryDelay } from './retry.js'
 import { closeOrTerminate, socketClass, terminateSocket } from './socket.js'
 
 // The production socket comes from socket.js: `ws` with terminate(), so a
@@ -36,23 +36,6 @@ const FENCE = '```'
 const delivered = new WeakMap()
 
 const apiBase = env => `${String(env.config?.api ?? API).replace(/\/+$/, '')}/`
-
-// The Retry-After header is numeric seconds or an RFC 9110 HTTP-date; the date
-// form is a delta from now, so it has to be re-read when the error is built —
-// a hint the response already spent sitting in a stalled body still counts
-// from now, not from when Slack wrote it. Zero, negative, past, or unreadable
-// values are no hint at all (matching discord.js and the > 0 contract
-// im/index.js reads).
-const parseRetryAfter = (headers) => {
-  const raw = headers?.get?.('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  if (Number.isFinite(seconds)) return seconds > 0 ? seconds : undefined
-  const at = Date.parse(raw)
-  if (Number.isNaN(at)) return undefined
-  const delta = Math.ceil((at - Date.now()) / 1000)
-  return delta > 0 ? delta : undefined
-}
 
 // Slack reports most logical errors as HTTP 200 with `ok: false` and an error
 // string, while outages and edge proxies surface as bare HTTP statuses with HTML

@@ -350,6 +350,17 @@ describe('test-changed dependency graph and selection', () => {
       assert.equal(sync.mode, 'selected')
 
       for (const [path, testFile] of [
+        ['scripts/check-docs.mjs', 'test/docs-hygiene.test.js'],
+        ['scripts/check-pr-hygiene.mjs', 'test/repo-invariants.test.js'],
+      ]) {
+        writeRepoFile(repo, path, 'export const check = 1\n')
+        writeRepoFile(repo, `ds-bot/${testFile}`, `import { check } from '../../${path}'\n`)
+        const result = selectAffectedTests([{ path }], { pluginRoot: plugin })
+        assert.equal(result.mode, 'selected')
+        assert.deepEqual(result.tests, ['test/ci-workflows.test.js', testFile])
+      }
+
+      for (const [path, testFile] of [
         ['scripts/scan.mjs', 'test/scan-script.test.js'],
         ['start.ps1', 'test/start-script.test.js'],
         ['start.cmd', 'test/start-script.test.js'],

@@ -8,7 +8,7 @@ import { ArrowUpRightIcon, BoltIcon, CheckIcon, ChevronRightIcon, CloseIcon, Eye
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_SHAPE, SPRING_TAP, Segmented } from './motion.js'
 import { reducedMotion } from './effects.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { SelectMenu } from './select-menu.js'
 import { Dialog } from './ui/dialog.js'
@@ -17,7 +17,7 @@ import { ChatGPTSettings } from './chatgpt-settings.js'
 import { XaiPlanSettings } from './xai-plan-settings.js'
 import { MODEL_EDITOR_CSS, ModelsEditor, formatLatency, modelRows } from './model-editor.js'
 import { RETRY_EDITOR_CSS, RetryEditor } from './retry-editor.js'
-import { lruGet, lruSet } from './lru.js'
+import { lruGet, lruSet } from '../shared/lru.js'
 
 const PROTOCOL_NAMES = {
   'openai-completions': 'OpenAI Chat Completions',

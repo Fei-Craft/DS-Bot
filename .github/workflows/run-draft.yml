@@ -4,12 +4,8 @@ on:
   pull_request:
     types: [labeled]
 
-# Must cover every job permission inside test.yml. packages: write is intentionally
-# absent: this workflow runs on pull_request, including fork pull requests.
 permissions:
   contents: read
-  issues: read
-  pull-requests: read
 
 # Separate workflow so adding unrelated labels (agent/*, review/*) never cancels an active
 # test.yml run and never overwrites Test result with a skipped check run.
@@ -24,6 +20,10 @@ jobs:
   test:
     if: github.event.label.name == 'ci/run-draft' && github.event.pull_request.draft == true
     uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     with:
       force_full: true
     secrets:
