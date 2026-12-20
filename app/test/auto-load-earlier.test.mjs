@@ -344,6 +344,7 @@ test('pure helpers: mergeLatestPage preserves displayed items on empty part roll
   const existing = [{ id: '1', sessionId: 'r1', kind: 'user', text: 'hello', time: 10 }]
   const cur = { part: 0, beforeSeq: 1 }
   assert.deepEqual(plain(mergeLatestPage(existing, cur, [], { part: 0 })), { items: existing, cursor: cur })
+  assert.deepEqual(plain(mergeLatestPage(existing, cur, [], { part: 0 }, { emptyScanCheckpoint: true })), { items: [], cursor: { part: 0 } })
   assert.deepEqual(plain(mergeLatestPage(existing, null, [], { part: 0, beforeSeq: 1021 })), { items: [], cursor: { part: 0, beforeSeq: 1021 } })
   assert.deepEqual(plain(mergeLatestPage(existing, cur, [], null)), { items: [], cursor: null })
 })

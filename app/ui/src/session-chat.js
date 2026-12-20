@@ -2200,8 +2200,13 @@ export function SessionTranscript({
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
       const nextWidth = scroller.clientWidth || 0
-      const widthChanged = lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
+      const widthChanged = nextWidth > 0 && lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
       if (nextWidth > 0) lastObservedWidthRef.current = nextWidth
+      if (widthChanged) {
+        measuredHeightsRef.current.map.clear()
+        pendingShrinkKeysRef.current.clear()
+        heightsDirtyRef.current = true
+      }
       reconcileAnchorDrift()
       if (!isLiveFollowingRef.current || widthChanged) measureFlowRowsRef.current?.()
       schedule()
@@ -2400,6 +2405,7 @@ export function SessionTranscript({
       pendingShrinkKeysRef.current.clear()
       return
     }
+    if (scrollerRef?.current?.clientWidth === 0 || scrollerRef?.current?.clientHeight === 0) return
     const flow = scrollerRef?.current?.querySelector?.('[data-bt-flow]')
     if (!flow) {
       pendingShrinkKeysRef.current.clear()

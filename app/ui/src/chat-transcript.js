@@ -282,15 +282,15 @@ export function mergeIncrementalItems(currentItems, deltaItems) {
 
 // Merges a refreshed newest page onto already-loaded history without discarding
 // earlier pages, rewinding the cursor, or churning unchanged row object references.
-export function mergeLatestPage(currentItems, currentCursor, nextItems, nextCursor) {
+export function mergeLatestPage(currentItems, currentCursor, nextItems, nextCursor, { emptyScanCheckpoint = false } = {}) {
   if (currentItems.length === 0) return { items: nextItems, cursor: nextCursor }
   if (nextItems.length === 0) {
-    // A freshly rolled-over empty new part (`cursor: { part: N - 1 }` with no `beforeSeq`)
-    // keeps already-displayed earlier-part history on screen until messages arrive in it.
-    // An intra-part empty scan (`beforeSeq` set) returns the host's resumable checkpoint so
-    // auto-fill / `Load earlier` can recover any sandwiched newer message in order without
-    // leaving stale live replies stranded behind a discarded cursor.
-    if (nextCursor && nextCursor.beforeSeq === undefined && Number.isInteger(nextCursor.part)) {
+    // A freshly rolled-over empty new part (`cursor: { part: N - 1 }` with no `beforeSeq`
+    // and without hitting the empty-scan budget) keeps already-displayed earlier-part history
+    // on screen until messages arrive in it. Any empty-scan checkpoint (intra-part `beforeSeq`
+    // or cross-part `emptyScanCheckpoint`) returns the host's resumable cursor so auto-fill /
+    // `Load earlier` can recover sandwiched newer messages in order.
+    if (!emptyScanCheckpoint && nextCursor && nextCursor.beforeSeq === undefined && Number.isInteger(nextCursor.part)) {
       return { items: currentItems, cursor: currentCursor }
     }
     return { items: [], cursor: nextCursor }
@@ -390,7 +390,7 @@ function samePendingInboxList(a, b) {
   return true
 }
 
-function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pagePendingInbox = EMPTY_PENDING_INBOX, pageCursor, isIncremental, refresh }) {
+function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pagePendingInbox = EMPTY_PENDING_INBOX, pageCursor, isIncremental, refresh, emptyScanCheckpoint = false }) {
   const curEpoch = current.windowEpoch ?? 0
   const nextPendingInbox = samePendingInboxList(current.pendingInbox, pagePendingInbox)
     ? (current.pendingInbox ?? EMPTY_PENDING_INBOX)
@@ -413,12 +413,13 @@ function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageI
     : null
   const prevEmptyTailKey = current.emptyTailKey ?? null
   if (refresh && current.sessionId === pageSessionId && nextEmptyTailKey !== null && nextEmptyTailKey === prevEmptyTailKey) {
-    return current.loading || current.failed || current.refreshFailed || current.partSessionId !== pagePartSessionId
-      ? { ...current, partSessionId: pagePartSessionId, loading: false, failed: false, refreshFailed: false }
+    const pendingChanged = nextPendingInbox !== (current.pendingInbox ?? EMPTY_PENDING_INBOX)
+    return pendingChanged || current.loading || current.failed || current.refreshFailed || current.partSessionId !== pagePartSessionId
+      ? { ...current, partSessionId: pagePartSessionId, pendingInbox: nextPendingInbox, loading: false, failed: false, refreshFailed: false }
       : current
   }
   if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
-    const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor)
+    const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor, { emptyScanCheckpoint })
     const mergedCursor = merged.cursor ?? null
     const cursorChanged = roomCursorKey(mergedCursor) !== roomCursorKey(current.cursor)
     const windowReset = (merged.items.length === 0 && mergedCursor !== null)
@@ -529,6 +530,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
           pageCursor: page.cursor,
           isIncremental: page.incremental === true,
           refresh,
+          emptyScanCheckpoint: page.emptyScanCheckpoint === true,
         }
         const nextSnap = reduceLatestRoomView(viewRef.current, latestParams)
         viewRef.current = nextSnap
@@ -572,7 +574,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     } catch {
       if (gen.current !== myGen) return
       ready.current = cursor !== undefined || refresh || ready.current
-      if (!refresh || !hasLoaded.current || (viewRef.current.items.length === 0 && viewRef.current.cursor === null)) {
+      if (!refresh || (viewRef.current.items.length === 0 && viewRef.current.cursor === null)) {
         viewRef.current = { ...viewRef.current, loading: false, failed: true, ...(refresh ? { refreshFailed: true } : {}) }
         setView(current => ({ ...current, loading: false, failed: true, ...(refresh ? { refreshFailed: true } : {}) }))
       }
@@ -1466,7 +1468,12 @@ export const Transcript = memo(function Transcript({
           className: 'bt-soft',
           onClick: () => {
             resetAutoLoad()
-            void roomChat.load(roomChat.view.refreshFailed ? undefined : (roomChat.view.cursor ?? undefined), scrollerRef.current)
+            void roomChat.load(
+              roomChat.view.refreshFailed ? undefined : (roomChat.view.cursor ?? undefined),
+              scrollerRef.current,
+              Boolean(roomChat.view.refreshFailed && roomChat.view.items.length > 0),
+              { incremental: false },
+            )
           },
         }, t('Couldn’t load earlier messages · Retry'))
         : roomMatches && roomChat.view.cursor
