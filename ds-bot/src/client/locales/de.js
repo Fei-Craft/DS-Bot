@@ -3948,6 +3948,7 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
   "Items": "Einträge",
   "Previous": "Zurück",
   "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
