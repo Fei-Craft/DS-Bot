@@ -11,8 +11,7 @@ export function resolveLocaleUrl(chunkKey, attempt = 0) {
   const rel = `${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`
   let href = `/${rel}`
   if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '') {
-    const hasBaseTag = Boolean(document.querySelector?.('base[href]'))
-    try { href = new URL(hasBaseTag ? rel : `/${rel}`, document.baseURI).href } catch {}
+    try { href = new URL(rel, document.baseURI).href } catch {}
   }
   if (attempt > 0) {
     const sep = href.includes('?') ? '&' : '?'

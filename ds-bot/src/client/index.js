@@ -85,7 +85,6 @@ import { STORAGE } from './storage.js'
 import { freePriority, groupsFor, surfaceGroups, watchPluginSurface, writeMode } from './surface.js'
 import { loadPluginLocaleChunk } from './locales/plugin-loader.js'
 import { installLocale, language, setLocaleChunkLoader, t } from './i18n.js'
-setLocaleChunkLoader(loadPluginLocaleChunk)
 import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
@@ -130,6 +129,7 @@ export function apply(ctx) {
   // and desktop tray labels use the user's language on the first tick, while the child
   // `ctx.inject(['locale'], ...)` fiber handles late arrival and reloads.
   ctx.effect(() => {
+    setLocaleChunkLoader(loadPluginLocaleChunk)
     const initialLocale = ctx.get('locale')
     let offInitial = initialLocale ? installLocale(initialLocale) : null
     const releaseInitial = () => {
@@ -145,6 +145,7 @@ export function apply(ctx) {
     })
     return () => {
       releaseInitial()
+      setLocaleChunkLoader(null)
       return fiber.dispose()
     }
   }, 'ds-bot: interface copy lifecycle')

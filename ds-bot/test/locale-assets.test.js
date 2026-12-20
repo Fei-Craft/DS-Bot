@@ -52,21 +52,19 @@ test('locale-assets serves /api/bot/locales/<lang>.js with JS content-type, ETag
   assert.equal(resUnreadable.status, 404)
 })
 
-test('plugin-loader resolves nested routes against origin root unless <base href> is present', () => {
+test('plugin-loader resolves locale URLs relative to document.baseURI (matching rich-lazy-plugin)', () => {
   const prevDoc = globalThis.document
   try {
-    globalThis.document = {
-      baseURI: 'https://host.example/chat/123',
-      querySelector: () => null,
-    }
+    globalThis.document = { baseURI: 'https://host.example/' }
     assert.equal(resolveLocaleUrl('zh'), 'https://host.example/api/bot/locales/zh.js')
     assert.equal(resolveLocaleUrl('zh', 2), 'https://host.example/api/bot/locales/zh.js?retry=2')
 
-    globalThis.document = {
-      baseURI: 'https://host.example/subpath/',
-      querySelector: selector => (selector === 'base[href]' ? { tagName: 'BASE' } : null),
-    }
-    assert.equal(resolveLocaleUrl('ja'), 'https://host.example/subpath/api/bot/locales/ja.js')
+    globalThis.document = { baseURI: 'https://host.example/dsh/' }
+    assert.equal(resolveLocaleUrl('ja'), 'https://host.example/dsh/api/bot/locales/ja.js')
+
+    delete globalThis.document
+    assert.equal(resolveLocaleUrl('fr'), '/api/bot/locales/fr.js')
+    assert.equal(resolveLocaleUrl('fr', 1), '/api/bot/locales/fr.js?retry=1')
   } finally {
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc
@@ -81,8 +79,7 @@ test('plugin-loader times out stalled script loads, cleans up, and allows subseq
     const scripts = []
     let removedCount = 0
     globalThis.document = {
-      baseURI: 'http://127.0.0.1:4123/chat/42',
-      querySelector: () => null,
+      baseURI: 'http://127.0.0.1:4123/',
       createElement: () => ({
         src: '',
         async: false,

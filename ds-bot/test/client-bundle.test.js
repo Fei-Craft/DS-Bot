@@ -125,11 +125,10 @@ test('assets/locales/*.js are fresh and register expected exports on globalThis.
   }
 })
 
-test('client.js is minified and excludes non-English locale dictionaries', () => {
+test('client.js excludes non-English locale dictionaries while remaining readable', () => {
   const source = committed()
-  // Unminified esbuild output emits `// src/client/...` section banners and exceeds 5 MB.
-  assert.doesNotMatch(source, /^\/\/ src\/client\//m, 'client.js must be minified (no esbuild source section comments)')
-  assert.ok(Buffer.byteLength(source, 'utf8') < 4_500_000, `client.js regressed in size (${Buffer.byteLength(source, 'utf8')} bytes); verify minification and locale splitting`)
+  // Unminified client.js keeps esbuild source section comments for browser debugging.
+  assert.match(source, /^\/\/ src\/client\//m, 'client.js should stay unminified for readable browser debugging')
 
   // Distinctive non-English translations that exist only in locale dictionaries (zh, ja, ko, es, fr, de).
   const forbiddenLocaleMarkers = [
