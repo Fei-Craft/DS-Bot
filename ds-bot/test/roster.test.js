@@ -12,7 +12,7 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { API_ACTOR } from '../src/host/roster.js'
 import { createApiRoutes } from '../src/host/api/routes.js'
-import { agentAvatar } from '../src/client/agent-routes.js'
+import { agentAvatar } from '../src/shared/agent-routes.js'
 
 // DSH's settings and credentials for a DeepSeek route that takes an API key. A key set
 // or removed is announced the way DSH announces it. `records` are the stored records

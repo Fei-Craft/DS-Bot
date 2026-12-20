@@ -87,6 +87,7 @@ const delayNewMs = Number(process.argv.find(arg => arg.startsWith('--delay-new='
 const hangInit = process.argv.includes('--hang-init')
 const hangNew = process.argv.includes('--hang-new')
 const waitFileAfterPermission = process.argv.find(arg => arg.startsWith('--wait-file-after-permission='))?.slice('--wait-file-after-permission='.length)
+const waitFileOnThought = process.argv.find(arg => arg.startsWith('--wait-file-on-thought='))?.slice('--wait-file-on-thought='.length)
 const recordEnvPath = process.argv.find(arg => arg.startsWith('--record-env='))?.slice('--record-env='.length)
 const loadCommandsArg = process.argv.find(arg => arg.startsWith('--load-commands='))?.slice('--load-commands='.length)
 const loadCommands = loadCommandsArg === undefined ? undefined : loadCommandsArg.split(',').map(name => name.trim()).filter(Boolean)
@@ -920,6 +921,18 @@ process.stdin.on('data', (chunk) => {
               const session = sessions.get(params.sessionId)
               session.mode = MODES.at(-1)
               reply(id, { configOptions: [modeOption(session.mode)] })
+              break
+            }
+            if (waitFileOnThought !== undefined) {
+              const waitAndReply = () => {
+                if (existsSync(waitFileOnThought)) {
+                  saveSaved()
+                  reply(id, {})
+                } else {
+                  setTimeout(waitAndReply, 15)
+                }
+              }
+              waitAndReply()
               break
             }
           }
