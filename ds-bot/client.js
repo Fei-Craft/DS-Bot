@@ -525,7 +525,8 @@ var init_zh = __esm({
       "Bot mode": "Bot 模式",
       "Switch": "切换",
       "Back to DS Bot": "返回 DS Bot",
-      "{model} is not available anymore. Pick another model for me.": "{model} 已经不可用了。给我换一个模型吧。",
+      "{model} is not listed. Pick another model for me.": "列表中没有 {model}。给我换一个模型吧。",
+      "{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.": "列表中没有 {model}。这个 Bot 上次记录的模型是 {target}，该服务商可能单独计费。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "你好，我是 {name}。我还没有可用的模型。你想怎么配置？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "你好，我是 {name}。先给我选一个模型吧，以后可以在我的详情里换。",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "你好，我是 {name}。开始之前，我需要一个 {provider} API key。",
@@ -555,6 +556,7 @@ var init_zh = __esm({
       "Save anyway": "仍要保存",
       "The endpoint lists no models.": "这个接口没有列出模型。",
       "{name} will switch to {model} on its next turn.": "{name} 下一轮会改用 {model}。",
+      "{name} may switch to {model} on its next turn. This provider may bill separately.": "{name} 下一轮可能改用 {model}，该服务商可能单独计费。",
       "{name} has no model to fall back to; its next turn will fail.": "{name} 没有可回落的模型，下一轮会失败。",
       "Local agent, not affected: {names}": "本地 Agent，不受影响：{names}",
       // What a Bot runs on
@@ -4935,7 +4937,8 @@ var init_ja = __esm({
       "Bot mode": "Bot モード",
       "Switch": "切り替え",
       "Back to DS Bot": "DS Bot に戻る",
-      "{model} is not available anymore. Pick another model for me.": "{model} は現在利用できません。別のモデルを選んでください。",
+      "{model} is not listed. Pick another model for me.": "{model} は一覧にありません。別のモデルを選んでください。",
+      "{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.": "{model} は一覧にありません。この Bot に最後に記録されたモデルは {target} です。このプロバイダーから別途請求される場合があります。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "こんにちは、{name} です。まだモデルが設定されていません。どのように設定しますか？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "こんにちは、{name} です。まずは使用するモデルを選んでください。後から詳細画面で変更できます。",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "こんにちは、{name} です。始めるには {provider} の API キーが必要です。",
@@ -4964,6 +4967,7 @@ var init_ja = __esm({
       "Save anyway": "それでも保存",
       "The endpoint lists no models.": "このエンドポイントはモデルを返しませんでした。",
       "{name} will switch to {model} on its next turn.": "{name} は次のターンで {model} に切り替わります。",
+      "{name} may switch to {model} on its next turn. This provider may bill separately.": "{name} は次のターンで {model} に切り替わる可能性があります。このプロバイダーから別途請求される場合があります。",
       "{name} has no model to fall back to; its next turn will fail.": "{name} にはフォールバック先のモデルがなく、次のターンは失敗します。",
       "Local agent, not affected: {names}": "ローカルエージェントのため影響なし: {names}",
       "Runs on": "実行環境",
@@ -9610,7 +9614,8 @@ var init_ko = __esm({
       "Bot mode": "Bot 모드",
       "Switch": "전환",
       "Back to DS Bot": "DS Bot로 돌아가기",
-      "{model} is not available anymore. Pick another model for me.": "{model} 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요.",
+      "{model} is not listed. Pick another model for me.": "{model} 모델이 목록에 없습니다. 다른 모델을 선택해 주세요.",
+      "{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.": "{model} 모델이 목록에 없습니다. 이 봇에 마지막으로 기록된 모델은 {target}입니다. 해당 제공업체에서 별도로 요금을 청구할 수 있습니다.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "안녕하세요, {name}입니다. 아직 사용할 모델이 없습니다. 어떻게 설정할까요?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "안녕하세요, {name}입니다. 먼저 사용할 모델을 선택해 주세요. 나중에 상세 정보에서 변경할 수 있습니다.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "안녕하세요, {name}입니다. 시작하려면 {provider} API 키가 필요합니다.",
@@ -9640,6 +9645,7 @@ var init_ko = __esm({
       "Save anyway": "그래도 저장",
       "The endpoint lists no models.": "이 엔드포인트가 모델을 반환하지 않았습니다.",
       "{name} will switch to {model} on its next turn.": "{name}은(는) 다음 턴에 {model}(으)로 전환됩니다.",
+      "{name} may switch to {model} on its next turn. This provider may bill separately.": "{name}은(는) 다음 턴에 {model}(으)로 전환할 수 있습니다. 해당 제공업체에서 별도로 요금을 청구할 수 있습니다.",
       "{name} has no model to fall back to; its next turn will fail.": "{name}은(는) 대체할 모델이 없어 다음 턴이 실패합니다.",
       "Local agent, not affected: {names}": "로컬 에이전트, 영향 없음: {names}",
       // What a Bot runs on
@@ -14328,7 +14334,8 @@ var init_es = __esm({
       "Bot mode": "Modo Bot",
       "Switch": "Cambiar",
       "Back to DS Bot": "Volver a DS Bot",
-      "{model} is not available anymore. Pick another model for me.": "{model} ya no está disponible. Elige otro modelo para mí.",
+      "{model} is not listed. Pick another model for me.": "{model} no figura en la lista. Elige otro modelo para mí.",
+      "{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.": "{model} no figura en la lista. Último modelo registrado para este Bot: {target}. Su proveedor podría facturar por separado.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hola, soy {name}. Aún no tengo un modelo. ¿Cómo quieres configurarlo?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hola, soy {name}. Elige primero un modelo para mí. Podrás cambiarlo después en mis detalles.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "Hola, soy {name}. Necesito una clave API de {provider} antes de empezar.",
@@ -14358,6 +14365,7 @@ var init_es = __esm({
       "Save anyway": "Guardar igualmente",
       "The endpoint lists no models.": "El endpoint no enumera ningún modelo.",
       "{name} will switch to {model} on its next turn.": "{name} cambiará a {model} en su siguiente turno.",
+      "{name} may switch to {model} on its next turn. This provider may bill separately.": "Es posible que {name} cambie a {model} en el próximo turno. Este proveedor podría facturar por separado.",
       "{name} has no model to fall back to; its next turn will fail.": "{name} no tiene un modelo al que recurrir; su siguiente turno fallará.",
       "Local agent, not affected: {names}": "Agente local, sin efecto: {names}",
       // What a Bot runs on
@@ -19044,7 +19052,8 @@ var init_fr = __esm({
       "Bot mode": "Mode Bot",
       "Switch": "Basculer",
       "Back to DS Bot": "Retour à DS Bot",
-      "{model} is not available anymore. Pick another model for me.": "{model} n’est plus disponible. Choisissez-moi un autre modèle.",
+      "{model} is not listed. Pick another model for me.": "{model} ne figure pas dans la liste. Choisissez-moi un autre modèle.",
+      "{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.": "{model} ne figure pas dans la liste. Dernier modèle enregistré pour ce Bot : {target}. Son fournisseur peut facturer séparément.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Bonjour, je suis {name}. Je n’ai pas encore de modèle. Comment souhaitez-vous en configurer un ?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Bonjour, je suis {name}. Choisissez-moi d’abord un modèle. Vous pourrez le modifier plus tard dans mes détails.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "Bonjour, je suis {name}. J’ai besoin d’une clé API {provider} avant de pouvoir commencer.",
@@ -19073,6 +19082,7 @@ var init_fr = __esm({
       "Save anyway": "Enregistrer quand même",
       "The endpoint lists no models.": "L’endpoint ne liste aucun modèle.",
       "{name} will switch to {model} on its next turn.": "{name} passera à {model} à son prochain tour.",
+      "{name} may switch to {model} on its next turn. This provider may bill separately.": "{name} pourrait passer à {model} au prochain tour. Ce fournisseur peut facturer séparément.",
       "{name} has no model to fall back to; its next turn will fail.": "{name} n’a aucun modèle de repli ; son prochain tour échouera.",
       "Local agent, not affected: {names}": "Agent local, non concerné : {names}",
       "Runs on": "Fonctionne sur",
@@ -23719,7 +23729,8 @@ var init_de = __esm({
       "Bot mode": "Bot-Modus",
       "Switch": "Wechseln",
       "Back to DS Bot": "Zurück zu DS Bot",
-      "{model} is not available anymore. Pick another model for me.": "{model} ist nicht mehr verfügbar. Wähle bitte ein anderes Modell für mich aus.",
+      "{model} is not listed. Pick another model for me.": "{model} ist nicht aufgeführt. Wähle bitte ein anderes Modell für mich aus.",
+      "{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.": "{model} ist nicht aufgeführt. Zuletzt für diesen Bot erfasstes Modell: {target}. Der Anbieter rechnet möglicherweise separat ab.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hallo, ich bin {name}. Ich habe noch kein Modell. Wie möchtest du eines einrichten?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hallo, ich bin {name}. Wähle zuerst ein Modell für mich aus. Du kannst es später in meinen Details ändern.",
       "Hi, I'm {name}. I need a {provider} API key before I can start.": "Hallo, ich bin {name}. Ich benötige einen {provider}-API-Schlüssel, bevor ich loslegen kann.",
@@ -23749,6 +23760,7 @@ var init_de = __esm({
       "Save anyway": "Trotzdem speichern",
       "The endpoint lists no models.": "Der Endpunkt listet keine Modelle.",
       "{name} will switch to {model} on its next turn.": "{name} wechselt in ihrem nächsten Turn zu {model}.",
+      "{name} may switch to {model} on its next turn. This provider may bill separately.": "{name} wechselt in der nächsten Runde möglicherweise zu {model}. Dieser Anbieter rechnet möglicherweise separat ab.",
       "{name} has no model to fall back to; its next turn will fail.": "{name} hat kein Modell zum Zurückfallen; ihr nächster Turn schlägt fehl.",
       "Local agent, not affected: {names}": "Lokaler Agent, nicht betroffen: {names}",
       // What a Bot runs on
@@ -71014,7 +71026,8 @@ function ModelChoiceTail({ ctx }) {
       void actions.refreshModels?.();
     }).finally(() => setBusy(""));
   };
-  const text = lost ? t("{model} is not available anymore. Pick another model for me.", { model: bot.model.split("/").slice(1).join("/") }) : keyFor ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider }) : usable.length === 0 ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name }) : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name });
+  const crossProvider = lost && bot.appliedModel && routeOf(bot.appliedModel) !== routeOf(bot.model) && usable.some((model) => model.ref === bot.appliedModel);
+  const text = lost ? crossProvider ? t("{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.", { model: bot.model, target: bot.appliedModel }) : t("{model} is not listed. Pick another model for me.", { model: bot.model.split("/").slice(1).join("/") }) : keyFor ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider }) : usable.length === 0 ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name }) : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name });
   if (keyFor) {
     return (0, import_react45.createElement)(
       "div",
@@ -101761,7 +101774,11 @@ function catalogAfterSave(provider, draft, roster) {
   const replacement = draftSummary(draft).selected.map((row) => {
     const ref = `${provider.id}/${row.id}`;
     const entry = known.get(ref);
-    if (entry !== void 0) return { ...entry, name: row.returned ? row.model?.name ?? row.id : entry.name };
+    if (entry !== void 0) return {
+      ...entry,
+      name: row.returned ? row.model?.name ?? row.id : entry.name,
+      ...draft.keyEdited ? { needsKey: provider.key?.configured === false } : {}
+    };
     return {
       ref,
       provider: provider.id,
@@ -101816,7 +101833,9 @@ function fallbacksFor(provider, draft, roster) {
     }
     const target = nextModel(bot, entries3, roster);
     if (target === void 0) failed.push(bot);
-    else if (target.ref !== (bot.model ?? bot.appliedModel)) switching.push({ ...bot, target });
+    else if (target.ref !== (bot.model ?? bot.appliedModel)) {
+      switching.push({ ...bot, target, crossProvider: routeOf(target.ref) !== provider.id });
+    }
   }
   return { switching, failed, local };
 }
@@ -102106,14 +102125,14 @@ function patchOf(detail, base, draft) {
   if (fields.includes("retryPolicy") && !same(base.retry, draft.retry)) patch.retryPolicy = draft.retry ?? null;
   return patch;
 }
-function impactOf(detail, draft, roster) {
+function impactOf(detail, draft, roster, keyEdited) {
   const served = detail.models?.served ?? [];
   if (served.length === 0) return { switching: [], failed: [], local: [] };
   const after = new Set(modelRows(detail, draft).rows.map((row) => row.id));
   const rows2 = served.map((model) => ({ id: model.id, model: { ref: model.ref, name: model.name }, existing: true, returned: true, selected: after.has(model.id) }));
   for (const id of after) if (!served.some((model) => model.id === id)) rows2.push({ id, model: { id }, existing: false, returned: true, selected: true });
-  const key = draft.key === null ? { configured: false } : typeof draft.key === "string" && draft.key.trim() !== "" ? { configured: true } : detail.key;
-  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows: rows2 }, roster);
+  const key = keyEdited ? { configured: draft.key !== null } : detail.key;
+  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows: rows2, keyEdited }, roster);
 }
 function ProviderEditor({ kind, id, actions, roster }) {
   const creating = kind !== "provider";
@@ -102217,7 +102236,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const patch = patchOf(detail, base, draft);
   const keyChange = draft.key === null || typeof draft.key === "string" && draft.key.trim() !== "";
   const dirty = creating && !isPlan || Object.keys(patch).length > 0 || keyChange;
-  const impact = !creating && (patch.models !== void 0 || patch.modelOverrides !== void 0) ? impactOf(detail, draft, roster) : { switching: [], failed: [], local: [] };
+  const impact = !creating && (patch.models !== void 0 || patch.modelOverrides !== void 0) ? impactOf(detail, draft, roster, keyChange) : { switching: [], failed: [], local: [] };
   const missing = [];
   const typedKeyNow = typeof draft.key === "string" && draft.key.trim() !== "";
   if (kind === "custom") {
@@ -102745,7 +102764,7 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
   const onlyNotice = notice !== "" && !error && !creating;
   if (!present && !shown) return null;
   const warnings = confirmImpact ? [
-    ...impact.switching.map((bot) => t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
+    ...impact.switching.map((bot) => bot.crossProvider ? t("{name} may switch to {model} on its next turn. This provider may bill separately.", { name: bot.name, model: bot.target.ref }) : t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
     ...impact.failed.map((bot) => t("{name} has no model to fall back to; its next turn will fail.", { name: bot.name }))
   ] : [];
   const message = error || (warnings.length > 0 ? warnings.join(" ") : "") || (missing.length > 0 ? t("Please enter: {fields}", { fields: missing.join(t(", ")) }) : "") || (onlyNotice ? notice : creating ? "" : t("Unsaved changes"));
@@ -102866,7 +102885,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-savebar[data-leaving]{animation:bt-pv-sink .16s ease-in forwards;pointer-events:none}
 .bt-pv-savebar-text:empty{display:none}
 .bt-pv-savebar:has(.bt-pv-savebar-text:empty){padding-left:6px}
-.bt-pv-savebar-text{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-pv-savebar-text{display:inline-flex;overflow-wrap:anywhere;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-pv-savebar-text[data-error]{color:var(--bt-danger)}
 .bt-pv-savebar-text[data-ok]{color:var(--bt-ink)}
 .bt-pv-savebar-text[data-ok] svg{color:var(--bt-green)}
