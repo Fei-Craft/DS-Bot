@@ -913,6 +913,10 @@ export const Transcript = memo(function Transcript({
 
   useLayoutEffect(() => () => stopJumpCentering.current?.(), [viewedSessionId])
 
+  const viewingSubagentRef = useRef(Boolean(viewingSubagent))
+  useLayoutEffect(() => {
+    viewingSubagentRef.current = Boolean(viewingSubagent)
+  }, [viewingSubagent])
   useLayoutEffect(() => {
     restoreInitSessionRef.current = activeSessionId
     keep.current = null
@@ -920,7 +924,7 @@ export const Transcript = memo(function Transcript({
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
     suppressColumnPinRef.current = false
-    const cached = !messageJumpRef.current && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
+    const cached = !messageJumpRef.current && !viewingSubagentRef.current && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
     const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
       follow.current = false
@@ -941,7 +945,7 @@ export const Transcript = memo(function Transcript({
     }
     return () => {
       const node = scrollerRef.current
-      if (!activeSessionId || !node) return
+      if (!activeSessionId || !node || viewingSubagentRef.current) return
       // A hidden conversation seat reports scrollTop 0; never overwrite the last visible cache with it.
       if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
       // Don't overwrite a pending restore that never got a chance to apply (e.g. switched away while still loading).
@@ -967,7 +971,7 @@ export const Transcript = memo(function Transcript({
         follow.current = true
         userBrokeFollowRef.current = false
         setFollowing(true)
-        if (activeSessionId) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
+        if (activeSessionId && !viewingSubagentRef.current) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
       },
       resetFollow() {
         stopJumpCentering.current?.()
@@ -979,7 +983,7 @@ export const Transcript = memo(function Transcript({
         userBrokeFollowRef.current = false
         setFollowing(true)
         keep.current = null
-        if (activeSessionId) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
+        if (activeSessionId && !viewingSubagentRef.current) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
       },
     }
   }
@@ -1307,7 +1311,7 @@ export const Transcript = memo(function Transcript({
     if (follow.current && !atBottom) notifyBreakFollow()
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
-    if (visible && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
+    if (visible && !viewingSubagent && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
       const anchor = atBottom ? null : captureScrollAnchor(node)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
     }

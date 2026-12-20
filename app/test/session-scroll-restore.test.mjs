@@ -969,3 +969,67 @@ test('PR #3859 R5: returning to recent tail of evicted >250-event DM matches vro
   assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
     `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify(restored)}`)
 })
+
+test('PR #3859 R6: deep negative anchor.offset on an unmeasured tall row clamps seekOffset so the row mounts and restores', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const mega = historyOf(60, 'text', turn => turn === 30 ? 'tall-code' : 'text')
+  const hugeReply = mega.find(r => r.event?.type === 'assistant/message' && r.event.data?.turn === 30)
+  assert.ok(hugeReply)
+  const targetVrow = `assistant:${hugeReply.event.seq}`
+  // Force one row far taller than est (<=6070px) + overscan (1600px) across both warm and cold
+  // mounts (mirroring an expanded card/diff or narrow-wrapped reply whose estimate under-shoots).
+  await page.addStyleTag({ content: `[data-bt-vrow="${targetVrow}"] { min-height: 9500px; }` })
+  await openChat(page, 'A')
+  await deliver(page, mega)
+  await page.waitForSelector('[data-bt-virtual]')
+  await page.evaluate(async (vrowKey) => {
+    const node = document.querySelector('.dsb-scroll')
+    for (let i = 0; i < 8; i += 1) {
+      const el = document.querySelector(`[data-bt-vrow="${vrowKey}"]`)
+      if (el) {
+        const y = el.getBoundingClientRect().top - node.getBoundingClientRect().top
+        node.scrollTop += y + Math.min(8200, Math.max(0, el.getBoundingClientRect().height - 300))
+        node.dispatchEvent(new Event('scroll'))
+        break
+      }
+      node.scrollTop = Math.round(node.scrollHeight * 0.5)
+      node.dispatchEvent(new Event('scroll'))
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    }
+  }, targetVrow)
+  await page.waitForTimeout(250)
+  const saved = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const cached = window.cached('A')
+    const el = cached?.anchor?.key ? document.querySelector(`[data-bt-vrow="${cached.anchor.key}"]`) : null
+    return {
+      cached,
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+      h: el ? el.getBoundingClientRect().height : null,
+    }
+  })
+  assert.ok(saved.cached?.anchor?.kind === 'vrow' && saved.cached.anchor.offset < -7800 && saved.h > 8500,
+    `expected deep negative intra-row anchor (>7800px inside tall row), got ${JSON.stringify(saved)}`)
+
+  // Switch away, change viewport width (>1px) to force row-height cache miss, and return cold.
+  await openChat(page, 'B')
+  await page.waitForTimeout(100)
+  await page.setViewportSize({ width: 1020, height: 800 })
+  await openChat(page, 'A', true)
+  await deliver(page, mega)
+  await page.waitForSelector(`[data-bt-vrow="${saved.cached.anchor.key}"]`, { timeout: 10000 })
+  await page.waitForTimeout(300)
+  const restored = await page.evaluate((vrowKey) => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = document.querySelector(`[data-bt-vrow="${vrowKey}"]`)
+    return {
+      top: node.scrollTop,
+      following: node.dataset.btFollowingTail === 'true',
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+      h: el ? el.getBoundingClientRect().height : null,
+    }
+  }, saved.cached.anchor.key)
+  assert.ok(!restored.following && restored.y !== null && Math.abs(restored.y - saved.cached.anchor.offset) <= 4,
+    `expected clamped seek to mount tall row and restore offset=${saved.cached.anchor.offset}, got ${JSON.stringify(restored)}`)
+})

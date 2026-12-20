@@ -2451,8 +2451,12 @@ export function SessionTranscript({
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!scroller || !flow) return null
+    const rowSpan = Math.max(0, virtualLayout.offsets[index + 1] - virtualLayout.offsets[index])
     const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
-    return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - offset }
+    // Clamp negative intra-row offset to the current (possibly estimated) row span so an
+    // unmeasured tall row always mounts inside the virtual window before exact DOM positioning.
+    const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
+    return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - seekOffset }
   }, [displayCommitted, virtualActive, virtualLayout, scrollerRef])
   if (resolveAnchorRef) resolveAnchorRef.current = resolveRestoreAnchor
 

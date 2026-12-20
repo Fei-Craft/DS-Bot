@@ -1143,3 +1143,70 @@ test('Transcript caches per-session scroll position and restores it when switchi
     clearScrollPositionCache()
   }
 })
+
+test('Transcript does not let viewingSubagent scroll or unmount pollute parent scrollPositionCache', async () => {
+  clearScrollPositionCache()
+  const scrollerRef = { current: null }
+  const roster = { bots: [], byId: {}, rooms: [{ id: 'p1', name: 'Parent', members: [] }, { id: 'p2', name: 'Other', members: [] }], roomsById: { p1: { id: 'p1', name: 'Parent', members: [] }, p2: { id: 'p2', name: 'Other', members: [] } }, prefs: {} }
+  const hooks = {
+    useRoster: sel => sel(roster),
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useSessionStatus: sel => sel(new Map()),
+    useUi: sel => sel({}),
+  }
+  mockFetch = makeBotApiFetch((endpoint) => {
+    if (endpoint === 'room-chat') return { items: [], cursor: null, tip: null }
+    return {}
+  })
+  const makeProps = (id, viewingSubagent = null) => ({
+    sessionId: id,
+    activeSessionId: id,
+    viewedSessionId: viewingSubagent ? viewingSubagent.childSessionId : id,
+    viewingSubagent,
+    subagentStack: viewingSubagent ? [viewingSubagent] : [],
+    room: roster.roomsById[id],
+    isRoom: true,
+    isAgent: false,
+    isClassic: false,
+    name: id,
+    readOnly: false,
+    pending: [],
+    transcriptPending: [],
+    scrollerRef,
+    actions: { finishMessageJump() {} },
+    hooks,
+  })
+  const view = mountDom(h(Transcript, makeProps('p1')))
+  try {
+    await flush(20)
+    const node = scrollerRef.current
+    Object.defineProperty(node, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true })
+    node.scrollTop = 1500
+    React.act(() => {
+      node.dispatchEvent(makeEvent('scroll', { bubbles: false }))
+    })
+    node.scrollTop = 360
+    React.act(() => {
+      node.dispatchEvent(makeEvent('scroll', { bubbles: false }))
+    })
+    assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360)
+
+    // Enter subagent view, scroll to a different offset, then switch directly to p2 (clearing subagent).
+    view.rerender(h(Transcript, makeProps('p1', { parentSessionId: 'p1', childSessionId: 'sub-1', mode: 'read-only' })))
+    await flush(10)
+    node.scrollTop = 1234
+    React.act(() => {
+      node.dispatchEvent(makeEvent('scroll', { bubbles: false }))
+    })
+    assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360, 'subagent onScroll must not overwrite parent cache')
+
+    view.rerender(h(Transcript, makeProps('p2', null)))
+    await flush(10)
+    assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360, 'leaving subagent directly to another chat must not overwrite parent cache')
+  } finally {
+    view.unmount()
+    clearScrollPositionCache()
+  }
+})
