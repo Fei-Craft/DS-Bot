@@ -125,6 +125,19 @@ describe('test-changed name-status parsing and import scanning', () => {
     assert.equal(extractImportSpecifiers(split).some((spec) => spec.includes('break.js')), false)
   })
 
+  it('ignores regex contents without losing subsequent dependency references', () => {
+    const source = [
+      String.raw`const comment = /\/\*[\s\S]*?\*\//; const slash = /a\/*/`,
+      "const quote = /'/; const fake = /import('not-a-module')/",
+      '// import(variable)',
+      "const imported = import('./dynamic.js')",
+      "const required = require('./required.cjs')",
+      "const data = new URL('./data.json', import.meta.url)",
+    ].join('\n')
+    assert.deepEqual(extractImportSpecifiers(source).sort(), ['./data.json', './dynamic.js', './required.cjs'])
+    assert.doesNotMatch(stripComments(source), /import\(variable\)|not-a-module/u)
+  })
+
   it('resolves extensionless, directory-index and query-suffixed relative specifiers only', () => {
     const dir = makePluginFixture({
       'src/one.js': 'export const one = 1\n',
@@ -288,6 +301,20 @@ describe('test-changed dependency graph and selection', () => {
     }
   })
 
+  it('falls back to all tests for a computed import after a regex containing a comment opener', () => {
+    const root = makePluginFixture({
+      'test/loader.test.js': "import '../src/loader.js'\n",
+      'src/loader.js': String.raw`const re = /a\/*/; export const load = (name) => import(name)`,
+    })
+    try {
+      const result = selectAffectedTests(['ds-bot/src/loader.js'], { pluginRoot: root })
+      assert.equal(result.mode, 'full')
+      assert.match(result.reason, /non-literal dynamic import/u)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('falls back to all top-level tests for infrastructure changes, deletions and source with zero hits, and stays quiet for unrelated files', () => {
     const root = fixture()
     try {
@@ -409,6 +436,7 @@ describe('test-changed dependency graph and selection', () => {
       writeRepoFile(repo, 'ds-bot/test/phone.test.js', "import { server } from '../../link/server/server.ts'\nexport const phone = server\n")
       writeRepoFile(repo, 'ds-bot/test/link-bundle.test.js', 'export const bundle = 1\n')
       writeRepoFile(repo, 'ds-bot/test/style-debt.test.js', 'export const debt = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/ui-standard-guards.test.js', '')
 
       const graph = buildReverseDependencyGraph(plugin)
       assert.ok(graph.get('cloud-auth/src/device-auth.js')?.has('cloud-auth/src/index.js'))
@@ -437,7 +465,7 @@ describe('test-changed dependency graph and selection', () => {
 
       const css = selectAffectedTests([{ path: 'app/ui/src/theme/app.css' }], { pluginRoot: plugin, graph })
       assert.equal(css.mode, 'selected')
-      assert.deepEqual(css.tests, ['test/style-debt.test.js'])
+      assert.deepEqual(css.tests, ['test/style-debt.test.js', 'test/ui-standard-guards.test.js'])
       const preview = selectAffectedTests([{ path: 'app/ui/src/html-preview.js' }], { pluginRoot: plugin, graph })
       assert.equal(preview.mode, 'none')
 
@@ -475,7 +503,19 @@ describe('test-changed dependency graph and selection', () => {
     }
     const css = selectAffectedTests([{ path: 'app/ui/src/app.css' }], { pluginRoot: PLUGIN_ROOT, graph })
     assert.equal(css.mode, 'selected')
-    assert.deepEqual(css.tests, ['test/style-debt.test.js', 'test/transcript-polish.test.js'])
+    for (const testFile of ['test/style-debt.test.js', 'test/transcript-polish.test.js', 'test/ui-standard-guards.test.js']) {
+      assert.ok(css.tests.includes(testFile), testFile)
+    }
+    for (const [path, testFile] of [
+      ['ds-bot/src/deep-view/option-keys.js', 'test/deep-view-sync.test.js'],
+      ['ds-bot/cordis.patch.yml', 'test/settings-shell.test.js'],
+      ['scripts/release-auto-fixes.mjs', 'test/ci-workflows.test.js'],
+      ['.agents/skills/issue-triage/scripts/snapshot.mjs', 'test/repo-invariants.test.js'],
+    ]) {
+      const result = selectAffectedTests([path], { pluginRoot: PLUGIN_ROOT, graph })
+      assert.equal(result.mode, 'selected', path)
+      assert.ok(result.tests.includes(testFile), `${path} -> ${result.tests.join(',')}`)
+    }
     for (const path of ['cloud-auth/schema.sql', 'cloud-auth/wrangler.example.jsonc', 'cloud-auth/README.md']) {
       const result = selectAffectedTests([{ path }], { pluginRoot: PLUGIN_ROOT, graph })
       assert.equal(result.mode, 'selected', path)

@@ -4,14 +4,15 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tokenizer } from 'acorn'
 import { discoverTopLevelTests } from './run-tests-shard.mjs'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
-const CODE_EXTENSIONS = ['.js', '.mjs', '.cjs']
-const RESOLVE_EXTENSIONS = ['', '.js', '.mjs', '.cjs', '.json', '.ts', '.tsx']
-const TRACE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.ts', '.tsx']
+const CODE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx']
+const TRACE_EXTENSIONS = [...CODE_EXTENSIONS, '.ts', '.tsx']
+const RESOLVE_EXTENSIONS = ['', ...CODE_EXTENSIONS, '.json', '.ts', '.tsx']
 const CLIENT_GUARD_TESTS = [
   'test/client-bundle.test.js',
   'test/ui-architecture-guard.test.js',
@@ -363,6 +364,29 @@ function isRelevantSource(pluginRelPath) {
 }
 
 export function stripComments(source) {
+  const ranges = []
+  try {
+    const tokens = tokenizer(source, {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      onComment: (_block, _text, start, end) => ranges.push([start, end]),
+    })
+    for (const token of tokens) {
+      if (token.type.label === 'regexp') ranges.push([token.start, token.end])
+    }
+  } catch {
+    return stripCommentsFallback(source)
+  }
+  let offset = 0
+  let text = ''
+  for (const [start, end] of ranges) {
+    text += source.slice(offset, start) + source.slice(start, end).replace(/[^\r\n\u2028\u2029]/gu, ' ')
+    offset = end
+  }
+  return text + source.slice(offset)
+}
+
+function stripCommentsFallback(source) {
   const out = []
   let state = 'code'
   for (let i = 0; i < source.length; i += 1) {
@@ -415,6 +439,7 @@ function explicitTestFiles(repoPath) {
     || repoPath === 'scripts/check-pr-hygiene.mjs'
     || repoPath === 'scripts/check-release-milestone.mjs'
     || repoPath === 'scripts/check-pure-base-sync.mjs'
+    || repoPath === 'scripts/release-auto-fixes.mjs'
   ) {
     tests.push(WORKFLOW_TEST)
   }
@@ -432,7 +457,9 @@ function explicitTestFiles(repoPath) {
   if (repoPath === 'CHANGELOG.md') tests.push('test/release-notes.test.js')
   if (repoPath.startsWith('link/')) tests.push('test/link-bundle.test.js')
   if (repoPath.startsWith('ds-bot/assets/')) tests.push('test/reply-fonts.test.js')
-  if (repoPath.startsWith('app/ui/src/') && repoPath.endsWith('.css')) tests.push('test/style-debt.test.js')
+  if (repoPath.startsWith('app/ui/src/') && repoPath.endsWith('.css')) tests.push('test/style-debt.test.js', 'test/ui-standard-guards.test.js')
+  if (repoPath === 'ds-bot/cordis.patch.yml') tests.push('test/settings-shell.test.js')
+  if (repoPath === '.agents/skills/issue-triage/scripts/snapshot.mjs') tests.push('test/repo-invariants.test.js')
   if (repoPath.startsWith('cloud-auth/') && !isTraceableSource(repoPath)) tests.push('test/cloud-auth.test.js')
   return tests
 }

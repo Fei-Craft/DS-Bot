@@ -211,6 +211,73 @@ function runResultCheck({ results = {}, outputs = {} } = {}) {
 }
 
 describe('CI workflow separation and path classification', () => {
+  it('only updates the nightly Docker tag after verifying the existing revision or its absence', (t) => {
+    if (spawnSync(BASH_EXE, ['-c', 'command -v jq'], { stdio: 'ignore' }).status !== 0) {
+      t.skip('jq is required to run the Docker publish step locally')
+      return
+    }
+    const { run } = loadWorkflow('publish-docker.yml').jobs['publish-docker'].steps.find((s) => s.name === 'Publish the tested image')
+    const mocks = String.raw`
+      docker() {
+        if [[ "$1" == login ]]; then cat >/dev/null; fi
+        if [[ "$1" == push ]]; then printf 'push %s\n' "$2"; fi
+      }
+      gh() {
+        if [[ "$2" == *"...dev" ]]; then echo ahead; else echo "$COMPARE"; fi
+      }
+      curl() {
+        local url
+        for url in "$@"; do :; done
+        case "$url" in
+          */token*) [[ "$SCENARIO" != token-failure ]] || return 22; echo '{"token":"test-token"}' ;;
+          */manifests/dev)
+            while [[ "$1" != -o ]]; do shift; done
+            printf '%s' "$MANIFEST" > "$2"
+            [[ "$SCENARIO" != transport-failure ]] || return 56
+            printf '%s' "$HTTP_STATUS"
+            ;;
+          */blobs/*) [[ "$SCENARIO" != blob-failure ]] || return 22; printf '%s' "$CONFIG" ;;
+          *) return 99 ;;
+        esac
+      }
+    `
+    const sha = 'a'.repeat(40)
+    const manifest = JSON.stringify({ config: { digest: `sha256:${'b'.repeat(64)}` } })
+    const config = JSON.stringify({ config: { Labels: { 'org.opencontainers.image.revision': 'c'.repeat(40) } } })
+    for (const [scenario, overrides, succeeds, publishesDev] of [
+      ['first publish', { HTTP_STATUS: '404', MANIFEST: '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}' }, true, true],
+      ['forward publish', {}, true, true],
+      ['older rerun', { COMPARE: 'behind' }, true, false],
+      ['token-failure', {}, false, false],
+      ['transport-failure', {}, false, false],
+      ['blob-failure', {}, false, false],
+      ['registry error', { HTTP_STATUS: '503' }, false, false],
+      ['ambiguous 404', { HTTP_STATUS: '404', MANIFEST: '{"errors":[{"code":"NAME_UNKNOWN"}]}' }, false, false],
+      ['unexpected manifest', { MANIFEST: '{"manifests":[]}' }, false, false],
+      ['missing revision', { CONFIG: '{}' }, false, false],
+    ]) {
+      const result = spawnSync(BASH_EXE, ['-c', `${mocks}\n${run}`], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GH_TOKEN: 'test-token',
+          GHCR_ACTOR: 'test',
+          GHCR_REPOSITORY: 'Fei-Craft/DS-Bot',
+          GHCR_BRANCH: 'dev',
+          GHCR_SHA: sha,
+          SCENARIO: scenario,
+          HTTP_STATUS: '200',
+          MANIFEST: manifest,
+          CONFIG: config,
+          COMPARE: 'ahead',
+          ...overrides,
+        },
+      })
+      assert.equal(result.status === 0, succeeds, `${scenario}: ${result.stdout}${result.stderr}`)
+      assert.equal(result.stdout.includes('push ghcr.io/fei-craft/ds-bot:dev'), publishesDev, scenario)
+    }
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')
