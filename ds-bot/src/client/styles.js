@@ -168,7 +168,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill-shell .bt-pill:hover{background:var(--bt-hover)}
 .bt-pill-shell .bt-pill:active{transform:none}
 .bt-pill-mem-sep{flex:none;width:1px;height:14px;margin:0 6px 0 2px;background:var(--bt-line-2)}
-.bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-pill-mem-btn:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-pill-mem-btn:active{scale:.94}
 .bt-pill-mem-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}

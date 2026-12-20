@@ -1211,4 +1211,140 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   mockHeight = 420
   await act(async () => { roInstances.forEach(ro => ro.trigger()) })
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'open panel height must not shift --bt-island-height')
+
+  // While closing (data-morph + [data-closing] slot), height changes are ignored;
+  // once data-open, data-morph, and [data-closing] clear, MutationObserver re-measures
+  // even without another ResizeObserver callback (since height:0 closing slots unmount silently).
+  mockHeight = 76
+  island.setAttribute('data-morph', '')
+  const closingSlot = document.createElement('div')
+  closingSlot.className = 'bt-island-slot'
+  closingSlot.setAttribute('data-closing', '')
+  island.appendChild(closingSlot)
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(island.hasAttribute('data-open'), false)
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'waits while data-morph and [data-closing] remain')
+  await act(async () => { island.removeAttribute('data-morph'); await delay(0) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'still waits while [data-closing] remains')
+  await act(async () => { closingSlot.remove(); await delay(0) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 're-measures collapsed height once exit markers clear')
+
+  // When an open GoalBar is pushed into overflow by higher-priority pods (connection + approvals),
+  // showOverflowPanel opens automatically to keep the user's open GoalBar visible.
+  await act(async () => { root.render(h(RealHeaderPill, props({ goalOpen: 'r1' }))) })
+  const autoOverflow = document.querySelector('.bt-island-overflow-panel')
+  assert.ok(autoOverflow, 'overflow panel opens automatically when an open pod moves into overflow')
+  assert.ok(autoOverflow.querySelector('.bt-goal-bar'), 'open GoalBar remains mounted inside overflow panel')
+})
+
+test('DynamicIsland springs width on topActions/hasOverflow changes and announces unmounted overflow pods via persistent live regions', async (t) => {
+  const islandBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
+    bundle: true, format: 'cjs', platform: 'node', write: false,
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  const animateCalls = []
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = function animate(keyframes, options) {
+    animateCalls.push({ target: this, keyframes, options })
+    return { cancel() {}, finished: Promise.resolve(), onfinish: null }
+  }
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(islandBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { DynamicIsland } = localMod.exports
+  const pods = [
+    { id: 'p1', node: h('div', { className: 'p1' }, 'Primary 1'), announcement: 'Primary status' },
+    { id: 'p2', node: h('div', { className: 'p2' }, 'Primary 2') },
+    { id: 'p3', node: h('div', { className: 'p3' }, 'Overflow 1'), announcement: 'Overflow polite update' },
+    { id: 'p4', node: h('div', { className: 'p4' }, 'Overflow 2'), announcement: 'Overflow critical alert', live: 'assertive' },
+  ]
+  root = createRoot(document.getElementById('mount'))
+  let islandWidth = 380
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods: pods.slice(0, 2),
+      morphKey: 'closed',
+    }))
+  })
+  const island = document.querySelector('.bt-island')
+  Object.defineProperty(island, 'offsetWidth', { configurable: true, get: () => islandWidth })
+  Object.defineProperty(island, 'offsetHeight', { configurable: true, get: () => 104 })
+
+  // 1. Appearing topActions (e.g. Memory updated) triggers useMorph width spring.
+  animateCalls.length = 0
+  islandWidth = 460
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      topActions: h('button', { type: 'button', className: 'bt-pill-mem-btn' }, 'Memory updated'),
+      pods: pods.slice(0, 2),
+      morphKey: 'closed',
+    }))
+  })
+  assert.ok(animateCalls.length >= 1, 'topActions appearance triggers spring morph animation')
+
+  // 2. Disappearing topActions triggers useMorph width spring back to 380.
+  animateCalls.length = 0
+  islandWidth = 380
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods: pods.slice(0, 2),
+      morphKey: 'closed',
+    }))
+  })
+  assert.ok(animateCalls.length >= 1, 'topActions dismissal triggers spring morph animation')
+
+  // 3. Adding overflow pods triggers useMorph (380 -> 460) and announces unmounted overflow pods via persistent live regions.
+  animateCalls.length = 0
+  islandWidth = 460
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods,
+      morphKey: 'closed',
+    }))
+  })
+  assert.ok(animateCalls.length >= 1, 'hasOverflow change triggers spring morph animation')
+  assert.equal(document.querySelector('.p3'), null, 'overflow pod DOM remains unmounted while collapsed')
+  const politeLive = island.querySelector('.bt-sr[aria-live="polite"]')
+  const assertiveLive = island.querySelector('.bt-sr[aria-live="assertive"]')
+  assert.equal(politeLive?.textContent, 'Primary status. Overflow polite update')
+  assert.equal(assertiveLive?.textContent, 'Overflow critical alert')
 })

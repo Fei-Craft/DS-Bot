@@ -559,11 +559,34 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
     const ro = new ResizeObserver(measure)
     ro.observe(head)
-    const target = targetOf()
-    if (target && target !== head) ro.observe(target)
+    let observedTarget = targetOf()
+    if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+    const syncTarget = () => {
+      const nextTarget = targetOf()
+      if (nextTarget !== observedTarget) {
+        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget)
+        observedTarget = nextTarget
+        if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+      }
+    }
+    // Re-measure once data-open, data-morph, or height:0 closing slots clear after
+    // exit animations, since unmounting a 0px closing slot does not trigger ResizeObserver.
+    const mo = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => {
+        syncTarget()
+        measure()
+      })
+      : null
+    mo?.observe(head, {
+      attributes: true,
+      attributeFilter: ['data-open', 'data-morph', 'data-closing'],
+      childList: true,
+      subtree: true,
+    })
     measure()
     return () => {
       ro.disconnect()
+      mo?.disconnect()
     }
   }, [showIsland, podRows, islandExpanded, memoryNotice])
   useEffect(() => () => {

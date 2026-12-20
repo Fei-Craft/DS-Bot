@@ -44789,7 +44789,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill-shell .bt-pill:hover{background:var(--bt-hover)}
 .bt-pill-shell .bt-pill:active{transform:none}
 .bt-pill-mem-sep{flex:none;width:1px;height:14px;margin:0 6px 0 2px;background:var(--bt-line-2)}
-.bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
+.bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
 .bt-pill-mem-btn:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-pill-mem-btn:active{scale:.94}
 .bt-pill-mem-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
@@ -50058,7 +50058,8 @@ function DynamicIsland({
   const showOverflowPanel = hasOverflow && !primaryOpen && (overflowOpen || overflowPodOpen);
   const anyOpen = expanded || primaryOpen || showOverflowPanel;
   const compact2 = hoverReveal && hasPods && !anyOpen && !hovered && !hasOverflow;
-  const resolvedMorphKey = compact2 ? `compact:${morphKey}` : `${morphKey}:ov:${showOverflowPanel ? overflowPods.length : 0}`;
+  const hasTopActions = topActions !== null && topActions !== void 0 && topActions !== false;
+  const resolvedMorphKey = compact2 ? `compact:${morphKey}:ta:${hasTopActions ? 1 : 0}` : `${morphKey}:ta:${hasTopActions ? 1 : 0}:ho:${hasOverflow ? 1 : 0}:ov:${showOverflowPanel ? overflowPods.length : 0}`;
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE });
   (0, import_react12.useEffect)(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
@@ -50125,7 +50126,9 @@ function DynamicIsland({
     onClick: toggleOverflow
   }, t("+{count} more", { count: overflowPods.length })) : null;
   const canDismiss = (anyOpen || dismissible) && (typeof onClose === "function" || showOverflowPanel);
-  const hasTop = pill !== null && pill !== void 0 || Boolean(topActions) || Boolean(compact2 && compactBadge) || hasOverflow;
+  const hasTop = pill !== null && pill !== void 0 || hasTopActions || Boolean(compact2 && compactBadge) || hasOverflow;
+  const politeAnnouncements = visiblePods.filter((entry) => typeof entry.announcement === "string" && entry.announcement.length > 0 && entry.live !== "assertive").map((entry) => entry.announcement).join(". ");
+  const assertiveAnnouncements = visiblePods.filter((entry) => typeof entry.announcement === "string" && entry.announcement.length > 0 && entry.live === "assertive").map((entry) => entry.announcement).join(". ");
   return (0, import_react12.createElement)(
     "div",
     {
@@ -50139,6 +50142,8 @@ function DynamicIsland({
       ...dataAttrs
     },
     canDismiss ? (0, import_react12.createElement)(IslandDismiss, { island, close: handleClose }) : null,
+    (0, import_react12.createElement)("span", { className: "bt-sr", role: "status", "aria-live": "polite", "aria-atomic": "true" }, politeAnnouncements),
+    (0, import_react12.createElement)("span", { className: "bt-sr", role: "alert", "aria-live": "assertive", "aria-atomic": "true" }, assertiveAnnouncements),
     hasTop ? (0, import_react12.createElement)("div", { className: "bt-island-top" }, pill, topActions, compact2 ? compactBadge : null, overflowChip) : null,
     compact2 || !hasPods ? null : (0, import_react12.createElement)(
       "div",
@@ -113570,7 +113575,7 @@ var GOAL_CSS = `
    atmospheric depth. Reshapes smoothly on SPRING_SHAPE. */
 .bt-island{position:relative;z-index:6;align-self:flex-start;display:flex;flex-direction:column;overflow:hidden;pointer-events:auto;width:min(380px,calc(100% - 120px));background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 93%,transparent) 0%,color-mix(in srgb,var(--bt-main) 86%,transparent) 54%,color-mix(in srgb,var(--bt-card) 90%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.02);backdrop-filter:blur(40px) saturate(185%) brightness(1.02);border:1px solid var(--bt-island-rim);border-radius:20px;box-shadow:var(--bt-island-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;box-sizing:border-box;transition:${spring(SPRING_SHAPE, "border-radius")}}
 .bt-island::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:var(--bt-island-sheen);z-index:0}
-.bt-island>*{position:relative;z-index:1}
+.bt-island>:not(.bt-sr){position:relative;z-index:1}
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
@@ -113583,7 +113588,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island .bt-pill{flex:1 1 auto;width:auto;max-width:none;overflow:hidden;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
 .bt-island[data-compact] .bt-pill{flex:0 1 auto;width:auto;border-radius:20px;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
-.bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
+.bt-island-chip{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-island-chip:active{scale:.94}
 .bt-island-chip[data-approval]{background:color-mix(in srgb,var(--bt-star) 16%,transparent);color:var(--bt-warn)}
@@ -115220,12 +115225,12 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     if (!head || !body?.style) return void 0;
     const targetOf = () => head.querySelector?.(".bt-island, .bt-pill-shell, .bt-pill") ?? head;
     const measure = () => {
-      const target2 = targetOf();
-      const island = target2?.classList?.contains?.("bt-island") ? target2 : head.querySelector?.(".bt-island");
+      const target = targetOf();
+      const island = target?.classList?.contains?.("bt-island") ? target : head.querySelector?.(".bt-island");
       if (island && (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]"))) {
         return;
       }
-      const targetHeight = target2?.getBoundingClientRect?.().height ?? 0;
+      const targetHeight = target?.getBoundingClientRect?.().height ?? 0;
       const measured = targetHeight > 0 ? targetHeight : head.getBoundingClientRect?.().height ?? 0;
       const height = Math.ceil(measured);
       if (height <= 0) return;
@@ -115239,11 +115244,30 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
     const ro = new ResizeObserver(measure);
     ro.observe(head);
-    const target = targetOf();
-    if (target && target !== head) ro.observe(target);
+    let observedTarget = targetOf();
+    if (observedTarget && observedTarget !== head) ro.observe(observedTarget);
+    const syncTarget = () => {
+      const nextTarget = targetOf();
+      if (nextTarget !== observedTarget) {
+        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget);
+        observedTarget = nextTarget;
+        if (observedTarget && observedTarget !== head) ro.observe(observedTarget);
+      }
+    };
+    const mo = typeof MutationObserver === "function" ? new MutationObserver(() => {
+      syncTarget();
+      measure();
+    }) : null;
+    mo?.observe(head, {
+      attributes: true,
+      attributeFilter: ["data-open", "data-morph", "data-closing"],
+      childList: true,
+      subtree: true
+    });
     measure();
     return () => {
       ro.disconnect();
+      mo?.disconnect();
     };
   }, [showIsland, podRows, islandExpanded, memoryNotice]);
   (0, import_react123.useEffect)(() => () => {

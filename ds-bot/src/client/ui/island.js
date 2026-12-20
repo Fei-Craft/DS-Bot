@@ -251,9 +251,10 @@ export function DynamicIsland({
   const showOverflowPanel = hasOverflow && !primaryOpen && (overflowOpen || overflowPodOpen)
   const anyOpen = expanded || primaryOpen || showOverflowPanel
   const compact = hoverReveal && hasPods && !anyOpen && !hovered && !hasOverflow
+  const hasTopActions = topActions !== null && topActions !== undefined && topActions !== false
   const resolvedMorphKey = compact
-    ? `compact:${morphKey}`
-    : `${morphKey}:ov:${showOverflowPanel ? overflowPods.length : 0}`
+    ? `compact:${morphKey}:ta:${hasTopActions ? 1 : 0}`
+    : `${morphKey}:ta:${hasTopActions ? 1 : 0}:ho:${hasOverflow ? 1 : 0}:ov:${showOverflowPanel ? overflowPods.length : 0}`
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
   useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current) }, [])
@@ -315,7 +316,17 @@ export function DynamicIsland({
     : null
 
   const canDismiss = (anyOpen || dismissible) && (typeof onClose === 'function' || showOverflowPanel)
-  const hasTop = (pill !== null && pill !== undefined) || Boolean(topActions) || Boolean(compact && compactBadge) || hasOverflow
+  const hasTop = (pill !== null && pill !== undefined) || hasTopActions || Boolean(compact && compactBadge) || hasOverflow
+  // Publish pod-level live announcements from the persistent island shell so
+  // status updates in unmounted overflow pods are never swallowed by screen readers.
+  const politeAnnouncements = visiblePods
+    .filter(entry => typeof entry.announcement === 'string' && entry.announcement.length > 0 && entry.live !== 'assertive')
+    .map(entry => entry.announcement)
+    .join('. ')
+  const assertiveAnnouncements = visiblePods
+    .filter(entry => typeof entry.announcement === 'string' && entry.announcement.length > 0 && entry.live === 'assertive')
+    .map(entry => entry.announcement)
+    .join('. ')
 
   return h('div', {
     ref: island,
@@ -328,6 +339,8 @@ export function DynamicIsland({
     ...dataAttrs,
   },
   canDismiss ? h(IslandDismiss, { island, close: handleClose }) : null,
+  h('span', { className: 'bt-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, politeAnnouncements),
+  h('span', { className: 'bt-sr', role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true' }, assertiveAnnouncements),
   hasTop ? h('div', { className: 'bt-island-top' }, pill, topActions, compact ? compactBadge : null, overflowChip) : null,
   compact || !hasPods
     ? null
