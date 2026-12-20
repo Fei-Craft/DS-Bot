@@ -638,7 +638,7 @@ test('openSessionFollow handles split CRLF frames, reader cancel on end, backoff
     fetchCtrl.latest().close()
     await tick()
     await tick()
-    assert.equal(recordedTimers[0], 500)
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [500])
 
     // Wait for backoff to trigger attempt 3 -> another `bot/internal` without frame must back off to 1000ms (not reset to 500ms!).
     await new Promise(resolve => setTimeout(resolve, 540))
@@ -647,7 +647,7 @@ test('openSessionFollow handles split CRLF frames, reader cancel on end, backoff
     fetchCtrl.latest().close()
     await tick()
     await tick()
-    assert.equal(recordedTimers[1], 1000, 'non-terminal SSE error must keep escalating backoff')
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [500, 1000], 'non-terminal SSE error must keep escalating backoff')
 
     // Next attempt returns HTTP 400 / terminal bot/not-found; callback calls reopen() synchronously once,
     // which must trigger attempt 5 instead of being swallowed, then attempt 5 stops terminally.
@@ -951,7 +951,7 @@ test('openSessionFollow stops reconnecting and surfaces a terminal error when a 
     await tick()
     await tick()
     assert.equal(cancelled, true)
-    assert.equal(recordedTimers.length, 0, 'oversized session SSE frame must not schedule a retry')
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [], 'oversized session SSE frame must not schedule a retry')
     assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow'), true)
   } finally {
     handle.close()
@@ -993,7 +993,7 @@ test('openSessionFollow treats bot/session-corrupt as terminal (stops auto-recon
     await tick()
     await tick()
     assert.equal(fetchCalls, 1)
-    assert.equal(recordedTimers.length, 0, 'bot/session-corrupt must not schedule auto-reconnect timers')
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [], 'bot/session-corrupt must not schedule auto-reconnect timers')
     assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/session-corrupt'), true)
     assert.equal(events.some(([ev]) => ev === 'lost'), false, 'terminal bot/session-corrupt must not emit lost')
 
@@ -1003,6 +1003,166 @@ test('openSessionFollow treats bot/session-corrupt as terminal (stops auto-recon
     assert.equal(fetchCalls, 2, 'explicit reopen() must reconnect after terminal bot/session-corrupt')
   } finally {
     handle.close()
+    fetchCtrl.reset()
+  }
+})
+
+test('openSessionFollow aborts a stalled opening SSE stream after openingTimeoutMs, emits lost, and auto-recovers on retry', async () => {
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const events = []
+  let attempt = 0
+  let firstCancelled = false
+  fetchCtrl.setImpl(async () => {
+    attempt += 1
+    if (attempt === 1) {
+      // Simulate HTTP 200 SSE that emits keepalive comments without ever delivering the opening snapshot.
+      let keepaliveSent = false
+      let releaseRead = null
+      return {
+        ok: true,
+        body: {
+          getReader: () => ({
+            read() {
+              if (!keepaliveSent) {
+                keepaliveSent = true
+                return Promise.resolve({ value: new TextEncoder().encode(': keepalive\n\n'), done: false })
+              }
+              return new Promise((resolve) => { releaseRead = resolve })
+            },
+            async cancel() {
+              firstCancelled = true
+              releaseRead?.({ value: undefined, done: true })
+            },
+          }),
+        },
+      }
+    }
+    const payload = 'event: frame\ndata: {"type":"snapshot","header":{"id":"b1"},"cursor":1,"records":[],"hasMore":false}\n\n'
+    let sent = false
+    let releaseSecond = null
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read() {
+            if (!sent) {
+              sent = true
+              return Promise.resolve({ value: new TextEncoder().encode(payload), done: false })
+            }
+            return new Promise((resolve) => { releaseSecond = resolve })
+          },
+          async cancel() {
+            releaseSecond?.({ value: undefined, done: true })
+          },
+        }),
+      },
+    }
+  })
+  const handle = openSessionFollow({ sessionId: 'b1', openingTimeoutMs: 40 }, (event, data) => events.push([event, data]))
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(firstCancelled, true, 'stalled opening SSE reader must be cancelled on timeout')
+    assert.equal(events.some(([ev]) => ev === 'lost'), true, 'stalled opening SSE must emit lost so UI exits blank loading state')
+
+    // Backoff reconnect (500ms) recovers automatically with the opening snapshot.
+    await new Promise(resolve => setTimeout(resolve, 560))
+    assert.equal(attempt, 2, 'openSessionFollow must automatically reconnect after opening-snapshot timeout')
+    assert.equal(events.some(([ev, data]) => ev === 'frame' && data?.type === 'snapshot'), true)
+  } finally {
+    handle.close()
+    fetchCtrl.reset()
+  }
+})
+
+test('openSessionFollow default watchdog exceeds host 30s opening budget, lets slow cold reads finish on attempt 1, and times out stalled non-2xx bodies', async () => {
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const events = []
+  let attempts = 0
+  fetchCtrl.setImpl(async () => {
+    attempts += 1
+    // Slow-but-valid cold snapshot arrives at 55ms (past a shorter budget, within client's 120ms budget).
+    await new Promise(resolve => setTimeout(resolve, 55))
+    const payload = 'event: frame\ndata: {"type":"snapshot","header":{"id":"b1"},"cursor":2,"records":[],"hasMore":false}\n\n'
+    let sent = false
+    let release = null
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read() {
+            if (!sent) {
+              sent = true
+              return Promise.resolve({ value: new TextEncoder().encode(payload), done: false })
+            }
+            return new Promise((resolve) => { release = resolve })
+          },
+          async cancel() { release?.({ value: undefined, done: true }) },
+        }),
+      },
+    }
+  })
+  // First verify the default opening watchdog exceeds host's 30s timeout (35s).
+  const defaultHandle = openSessionFollow({ sessionId: 'b1' }, (event, data) => events.push([event, data]))
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(attempts, 1, 'slow cold read within host budget must deliver snapshot on attempt 1 without aborting')
+    assert.equal(recordedTimers.some(ms => ms >= 35_000), true, 'default client opening watchdog must exceed host 30s timeout')
+    assert.equal(events.some(([ev, data]) => ev === 'frame' && data?.type === 'snapshot'), true)
+  } finally {
+    defaultHandle.close()
+  }
+
+  // Now verify a non-2xx HTTP 503 whose body hangs is aborted by openingTimeoutMs, emits lost, and retries cleanly.
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const bodyEvents = []
+  let bodyAttempts = 0
+  let stalledBodyCancelled = false
+  fetchCtrl.setImpl(async () => {
+    bodyAttempts += 1
+    if (bodyAttempts === 1) {
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          cancel: async () => { stalledBodyCancelled = true },
+        },
+        json: () => new Promise(() => {}),
+      }
+    }
+    const payload = 'event: frame\ndata: {"type":"snapshot","header":{"id":"b1"},"cursor":3,"records":[],"hasMore":false}\n\n'
+    let sent = false
+    let release = null
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read() {
+            if (!sent) {
+              sent = true
+              return Promise.resolve({ value: new TextEncoder().encode(payload), done: false })
+            }
+            return new Promise((resolve) => { release = resolve })
+          },
+          async cancel() { release?.({ value: undefined, done: true }) },
+        }),
+      },
+    }
+  })
+  const stalled503 = openSessionFollow({ sessionId: 'b1', openingTimeoutMs: 40 }, (event, data) => bodyEvents.push([event, data]))
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(stalledBodyCancelled, true, 'stalled non-2xx error body must be cancelled when opening watchdog fires')
+    assert.equal(bodyEvents.some(([ev]) => ev === 'lost'), true, 'stalled non-2xx body timeout must emit lost instead of hanging')
+    assert.equal(bodyEvents.some(([ev]) => ev === 'error'), false, 'stalled non-2xx body timeout must not synthesize terminal error')
+
+    await new Promise(resolve => setTimeout(resolve, 560))
+    assert.equal(bodyAttempts, 2, 'stalled non-2xx body timeout must reconnect automatically')
+    assert.equal(bodyEvents.some(([ev, data]) => ev === 'frame' && data?.type === 'snapshot'), true)
+  } finally {
+    stalled503.close()
     fetchCtrl.reset()
   }
 })
@@ -3832,8 +3992,9 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
     for (let i = 0; i < rows.length; i += 1) rows[i].nextElementSibling = rows[i + 1] ?? null
     return { firstElementChild: rows[0] ?? null }
   }
-  const makeScroller = (scrollTop, top = 100, bottom = 900) => ({
+  const makeScroller = (scrollTop, top = 100, bottom = 900, scrollHeight = 12000) => ({
     scrollTop,
+    scrollHeight,
     getBoundingClientRect: () => ({ top, bottom, height: bottom - top }),
   })
 
@@ -3849,6 +4010,7 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   assert.equal(anchor?.el, visible)
   assert.equal(anchor?.viewportTop, 140)
   assert.equal(anchor?.docTop, 5140)
+  assert.equal(anchor?.scrollHeight, 12000)
 
   // 3. Pure layout growth above anchor (+280px) returns +280 so scrollTop compensates cleanly.
   visible._setTop(240 + 280)
@@ -3877,6 +4039,69 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   // 8. Disconnected anchor returns 0.
   visible.isConnected = false
   assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 9. Tall row starting above scrollerTop (e.g. multiple images in one bubble/deliverables row)
+  // descends into structural containers to hold the block at the viewport top edge so:
+  // (a) intra-row expansion ABOVE that block compensates scrollTop, and
+  // (b) expansion BELOW the reading point inside that block leaves drift at 0.
+  const makeInner = (id, top, height, tagName = 'DIV') => ({
+    id,
+    tagName,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    className: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const tallImgAbove = makeInner('img-0', -360, 40, 'P')
+  const tallReadingSpan = makeInner('p-reading', -20, 320, 'P')
+  const tallBelow = makeInner('p-next', 310, 420, 'P')
+  tallImgAbove.nextElementSibling = tallReadingSpan
+  tallReadingSpan.nextElementSibling = tallBelow
+  const tallWrap = makeInner('md-wrap', -400, 1200, 'DIV')
+  tallWrap.firstElementChild = tallImgAbove
+  const tallRow = makeRow('r-tall', -400, 1200)
+  tallRow.firstElementChild = tallWrap
+  const tallScroller = makeScroller(7500)
+  const tallAnchor = captureViewportAnchor(tallScroller, link([tallRow]))
+  // Anchors to the spanning reading paragraph at viewport top edge, NOT the later sibling below it.
+  assert.equal(tallAnchor?.el, tallReadingSpan)
+  assert.equal(tallAnchor?.rowEl, tallRow)
+  assert.equal(tallAnchor?.viewportTop, -120)
+  assert.equal(tallAnchor?.docTop, 7380)
+  // (b) Image expanding at the bottom of tallReadingSpan pushes only tallBelow (+300px);
+  // tallReadingSpan.top stays at -20 -> drift is 0 (reading text is not yanked off-screen).
+  tallBelow._setTop(310 + 300)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 0)
+  // (a) Intra-row expansion above tallReadingSpan (+422px) leaves tallRow.top unchanged (-400)
+  // while pushing tallReadingSpan down by +422px -> computeAnchorDrift returns +422.
+  tallReadingSpan._setTop(-20 + 422)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 422)
+  // If the inner element disconnects, computeAnchorDrift falls back cleanly to rowEl.
+  tallReadingSpan.isConnected = false
+  tallRow._setTop(-400 + 180)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 180)
+
+  // 10. Anchor also covers `.bt-earlier` (showTopEarlierParts) and live `.dsb-vrow` rows without data-bt-vrow.
+  const makeClassRow = (id, cls, top, height) => ({
+    id,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    classList: { contains: (name) => name === cls },
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const earlierBlock = makeClassRow('earlier', 'bt-earlier', 120, 400)
+  const earlierAnchor = captureViewportAnchor(makeScroller(50), link([earlierBlock]))
+  assert.equal(earlierAnchor?.el, earlierBlock)
+  const liveRow = makeClassRow('live-0', 'dsb-vrow', 140, 300)
+  const liveAnchor = captureViewportAnchor(makeScroller(9000), link([liveRow]))
+  assert.equal(liveAnchor?.el, liveRow)
 })
 
 test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {

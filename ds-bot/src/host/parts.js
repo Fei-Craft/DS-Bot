@@ -15,8 +15,8 @@
 // word, and where the rest is. Input that arrives meanwhile waits and moves along.
 // read_own_chat searches every part, the condensed messages included.
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
+import { closeSync, constants as fsConstants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
@@ -24,7 +24,7 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
@@ -45,6 +45,7 @@ import {
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
+import { isRelayToolCall } from './room-message.js'
 import { serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
@@ -103,7 +104,7 @@ export function questionReply(question, answer) {
   const given = { id: question.id, selected, ...(custom !== '' ? { custom } : {}) }
   return {
     text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId, questions: [asked], answers: [given] }),
-    source: { kind: REPLY_KIND, callId, outcome: 'answered' },
+    source: { kind: REPLY_KIND, callId, ...(typeof question?.rootCallId === 'string' && question.rootCallId !== '' ? { rootCallId: question.rootCallId } : {}), outcome: 'answered' },
   }
 }
 
@@ -129,7 +130,7 @@ export function handoffReply(hold, outcome) {
       outcome: settled,
       message,
     }),
-    source: { kind: REPLY_KIND, callId, outcome: 'answered' },
+    source: { kind: REPLY_KIND, callId, ...(typeof hold?.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}), outcome: 'answered' },
   }
 }
 
@@ -1381,11 +1382,32 @@ export function install(rt) {
   // output budget, so ask for the least the model offers — 'off' when it has one, else
   // its lowest level; a model without reasoning levels gets none. The output room is the
   // route's own cap, else the model's declared default, else the retry budget.
-  async function notePlan(route) {
+  // `skipOff` steps down past 'off' for the retry of a request it already failed on:
+  // 'off' is config-declared support, not verified wire behavior — an adaptive-only
+  // model (claude-opus-5-5) or a strict gateway rejects it with a 400, and asking for
+  // it again would repeat the exact same rejection (#4057).
+  function finishFailureError(finish) {
+    const failure = finish?.failure
+    const err = new Error(
+      failure?.message ?? finish?.kind ?? 'error',
+      failure?.cause !== undefined ? { cause: failure.cause } : undefined,
+    )
+    if (failure !== null && typeof failure === 'object') {
+      for (const key of ['code', 'status', 'statusCode', 'param', 'parameter', 'path', 'pointer', 'field', 'error', 'details']) {
+        if (failure[key] !== undefined) err[key] = failure[key]
+      }
+      err.failure = failure
+    }
+    return err
+  }
+
+  async function notePlan(route, { skipOff = false } = {}) {
     const info = await ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
     const efforts = info?.reasoning?.efforts ?? []
+    const nonOff = efforts.find(entry => entry.id !== 'off')?.id
+    const knownOffRefusal = Boolean(route?.provider && route?.model && rt.offRefusalOf?.(route.provider, route.model) !== undefined)
     const effort = efforts.length === 0 ? undefined
-      : efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
+      : !skipOff && !knownOffRefusal && efforts.some(entry => entry.id === 'off') ? 'off' : nonOff
     const limit = route.maxTokens ?? info?.defaultMaxTokens ?? NOTE_RETRY_MAX_TOKENS
     const resolved = await contextRuntime.resolveWindow?.(undefined, { route, info }).catch(() => undefined)
     const window = Number.isInteger(resolved?.window) && resolved.window > 0 ? resolved.window : undefined
@@ -1610,16 +1632,35 @@ export function install(rt) {
   // retry or tool-stripped retry does it step down reasoning via notePlan.
   async function noteThrough(session, header, messages, route, base, signal, { withoutTools: startWithoutTools = false } = {}) {
     let plan
-    const planned = async (refresh = false) => {
-      if (refresh || plan === undefined) plan = await notePlan(route)
+    let planSkipsOff = false
+    const planned = async (refresh = false, skipOff = false) => {
+      // 'off' is never asked twice in one chain (see notePlan); a refresh that skipped
+      // it once keeps skipping it for the rest of the note's attempts, and a caller
+      // that already knows the plan must skip 'off' never gets a stale one back (#4057).
+      if (refresh || plan === undefined || (skipOff && !planSkipsOff)) {
+        planSkipsOff = planSkipsOff || skipOff
+        plan = await notePlan(route, { skipOff: planSkipsOff })
+      }
       return plan
     }
-    return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false } = {}) => {
-      const { effort, limit, window } = await planned(compactInput)
+    // Which attempts actually carried `reasoningEffort: 'off'` on the wire. Only those
+    // failures prove anything about the level — a 400 on any other effort is the
+    // request's own shape, and retrying past 'off' for it heals nothing (#4057).
+    const effortAsked = { off: false }
+    return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false, skipOff = false } = {}) => {
+      const { effort, limit, window } = await planned(compactInput, skipOff)
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
       const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, limit, windowCap)
       const dropTools = withoutTools || compactInput
-      const keepPrefix = !dropTools && !lowerEffort
+      const knownOffRefusal = Boolean(route?.provider && route?.model && rt.offRefusalOf?.(route.provider, route.model) !== undefined)
+      // The verbatim full-prefix ask must never survive a confirmed 'off' refusal: it
+      // inherits the session route byte for byte, so with the route itself configured
+      // at 'off' it would resend the exact rejected shape and the recovery could loop
+      // forever (#4057 review).
+      const keepPrefix = !dropTools && !lowerEffort && !((skipOff || knownOffRefusal) && route.reasoningEffort === 'off')
+      // The full-prefix ask inherits the session route verbatim, so its effort is the
+      // configured one; a stepped-down ask goes out at the planned level.
+      effortAsked.off = keepPrefix ? route.reasoningEffort === 'off' : effort === 'off'
       const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
       const stripped = dropTools ? stripToolBlocks(messages, route, session.id) : messages
       const history = compactInput
@@ -1665,13 +1706,10 @@ export function install(rt) {
       }
       const finish = assembler.finish
       if (finish.kind === 'error' || finish.kind === 'aborted') {
-        const err = new Error(finish.failure?.message ?? finish.kind)
-        if (finish.failure?.code !== undefined) err.code = finish.failure.code
-        if (finish.failure?.status !== undefined) err.status = finish.failure.status
-        throw err
+        throw finishFailureError(finish)
       }
       return { text: assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim(), finish: finish.kind, usage: assembler.usage }
-    }, { signal, canCompact: true, initialWithoutTools: startWithoutTools })
+    }, { signal, canCompact: true, initialWithoutTools: startWithoutTools, effortAsked })
   }
 
   // Requires at least half the canonical handoff sections AND non-trivial body text
@@ -1691,7 +1729,7 @@ export function install(rt) {
   // some headings — or even hit the output limit after writing a substantial set of
   // canonical sections — keep the best usable partial note (preferring a non-truncated
   // one) instead of discarding it back to an older part's stale note.
-  async function noteAttempts(session, route, base, request, { signal, canCompact = true, initialWithoutTools = false } = {}) {
+  async function noteAttempts(session, route, base, request, { signal, canCompact = true, initialWithoutTools = false, effortAsked } = {}) {
     let retry
     let problem
     let withoutTools = initialWithoutTools
@@ -1703,6 +1741,13 @@ export function install(rt) {
       current === undefined || candidate.score > current.score || (candidate.score === current.score && candidate.note.length > current.note.length)
         ? candidate : current
     )
+    let skipOff = false
+    // Whether the one off-recovery retry this chain is owed already ran. It is NOT one
+    // of the NOTE_ATTEMPTS: a refusal of the thinking level is evidence about the level
+    // alone, so the retry that steps past `off` costs no attempt — the full attempt
+    // count remains available for the content and size problems (empty notes, missing
+    // sections, output cut-offs, 413) that retry budget exists for (#4057 review).
+    let offRetried = false
     for (let attempt = 1; attempt <= NOTE_ATTEMPTS; attempt += 1) {
       const prompt = retry === undefined ? base : `${base}\n\n${retry}`
       const routeEpoch = route?.provider && route?.model ? contextRuntime.captureRouteEpoch?.(route) : undefined
@@ -1710,7 +1755,7 @@ export function install(rt) {
       let finish
       let usage
       try {
-        ;({ text, finish, usage } = await request(prompt, attempt, { withoutTools, lowerEffort, compactInput }))
+        ;({ text, finish, usage } = await request(prompt, attempt, { withoutTools, lowerEffort, compactInput, skipOff }))
       } catch (error) {
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
@@ -1728,11 +1773,31 @@ export function install(rt) {
             routeEpoch,
           })
         }
+        // A request that actually carried 'off' is proven unanswerable only when the
+        // refusal accuses the request-level thinking switch itself — never a bare 400,
+        // which is likelier the compacted request's own shape, a content audit, or a
+        // tool schema, none of which skipping 'off' heals (#4057 review). Handle this
+        // BEFORE the shared compact/shape retry so an attempt-1 off refusal never
+        // consumes NOTE_ATTEMPTS or forces premature compaction.
+        const offRejection = !sizeFailure && effortAsked?.off === true && isOffEffortRefusal(error)
+        if (!offRetried && !skipOff && offRejection && !signal?.aborted) {
+          offRetried = true
+          skipOff = true
+          rt.warn('ds-bot: handoff note attempt %d of %d for %s on %s/%s rejected the off thinking level; retrying once at a positive level outside the attempt budget: %s',
+            attempt, NOTE_ATTEMPTS, session.id, route.provider, route.model, error?.message ?? error)
+          attempt -= 1
+          continue
+        }
         const shapeFailure = !sizeFailure && !withoutTools && isPrefixShapeError(error)
         if (attempt < NOTE_ATTEMPTS && canCompact && !compactInput && !signal?.aborted && (sizeFailure || shapeFailure)) {
           compactInput = true
           withoutTools = true
           lowerEffort = true
+          // A rejected request proves nothing about size but everything about what it
+          // asked for: a config-declared 'off' effort is omission-on-the-wire, which an
+          // adaptive-only model or strict gateway refuses. The retry must not ask it
+          // again, or it dies on the exact same 400 (#4057).
+          skipOff = skipOff || shapeFailure
           problem = sizeFailure
             ? 'the conversation was too large for a full-prefix note'
             : 'the provider rejected the full-prefix note request'
@@ -2018,14 +2083,24 @@ export function install(rt) {
       const wanted = splitRef(ref)
       if (wanted !== undefined && routes.every(one => one.provider !== wanted.provider || one.model !== wanted.model)) routes.push({ ...wanted, sameRoute: false })
     }
-    const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort } = {}) => {
+    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` on
+    // the wire — the only failures that prove the level itself unanswerable (#4057).
+    let askedOff = false
+    const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort, skipOff = false } = {}) => {
       const dropTools = withoutTools || compactInput
-      const keepPrefix = prefixPreserved && one.sameRoute === true && !dropTools && !trimmed && !shorter && !lowerEffort
+      const knownOffRefusal = Boolean(one?.provider && one?.model && rt.offRefusalOf?.(one.provider, one.model) !== undefined)
+      // The verbatim full-prefix ask must never survive a confirmed 'off' refusal: it
+      // inherits the session route byte for byte, so with the route itself configured
+      // at 'off' it would resend the exact rejected shape and the recovery could loop
+      // forever (#4057 review).
+      const keepPrefix = prefixPreserved && one.sameRoute === true && !dropTools && !trimmed && !shorter && !lowerEffort && !((skipOff || knownOffRefusal) && one.reasoningEffort === 'off')
       const retryPrompt = shorter ? `${prompt}\n\n${CHECKPOINT_RETRY_SHORTER}` : prompt
       const effectivePrompt = dropTools ? `${retryPrompt}\n\nOutput only the summary as plain text, without calling any tools.` : retryPrompt
       let callOptions
       if (keepPrefix) {
         const { sameRoute: _sameRoute, ...preserved } = one
+        // The preserved ask goes out at the session's configured effort verbatim.
+        askedOff = one.reasoningEffort === 'off'
         callOptions = {
           ...preserved,
           provider: one.provider,
@@ -2039,8 +2114,10 @@ export function install(rt) {
           signal,
         }
       } else {
-        const plan = await notePlan({ ...one, ...(routeMaxTokens === undefined ? {} : { maxTokens: routeMaxTokens }) })
+        const plan = await notePlan({ ...one, ...(routeMaxTokens === undefined ? {} : { maxTokens: routeMaxTokens }) }, { skipOff })
         const effort = plannedEffort !== undefined ? plannedEffort : plan.effort
+        // Which level this ask carries decides what its rejection proves (#4057).
+        askedOff = effort === 'off'
         const windowCap = Number.isInteger(plan.window) && plan.window > 0 ? Math.max(512, Math.floor(plan.window * 0.25)) : NOTE_RETRY_MAX_TOKENS
         const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, plan.limit, windowCap)
         const callMaxTokens = shorter ? retryBudget : routeMaxTokens
@@ -2070,10 +2147,7 @@ export function install(rt) {
       }
       const finish = assembler.finish
       if (finish.kind === 'error' || finish.kind === 'aborted') {
-        const err = new Error(finish.failure?.message ?? finish.kind)
-        if (finish.failure?.code !== undefined) err.code = finish.failure.code
-        if (finish.failure?.status !== undefined) err.status = finish.failure.status
-        throw err
+        throw finishFailureError(finish)
       }
       const rawOutput = assembler.blocks()
       const summary = rawOutput.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
@@ -2086,18 +2160,23 @@ export function install(rt) {
       let bestTruncated
       let compacted = false
       let withoutTools = false
+      let offSkipped = false
       const rememberTruncated = (candidate) => {
         if (candidate?.finish !== 'max-tokens' || candidate.summary.length < CHECKPOINT_PARTIAL_MIN) return
         if (bestTruncated === undefined || candidate.summary.length > bestTruncated.summary.length) bestTruncated = candidate
       }
       let routeEpoch
       try {
+        askedOff = false
         routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
         let res = await callOnce(one, { routeMaxTokens })
         if (res.finish !== 'max-tokens' && (res.summary === '' || res.finish === 'tool-calls') && input.tools?.length > 0) {
           withoutTools = true
           routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
-          res = await callOnce(one, { routeMaxTokens, withoutTools })
+          // The chain's skipOff state rides every later ask: after an off recovery, a
+          // success-shaped retry (empty answer, tool-call finish) must not quietly
+          // re-ask the level that was just proven dead (#4057 review).
+          res = await callOnce(one, { routeMaxTokens, withoutTools, skipOff: offSkipped })
         }
         if (res.finish === 'max-tokens') {
           rememberTruncated(res)
@@ -2105,7 +2184,7 @@ export function install(rt) {
           withoutTools = true
           compacted = true
           routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
-          res = await callOnce(one, { routeMaxTokens, withoutTools, compactInput: true, shorter: true, lowerEffort: true })
+          res = await callOnce(one, { routeMaxTokens, withoutTools, compactInput: true, shorter: true, lowerEffort: true, skipOff: offSkipped })
           rememberTruncated(res)
         }
         if (res.finish !== 'max-tokens' && res.summary !== '') {
@@ -2119,35 +2198,86 @@ export function install(rt) {
         throw new Error('the checkpoint was empty')
       } catch (error) {
         let failure = error
-        if (isSizeError(failure) && one?.provider && one?.model) {
-          const currentLines = !compacted
-            ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
-            : undefined
-          contextRuntime.learnWindowCeiling?.(one, {
-            error: failure,
-            code: failure?.code ?? failure?.failure?.code,
-            status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
-            message: failure?.message ?? failure?.failure?.message,
-            lastInputTokens: !compacted ? tokensOf(session) : undefined,
-            currentHard: currentLines?.hard,
-            currentWindowSource: currentLines?.source,
-            routeEpoch,
-          })
-        }
-        const sizeFailure = isSizeError(failure)
-        const shapeFailure = !sizeFailure && !compacted && !withoutTools && isPrefixShapeError(failure)
-        if (!signal?.aborted && ((sizeFailure && (!compacted || (forSwitch && index > 0))) || shapeFailure)) {
-          try {
-            const res = forSwitch && index > 0
-              ? await callOnce(one, { routeMaxTokens, withoutTools: true, trimmed: true })
-              : await callOnce(one, { routeMaxTokens, withoutTools: true, compactInput: true, shorter: sizeFailure })
-            rememberTruncated(res)
-            if (res.finish !== 'max-tokens' && res.summary !== '') {
-              return { summary: res.summary, rawOutput: res.rawOutput, provider: one.provider, model: one.model, usage: res.usage }
-            }
-          } catch (trimmedError) {
-            failure = trimmedError
+        // Two independent recovery budgets: `offRetried` answers an endpoint's own
+        // accusation of the `off` thinking level once without spending the size/shape
+        // degradation budget (`sizeRetried`), and `sizeRetried` answers size or prefix
+        // shape failures once without losing `offRetried` if the compacted retry asks
+        // `off` and gets refused (#4057 review).
+        let offRetried = false
+        let sizeRetried = false
+        let sizeEvidence = false
+        for (;;) {
+          const sizeFailure = isSizeError(failure)
+          if (sizeFailure && one?.provider && one?.model) {
+            const currentLines = !compacted
+              ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+              : undefined
+            contextRuntime.learnWindowCeiling?.(one, {
+              error: failure,
+              code: failure?.code ?? failure?.failure?.code,
+              status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
+              message: failure?.message ?? failure?.failure?.message,
+              lastInputTokens: !compacted ? tokensOf(session) : undefined,
+              currentHard: currentLines?.hard,
+              currentWindowSource: currentLines?.source,
+              routeEpoch,
+            })
           }
+          // A rejection landing on an ask that actually carried 'off' proves the level
+          // itself unanswerable only when the refusal accuses the request-level
+          // thinking switch — never a bare 400, which is likelier the compacted
+          // request's own shape (#4057 review).
+          const offRejection = !sizeFailure && !offSkipped && askedOff === true && isOffEffortRefusal(failure)
+          if (!signal?.aborted && !offRetried && !offSkipped && offRejection) {
+            offRetried = true
+            offSkipped = true
+            try {
+              let res = forSwitch && index > 0 && sizeRetried
+                ? await callOnce(one, { routeMaxTokens, withoutTools: true, trimmed: true, skipOff: true })
+                : await callOnce(one, { routeMaxTokens, withoutTools, compactInput: compacted, shorter: sizeEvidence, skipOff: true })
+              rememberTruncated(res)
+              if (res.finish === 'max-tokens' && !compacted && !sizeRetried && !signal?.aborted) {
+                sizeRetried = true
+                compacted = true
+                withoutTools = true
+                res = await callOnce(one, { routeMaxTokens, withoutTools: true, compactInput: true, shorter: true, lowerEffort: true, skipOff: true })
+                rememberTruncated(res)
+              }
+              if (res.finish !== 'max-tokens' && res.summary !== '') {
+                return { summary: res.summary, rawOutput: res.rawOutput, provider: one.provider, model: one.model, usage: res.usage }
+              }
+              failure = new Error(res.finish === 'max-tokens' ? 'the checkpoint was cut off at the output limit' : 'the checkpoint was empty')
+              break
+            } catch (retryError) {
+              failure = retryError
+              continue
+            }
+          }
+          const shapeFailure = !sizeFailure && !compacted && !withoutTools && isPrefixShapeError(failure)
+          const sizeRetry = sizeFailure && (!compacted || (forSwitch && index > 0))
+          if (!signal?.aborted && !sizeRetried && (sizeRetry || shapeFailure)) {
+            sizeRetried = true
+            sizeEvidence = sizeFailure
+            compacted = true
+            withoutTools = true
+            const skipOff = offSkipped || shapeFailure
+            offSkipped = skipOff
+            try {
+              const res = forSwitch && index > 0
+                ? await callOnce(one, { routeMaxTokens, withoutTools: true, trimmed: true, skipOff })
+                : await callOnce(one, { routeMaxTokens, withoutTools: true, compactInput: true, shorter: sizeFailure, skipOff })
+              rememberTruncated(res)
+              if (res.finish !== 'max-tokens' && res.summary !== '') {
+                return { summary: res.summary, rawOutput: res.rawOutput, provider: one.provider, model: one.model, usage: res.usage }
+              }
+              failure = new Error('the checkpoint was empty')
+              break
+            } catch (trimmedError) {
+              failure = trimmedError
+              continue
+            }
+          }
+          break
         }
         if (!signal?.aborted && bestTruncated !== undefined) {
           rt.warn('ds-bot: using truncated checkpoint summary for %s on %s/%s (%d chars) after retry failed: %s', session.id, one.provider, one.model, bestTruncated.summary.length, failure?.message ?? failure)
@@ -2189,31 +2319,51 @@ export function install(rt) {
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
     const route = own
-    const { effort, limit } = await notePlan(route)
-    // The decision needs no long thinking.
-    const callOptions = {
-      provider: route.provider,
-      model: route.model,
-      ...(effort === undefined ? {} : { reasoningEffort: effort }),
-      system: STEWARD_SYSTEM,
-      messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
-      maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
-      sessionId: session.id,
-      // The steward decides whether and how room is made; it is no compaction
-      // checkpoint itself, so gateways that refuse 'compaction' still answer it,
-      // while its usage stays in the "Compaction and handoff" bucket through the tag.
-      purpose: 'steward',
-      signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+    // The decision needs no long thinking: the cheapest level first. A gateway or
+    // adaptive-only model that rejects that ask gets one retry without it — the
+    // steward failing entirely would default the decision blind (#4057).
+    // `plan` is the single object the ask actually sends, shared with the error
+    // judgment below: re-planning beside the call would let the two drift apart —
+    // including nondeterministic effort ordering — so what was judged could differ
+    // from what was sent (#4057 review).
+    const askOnce = async (plan) => {
+      const { effort, limit } = plan
+      const callOptions = {
+        provider: route.provider,
+        model: route.model,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+        system: STEWARD_SYSTEM,
+        messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
+        maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
+        sessionId: session.id,
+        // The steward decides whether and how room is made; it is no compaction
+        // checkpoint itself, so gateways that refuse 'compaction' still answer it,
+        // while its usage stays in the "Compaction and handoff" bucket through the tag.
+        purpose: 'steward',
+        signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+      }
+      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+      const finish = assembler.finish
+      if (finish.kind === 'error' || finish.kind === 'aborted') {
+        throw finishFailureError(finish)
+      }
+      return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
     }
-    const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
-    const finish = assembler.finish
-    if (finish.kind === 'error' || finish.kind === 'aborted') {
-      const err = new Error(finish.failure?.message ?? finish.kind)
-      if (finish.failure?.code !== undefined) err.code = finish.failure.code
-      if (finish.failure?.status !== undefined) err.status = finish.failure.status
-      throw err
+    const firstPlan = await notePlan(route, { skipOff: false })
+    try {
+      return await askOnce(firstPlan)
+    } catch (error) {
+      // The retry is owed exactly when the ask that actually went out carried 'off' AND
+      // the refusal accuses the request-level thinking switch AND a positive-level
+      // retry would send something different. A first ask at any other level fails
+      // again byte-for-byte at the same or a missing level, and a bare 400 against
+      // 'off' is the ask's own shape — retrying either heals nothing (#4057 review).
+      if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
+      const retryPlan = await notePlan(route, { skipOff: true })
+      if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
+      rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
+      return askOnce(retryPlan)
     }
-    return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
   }
 
   // Structured live signals proving work is still under way on this part. Checking
@@ -2224,6 +2374,7 @@ export function install(rt) {
     const id = agent.id
     const reasons = []
     let hasLiveActivity = false
+    let hasDelegatedWorkWait = false
     if ((rt.runningJobs?.(id)?.length ?? 0) > 0) {
       reasons.push('running-jobs')
       hasLiveActivity = true
@@ -2269,7 +2420,10 @@ export function install(rt) {
             if (openRequired.length > 0) {
               if (!reasons.includes('waiting-work')) reasons.push('waiting-work')
               hasLiveActivity = true
-              break
+              if (openRequired.some(wait => wait.kind === 'call')) {
+                hasDelegatedWorkWait = true
+                break
+              }
             }
           }
         }
@@ -2299,7 +2453,7 @@ export function install(rt) {
     }
     const room = place?.roomId === undefined ? undefined : rt.roomOf(place.roomId)
     if (room?.goal?.status === 'active' || room?.goal?.status === 'drafting') reasons.push('active-goal')
-    return { reasons, hasLiveActivity }
+    return { reasons, hasLiveActivity, hasDelegatedWorkWait }
   }
 
   // What the steward decides. Active structured work short-circuits to compact;
@@ -5920,10 +6074,16 @@ export function install(rt) {
     }
     if (bot !== undefined && effectiveRoom === undefined && rt.chatOf?.(bot.id) === freshId) {
       if (job.manualClean === true || job.contentBlocked === true) {
+        clearPendingVerify(freshId)
+        fillingTails.delete(freshId)
+        staleLiveOverlays.delete(freshId)
+        staleRefreshPending.delete(freshId)
+        inheritedTails.delete(freshId)
         incompleteTails.delete(freshId)
         incompleteRetryAt.delete(freshId)
         cappedTails.delete(freshId)
         pendingTailTurns.delete(freshId)
+        pendingTailFlushes.delete(freshId)
         const existing = tails.get(freshId)
         if (existing === undefined || existing === null) {
           const empty = { lastAt: 0, preview: '' }
@@ -7317,8 +7477,9 @@ export function install(rt) {
       }
       if (event.type === 'tool/call') {
         // A group_relay call's result is paired back to it by call id — the tool
-        // name is on the call, never on the result.
-        if (event.data?.name === 'group_relay') relayCalls.add(event.data?.callId)
+        // name is on the call, never on the result. In PTC sessions, group relays
+        // run via synthesized `run_code` wrappers matched by `isRelayToolCall`.
+        if (isRelayToolCall(event)) relayCalls.add(event.data?.callId)
         // Hidden turns and refused calls never showed a display card. Closed cards
         // stay at the call that asked them, including in a hidden Bot-to-Bot turn.
         const named = event.data?.name
@@ -7676,7 +7837,7 @@ export function install(rt) {
       if (turn === undefined || !visibleAt(turn, eventIndex)) continue
       if (event.type === 'tool/call') {
         const name = event.data?.name
-        if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || name === 'group_relay') continue
+        if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || isRelayToolCall(event)) continue
         const list = byTurn.get(turn) ?? byTurn.set(turn, []).get(turn)
         list.push({ callId: event.data?.callId ?? null, name, label: toolLabel(name) ?? null })
         continue
@@ -7711,6 +7872,9 @@ export function install(rt) {
   // so it never bumps team revision) so startup avoids cold full-log replays (#1666).
   const PREVIEWABLE = new Set(['bot', 'user', 'answer', 'post', 'view'])
   const INCOMPLETE_TAIL_RETRY_COOLDOWN_MS = 30_000
+  const VERIFY_TAIL_RETRY_MS = [50, 250, 1_000, 5_000, 30_000]
+  const TAIL_DIR_MODE = 0o700
+  const TAIL_FILE_MODE = 0o600
   const tails = new Map()
   const fillingTails = new Map()
   const staleLiveOverlays = new Map()
@@ -7720,7 +7884,12 @@ export function install(rt) {
   const incompleteRetryAt = new Map()
   const cappedTails = new Set()
   const verifiedTails = new Set()
+  const pendingVerifyTails = new Map()
+  // Hydrated tails whose cached lastBotAt/latestTurn were verified against `verifiedRevision`;
+  // when the log moves on they are rebuilt from the log instead of stamped with the new revision.
+  const inheritedTails = new Map()
   const pendingTailTurns = new Map()
+  const pendingTailFlushes = new Map()
   const deletingBots = new Set()
   const tailDir = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'chat-tails') : undefined
   const tailWriteSeq = new Map()
@@ -7728,8 +7897,174 @@ export function install(rt) {
   const pendingTailSnapshots = new Map()
   let tailsAcceptingWrites = true
   let tailsDisposed = false
+  let tailPermsTightened = false
+  let tailPermsLoadWired = false
+  let tailPermSweep
   const INVALID_TAIL_ID_CHARS = /[<>:"/\\|?*]/
   const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+  // `<home>/chat-tails` must be a real directory: a link (or junction) to some other
+  // directory is never tightened, written, or swept. POSIX opens it with O_NOFOLLOW and
+  // tightens through the fd, so no path-based chmod can follow a link swapped in later.
+  const TAIL_DIR_LINK = 'ETAILDIRLINK'
+  const POSIX_NOFOLLOW = process.platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+  const TAIL_DIR_OPEN_FLAGS = POSIX_NOFOLLOW ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_DIRECTORY ?? 0) : undefined
+  const TAIL_FILE_OPEN_FLAGS = POSIX_NOFOLLOW ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0) : undefined
+  let tailDirLinkWarned = false
+  const tailDirLinkError = () => Object.assign(new Error(`chat tail directory is a link or not a directory: ${tailDir}`), { code: TAIL_DIR_LINK })
+  const isNoFollowRejection = error => error?.code === 'ELOOP' || error?.code === 'EMLINK' || error?.code === 'ENOTDIR' || error?.code === 'EFTYPE'
+  const sameNode = (a, b) => a.dev === b.dev && a.ino === b.ino
+  const assertRealTailDir = (st) => {
+    if (st.isSymbolicLink() || !st.isDirectory()) throw tailDirLinkError()
+    return st
+  }
+  // Pure Node.js `fs` has no openat/renameat/unlinkat, so every child operation still resolves
+  // `tailDir` by path. The verified directory fd stays open for the whole operation (so its
+  // inode cannot be reused), and right before each child operation, with no await in between,
+  // the lease is checked and `tailDir` must still lstat as that same real directory. That closes
+  // every in-process async window; another process swapping the directory between that check
+  // and the next syscall is a limit of pure Node.js.
+  const tailDirGuard = (fd, node, close) => {
+    const assertSame = () => {
+      const now = assertRealTailDir(lstatSync(tailDir))
+      if (!sameNode(now, fd === undefined ? node : fstatSync(fd))) throw tailDirLinkError()
+    }
+    return {
+      assertSame,
+      isSame: () => {
+        try {
+          assertSame()
+          return true
+        } catch {
+          return false
+        }
+      },
+      close,
+    }
+  }
+  // `check` asserts the write lease; it runs after every await, before mkdir and fchmod.
+  const openTailDir = async ({ create, check, tighten = true }) => {
+    check()
+    let before = await lstat(tailDir).catch(error => (error?.code === 'ENOENT' ? undefined : Promise.reject(error)))
+    if (before === undefined) {
+      if (!create) return undefined
+      check()
+      await mkdir(tailDir, { recursive: true, mode: TAIL_DIR_MODE })
+      before = await lstat(tailDir)
+    }
+    assertRealTailDir(before)
+    if (TAIL_DIR_OPEN_FLAGS === undefined) {
+      check()
+      return tailDirGuard(undefined, before, () => {})
+    }
+    let handle
+    try {
+      handle = await open(tailDir, TAIL_DIR_OPEN_FLAGS)
+    } catch (error) {
+      throw isNoFollowRejection(error) ? tailDirLinkError() : error
+    }
+    try {
+      const opened = await handle.stat()
+      if (!opened.isDirectory() || !sameNode(opened, before)) throw tailDirLinkError()
+      const guard = tailDirGuard(handle.fd, opened, () => handle.close().catch(() => {}))
+      check()
+      guard.assertSame()
+      if (tighten) {
+        try { await handle.chmod(TAIL_DIR_MODE) } catch { /* best-effort POSIX tightening */ }
+      }
+      return guard
+    } catch (error) {
+      await handle.close().catch(() => {})
+      throw error
+    }
+  }
+  const openTailDirSync = (check) => {
+    check()
+    let before
+    try {
+      before = lstatSync(tailDir)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+      mkdirSync(tailDir, { recursive: true, mode: TAIL_DIR_MODE })
+      before = lstatSync(tailDir)
+    }
+    assertRealTailDir(before)
+    if (TAIL_DIR_OPEN_FLAGS === undefined) return tailDirGuard(undefined, before, () => {})
+    let fd
+    try {
+      fd = openSync(tailDir, TAIL_DIR_OPEN_FLAGS)
+    } catch (error) {
+      throw isNoFollowRejection(error) ? tailDirLinkError() : error
+    }
+    try {
+      const opened = fstatSync(fd)
+      if (!opened.isDirectory() || !sameNode(opened, before)) throw tailDirLinkError()
+      try { fchmodSync(fd, TAIL_DIR_MODE) } catch { /* best-effort POSIX tightening */ }
+      return tailDirGuard(fd, opened, () => {
+        try { closeSync(fd) } catch { /* ignore */ }
+      })
+    } catch (error) {
+      try { closeSync(fd) } catch { /* ignore */ }
+      throw error
+    }
+  }
+  // `wx` (O_CREAT|O_EXCL) never follows a link at the temp path; tighten through the fd.
+  // The caller runs `check` right before this call; it runs again after the open and after
+  // the chmod, so no chat text reaches the temp file once the lease or directory is gone.
+  const writeTailTemp = async (temp, payload, check) => {
+    const handle = await open(temp, 'wx', TAIL_FILE_MODE)
+    try {
+      check()
+      if (process.platform !== 'win32') {
+        try { await handle.chmod(TAIL_FILE_MODE) } catch { /* best-effort POSIX tightening */ }
+        check()
+      }
+      await handle.writeFile(payload, 'utf8')
+    } finally {
+      await handle.close()
+    }
+  }
+  const writeTailTempSync = (temp, payload) => {
+    const fd = openSync(temp, 'wx', TAIL_FILE_MODE)
+    try {
+      if (process.platform !== 'win32') {
+        try { fchmodSync(fd, TAIL_FILE_MODE) } catch { /* best-effort POSIX tightening */ }
+      }
+      writeFileSync(fd, payload, 'utf8')
+    } finally {
+      closeSync(fd)
+    }
+  }
+  // A failed `check` aborts the caller's sweep; open and chmod failures only skip this file.
+  // A file with more than one link may be shared with a path outside chat-tails: leave it.
+  const tightenTailFile = async (filePath, check) => {
+    if (TAIL_FILE_OPEN_FLAGS === undefined) return
+    check()
+    let handle
+    try { handle = await open(filePath, TAIL_FILE_OPEN_FLAGS) } catch { return }
+    try {
+      const st = await handle.stat()
+      if (!st.isFile() || st.nlink > 1) return
+      check()
+      try { await handle.chmod(TAIL_FILE_MODE) } catch { /* best-effort POSIX tightening */ }
+    } finally {
+      await handle.close().catch(() => {})
+    }
+  }
+  const warnTailDirLink = (error) => {
+    if (tailDirLinkWarned || tailsDisposed) return
+    tailDirLinkWarned = true
+    rt.warn('ds-bot: chat tails are not saved: %s', error)
+  }
+  const clearPendingVerify = (sessionId) => {
+    const entry = pendingVerifyTails.get(sessionId)
+    if (entry === undefined) return
+    clearTimeout(entry.timer)
+    pendingVerifyTails.delete(sessionId)
+  }
+  const clearAllPendingVerifies = () => {
+    for (const entry of pendingVerifyTails.values()) clearTimeout(entry.timer)
+    pendingVerifyTails.clear()
+  }
   const clearTailState = (sessionId) => {
     tails.delete(sessionId)
     fillingTails.delete(sessionId)
@@ -7740,7 +8075,21 @@ export function install(rt) {
     incompleteRetryAt.delete(sessionId)
     cappedTails.delete(sessionId)
     verifiedTails.delete(sessionId)
+    clearPendingVerify(sessionId)
+    inheritedTails.delete(sessionId)
     pendingTailTurns.delete(sessionId)
+    pendingTailFlushes.delete(sessionId)
+  }
+  const activeTailSession = sessionId => ctx.get?.('sessions')?.get?.(sessionId)
+    ?? ctx.sessions?.get?.(sessionId)
+    ?? ctx.get?.('agents')?.get?.(sessionId)?.session
+  const deferTailFlush = (sessionId, session, { overwrite = true } = {}) => {
+    if (session === undefined) return
+    const activeToken = fillingTails.get(sessionId)
+    if (activeToken === undefined && !staleRefreshPending.has(sessionId) && !incompleteTails.has(sessionId)) return
+    const existing = pendingTailFlushes.get(sessionId)
+    if (!overwrite && existing !== undefined && (activeToken === undefined || existing.runToken === activeToken)) return
+    pendingTailFlushes.set(sessionId, { session, runToken: activeToken })
   }
   const safeTailFile = (botId) => {
     if (tailDir === undefined || typeof botId !== 'string' || botId === '' || botId === '.' || botId === '..') return undefined
@@ -7777,14 +8126,19 @@ export function install(rt) {
       ...(carried ? { carried: true } : {}),
     }
   }
-  const sessionRevisionOf = async (sessionId) => {
+  const isMissingStatError = error => error?.code === 'ENOENT' || isMissingSessionError(error)
+  const statSessionRevision = async (sessionId) => {
     const persistence = serviceOf(ctx, 'sessionPersistence')
-    if (typeof persistence?.stat !== 'function') return undefined
+    if (typeof persistence?.stat !== 'function') return { status: 'unavailable', revision: undefined }
     try {
       const snap = await persistence.stat(sessionId)
-      return typeof snap?.revision === 'string' && snap.revision !== '' ? snap.revision : undefined
-    } catch {
-      return undefined
+      if (snap === undefined || snap === null) return { status: 'missing', revision: undefined }
+      return typeof snap.revision === 'string' && snap.revision !== ''
+        ? { status: 'ok', revision: snap.revision }
+        : { status: 'unavailable', revision: undefined }
+    } catch (error) {
+      if (isMissingStatError(error)) return { status: 'missing', revision: undefined }
+      return { status: 'error', revision: undefined, error }
     }
   }
   const parseSavedTail = (raw, expectedSessionId) => {
@@ -7831,17 +8185,82 @@ export function install(rt) {
       return undefined
     }
   }
-  const verifyHydratedTail = (sessionId, savedRevision) => {
+  const scheduleVerifyRetry = (sessionId, entry) => {
+    if (tailsDisposed || disposed || entry.inFlight || entry.timer !== undefined) return
+    const delayMs = Math.max(0, entry.retryAt - Date.now())
+    const timer = setTimeout(() => {
+      if (pendingVerifyTails.get(sessionId) !== entry) return
+      entry.timer = undefined
+      if (tailsDisposed || disposed || fillingTails.has(sessionId)) return
+      verifyHydratedTail(sessionId)
+    }, delayMs)
+    timer.unref?.()
+    entry.timer = timer
+  }
+  const verifyHydratedTail = (sessionId) => {
     if (verifiedTails.has(sessionId) || fillingTails.has(sessionId)) return
+    const entry = pendingVerifyTails.get(sessionId)
+    if (entry === undefined || entry.inFlight) return
     const persistence = serviceOf(ctx, 'sessionPersistence')
-    if (typeof persistence?.stat !== 'function') return
-    verifiedTails.add(sessionId)
-    void sessionRevisionOf(sessionId).then((currentRevision) => {
+    if (typeof persistence?.stat !== 'function') {
+      clearPendingVerify(sessionId)
+      return
+    }
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+    entry.inFlight = true
+    // Flush a deferred turn/end before the stat so the checked revision already covers it;
+    // the backlog write then reuses that revision instead of reading a possibly newer one.
+    const flushSession = entry.flushSession
+    entry.flushSession = undefined
+    void (async () => {
+      const flushFailed = flushSession !== undefined && canFlushTails() && !(await flushTailSession(flushSession))
+      return flushFailed ? { status: 'error', revision: undefined, flushFailed } : statSessionRevision(sessionId)
+    })().then((result) => {
+      if (pendingVerifyTails.get(sessionId) !== entry) return
+      entry.inFlight = false
+      // A failed flush stays pending and is retried with the stat backoff below.
+      if (result.flushFailed && entry.flushSession === undefined) entry.flushSession = flushSession
       if (tailsDisposed || disposed || fillingTails.has(sessionId)) return
       const botId = ownChatBotOf(sessionId)
-      if (botId === undefined || deletingBots.has(botId)) return
-      if (currentRevision !== undefined && currentRevision !== savedRevision) {
-        void fillTail(sessionId, { replaceStale: true })
+      if (botId === undefined || deletingBots.has(botId)) {
+        clearPendingVerify(sessionId)
+        return
+      }
+      if (result.status === 'error') {
+        entry.attempts += 1
+        const delayMs = VERIFY_TAIL_RETRY_MS[Math.min(entry.attempts - 1, VERIFY_TAIL_RETRY_MS.length - 1)]
+        entry.retryAt = Date.now() + delayMs
+        if (entry.dirty) scheduleVerifyRetry(sessionId, entry)
+        return
+      }
+      if (result.status === 'ok' && result.revision !== entry.savedRevision) {
+        // Live updates seen before this rebuild may belong to a log that was rolled back:
+        // the rebuild reads them from the log, and only keeps the pending turn/end flush.
+        const laterFlush = entry.flushSession
+        clearPendingVerify(sessionId)
+        void fillTail(sessionId, { replaceStale: true, flushSession: laterFlush })
+        return
+      }
+      // A turn/end arrived while this check ran: flush it and verify again before settling.
+      if (entry.flushSession !== undefined) {
+        verifyHydratedTail(sessionId)
+        return
+      }
+      // Revision matched or the session file genuinely does not exist (ENOENT):
+      // settle verification and write any live update deferred while unverified,
+      // stamped with the revision just verified, never one read later.
+      const { dirty } = entry
+      clearPendingVerify(sessionId)
+      verifiedTails.add(sessionId)
+      if (entry.inherited) {
+        inheritedTails.set(sessionId, { verifiedRevision: result.status === 'ok' ? result.revision : undefined })
+      }
+      if (dirty && !incompleteTails.has(sessionId) && !staleRefreshPending.has(sessionId) && !cappedTails.has(sessionId)) {
+        const current = tails.get(sessionId)
+        if (current !== null && current !== undefined) {
+          persistTail(botId, sessionId, current, { revision: result.status === 'ok' ? result.revision : null })
+        }
       }
     })
   }
@@ -7854,13 +8273,104 @@ export function install(rt) {
     tails.set(sessionId, saved.tail)
     incompleteTails.delete(sessionId)
     incompleteRetryAt.delete(sessionId)
-    verifyHydratedTail(sessionId, saved.revision)
+    inheritedTails.delete(sessionId)
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.stat === 'function' && !verifiedTails.has(sessionId) && !fillingTails.has(sessionId)) {
+      clearPendingVerify(sessionId)
+      pendingVerifyTails.set(sessionId, {
+        savedRevision: saved.revision,
+        inherited: saved.tail.lastBotAt !== undefined || saved.tail.latestTurn !== undefined,
+        inFlight: false,
+        attempts: 0,
+        retryAt: 0,
+        timer: undefined,
+        dirty: false,
+        flushSession: undefined,
+      })
+      verifyHydratedTail(sessionId)
+    }
     return saved.tail
   }
   const captureTailLease = () => {
     if (typeof rt.teamWriteLease === 'function') return rt.teamWriteLease()
     return readOnly() ? undefined : true
   }
+  // Flushing writes the Session log, so it needs the write lease right now; a read-only
+  // host only stats and reads pages.
+  const canFlushTails = () => typeof ctx.sessions?.flush === 'function'
+    && tailsAcceptingWrites && !tailsDisposed && !disposed && captureTailLease() !== undefined
+  // True only when the Session log really flushed; callers keep a failed flush pending.
+  const flushTailSession = async (session) => {
+    if (session === undefined || !canFlushTails()) return false
+    try {
+      return (await ctx.sessions.flush(session)) !== false
+    } catch {
+      return false
+    }
+  }
+  const holdsTailLease = (lease, label) => {
+    try {
+      if (tailsDisposed || lease === undefined) return false
+      if (typeof rt.assertTeamWriteLease === 'function') rt.assertTeamWriteLease(lease, label)
+      else if (readOnly()) return false
+      return true
+    } catch {
+      return false
+    }
+  }
+  const tightenExistingTails = () => {
+    if (tailPermsTightened || tailPermSweep !== undefined || process.platform === 'win32' || tailDir === undefined || !tailsAcceptingWrites || tailsDisposed || disposed) return
+    const lease = captureTailLease()
+    if (lease === undefined) return
+    const checkLease = () => {
+      if (!tailsAcceptingWrites || tailsDisposed || disposed) throw Object.assign(new Error('chat tail writer stopped'), { code: 'ELOCKLOST' })
+      if (typeof rt.assertTeamWriteLease === 'function') rt.assertTeamWriteLease(lease, 'tail:perms')
+      else if (readOnly()) throw Object.assign(new Error('This host cannot write the Bot team (tail:perms)'), { code: 'bot/read-only' })
+    }
+    const run = (async () => {
+      let guard
+      try {
+        guard = await openTailDir({ create: false, check: checkLease })
+        if (guard === undefined) {
+          checkLease()
+          tailPermsTightened = true
+          return
+        }
+        const checkChild = () => {
+          checkLease()
+          guard.assertSame()
+        }
+        checkChild()
+        const entries = await readdir(tailDir, { withFileTypes: true }).catch(() => [])
+        for (const entry of entries) {
+          if (!entry.isFile() || (!entry.name.endsWith('.json') && !entry.name.endsWith('.tmp'))) continue
+          await tightenTailFile(join(tailDir, entry.name), checkChild)
+        }
+        checkChild()
+        tailPermsTightened = true
+      } catch { /* lease lost or directory changed: stop; best-effort POSIX tightening */ } finally {
+        await guard?.close()
+      }
+    })().finally(() => {
+      if (tailPermSweep === run) tailPermSweep = undefined
+    })
+    tailPermSweep = run
+  }
+  const scheduleTailPermsTighten = () => {
+    if (tailPermsTightened || process.platform === 'win32' || tailDir === undefined || !tailsAcceptingWrites || tailsDisposed || disposed) return
+    if (captureTailLease() !== undefined) {
+      tightenExistingTails()
+      return
+    }
+    if (typeof rt.load === 'function' && rt.hasLoaded?.() === false && !tailPermsLoadWired) {
+      tailPermsLoadWired = true
+      void Promise.resolve()
+        .then(() => (disposed || tailsDisposed || !tailsAcceptingWrites ? undefined : rt.load()))
+        .then(() => tightenExistingTails())
+        .catch(() => {})
+    }
+  }
+  scheduleTailPermsTighten()
   const assertTailWriteAllowed = (lease, botId, sessionId, seq, { allowDeleting = false } = {}) => {
     if (tailsDisposed) throw Object.assign(new Error(`chat tail writer stopped for ${botId}`), { code: 'ELOCKLOST' })
     if (typeof rt.assertTeamWriteLease === 'function') {
@@ -7875,12 +8385,15 @@ export function install(rt) {
     }
   }
   const isExpectedTailAbort = error => error?.code === 'ETAILSTALE' || error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only'
-  const persistTail = (botId, sessionId, tail, { revision, flushSession } = {}) => {
+  // `expectRevision` is the revision a rebuild read its pages at: the write lands only while the
+  // log is still there (before any `flushSession` flush), otherwise it reads the log again.
+  const persistTail = (botId, sessionId, tail, { revision, flushSession, expectRevision, liveSession } = {}) => {
     const target = safeTailFile(botId)
     if (target === undefined || tail === null || tail === undefined) return
-    if (!tailsAcceptingWrites || tailsDisposed || deletingBots.has(botId) || rt.botOf?.(botId) === undefined || rt.chatOf?.(botId) !== sessionId) return
+    if (!tailsAcceptingWrites || tailsDisposed || deletingBots.has(botId) || pendingVerifyTails.has(sessionId) || rt.botOf?.(botId) === undefined || rt.chatOf?.(botId) !== sessionId) return
     const lease = captureTailLease()
     if (lease === undefined) return
+    scheduleTailPermsTighten()
     const seq = (tailWriteSeq.get(botId) ?? 0) + 1
     tailWriteSeq.set(botId, seq)
     const snapshot = {
@@ -7891,33 +8404,109 @@ export function install(rt) {
       ...(tail.latestTurn !== undefined ? { latestTurn: tail.latestTurn } : {}),
       ...(tail.carried === true ? { carried: true } : {}),
     }
-    pendingTailSnapshots.set(botId, { lease, sessionId, seq, target, snapshot, revision })
+    const pendingEntry = { lease, sessionId, seq, target, snapshot, revision, expectRevision }
+    pendingTailSnapshots.set(botId, pendingEntry)
     const prevQueue = tailWrites.get(botId) ?? Promise.resolve()
     const run = prevQueue.then(async () => {
       const checkCommit = () => assertTailWriteAllowed(lease, botId, sessionId, seq)
       checkCommit()
-      if (flushSession !== undefined && typeof ctx.sessions?.flush === 'function') {
-        await ctx.sessions.flush(flushSession).catch(() => {})
+      if (expectRevision !== undefined) {
+        const now = await statSessionRevision(sessionId)
         checkCommit()
+        if (now.status !== 'ok' || now.revision !== expectRevision) {
+          if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+          if (tailsAcceptingWrites && !tailsDisposed && !disposed) {
+            if (!fillingTails.has(sessionId)) {
+              // The log moved or rolled back since the read: rebuild with replaceStale: true so
+              // stale in-memory tail fields from the superseded revision are never merged back.
+              void fillTail(sessionId, { replaceStale: true, flushSession })
+            } else if (flushSession !== undefined) {
+              deferTailFlush(sessionId, flushSession, { overwrite: false })
+            }
+          }
+          return
+        }
+        pendingEntry.expectRevision = undefined
       }
-      const resolvedRevision = revision ?? await sessionRevisionOf(sessionId)
+      let flushed = true
+      if (flushSession !== undefined && typeof ctx.sessions?.flush === 'function') {
+        flushed = await ctx.sessions.flush(flushSession).then(result => result !== false, () => false)
+        checkCommit()
+        if (!flushed && tailsAcceptingWrites && !tailsDisposed && !disposed) {
+          if (!fillingTails.has(sessionId)) {
+            staleRefreshPending.add(sessionId)
+            if (!staleLiveOverlays.has(sessionId)) staleLiveOverlays.set(sessionId, {})
+            incompleteRetryAt.set(sessionId, Date.now() + INCOMPLETE_TAIL_RETRY_COOLDOWN_MS)
+          }
+          deferTailFlush(sessionId, flushSession, { overwrite: false })
+        }
+      }
+      // After a failed flush the log may lack these live updates: write without a revision.
+      const resolvedRevision = revision === null || !flushed
+        ? undefined
+        : revision !== undefined
+          ? revision
+          : (await statSessionRevision(sessionId)).revision
       checkCommit()
+      // Cached lastBotAt/latestTurn were only verified against `verifiedRevision`; when the log
+      // has moved on, rebuild them from it instead of stamping them anew.
+      const inherited = inheritedTails.get(sessionId)
+      if (revision === undefined && inherited !== undefined && resolvedRevision !== inherited.verifiedRevision) {
+        if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+        if (tailsAcceptingWrites && !tailsDisposed && !disposed) {
+          const rebuildFlush = (!flushed ? flushSession : undefined)
+            ?? (flushSession === undefined ? (activeTailSession(sessionId) ?? liveSession) : undefined)
+          if (!fillingTails.has(sessionId)) {
+            void fillTail(sessionId, { replaceStale: true, ...(rebuildFlush !== undefined ? { flushSession: rebuildFlush } : {}) })
+          } else if (rebuildFlush !== undefined) {
+            deferTailFlush(sessionId, rebuildFlush, { overwrite: false })
+          }
+        }
+        return
+      }
+      // Carry the verified revision onto the pending snapshot so a synchronous
+      // shutdown flush after this point preserves it instead of dropping revision.
+      pendingEntry.revision = resolvedRevision
       const payload = JSON.stringify({
         ...snapshot,
-        ...(resolvedRevision !== undefined ? { revision: resolvedRevision } : {}),
+        ...(typeof resolvedRevision === 'string' && resolvedRevision !== '' ? { revision: resolvedRevision } : {}),
       })
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      let guard
+      let tempMayExist = false
       try {
-        await mkdir(tailDir, { recursive: true })
-        checkCommit()
-        await writeFile(temp, payload, 'utf8')
-        await replaceFile(temp, target, checkCommit, { sync: true })
+        guard = await openTailDir({ create: true, check: checkCommit })
+        const checkChild = () => {
+          checkCommit()
+          guard.assertSame()
+        }
+        checkChild()
+        tempMayExist = true
+        await writeTailTemp(temp, payload, checkChild)
+        // replaceFile runs checkChild with no await before every rename attempt, Windows retries included.
+        // Clear tempMayExist and pendingTailSnapshots synchronously inside onReplaced so no
+        // microtask gap remains between renameSync and a concurrent disposeChatTails().
+        await replaceFile(temp, target, checkChild, {
+          sync: true,
+          onReplaced: () => {
+            tempMayExist = false
+            if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+          },
+        })
       } catch (error) {
-        await unlink(temp).catch(() => {})
+        // Remove our temp only while chat-tails is still the directory it was made in.
+        if (tempMayExist && error?.code !== 'EEXIST' && guard?.isSame() && holdsTailLease(lease, `tail:${botId}`)) {
+          await unlink(temp).catch(() => {})
+        }
+        if (error?.code === TAIL_DIR_LINK) {
+          warnTailDirLink(error)
+          return
+        }
         if (!tailsDisposed && !isExpectedTailAbort(error)) {
           rt.warn('ds-bot: chat tail for %s not saved: %s', botId, error)
         }
       } finally {
+        await guard?.close()
         if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
       }
     })
@@ -7944,22 +8533,43 @@ export function install(rt) {
     const existing = tails.get(freshId)
     const merged = mergeTail(existing, carried)
     tails.set(freshId, merged)
+    clearPendingVerify(freshId)
+    fillingTails.delete(freshId)
+    staleLiveOverlays.delete(freshId)
+    staleRefreshPending.delete(freshId)
+    pendingTailTurns.delete(freshId)
+    inheritedTails.delete(freshId)
     incompleteTails.delete(freshId)
     incompleteRetryAt.delete(freshId)
     cappedTails.delete(freshId)
+    pendingTailFlushes.delete(freshId)
     persistTail(botId, freshId, merged)
   }
   const removeTailArtifacts = async (botId, lease) => {
     const path = safeTailFile(botId)
     if (path === undefined || lease === undefined) return
-    assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
-    rmSync(path, { force: true })
-    const prefix = `${botId}.json.`
-    const entries = await readdir(tailDir).catch(() => [])
-    for (const name of entries) {
-      if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue
-      assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
-      try { unlinkSync(join(tailDir, name)) } catch { /* best-effort orphan sweep */ }
+    const checkLease = () => assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
+    let guard
+    try {
+      guard = await openTailDir({ create: false, check: checkLease, tighten: false })
+      if (guard === undefined) return
+      const checkChild = () => {
+        checkLease()
+        guard.assertSame()
+      }
+      checkChild()
+      rmSync(path, { force: true })
+      const prefix = `${botId}.json.`
+      const entries = await readdir(tailDir).catch(() => [])
+      for (const name of entries) {
+        if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue
+        checkChild()
+        try { unlinkSync(join(tailDir, name)) } catch { /* best-effort orphan sweep */ }
+      }
+    } catch (error) {
+      if (error?.code !== TAIL_DIR_LINK) throw error
+    } finally {
+      await guard?.close()
     }
   }
   const dropBotTail = async (botId) => {
@@ -8001,11 +8611,17 @@ export function install(rt) {
     incompleteRetryAt.clear()
     cappedTails.clear()
     verifiedTails.clear()
+    clearAllPendingVerifies()
+    inheritedTails.clear()
     pendingTailTurns.clear()
+    pendingTailFlushes.clear()
+    tailPermsTightened = false
+    scheduleTailPermsTighten()
   })
   const flushPendingTailsSync = () => {
     for (const [botId, entry] of [...pendingTailSnapshots.entries()]) {
       pendingTailSnapshots.delete(botId)
+      if (entry.expectRevision !== undefined) continue
       try {
         assertTailWriteAllowed(entry.lease, botId, entry.sessionId, entry.seq)
       } catch {
@@ -8014,16 +8630,30 @@ export function install(rt) {
       // Supersede the queued async write so it skips once resumed.
       tailWriteSeq.set(botId, entry.seq + 1)
       const temp = `${entry.target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      const checkCommit = () => assertTailWriteAllowed(entry.lease, botId, entry.sessionId, entry.seq + 1)
+      let guard
+      let tempMayExist = false
       try {
-        mkdirSync(tailDir, { recursive: true })
-        writeFileSync(temp, JSON.stringify({
+        guard = openTailDirSync(checkCommit)
+        const checkChild = () => {
+          checkCommit()
+          guard.assertSame()
+        }
+        checkChild()
+        tempMayExist = true
+        writeTailTempSync(temp, JSON.stringify({
           ...entry.snapshot,
-          ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
-        }), 'utf8')
-        assertTailWriteAllowed(entry.lease, botId, entry.sessionId, entry.seq + 1)
-        replaceFileSync(temp, entry.target)
-      } catch {
-        try { unlinkSync(temp) } catch { /* ignore */ }
+          ...(typeof entry.revision === 'string' && entry.revision !== '' ? { revision: entry.revision } : {}),
+        }))
+        replaceFileSync(temp, entry.target, checkChild)
+        tempMayExist = false
+      } catch (error) {
+        if (tempMayExist && error?.code !== 'EEXIST' && guard?.isSame() && holdsTailLease(entry.lease, `tail:${botId}`)) {
+          try { unlinkSync(temp) } catch { /* ignore */ }
+        }
+        if (error?.code === TAIL_DIR_LINK) warnTailDirLink(error)
+      } finally {
+        guard?.close()
       }
     }
   }
@@ -8032,8 +8662,10 @@ export function install(rt) {
     // before store.js flips `stopped = true` during parallel Cordis disposal.
     tailsAcceptingWrites = false
     offTailAdopted?.()
+    clearAllPendingVerifies()
     flushPendingTailsSync()
-    return Promise.allSettled([...tailWrites.values()]).finally(() => {
+    const inFlight = [...tailWrites.values(), ...(tailPermSweep === undefined ? [] : [tailPermSweep])]
+    return Promise.allSettled(inFlight).finally(() => {
       tailsDisposed = true
       deletingBots.clear()
     })
@@ -8072,59 +8704,127 @@ export function install(rt) {
     tails.set(sessionId, next)
     return next
   }
-  const fillTail = async (sessionId, { replaceStale = false } = {}) => {
-    // Walk newest pages back until both a previewable row and the latest turn number are known;
-    // chats almost always find both on page one, and a long tool turn that splits across
-    // the 60-event boundary keeps walking until it recovers its turn number.
+  // A log that keeps moving while its pages are read is read again a few times, then retried later.
+  const TAIL_READ_DRIFT_REREADS = 3
+  const fillTail = async (sessionId, { replaceStale = false, flushSession } = {}) => {
+    // Walk newest pages back until a previewable row, the latest turn number and the latest Bot
+    // reply are known; chats almost always find all three on page one, and a long tool turn that
+    // splits across the 60-event boundary keeps walking until it recovers its turn number.
     const runToken = Symbol('fillTail')
     fillingTails.set(sessionId, runToken)
+    const pendingVerify = pendingVerifyTails.get(sessionId)
+    const startFlush = flushSession ?? pendingVerify?.flushSession
+    if (pendingVerify !== undefined) clearPendingVerify(sessionId)
+    const carriedFlush = pendingTailFlushes.get(sessionId)
+    const initialFlush = startFlush ?? (carriedFlush?.runToken === undefined ? carriedFlush?.session : undefined)
+    if (initialFlush !== undefined) pendingTailFlushes.set(sessionId, { session: initialFlush, runToken })
+    else pendingTailFlushes.delete(sessionId)
+    // A rebuild keeps one live overlay until it publishes, so a failed or drifted read hands it
+    // on to the retry instead of dropping live updates. The overlay only holds live updates that
+    // arrived once this rebuild (or an earlier attempt at it) started: older ones may belong to a
+    // log that was rolled back, and the read brings back the survivors. Pending turn/end flushes
+    // live in `pendingTailFlushes` (bound to `runToken` while a read is active) so both cold and
+    // replaceStale reads flush without leaving orphan overlays.
+    let liveOverlay
     if (replaceStale) {
       staleRefreshPending.add(sessionId)
-      staleLiveOverlays.set(sessionId, { runToken })
+      liveOverlay = staleLiveOverlays.get(sessionId) ?? {}
+      liveOverlay.runToken = runToken
+      staleLiveOverlays.set(sessionId, liveOverlay)
     }
     const prevAtStart = tails.get(sessionId)
     try {
-      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
-      const revisionBeforeRead = typeof serviceOf(ctx, 'sessionPersistence')?.stat === 'function'
-        ? await sessionRevisionOf(sessionId)
-        : undefined
-      let beforeSeq
+      let statBeforeRead
       let latest
       let lastBotAt
-      let hasMoreRemaining = false
-      let latestTurn = await projectionLatestTurn(sessionId)
-      for (let pages = 0; pages < 10; pages += 1) {
-        const page = await ctx.sessionController.page({
-          address: { kind: 'session', sessionId },
-          ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-          maxMessages: EARLIER_PAGE,
-        }, signal)
-        const events = page.records.map(record => record.event)
-        for (const event of events) {
-          latestTurn = maxTurn(latestTurn, positiveTurn(event?.data?.turn))
-        }
-        if (latest === undefined) {
-          // A cold page can start inside a hidden exchange. Use its turn before showing its text.
-          const seedTurn = page.hasMore && events[0]?.type !== 'turn/start' && (state.exchangeTurns[sessionId]?.length ?? 0) > 0
-            ? await turnBefore(sessionId, events[0]?.seq, signal)
-            : undefined
-          const reversed = displayItems(sessionId, events, undefined, seedTurn).reverse()
-          const found = reversed.find(item => PREVIEWABLE.has(item.kind))
-          if (found !== undefined) {
-            latest = { lastAt: found.time ?? 0, preview: previewText(found) }
-            const botRow = reversed.find(isBotReplyItem)
-            if (botRow !== undefined) lastBotAt = botRow.time ?? 0
+      let latestTurn
+      let hasMoreRemaining
+      for (let attempt = 0; ; attempt += 1) {
+        const queuedFlush = pendingTailFlushes.get(sessionId)
+        const flushNow = queuedFlush?.runToken === runToken ? queuedFlush.session : undefined
+        if (flushNow !== undefined) {
+          pendingTailFlushes.delete(sessionId)
+          const flushed = await flushTailSession(flushNow)
+          if (fillingTails.get(sessionId) !== runToken) return
+          if (!flushed && pendingTailFlushes.get(sessionId)?.runToken !== runToken) {
+            pendingTailFlushes.set(sessionId, { session: flushNow, runToken })
           }
         }
-        hasMoreRemaining = Boolean(page.hasMore) && events.length > 0
-        if (latest !== undefined && latestTurn !== undefined) break
-        if (!hasMoreRemaining) break
-        beforeSeq = events[0]?.seq
+        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        statBeforeRead = await statSessionRevision(sessionId)
+        if (fillingTails.get(sessionId) !== runToken) return
+        let beforeSeq
+        latest = undefined
+        lastBotAt = undefined
+        hasMoreRemaining = false
+        latestTurn = await projectionLatestTurn(sessionId)
+        for (let pages = 0; pages < 10; pages += 1) {
+          const page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId },
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+            maxMessages: EARLIER_PAGE,
+          }, signal)
+          const events = page.records.map(record => record.event)
+          for (const event of events) {
+            latestTurn = maxTurn(latestTurn, positiveTurn(event?.data?.turn))
+          }
+          if (latest === undefined || lastBotAt === undefined) {
+            // A cold page can start inside a hidden exchange. Use its turn before showing its text.
+            const seedTurn = page.hasMore && events[0]?.type !== 'turn/start' && (state.exchangeTurns[sessionId]?.length ?? 0) > 0
+              ? await turnBefore(sessionId, events[0]?.seq, signal)
+              : undefined
+            const reversed = displayItems(sessionId, events, undefined, seedTurn).reverse()
+            if (latest === undefined) {
+              const found = reversed.find(item => PREVIEWABLE.has(item.kind))
+              if (found !== undefined) latest = { lastAt: found.time ?? 0, preview: previewText(found) }
+            }
+            if (latest !== undefined && lastBotAt === undefined) {
+              const botRow = reversed.find(isBotReplyItem)
+              if (botRow !== undefined) lastBotAt = botRow.time ?? 0
+            }
+          }
+          hasMoreRemaining = Boolean(page.hasMore) && events.length > 0
+          // Several user messages in a row can push the latest Bot reply past page one.
+          if (latest !== undefined && latestTurn !== undefined && lastBotAt !== undefined) break
+          if (!hasMoreRemaining) break
+          beforeSeq = events[0]?.seq
+        }
+        if (fillingTails.get(sessionId) !== runToken) return
+        // The pages describe `statBeforeRead` only while the log is still there. When it moved
+        // during the read, discard unconfirmed live updates from the superseded revision (keeping
+        // any pending flush) and read again from the new revision.
+        const statAfterRead = await statSessionRevision(sessionId)
+        if (fillingTails.get(sessionId) !== runToken) return
+        if (statAfterRead.status === statBeforeRead.status && statAfterRead.revision === statBeforeRead.revision) break
+        pendingTailTurns.delete(sessionId)
+        if (!replaceStale) {
+          // A cold read that saw the log move or roll back mid-read upgrades in place to
+          // replaceStale so live updates collected on the superseded revision are never merged back.
+          replaceStale = true
+          staleRefreshPending.add(sessionId)
+          liveOverlay = { runToken }
+          staleLiveOverlays.set(sessionId, liveOverlay)
+        } else if (liveOverlay !== undefined) {
+          delete liveOverlay.lastAt
+          delete liveOverlay.preview
+          delete liveOverlay.lastBotAt
+          delete liveOverlay.latestTurn
+        }
+        if (attempt + 1 >= TAIL_READ_DRIFT_REREADS) {
+          throw Object.assign(new Error(`chat tail log kept moving during the read: ${sessionId}`), { code: 'ETAILDRIFT' })
+        }
       }
-      if (fillingTails.get(sessionId) !== runToken) return
+      const revisionBeforeRead = statBeforeRead.status === 'ok'
+        ? statBeforeRead.revision
+        : statBeforeRead.status === 'error'
+          ? null
+          : undefined
       const prev = tails.get(sessionId)
       const bufferedTurn = pendingTailTurns.get(sessionId)
       pendingTailTurns.delete(sessionId)
+      const queuedFlush = pendingTailFlushes.get(sessionId)
+      const lateFlush = queuedFlush?.runToken === runToken ? queuedFlush.session : undefined
+      if (queuedFlush?.runToken === runToken) pendingTailFlushes.delete(sessionId)
       const overlay = replaceStale && staleLiveOverlays.get(sessionId)?.runToken === runToken
         ? staleLiveOverlays.get(sessionId)
         : undefined
@@ -8157,7 +8857,7 @@ export function install(rt) {
       if (replaceStale) {
         const overlayHasPreview = overlay?.lastAt !== undefined && overlay?.preview !== undefined
         const overlayHasData = overlayHasPreview || overlay?.lastBotAt !== undefined || overlay?.latestTurn !== undefined
-        concurrentLiveUpdate = overlayHasData
+        concurrentLiveUpdate = overlayHasData || lateFlush !== undefined
         if (overlayHasData) {
           const base = overlayHasPreview && overlay.lastAt > incoming.lastAt
             ? { lastAt: overlay.lastAt, preview: overlay.preview }
@@ -8175,10 +8875,12 @@ export function install(rt) {
           merged = incoming
         }
       } else {
-        concurrentLiveUpdate = prev !== prevAtStart
+        concurrentLiveUpdate = prev !== prevAtStart || bufferedTurn !== undefined || lateFlush !== undefined
         merged = mergeTail(prev, incoming)
       }
       tails.set(sessionId, merged)
+      // The rebuilt fields come from the log itself, so nothing inherited from the cache is left.
+      if (replaceStale) inheritedTails.delete(sessionId)
       // Only persist when we either found a previewable row or reached the start of the
       // Session. A 10-page cap stop with remaining history is stored in `cappedTails` so
       // we avoid persisting an unconfirmed empty tail without self-retrying every chatTail().
@@ -8193,8 +8895,13 @@ export function install(rt) {
         verifiedTails.add(sessionId)
         const currentBotId = ownChatBotOf(sessionId)
         if (currentBotId !== undefined) {
+          // A turn/end that arrived during the read is flushed before the revision is read; the
+          // write first checks the log is still at the revision the pages were read at.
+          const publishFlush = lateFlush ?? (concurrentLiveUpdate ? startFlush : undefined)
           persistTail(currentBotId, sessionId, merged, {
-            revision: concurrentLiveUpdate ? undefined : revisionBeforeRead,
+            revision: publishFlush !== undefined ? undefined : revisionBeforeRead,
+            ...(typeof revisionBeforeRead === 'string' ? { expectRevision: revisionBeforeRead } : {}),
+            ...(publishFlush !== undefined ? { flushSession: publishFlush } : {}),
           })
         }
       }
@@ -8202,9 +8909,21 @@ export function install(rt) {
     } catch {
       if (fillingTails.get(sessionId) !== runToken) return
       pendingTailTurns.delete(sessionId)
-      if (staleLiveOverlays.get(sessionId)?.runToken === runToken) staleLiveOverlays.delete(sessionId)
+      const keepForRetry = tails.get(sessionId) !== null && tails.has(sessionId)
+      const failedOverlay = staleLiveOverlays.get(sessionId)
+      if (failedOverlay?.runToken === runToken) {
+        // Keep the live overlay for the retry; only this run's token goes.
+        if (replaceStale && keepForRetry) delete failedOverlay.runToken
+        else staleLiveOverlays.delete(sessionId)
+      }
+      const failedFlush = pendingTailFlushes.get(sessionId)
+      if (failedFlush?.runToken === runToken) {
+        if (keepForRetry) delete failedFlush.runToken
+        else pendingTailFlushes.delete(sessionId)
+      }
       if (tails.get(sessionId) === null) {
         tails.delete(sessionId)
+        staleRefreshPending.delete(sessionId)
       } else if (tails.has(sessionId)) {
         // Keep current preview in memory for display, block persisting unverified/partial data,
         // and schedule a retry after cooldown (preserving `replaceStale` if this was a revision refresh).
@@ -8214,6 +8933,8 @@ export function install(rt) {
       }
     } finally {
       if (fillingTails.get(sessionId) === runToken) fillingTails.delete(sessionId)
+      if (pendingTailFlushes.get(sessionId)?.runToken === runToken) pendingTailFlushes.delete(sessionId)
+      if (staleLiveOverlays.get(sessionId)?.runToken === runToken) staleLiveOverlays.delete(sessionId)
     }
   }
   rt.chatTail = sessionId => {
@@ -8229,6 +8950,11 @@ export function install(rt) {
     if ((incompleteTails.has(sessionId) || staleRefreshPending.has(sessionId)) && !fillingTails.has(sessionId)) {
       const nextTry = incompleteRetryAt.get(sessionId) ?? 0
       if (Date.now() >= nextTry) void fillTail(sessionId, { replaceStale: staleRefreshPending.has(sessionId) })
+    } else {
+      const pendingVerify = pendingVerifyTails.get(sessionId)
+      if (pendingVerify !== undefined && !pendingVerify.inFlight && !fillingTails.has(sessionId) && Date.now() >= pendingVerify.retryAt) {
+        verifyHydratedTail(sessionId)
+      }
     }
     return tails.get(sessionId) ?? undefined
   }
@@ -8251,6 +8977,9 @@ export function install(rt) {
       }
       if (isPresented && items.length === 0) pendingPresentedTail.add(session.id)
       const overlay = staleLiveOverlays.get(session.id)
+      // Any fillTail in flight (cold or replaceStale) or waiting to retry keeps the turn/end flush
+      // until it publishes, without creating an orphan staleLiveOverlays entry.
+      if (isTurnEnd) deferTailFlush(session.id, session)
       let changed = false
       if (eventTurn !== undefined) {
         if (overlay !== undefined) overlay.latestTurn = maxTurn(overlay.latestTurn, eventTurn)
@@ -8286,20 +9015,29 @@ export function install(rt) {
       if (isTurnEnd && pendingPresentedTail.delete(session.id)) {
         if (botId !== undefined && !deletingBots.has(botId)) {
           void (async () => {
-            if (typeof ctx.sessions?.flush === 'function') await ctx.sessions.flush(session).catch(() => {})
+            const flushed = await flushTailSession(session)
             if (tailsDisposed || disposed || deletingBots.has(botId) || rt.chatOf?.(botId) !== session.id) return
             if (!tails.has(session.id)) tails.set(session.id, null)
-            await fillTail(session.id, { replaceStale: true })
+            await fillTail(session.id, { replaceStale: true, ...(flushed || !canFlushTails() ? {} : { flushSession: session }) })
           })()
         }
         return
       }
+      const pendingVerify = pendingVerifyTails.get(session.id)
+      if (pendingVerify !== undefined && (changed || isTurnEnd)) {
+        pendingVerify.dirty = true
+        if (isTurnEnd) pendingVerify.flushSession = session
+        if (!pendingVerify.inFlight && !fillingTails.has(session.id)) {
+          if (Date.now() >= pendingVerify.retryAt) verifyHydratedTail(session.id)
+          else scheduleVerifyRetry(session.id, pendingVerify)
+        }
+      }
       // On `turn/end`, refresh the persisted revision after the session log flushes so
       // non-previewable trailing events (`step/end`, `turn/end`) do not cause revision drift on restart.
-      if ((changed || isTurnEnd) && botId !== undefined && !fillingTails.has(session.id) && !incompleteTails.has(session.id) && !staleRefreshPending.has(session.id) && !cappedTails.has(session.id)) {
+      if ((changed || isTurnEnd) && botId !== undefined && !fillingTails.has(session.id) && !incompleteTails.has(session.id) && !staleRefreshPending.has(session.id) && !pendingVerifyTails.has(session.id) && !cappedTails.has(session.id)) {
         const current = tails.get(session.id)
         if (current !== null && current !== undefined) {
-          persistTail(botId, session.id, current, isTurnEnd ? { flushSession: session } : {})
+          persistTail(botId, session.id, current, isTurnEnd ? { flushSession: session } : { liveSession: session })
         }
       }
     } catch { /* a tail miss must never take out the other listeners */ }
@@ -8779,12 +9517,17 @@ export function install(rt) {
     const hasQueuedGroupInput = place.roomId !== undefined
       && !samePartStalled
       && ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0)
-    if (manualClean && (
-      activeWorkSignals(agent).hasLiveActivity
-      || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
-      || hasQueuedGroupInput
-    )) {
-      throw new Error('Wait for the current turn to finish before starting a new part')
+    if (manualClean) {
+      const signals = activeWorkSignals(agent)
+      if (manualAllowed && place.roomId === undefined && signals.hasDelegatedWorkWait
+        && signals.reasons.length === 1 && signals.reasons[0] === 'waiting-work') {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+      if (signals.hasLiveActivity
+        || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
+        || hasQueuedGroupInput) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
     }
     const hadStalledSwitch = isStalledSwitchingEntry(targetId)
     const moved = manualClean

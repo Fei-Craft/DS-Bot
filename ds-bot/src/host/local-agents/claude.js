@@ -139,16 +139,20 @@ export class ClaudeEngine {
       && session.pendingHooks.size === 0
   }
 
-  steer(session, input) {
-    return session.steer(input)
+  steer(session, input, opts) {
+    return session.steer(input, opts)
   }
 
   cancel(session) {
     session.cancel()
   }
 
-  compact(session) {
-    return session.compact()
+  hasPendingCancel(session) {
+    return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
+  }
+
+  compact(session, opts) {
+    return session.compact(opts)
   }
 
   // The adapter stopped reading this session. A process takes its model and tool
@@ -992,14 +996,18 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onDispatch } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     await this.waitForCancel(signal)
-    if (this.dead) {
+    if (this.dead || this.retired) {
       throw Object.assign(
         new Error(`${this.engine.engine.name} exited`),
         { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
       )
     }
+    signal?.throwIfAborted()
+    beforeDispatch?.(true)
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -1013,17 +1021,18 @@ class ClaudeSession {
     this.pendingPrompts += 1
     this.settledTurn = false
     this.running = true
+    onBeforeSend?.()
     this.write({ type: 'user', message: { role: 'user', content: claudeContent(blocks) } })
-    if (!this.dead) onDispatch?.()
+    if (!this.dead && !signal?.aborted) onDispatch?.()
   }
 
-  steer(input) {
-    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }])
+  steer(input, opts) {
+    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }], opts)
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
-  compact() {
-    void this.prompt([{ type: 'text', text: '/compact' }]).catch((error) => {
+  compact({ signal, beforeDispatch, onDispatch } = {}) {
+    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
       this.emit({ type: 'error', error })
     })
     return true

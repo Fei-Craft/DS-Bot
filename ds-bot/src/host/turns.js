@@ -2,7 +2,7 @@
 // diagnostics, and normalized turn lifecycle forwarding to `dsh-adapter.js` (`coordDb`).
 import { createHash, randomUUID } from 'node:crypto'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
-import { LlmError } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
@@ -247,6 +247,13 @@ export function prematureCutOff(usage, route) {
 // actually calling a tool or handing off with @Name (#469).
 const PROMISED_WORK = /(?:^(?:收到|好的|明白|好|行|没问题|了解)[，,、。.!！：\s]*(?:我(?:现在|这就|先|马上|立刻|去|来)?(?:开始|着手|去|来|准备)?(?:排查|检查|调查|查看|看看|搜索|搜一下|分析|处理|执行|运行|跑一下|修改|修复|实现|编写|整理|验证|测试|读一下|翻一下)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|(?:现在|马上|立刻)?(?:开始|着手)(?:执行|处理|排查|检查|调查|干活|开工)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|开工(?:[。！!，,\s]|$))|^(?:开工(?:[。！!，,\s]|$)|我(?:现在|这就|先|马上|立刻)(?:开始|着手|去)(?:排查|检查|调查|查看|搜索|分析|处理|执行|运行|修改|修复|实现|编写|整理|验证|测试)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了))|\b(?:(?:i\s+will|i'll|let\s+me|going\s+to)\s+(?:start|begin|check|look\s+into|investigate|search|run|inspect|read|fix|implement|work\s+on)\b|(?:starting|beginning)\s+(?:the\s+)?(?:investigation|check|search|work|execution|analysis)\b|^on\s+it[,.\s!]+(?:i'll|i\s+will|let\s+me|starting|checking)\b))/i
 export const promisesWork = text => typeof text === 'string' && text.trim().length <= 240 && PROMISED_WORK.test(text.trim())
+
+export function isHiddenBotWorkTurnFor(rt, botId, info) {
+  return info !== undefined
+    && ((info.role === 'request' && info.audience !== 'user')
+      || info.role === 'room'
+      || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
+}
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -626,6 +633,69 @@ export function install(rt) {
   const clearToolJobSuppression = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     stoppedToolJobSessions.delete(sessionId)
+  }
+
+  const MAX_LOST_USER_PROMPTS = 64
+  const lostUserPrompts = new Map()
+  // Serializes a burned-prompt reissue in sendUser with resumeBot's replay of the
+  // same session, so the two entries cannot each mint a delivery.
+  const lostPromptRecovery = new Map()
+  // Bumped whenever a lost prompt is cleared, dismissed, or persisted by another
+  // entry while a recovery is active. resumeBot captures the number before it waits,
+  // and will not send if it moved.
+  const lostPromptEpoch = new Map()
+  const bumpLostPromptEpoch = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    if (lostPromptRecovery.has(sessionId)) {
+      lostPromptEpoch.set(sessionId, (lostPromptEpoch.get(sessionId) ?? 0) + 1)
+    } else {
+      lostPromptEpoch.delete(sessionId)
+    }
+  }
+  // rpcIds minted by the in-flight lost-prompt replay (rpcId -> sessionId). Their
+  // user/message must not bump lostPromptEpoch or clear a partial-replay tail saved
+  // back to lostUserPrompts when a later item in the same batch throws.
+  const replayingLostRpcIds = new Map()
+  const clearReplayingLostRpcIds = (sessionId) => {
+    for (const [rpcId, sid] of replayingLostRpcIds) {
+      if (sid === sessionId) replayingLostRpcIds.delete(rpcId)
+    }
+  }
+  const dropLostUserPrompt = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    lostUserPrompts.delete(sessionId)
+    clearReplayingLostRpcIds(sessionId)
+    bumpLostPromptEpoch(sessionId)
+  }
+  const withLostPromptRecovery = async (sessionId, fn) => {
+    const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+    const previous = lostPromptRecovery.get(key) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(() => fn())
+    lostPromptRecovery.set(key, run)
+    try {
+      return await run
+    } finally {
+      if (lostPromptRecovery.get(key) === run) {
+        lostPromptRecovery.delete(key)
+        lostPromptEpoch.delete(key)
+      }
+    }
+  }
+  const rememberLostUserPrompt = (sessionId, items) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || !Array.isArray(items) || items.length === 0) return
+    lostUserPrompts.delete(sessionId)
+    lostUserPrompts.set(sessionId, items)
+    while (lostUserPrompts.size > MAX_LOST_USER_PROMPTS) {
+      lostUserPrompts.delete(lostUserPrompts.keys().next().value)
+    }
+  }
+  const clearLostUserPrompt = (sessionId, { unlessRpcId } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    if (unlessRpcId !== undefined) {
+      const existing = lostUserPrompts.get(sessionId)
+      if (existing?.some(item => item.rpcId === unlessRpcId)) return
+    }
+    dropLostUserPrompt(sessionId)
   }
 
   const isToolJobSuppressed = (sessionId, source, content, { consume = false } = {}) => {
@@ -1620,6 +1690,34 @@ export function install(rt) {
     else next[id] = value
     activity = next
   }
+  // Active pre-turn preparation per session (e.g. cold MCP tool startup before
+  // message injection). Reference-counted so concurrent waiters keep status visible
+  // in existing work/activity views until the last one settles, pushing a live feed
+  // update on state transitions because desktop clients do not poll live views.
+  /** @type {Map<string, {count:number, since:number}>} */
+  const preparing = new Map()
+  const beginPreparing = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return () => {}
+    let entry = preparing.get(sessionId)
+    let changed = false
+    if (entry === undefined) {
+      entry = { count: 0, since: Date.now() }
+      preparing.set(sessionId, entry)
+      changed = true
+    }
+    entry.count += 1
+    if (changed) rt.notifyLive?.()
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      entry.count -= 1
+      if (entry.count <= 0 && preparing.get(sessionId) === entry) {
+        preparing.delete(sessionId)
+        rt.notifyLive?.()
+      }
+    }
+  }
   // A line naming one of DS Bot's own team tools counts nothing here: its real
   // tool call is what DSH already tracks (shared with the adapter's own skip).
   const LOCAL_READ_TOOL = /^(?:read|view|cat|search|grep|glob|ls|find|list|fetch|browse|web_?search|web_?fetch|notebookread)\b/i
@@ -1748,10 +1846,7 @@ export function install(rt) {
 
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   const expectsReply = info => info.role === 'request'
-  const isHiddenBotWorkTurn = (botId, info) => info !== undefined
-    && ((info.role === 'request' && info.audience !== 'user')
-      || info.role === 'room'
-      || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
+  const isHiddenBotWorkTurn = (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info)
   const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
 
   const showSteps = (id, entry, upTo, lastParts) => {
@@ -1770,8 +1865,13 @@ export function install(rt) {
   rt.settleEffortReplay = (id, turn, sources, error) => {
     const failure = error === undefined ? undefined : turnFailure(error)
     const settled = new Set()
+    let forgot = false
     for (const source of sources) {
       if (source?.kind !== SOURCE_KIND) continue
+      if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
+        rt.forgetDelivery?.(source.exchangeId)
+        forgot = true
+      }
       const key = source.coordWorkId ?? source.exchangeId
       if (key === undefined || settled.has(key)) continue
       settled.add(key)
@@ -1791,11 +1891,13 @@ export function install(rt) {
       if (source.coordWorkId !== undefined) {
         rt.settleUnadmittedDelivery?.(id, turn, source, failure)
       } else if (expectsReply(source) && !answersUser(source) && rt.closedWorkOf?.(source.exchangeId) === undefined) {
-        rt.forgetDelivery?.(source.exchangeId)
         const name = rt.botOf(rt.selfOf(id))?.name ?? 'The other Bot'
         if (failure === undefined) tellSender(id, source, `${name} was stopped before it could answer your message.`, undefined, { aborted: true })
         else tellSender(id, source, `${name} could not answer your message: its model call failed (${failureLine(failure)}).`, undefined, { failure })
       }
+    }
+    if ((forgot || settled.size > 0) && rt.groupOwners.has(id)) {
+      void rt.settleRoomReports?.(rt.groupOwners.get(id).roomId).catch(err => rt.warn('ds-bot: group report settle in %s failed: %s', id, err))
     }
   }
 
@@ -1807,6 +1909,7 @@ export function install(rt) {
     const text = `${deletedName} was deleted before it could answer your message.`
     const cancelReason = `${deletedName} was deleted before this work finished.`
     const waiting = new Map()
+    let clearedPreparing = false
     for (const id of sessionIds) {
       rt.abortRoomWaiters?.(id, { left: true })
       await stopSubagents(id)
@@ -1817,13 +1920,21 @@ export function install(rt) {
           waiting.set(source.exchangeId, [id, source])
         }
       }
+      for (const pending of rt.unreadOf?.(id) ?? []) {
+        if (typeof pending?.exchangeId === 'string' && pending.exchangeId !== '') {
+          rt.forgetDelivery?.(pending.exchangeId)
+        }
+      }
       live.delete(id)
+      dropLostUserPrompt(id)
       stoppedSubagentParents.delete(id)
       stoppedToolJobSessions.delete(id)
       stoppedJobIdsBySession.delete(id)
       subagentJobParents.delete(id)
+      if (preparing.delete(id)) clearedPreparing = true
       setActivity(id, undefined)
     }
+    if (clearedPreparing) rt.notifyLive?.()
     // Stop all non-terminal SQLite works owned by this deleted Bot so parent callers wake immediately.
     const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const ownedExecutions = []
@@ -1907,9 +2018,19 @@ export function install(rt) {
 
   const activityView = () => {
     const merged = {}
+    const dmActive = new Set()
+    for (const [id, entry] of live) {
+      if (entry.turn === undefined || rt.groupOwners.has(id) || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
+      const botId = rt.chatOwners.get(id) ?? id
+      dmActive.add(botId)
+    }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
-      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) merged[rt.chatOwners.get(id) ?? id] = value
+      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+        const botId = rt.chatOwners.get(id) ?? id
+        merged[botId] = value
+        dmActive.add(botId)
+      }
     }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
@@ -1924,8 +2045,20 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs?.() ?? []) {
       if (isQuietEngineSwitch(job)) continue
-      if (job.roomId === undefined) merged[job.botId] = 'thinking'
-      else merged[job.botId ?? job.roomId] ??= 'thinking'
+      if (job.roomId === undefined) {
+        merged[job.botId] = 'thinking'
+        if (job.botId !== undefined) dmActive.add(job.botId)
+      } else {
+        merged[job.botId ?? job.roomId] ??= 'thinking'
+      }
+    }
+    for (const id of preparing.keys()) {
+      if (rt.taskOwners?.has(id)) continue
+      const owner = rt.groupOwners.get(id)
+      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      if (owner === undefined && !dmActive.has(botId)) merged[botId] = 'working'
+      else merged[botId] ??= 'working'
     }
     // Only answerable foreground DM approvals alert the Bot's own mascot; group approvals
     // live on the group row/island (#1623) and background task approvals live in the task deck.
@@ -1984,6 +2117,19 @@ export function install(rt) {
       if (job.roomId === undefined) bots[job.botId] = work
       else bots[job.botId] ??= work
     }
+    for (const [id, prep] of preparing) {
+      if (rt.taskOwners?.has(id)) continue
+      const owner = rt.groupOwners.get(id)
+      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      const existing = bots[botId]
+      if (existing !== undefined && (owner !== undefined || existing.roomId === undefined)) continue
+      bots[botId] = {
+        since: prep.since,
+        tool: 'capabilities',
+        ...(owner ? { roomId: owner.roomId } : {}),
+      }
+    }
     return bots
   }
 
@@ -2028,6 +2174,16 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs?.() ?? []) {
       if (job.roomId !== undefined && !isQuietEngineSwitch(job)) add(job.roomId, job.botId, { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.engine === true ? { engine: true } : {}), ...(job.botId === undefined ? { self: true } : {}) })
+    }
+    for (const [id, prep] of preparing) {
+      const owner = rt.groupOwners.get(id)
+      if (owner !== undefined) {
+        add(owner.roomId, owner.botId, {
+          since: prep.since,
+          tool: 'capabilities',
+          ...(prep.note ? { note: prep.note } : {}),
+        })
+      }
     }
     return rooms
   }
@@ -2164,7 +2320,15 @@ export function install(rt) {
         ? entry.at
         : undefined
       if (at !== undefined && Number.isFinite(bot.blocked.at) && bot.blocked.at > at) continue
+      const blockedSessionId = typeof bot.blocked.sessionId === 'string' && bot.blocked.sessionId !== ''
+        ? bot.blocked.sessionId
+        : undefined
+      const currentId = typeof rt.chatOf === 'function' ? rt.chatOf(botId) : undefined
       delete bot.blocked
+      if (blockedSessionId !== undefined) dropLostUserPrompt(blockedSessionId)
+      if (typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
+        dropLostUserPrompt(currentId)
+      }
       dismissed.push(botId)
     }
     if (dismissed.length > 0) await rt.save()
@@ -2546,6 +2710,82 @@ export function install(rt) {
     if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return
     const blockedCode = blocked?.roomId === undefined && !HOST_BLOCKING_CODES.has(blocked?.code) ? blocked?.code : undefined
     const code = blockedCode ?? bot.failures?.[currentId]?.code
+    if (!PAUSED_CODES.has(code) && (lostUserPrompts.has(currentId) || lostPromptRecovery.has(currentId))) {
+      await withLostPromptRecovery(currentId, async () => {
+        const lost = lostUserPrompts.get(currentId)
+        if (!Array.isArray(lost) || lost.length === 0) return
+        const epoch = lostPromptEpoch.get(currentId) ?? 0
+        // Own take does not bump the epoch. dismissBlocked, a real user/message,
+        // or sendUser's clear does, and this replay must then stop.
+        lostUserPrompts.delete(currentId)
+        const stillHeld = () => (lostPromptEpoch.get(currentId) ?? 0) === epoch
+          && rt.readOnly?.() === undefined
+          && rt.botOf(bot.id) === bot
+          && rt.chatOf(bot.id) === currentId
+        const replayRpcIds = new Set()
+        const dispatchedReplayRpcIds = new Set()
+        let nextIndex = 0
+        let keptPartialTail = false
+        try {
+          await rt.ensureCapabilities?.(currentId)
+          if (!stillHeld()) return
+          const agent = await rt.resolveAgent(currentId)
+          if (!stillHeld()) return
+          const reissued = []
+          for (; nextIndex < lost.length; nextIndex += 1) {
+            if (!stillHeld()) break
+            const item = lost[nextIndex]
+            if (typeof item.rpcId === 'string' && item.rpcId !== '') {
+              const admitted = await rt.isAdmittedForSend?.({ ref: bot, sessionId: currentId, requestId: item.rpcId, callerSupplied: true })
+              if (!stillHeld()) break
+              if (admitted === true) continue
+            }
+            const freshRpcId = randomUUID()
+            replayRpcIds.add(freshRpcId)
+            replayingLostRpcIds.set(freshRpcId, currentId)
+            await Promise.resolve(agent.followup(createUserMessage({
+              content: item.content,
+              source: { kind: 'user', rpcId: freshRpcId },
+            })))
+            dispatchedReplayRpcIds.add(freshRpcId)
+            if (typeof item.rpcId === 'string' && item.rpcId !== '') {
+              rt.noteReissuedPrompt?.(currentId, item.rpcId, freshRpcId)
+              rt.noteSendPrompted?.(currentId, freshRpcId)
+              reissued.push([item.rpcId, freshRpcId])
+            }
+          }
+          const confirmedIds = new Set()
+          for (const [fromRpcId, toRpcId] of reissued) {
+            const persisted = await rt.waitForUserMessagePersisted?.(currentId, toRpcId)
+            if (persisted !== true) continue
+            const chain = rt.collectReissuedSourceIds?.(currentId, toRpcId) ?? [toRpcId]
+            if (!chain.includes(fromRpcId)) chain.push(fromRpcId)
+            for (const requestId of chain) {
+              if (typeof requestId !== 'string' || requestId === '' || confirmedIds.has(requestId)) continue
+              confirmedIds.add(requestId)
+              rt.publishFeed?.('send-confirmed', {
+                requestId,
+                sessionId: currentId,
+                chatId: bot.id,
+                recovered: true,
+              })
+            }
+          }
+        } catch (error) {
+          const remaining = lost.slice(nextIndex)
+          if (remaining.length > 0 && !lostUserPrompts.has(currentId) && stillHeld()) {
+            rememberLostUserPrompt(currentId, remaining)
+            keptPartialTail = true
+          }
+          throw error
+        } finally {
+          for (const rpcId of replayRpcIds) {
+            if (!keptPartialTail || !dispatchedReplayRpcIds.has(rpcId)) replayingLostRpcIds.delete(rpcId)
+          }
+        }
+      })
+      return
+    }
     const text = PAUSED_CODES.has(code)
       ? (pauseNote === undefined || code !== 'TURN_PAUSED_LOOP'
           ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
@@ -2583,13 +2823,29 @@ export function install(rt) {
     void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
   })
 
-  // Track non-coordDb legacy Bot messages claimed out of an Agent's inbox during preStep
-  // before `user/message` is appended so preStep failures still settle cleanly.
   ctx.on('agent/inbox/claimed', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !rt.isBotSession(id)) return
     const source = message?.source
-    if (source?.kind !== SOURCE_KIND || source.coordWorkId !== undefined) return
+    if (source?.kind === 'user' && rt.chatOwners.has(id) && Array.isArray(message?.content) && message.content.length > 0) {
+      const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
+      if (
+        source.handoff === true
+        || source.principal !== undefined
+        || (rpcId !== undefined && (rpcId.startsWith('im:') || rpcId.startsWith('api:')))
+      ) return
+      const entry = liveOf(id)
+      const list = entry.claimedUser ??= []
+      if (rpcId === undefined || !list.some(item => item.rpcId === rpcId)) {
+        list.push({
+          rpcId,
+          content: message.content.map(block => (block !== null && typeof block === 'object' ? { ...block } : block)),
+        })
+      }
+      return
+    }
+    if (source?.kind !== SOURCE_KIND) return
+    if (source.coordWorkId !== undefined && (typeof source.exchangeId !== 'string' || source.exchangeId === '')) return
     const entry = liveOf(id)
     const list = entry.claimed ??= []
     if (source.exchangeId !== undefined && list.some(item => item.exchangeId === source.exchangeId)) return
@@ -2692,8 +2948,18 @@ export function install(rt) {
       case 'tool/ptc-dispatch-start': {
         const name = String(event.data?.name ?? '')
         const subCallId = event.data?.subCallId
+        const parentCallId = event.data?.parentCallId
+        const rootCallId = event.data?.rootCallId
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
-        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
+        // Background/yielded `run_code` scripts keep dispatching nested tools after
+        // their owning call leaves `entry.calls` (via `tool/result` or `step/end`).
+        // Only register active foreground sub-calls so background dispatches never
+        // repopulate `entry.calls` during model streaming and block `STEER_CUT`.
+        const ownerKnown = typeof parentCallId === 'string' || typeof rootCallId === 'string'
+        const ownerActive = !ownerKnown
+          || (typeof parentCallId === 'string' && entry.calls?.has(parentCallId) === true)
+          || (typeof rootCallId === 'string' && entry.calls?.has(rootCallId) === true)
+        if (ownerActive) startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -2818,6 +3084,15 @@ export function install(rt) {
         }
         break
       }
+      case 'step/end': {
+        // Any step-scoped tool/PTC sub-call that did not emit a matching completion
+        // record must never leak into the next step's model phase and block STEER_CUT.
+        if (entry.calls !== undefined && entry.calls.size > 0) {
+          entry.calls.clear()
+          showCall(id, entry)
+        }
+        break
+      }
       case 'turn/start': {
         // A model that could not be applied before is tried again now that a turn has
         // proved its Session can be reached; the first try may have come too early (#1937).
@@ -2849,6 +3124,8 @@ export function install(rt) {
         entry.askedBackWork = undefined
         entry.lastAskedBackWork = undefined
         entry.claimed = []
+        entry.claimedUser = []
+        entry.replayingLostTurn = false
         entry.joined = []
         entry.later = []
         entry.retrying = false
@@ -2929,10 +3206,25 @@ export function install(rt) {
         if (source !== undefined) {
           rt.clearToolHistoryRecovery?.(id, { source, messageId: event.data?.id ?? event.data?.message?.id })
         }
+        if (source?.kind === 'user') {
+          if (Array.isArray(entry.claimedUser) && entry.claimedUser.length > 0) {
+            entry.claimedUser = source.rpcId !== undefined
+              ? entry.claimedUser.filter(item => item.rpcId !== source.rpcId)
+              : entry.claimedUser.slice(1)
+          }
+          if (typeof source.rpcId === 'string' && source.rpcId !== '' && replayingLostRpcIds.delete(source.rpcId)) {
+            entry.replayingLostTurn = true
+          } else {
+            dropLostUserPrompt(id)
+          }
+        }
         if (source?.kind === SOURCE_KIND && Array.isArray(entry.claimed) && entry.claimed.length > 0) {
-          entry.claimed = source.exchangeId !== undefined
-            ? entry.claimed.filter(item => item.exchangeId !== source.exchangeId)
-            : entry.claimed.slice(1)
+          if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
+            entry.claimed = entry.claimed.filter(item => item.exchangeId !== source.exchangeId)
+          } else {
+            const idx = entry.claimed.findIndex(item => typeof item.exchangeId !== 'string' || item.exchangeId === '')
+            if (idx !== -1) entry.claimed.splice(idx, 1)
+          }
         }
         if (source?.kind === SOURCE_KIND && source.role === 'answer' && source.work !== undefined && source.work === entry.askedBackWork) {
           entry.askedBackWork = undefined
@@ -3264,6 +3556,8 @@ export function install(rt) {
         const joined = entry.joined ?? []
         const later = entry.later ?? []
         const claimed = entry.claimed ?? []
+        const claimedUser = entry.claimedUser ?? []
+        const replayingLostTurn = entry.replayingLostTurn === true
         const askedBackWork = entry.askedBackWork
         const texts = entry.texts.slice(entry.shown)
         const wroteText = entry.texts.length > 0
@@ -3307,6 +3601,8 @@ export function install(rt) {
         entry.askedBackWork = undefined
         entry.lastAskedBackWork = askedBackWork
         entry.claimed = []
+        entry.claimedUser = []
+        entry.replayingLostTurn = false
         entry.joined = []
         entry.later = []
         entry.since = undefined
@@ -3324,22 +3620,57 @@ export function install(rt) {
           rt.clearGroupPresented?.(id)
           break
         }
-        const suppressed = suppressedSubagent || suppressedToolJobs
-        if (suppressed) {
-          rt.dropRoomStepEcho?.(id)
-          rt.clearGroupPresented?.(id)
-          if (joined.length === 0 && later.length === 0) {
-            if (rt.groupOwners.has(id)) {
-              void rt.settleRoomReports?.(rt.groupOwners.get(id).roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
-            }
-            break
-          }
-        }
         const reason = event.data?.reason
         const rawFailure = reason?.kind === 'error' && !switched ? turnFailure(reason.error ?? reason.failure) : undefined
         const failure = rawFailure !== undefined && overflowFailure
           ? { ...rawFailure, code: rawFailure.code === REQUEST_TOO_LARGE ? REQUEST_TOO_LARGE : 'CONTEXT_WINDOW_EXCEEDED' }
           : rawFailure
+        const claimedRoomSources = claimed.filter(source => source?.role === 'room' && source.exchangeId !== info?.exchangeId)
+        const settleUncommittedClaimedRoom = (sources, { fail = false } = {}) => {
+          for (const source of sources) {
+            if (source.exchangeId === undefined) continue
+            stoppedRoomTurns.delete(source.exchangeId)
+            const waiter = roomWaiters.get(source.exchangeId)
+            if (waiter?.sessionId === id) {
+              roomWaiters.delete(source.exchangeId)
+              if (fail) waiter.fail(failure)
+              else waiter.resolve(null)
+            } else if (waiter === undefined) {
+              rt.finishLateRoomExchange?.(source.exchangeId)
+              rt.settleUnadmittedRoomCall?.(id, source, fail ? failure : undefined)
+            }
+          }
+        }
+        if (!switched) {
+          for (const source of claimed) {
+            if (typeof source?.exchangeId === 'string' && source.exchangeId !== '') {
+              rt.forgetDelivery?.(source.exchangeId)
+            }
+          }
+        }
+        const suppressed = suppressedSubagent || suppressedToolJobs
+        if (suppressed) {
+          rt.dropRoomStepEcho?.(id)
+          rt.clearGroupPresented?.(id)
+          // Joined and later items are redelivered on their own and do not close this
+          // turn's room info or pre-step claimed room sources.
+          if (!switched) {
+            settleUncommittedClaimedRoom(
+              info?.role === 'room' && info.exchangeId !== undefined
+                ? [info, ...claimedRoomSources]
+                : claimedRoomSources,
+              { fail: failure !== undefined },
+            )
+          }
+          if (joined.length === 0 && later.length === 0) {
+            if (rt.groupOwners.has(id)) {
+              const roomId = rt.groupOwners.get(id).roomId
+              void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+              void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
+            }
+            break
+          }
+        }
         if (failure !== undefined) noteTurnFailure(id, failure)
         if (failure?.code === 'HOSTED_ENGINE_ROUTE') {
           const config = session.requestHeader?.()?.config
@@ -3377,6 +3708,7 @@ export function install(rt) {
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
         if (!suppressed && failure !== undefined) {
+          if (claimedUser.length > 0) rememberLostUserPrompt(id, claimedUser)
           const endedGuard = runawayGuards.get(id)
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
@@ -3384,6 +3716,7 @@ export function install(rt) {
           if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
+          if (!replayingLostTurn) dropLostUserPrompt(id)
           clearRunawayGuard(id)
           rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
@@ -3627,16 +3960,55 @@ export function install(rt) {
             rt.finishLateRoomExchange?.(info.exchangeId)
             rt.clearGroupPresented?.(id)
           }
+          if (claimedRoomSources.length > 0 && (failure !== undefined || reason?.kind === 'aborted')) {
+            settleUncommittedClaimedRoom(claimedRoomSources, { fail: failure !== undefined })
+          }
         } else if (!retry && !suppressed && speaksInGroup(id, info)) {
-          const inRound = failure !== undefined && info === undefined && rt.failRoomTurn?.(id, failure) === true
-          if (failure !== undefined) { if (!inRound) void rt.lateRoomFailure?.(id, info ?? {}, failure) }
-          else if (reason?.kind !== 'aborted') {
+          if (failure !== undefined) {
+            const owner = rt.groupOwners.get(id)
+            const waiterExchanges = new Set(
+              claimedRoomSources
+                .map(source => source.exchangeId)
+                .filter((exchangeId) => {
+                  if (exchangeId === undefined) return false
+                  const waiter = roomWaiters.get(exchangeId)
+                  return waiter !== undefined && (
+                    waiter.sessionId === id
+                    || (owner !== undefined && waiter.botId === owner.botId && waiter.roomId === owner.roomId)
+                  )
+                }),
+            )
+            const inRound = info === undefined && rt.failRoomTurn?.(id, failure) === true
+            if (!inRound) {
+              const claimedRoom = info === undefined ? claimedRoomSources.at(-1) : undefined
+              settleUncommittedClaimedRoom(
+                claimedRoom === undefined ? claimedRoomSources : claimedRoomSources.filter(source => source !== claimedRoom),
+                { fail: true },
+              )
+              const stopped = claimedRoom?.exchangeId !== undefined && stoppedRoomTurns.delete(claimedRoom.exchangeId)
+              if (stopped) {
+                rt.finishLateRoomExchange?.(claimedRoom.exchangeId)
+                rt.clearGroupPresented?.(id)
+                rt.settleUnadmittedRoomCall?.(id, claimedRoom)
+              } else {
+                if (claimedRoom?.exchangeId !== undefined) {
+                  rt.finishLateRoomExchange?.(claimedRoom.exchangeId, { publishing: true })
+                }
+                void rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)
+              }
+            } else {
+              settleUncommittedClaimedRoom(
+                claimedRoomSources.filter(source => source.exchangeId !== undefined && !waiterExchanges.has(source.exchangeId)),
+                { fail: true },
+              )
+            }
+          } else if (reason?.kind !== 'aborted') {
             const split = groupReply()
             void Promise.resolve(rt.lateRoomReply?.(id, info ?? {}, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
               .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
-          }
-          else {
+          } else {
             rt.clearGroupPresented?.(id)
+            settleUncommittedClaimedRoom(claimedRoomSources)
             if (reason?.reason?.kind !== 'disposed' && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
               void rt.abortRoomClarification?.(id, info).catch(error => rt.warn('ds-bot: settling aborted group clarification failed: %s', error))
             }
@@ -3654,10 +4026,7 @@ export function install(rt) {
             if (source.exchangeId !== undefined && settledExchanges.has(source.exchangeId)) continue
             const sourceWork = rt.workOf?.(source)
             if (infoWork !== undefined && sourceWork !== undefined && sourceWork === infoWork) continue
-            if (source.exchangeId !== undefined) {
-              settledExchanges.add(source.exchangeId)
-              rt.forgetDelivery?.(source.exchangeId)
-            }
+            if (source.exchangeId !== undefined) settledExchanges.add(source.exchangeId)
             finish(source, '')
           }
         }
@@ -3912,7 +4281,7 @@ export function install(rt) {
 
   const markSteerCut = (id) => {
     const entry = live.get(id)
-    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts.length }
+    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts?.length ?? 0 }
   }
 
   // DSH's prompt admission wraps any unexpected failure as 'session/agent-busy' and
@@ -3961,10 +4330,12 @@ export function install(rt) {
     const entry = live.get(sessionId)
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
     latestTurns.delete(sessionId)
+    dropLostUserPrompt(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
     roomJobTurns.delete(sessionId)
+    if (preparing.delete(sessionId)) rt.notifyLive?.()
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     clearRunawayGuard(sessionId)
   }
@@ -3976,5 +4347,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }
