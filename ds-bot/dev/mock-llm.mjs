@@ -118,8 +118,36 @@ function isSummary(body) {
   return last === undefined ? undefined : summaryKind(last)
 }
 
+// The Settings input (src/host/settings-intent.js): the request is JSON with the settings
+// the window can show. A few phrases pick from it the way a model would:
+//   深色/浅色 · 字号大/小 or N号字 · 思考过程 · 安静 · 紧凑 · 用电脑 · 微信 · 全员换模型
+function planSettings(content) {
+  const { settings, models, request } = JSON.parse(content)
+  const byId = new Map(settings.map(spec => [spec.id, spec]))
+  const items = []
+  const add = (id, value) => { if (byId.has(id)) items.push(value === undefined ? { id } : { id, value }) }
+  // "Show thinking, but do not let Bots use the computer": each clause says its own no.
+  const off = pattern => request.split(/[，,。；;、\n]/).some(part => pattern.test(part) && /关|不要|别|隐藏/.test(part))
+  if (/深色|护眼|夜|晚上|dark/i.test(request)) add('color-mode', 'dark')
+  if (/浅色|light/i.test(request)) add('color-mode', 'light')
+  const size = /(\d+)\s*(?:号|px)/.exec(request)
+  if (size) add('font-size', Number(size[1]))
+  else if (/字.*大|大.*字|护眼/.test(request)) add('font-size', (byId.get('font-size')?.value ?? 14) + 2)
+  else if (/字.*小|小.*字/.test(request)) add('font-size', (byId.get('font-size')?.value ?? 14) - 1)
+  if (/行距|护眼|看着累/.test(request)) add('line-height', 1.8)
+  if (/思考/.test(request)) add('show-thinking', !off(/思考/))
+  if (/安静|别动/.test(request)) { add('bot-animation', 'quiet'); add('interface-motion', 'reduced') }
+  if (/紧凑/.test(request)) add('density', 'compact')
+  if (/主题/.test(request)) add('theme-picker')
+  if (/用电脑|操作电脑/.test(request)) add('computer-enabled', !off(/用电脑|操作电脑/))
+  if (/微信|飞书|IM/i.test(request)) add('im')
+  if (/(?:全员|所有|全部).*模型/.test(request)) for (const spec of settings) if (/^bot:.+:model$/.test(spec.id)) add(spec.id, models.find(model => model.ref !== spec.value)?.ref)
+  return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
+}
+
 function decide(body) {
   const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
