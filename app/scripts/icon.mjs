@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { characterMarkup, MASK_ID } from '../../ds-bot/src/client/characters.js'
+import { characterMarkup, MASK_ID } from '../../ds-bot/src/shared/characters.js'
 import { mockKeychainArgs } from '../src/legacy.mjs'
 
 const here = import.meta.filename
