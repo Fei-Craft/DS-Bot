@@ -656,12 +656,14 @@ export function createRoomReports(rt, deps) {
         ? `Work in "${room.name}" was stopped before your post started.`
         : `Your post in "${room.name}" did not start before DS Bot restarted.`
     } else {
+      const book = bookOf(room.id)
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
       ensureRoomLog(room)
       const from = report.fromSeq ?? (room.seq + 1)
       // Read the room book directly instead of groupRows: late member replies are logged
       // with `session: true` (so the group chat does not draw them twice), and must still
       // be included in the report to the poster, while user lines and other opening posts stay out.
-      const allRows = rt.ledger.range(bookOf(room.id), from, room.seq)
+      const allRows = rt.ledger.range(book, from, room.seq)
         .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
         .map(rowOf)
         .filter(Boolean)
@@ -719,7 +721,11 @@ export function createRoomReports(rt, deps) {
     }
 
     // Legacy sub-work compatibility if caller tracked `report.sub` through handoffs.js.
-    const work = report.sub === undefined ? undefined : rt.closeWork?.(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
+    const work = report.sub === undefined
+      ? undefined
+      : typeof rt.closeWorkAsync === 'function'
+        ? await rt.closeWorkAsync(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
+        : rt.closeWork?.(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
     const late = work === undefined && report.sub !== undefined ? rt.abandonedWork?.(report.sub) : undefined
     const rawBody = late === undefined ? text : LATE_ANSWER + text
     const long = rawBody.length > MESSAGE_INLINE_MAX ? await rt.attachLong?.(rawBody, `Group report from ${room.name}.txt`) : undefined
