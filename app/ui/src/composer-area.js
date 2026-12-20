@@ -61,7 +61,7 @@ import {
   upsertFailedSend,
 } from './failed-send-bar.js'
 import { DesktopQueueDock } from './queue-dock.js'
-import { CardErrorBoundary } from './error-boundary.js'
+import { CardErrorBoundary, SilentErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
@@ -3304,19 +3304,24 @@ export const Composer = memo(function Composer({
             h('div', { className: 'dsb-classic-footer-left dsb-bot-footer-left' },
               h('div', { className: 'dsb-composer-tools' },
                 h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
-              h(BotControls, {
-                bot,
-                roster,
+              h(SilentErrorBoundary, {
+                name: 'bot-controls',
+                resetKey: bot?.id ?? sessionId,
                 actions,
-                disabled: botControlsDisabled,
-                modelDisabled: botModelDisabled,
-                waitingForModel: isWaitingForModel,
-                openModelRef,
-                openPermissionRef,
-                openFolderRef,
-                onSelectDone: focusComposerField,
-                onReady: flushPendingBotPicker,
-              })),
+              },
+                h(BotControls, {
+                  bot,
+                  roster,
+                  actions,
+                  disabled: botControlsDisabled,
+                  modelDisabled: botModelDisabled,
+                  waitingForModel: isWaitingForModel,
+                  openModelRef,
+                  openPermissionRef,
+                  openFolderRef,
+                  onSelectDone: focusComposerField,
+                  onReady: flushPendingBotPicker,
+                }))),
             trailingControls))
         : h(Fragment, null,
           h('div', { className: 'dsb-composer-tools' },

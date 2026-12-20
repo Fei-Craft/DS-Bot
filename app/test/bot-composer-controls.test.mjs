@@ -203,6 +203,7 @@ function mount(Component, initialProps, options = {}) {
     }
     if (typeof node.type === 'function') {
       if (options.suspend?.(node.type)) return null
+      if (options.throwIn?.(node.type)) throw new Error(`simulated crash in ${node.type.name || 'component'}`)
       const key = `${path}:${node.type.name || 'anon'}:${node.props?.key ?? ''}`
       let fiber = fibers.get(key)
       if (!fiber) {
@@ -210,14 +211,20 @@ function mount(Component, initialProps, options = {}) {
         fibers.set(key, fiber)
       }
       fiber.index = 0
+      const isClass = node.type.prototype instanceof TestComponent
+      const isBoundary = isClass && (typeof node.type.getDerivedStateFromError === 'function' || typeof node.type.prototype.componentDidCatch === 'function')
       const prev = current
       current = { fiber, effects: [] }
       let rendered
       let effects = []
       try {
-        if (node.type.prototype instanceof TestComponent) {
+        if (isClass) {
           const inst = fiber.instance ?? (fiber.instance = new node.type(node.props))
           inst.props = node.props
+          if (typeof node.type.getDerivedStateFromProps === 'function') {
+            const derived = node.type.getDerivedStateFromProps(node.props, inst.state)
+            if (derived) inst.state = { ...inst.state, ...derived }
+          }
           rendered = inst.render()
         } else {
           rendered = node.type(node.props)
@@ -226,7 +233,22 @@ function mount(Component, initialProps, options = {}) {
         effects = current.effects
         current = prev
       }
-      const tree = runTree(rendered, key)
+      let tree
+      if (isBoundary) {
+        try {
+          tree = runTree(rendered, key)
+        } catch (err) {
+          const inst = fiber.instance
+          if (typeof node.type.getDerivedStateFromError === 'function') {
+            const derived = node.type.getDerivedStateFromError(err)
+            if (derived) inst.state = { ...inst.state, ...derived }
+          }
+          inst.componentDidCatch?.(err, { componentStack: '' })
+          tree = runTree(inst.render(), key)
+        }
+      } else {
+        tree = runTree(rendered, key)
+      }
       for (const fn of effects) fn()
       return tree
     }
@@ -701,4 +723,100 @@ test('cold-start Bot DM slash command queues and opens once lazy BotControls fin
     findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')),
     'queued /folder popover opens automatically once BotControls mounts',
   )
+})
+
+test('SilentErrorBoundary isolates BotControls crashes without breaking composer typing/sending and resets on bot switch', () => {
+  const roster = makeRoster()
+  roster.byId['bot-other'] = {
+    ...roster.byId['bot-research'],
+    id: 'bot-other',
+    name: 'Other Bot',
+  }
+  const telemetryErrors = []
+  const actions = {
+    ...makeActions(),
+    telemetryClientError: (payload) => { telemetryErrors.push(payload) },
+  }
+  let shouldCrash = true
+  const origConsoleError = console.error
+  console.error = () => {}
+  try {
+    const dmMounted = mount(mod.Composer, {
+      sessionId: 'bot-research',
+      placeholder: 'Message Research Bot',
+      disabled: false,
+      running: false,
+      onSend: async () => {},
+      actions,
+      useUi: sel => sel({}),
+      useRoster: sel => sel(roster),
+      useWork: sel => sel({}),
+      useSessions: sel => sel({}),
+    }, {
+      throwIn: fn => shouldCrash && fn.name === 'BotControls',
+    })
+
+    let tree = dmMounted.render()
+    assert.equal(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), undefined, 'crashing BotControls degrades cleanly to null')
+    const textarea = findOne(tree, n => n.type === 'textarea')
+    assert.ok(textarea, 'composer textarea remains mounted and usable')
+    assert.equal(telemetryErrors.length, 1)
+    assert.equal(telemetryErrors[0].where, 'ui.bot-controls')
+
+    // Switching to another Bot resets the boundary via resetKey
+    shouldCrash = false
+    tree = dmMounted.render({
+      sessionId: 'bot-other',
+      placeholder: 'Message Other Bot',
+      disabled: false,
+      running: false,
+      onSend: async () => {},
+      actions,
+      useUi: sel => sel({}),
+      useRoster: sel => sel(roster),
+      useWork: sel => sel({}),
+      useSessions: sel => sel({}),
+    })
+    assert.ok(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), 'BotControls recovers when switching to another Bot')
+  } finally {
+    console.error = origConsoleError
+  }
+})
+
+test('PopupModelMenu keeps focus in menu while adjusting effort and returns focus via onAfterPick on close', () => {
+  const roster = makeRoster()
+  const updates = []
+  const actions = makeActions(updates)
+  let afterPickCount = 0
+  const mounted = mount(mod.BotControls, {
+    bot: roster.byId['bot-research'],
+    roster,
+    actions,
+    onSelectDone: () => { afterPickCount += 1 },
+  })
+
+  // Open model menu and close without changing effort -> onAfterPick should NOT fire
+  let tree = mounted.render()
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  assert.ok(findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-menu')))
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  assert.equal(afterPickCount, 0, 'closing without picking model or effort does not steal focus')
+
+  // Open model menu, adjust thinking effort via slider -> menu stays open and focus is not stolen yet
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  const slider = findOne(tree, n => n.props?.role === 'slider')
+  assert.ok(slider, 'effort slider renders in model menu footer')
+  slider.props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  tree = mounted.render()
+  assert.ok(updates.some(u => u.id === 'bot-research' && u.patch.effort === 'high'), 'effort update persisted')
+  assert.ok(findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-menu')), 'menu remains open for further adjustments')
+  assert.equal(afterPickCount, 0, 'focus is not stolen while menu remains open')
+
+  // Closing the menu after adjusting effort invokes onAfterPick to return focus to composer
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  assert.equal(afterPickCount, 1, 'onAfterPick fires when closing menu after effort change')
 })

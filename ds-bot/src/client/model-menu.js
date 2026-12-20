@@ -483,7 +483,13 @@ export function ModelMenu(props) {
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
 function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
+  const effortChangedRef = useRef(false)
+  const handleDismiss = (reason) => {
+    const changed = effortChangedRef.current
+    effortChangedRef.current = false
+    if (changed && reason === 'escape') onAfterPick?.()
+  }
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align, handleDismiss)
   const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
@@ -493,6 +499,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
       if (disabled) return
       button.current?.focus?.()
       if (!isOpen) {
+        effortChangedRef.current = false
         picker.opened()
         open()
       }
@@ -511,11 +518,19 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
   }, [wide, button, picker.shown?.provider, picker.shown?.served, picker.effortLabel, withEfforts, hasModels])
   const toggle = () => {
     if (disabled) return
-    if (isOpen) { close(); return }
+    if (isOpen) {
+      const changed = effortChangedRef.current
+      effortChangedRef.current = false
+      close()
+      if (changed) onAfterPick?.()
+      return
+    }
+    effortChangedRef.current = false
     picker.opened()
     open()
   }
   const pick = (ref, meta) => {
+    effortChangedRef.current = false
     close()
     if (disabled) return
     if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
@@ -526,6 +541,10 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     picker.choose(ref)
     onAfterPick?.()
   }
+  const pickEffort = (effort) => {
+    effortChangedRef.current = true
+    return picker.chooseEffort(effort)
+  }
   const isLocalTab = allowEngineSwitch && picker.tab === 'local'
   return h(Fragment, null,
     modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle, unsetLabel, attention }),
@@ -534,7 +553,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
       modelSearch(picker, menu),
       modelScroll(picker, pick, unsetLabel, close),
       hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
-        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: pickEffort }) : null,
         hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null) : null), portalRef?.current ?? document.body) : null)
 }

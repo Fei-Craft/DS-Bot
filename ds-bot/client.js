@@ -70834,7 +70834,13 @@ function ModelMenu(props) {
   return props.inline ? (0, import_react45.createElement)(InlineModelMenu, props) : (0, import_react45.createElement)(PopupModelMenu, props);
 }
 function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
+  const effortChangedRef = (0, import_react45.useRef)(false);
+  const handleDismiss = (reason) => {
+    const changed = effortChangedRef.current;
+    effortChangedRef.current = false;
+    if (changed && reason === "escape") onAfterPick?.();
+  };
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, handleDismiss);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
@@ -70844,6 +70850,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       if (disabled) return;
       button.current?.focus?.();
       if (!isOpen) {
+        effortChangedRef.current = false;
         picker.opened();
         open();
       }
@@ -70865,13 +70872,18 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   const toggle = () => {
     if (disabled) return;
     if (isOpen) {
+      const changed = effortChangedRef.current;
+      effortChangedRef.current = false;
       close();
+      if (changed) onAfterPick?.();
       return;
     }
+    effortChangedRef.current = false;
     picker.opened();
     open();
   };
   const pick2 = (ref, meta) => {
+    effortChangedRef.current = false;
     close();
     if (disabled) return;
     if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
@@ -70881,6 +70893,10 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     if (allowEngineSwitch) onStageEngineSwitch?.(null);
     picker.choose(ref);
     onAfterPick?.();
+  };
+  const pickEffort = (effort) => {
+    effortChangedRef.current = true;
+    return picker.chooseEffort(effort);
   };
   const isLocalTab = allowEngineSwitch && picker.tab === "local";
   return (0, import_react45.createElement)(
@@ -70896,7 +70912,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       hasEfforts || manage ? (0, import_react45.createElement)(
         "div",
         { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react45.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? (0, import_react45.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: pickEffort }) : null,
         hasEfforts && manage ? (0, import_react45.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null
       ) : null
