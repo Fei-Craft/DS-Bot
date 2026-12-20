@@ -94,6 +94,13 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   const affinityOriginal = new WeakMap()
   const isCacheAffinityRewritten = options => options !== null && typeof options === 'object' && affinityOriginal.has(options)
   const originalSessionId = options => (options !== null && typeof options === 'object' ? affinityOriginal.get(options) : undefined)
+
+  // An in-process middleware can ask for the loop ID of this exact request:
+  // ctx.bail('ds-bot/original-session-id', options) ?? options.sessionId.
+  // Sibling forks share one wire key, so a reverse index by digest would mix
+  // their histories. Never add the raw ID to the transport object (#3380).
+  rt.ctx.on?.('ds-bot/original-session-id', originalSessionId)
+
   // Cordis waterfall listeners cannot pass a replacement request to `next()`, while
   // dsh-agent-loop freezes the request it built. A frozen request therefore re-enters
   // `llm/stream` through DSH's official public re-entry pattern, exactly like the tool
