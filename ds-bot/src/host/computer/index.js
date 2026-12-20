@@ -4049,21 +4049,23 @@ export function install(rt) {
   // A member whose turn waits on the app-access card shows 'waiting for approval'
   // in its group, the same as a DSH approval does; cancelling that Session denies
   // its pending asks so removed members or retired group Sessions never leave stale cards.
-  const baseWaits = rt.waitsForApproval
-  rt.waitsForApproval = (sessionId) => baseWaits?.(sessionId) === true
-    || [...pendingAsks.values()].some(ask => ask.sessionId === sessionId)
-  const baseCancel = rt.cancelApprovals
-  rt.cancelApprovals = (sessionId, turn) => {
-    const cancelled = baseCancel?.(sessionId, turn) === true
-    let denied = false
-    for (const ask of [...pendingAsks.values()]) {
-      if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
-        ask.resolve('deny', { cancelled: true })
-        denied = true
+  const offApprovalSource = rt.registerApprovalSource?.({
+    waitsForApproval: (sessionId) => [...pendingAsks.values()].some(ask => ask.sessionId === sessionId),
+    cancelApprovals: (sessionId, turnOrOptions) => {
+      const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
+      const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
+      if (scopedIds !== undefined && scopedIds.size === 0) return false
+      let denied = false
+      for (const [id, ask] of [...pendingAsks.entries()]) {
+        if (scopedIds !== undefined && !scopedIds.has(id)) continue
+        if (ask.sessionId === sessionId && (turn === undefined || ask.activityTurn === turn)) {
+          ask.resolve('deny', { cancelled: true })
+          denied = true
+        }
       }
-    }
-    return cancelled || denied
-  }
+      return denied
+    },
+  })
 
   rt.isComputerBusy = (botId, sessionId) => {
     if (typeof sessionId === 'string' && sessionId !== '') {
@@ -4167,6 +4169,7 @@ export function install(rt) {
     offSaved?.()
     offArchived?.()
     offBotDelete?.()
+    offApprovalSource?.()
     leases.dispose()
     rt.closeComputerWaiters()
     for (const { resolve } of pendingAsks.values()) resolve('deny')
