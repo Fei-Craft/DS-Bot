@@ -4,7 +4,8 @@
 // call can refresh the index, lock a ref or write anything to the repository.
 import { execFile } from 'node:child_process'
 import { lstat, readdir, readFile, readlink, stat } from 'node:fs/promises'
-import { dirname, join, resolve, win32 as win32Path } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, dirname, join, parse, relative, resolve, win32 as win32Path } from 'node:path'
 import { promisify } from 'node:util'
 import { within } from './folders.js'
 
@@ -25,10 +26,17 @@ const FILTER_MAX = 120
 const LIMIT_DEFAULT = 200
 const LIMIT_MAX = 400
 const SYMLINK_MAX_HOPS = 40
+const GIT_STORE_MAX_DEPTH = 32
+const GIT_STORE_MAX_ENTRIES = 20_000
+const GIT_ALTERNATES_MAX_DEPTH = 8
+const GIT_CONFIG_INCLUDE_MAX_DEPTH = 10
+const GIT_CONFIG_INCLUDE_MAX_FILES = 64
+const GIT_CONFIG_MAX_BYTES = 2 * 1024 * 1024
+const GIT_POINTER_MAX_BYTES = 64 * 1024
 const STORE_OUTSIDE = 'That repository keeps its objects outside the working folder'
 const GIT_INTERNAL_FILES = ['HEAD', 'config', 'config.worktree', 'commondir', 'gitdir', 'packed-refs', 'index', 'shallow']
 const GIT_INTERNAL_DIRS = ['refs', 'reftable', 'info']
-const REF_RE = /^(?!-)[A-Za-z0-9._/+^-]{1,200}$/
+const REF_FORBIDDEN_RE = /[\s~^:?*[\\]/
 const SHA_RE = /^[0-9a-fA-F]{4,64}$/
 const LOG_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D%x1e'
 // %b is the body git itself separates from the subject, so a subject that spans several
@@ -73,6 +81,47 @@ const resolvePathFor = (base, target, platform = process.platform) => (
 const dirnameFor = (target, platform = process.platform) => (
   platform === 'win32' ? win32Path.dirname(target) : dirname(target)
 )
+
+const joinFor = (base, segment, platform = process.platform) => (
+  platform === 'win32' ? win32Path.join(base, segment) : join(base, segment)
+)
+
+const parseRootFor = (target, platform = process.platform) => (
+  platform === 'win32' ? win32Path.parse(target).root : parse(target).root
+)
+
+const splitRelativeSegments = (anchor, target, platform = process.platform) => {
+  const rel = platform === 'win32' ? win32Path.relative(anchor, target) : relative(anchor, target)
+  if (rel === '') return []
+  return rel.split(/[\\/]+/).filter(Boolean)
+}
+
+const deepestContainingRoot = (target, roots, platform = process.platform) => {
+  let best
+  for (const root of roots) {
+    if (!withinRoot(target, root, platform)) continue
+    if (best === undefined || root.length > best.length) best = root
+  }
+  return best
+}
+
+const ceilingDirsOf = (roots, platform = process.platform) => {
+  const seen = new Set()
+  const ceilings = []
+  for (const root of roots) {
+    const parent = dirnameFor(root, platform)
+    if (parent === root) continue
+    const key = foldKey(parent, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    ceilings.push(parent)
+  }
+  return ceilings
+}
+
+const isAbortError = (error, signal) => signal?.aborted === true
+  || error?.name === 'AbortError'
+  || error?.code === 'ABORT_ERR'
 
 const assertSafeCandidateBeforeRealpath = (candidate, roots, platform, outside) => {
   if (typeof candidate !== 'string' || candidate.includes('\0')) throw refused(outside)
@@ -133,7 +182,7 @@ const overrideValueFor = (key) => {
   return ''
 }
 
-export const gitEnv = (configOverrides = []) => {
+export const gitEnv = (configOverrides = [], { ceilingDirs = [] } = {}) => {
   const env = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (typeof value !== 'string') continue
@@ -143,6 +192,7 @@ export const gitEnv = (configOverrides = []) => {
   }
   env.GIT_TERMINAL_PROMPT = '0'
   env.GIT_NO_LAZY_FETCH = '1'
+  if (ceilingDirs.length > 0) env.GIT_CEILING_DIRECTORIES = ceilingDirs.join(delimiter)
   if (configOverrides.length > 0) {
     env.GIT_CONFIG_COUNT = String(configOverrides.length)
     for (let index = 0; index < configOverrides.length; index += 1) {
@@ -153,7 +203,8 @@ export const gitEnv = (configOverrides = []) => {
   return env
 }
 
-const neutralizedConfigOverrides = async (dir) => {
+const neutralizedConfigOverrides = async (dir, { ceilingDirs = [], signal } = {}) => {
+  signal?.throwIfAborted?.()
   const { timeout, maxBuffer } = WEIGHTS.quick
   try {
     const { stdout } = await execFileAsync('git', [
@@ -165,7 +216,8 @@ const neutralizedConfigOverrides = async (dir) => {
       windowsHide: true,
       timeout,
       maxBuffer,
-      env: gitEnv(),
+      env: gitEnv([], { ceilingDirs }),
+      ...(signal ? { signal } : {}),
     })
     const overrides = new Map()
     for (const rawKey of stdout.split('\0')) {
@@ -175,6 +227,10 @@ const neutralizedConfigOverrides = async (dir) => {
     }
     return [...overrides].map(([key, value]) => ({ key, value }))
   } catch (error) {
+    if (isAbortError(error, signal)) {
+      signal?.throwIfAborted?.()
+      throw error
+    }
     if (error?.code === 'bot/refused') throw error
     // `git config --get-regexp` exits 1 with empty stderr when no keys match.
     if (error?.code === 1 && error?.killed !== true && String(error?.stderr ?? '') === '') return []
@@ -186,8 +242,9 @@ const neutralizedConfigOverrides = async (dir) => {
   }
 }
 
-const runGit = async (dir, subcommand, args, weight = 'quick', configOverrides = []) => {
+const runGit = async (dir, subcommand, args, weight = 'quick', { configOverrides = [], ceilingDirs = [], signal } = {}) => {
   if (!READ_ONLY_SUBCOMMANDS.has(subcommand)) throw refused(`git ${subcommand} is not a read-only command`)
+  signal?.throwIfAborted?.()
   const { timeout, maxBuffer } = WEIGHTS[weight]
   const cliOverrides = []
   for (const { key, value } of configOverrides) {
@@ -205,10 +262,15 @@ const runGit = async (dir, subcommand, args, weight = 'quick', configOverrides =
       windowsHide: true,
       timeout,
       maxBuffer,
-      env: gitEnv(configOverrides),
+      env: gitEnv(configOverrides, { ceilingDirs }),
+      ...(signal ? { signal } : {}),
     })
     return stdout
   } catch (error) {
+    if (isAbortError(error, signal)) {
+      signal?.throwIfAborted?.()
+      throw error
+    }
     // stderr can name paths outside the allowed roots and remotes that carry credentials.
     const timedOut = error?.killed === true || error?.code === 'ETIMEDOUT'
     throw Object.assign(new Error(`git ${subcommand} ${timedOut ? 'timed out' : 'failed'}`), {
@@ -220,23 +282,23 @@ const runGit = async (dir, subcommand, args, weight = 'quick', configOverrides =
 
 // A read that fails without timing out: an unborn HEAD, an unknown object, a folder that
 // is no repository. The caller decides what that failure means.
-const tryGit = async (dir, subcommand, args, weight, configOverrides) => {
+const tryGit = async (dir, subcommand, args, weight, options) => {
   try {
-    return await runGit(dir, subcommand, args, weight, configOverrides)
+    return await runGit(dir, subcommand, args, weight, options)
   } catch (error) {
-    if (error?.gitTimedOut === true) throw error
+    if (error?.gitTimedOut === true || isAbortError(error, options?.signal)) throw error
     return undefined
   }
 }
 
 // A repository whose branch has no commit yet makes log exit 128 whatever ref is asked
 // for; that is an empty history, not a failure. Any other failure stays a failure.
-const logText = async (root, args, configOverrides) => {
+const logText = async (root, args, options) => {
   try {
-    return await runGit(root, 'log', args, 'medium', configOverrides)
+    return await runGit(root, 'log', args, 'medium', options)
   } catch (error) {
-    if (error?.gitTimedOut === true) throw error
-    const head = await tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', configOverrides)
+    if (error?.gitTimedOut === true || isAbortError(error, options?.signal)) throw error
+    const head = await tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', options)
     if ((head?.trim() ?? '') === '') return ''
     throw error
   }
@@ -394,64 +456,355 @@ const parseAlternateEntry = (line) => {
   return decoded
 }
 
-const assertEntryReadable = async (rt, roots, self, candidate, outside = STORE_OUTSIDE) => {
-  const platform = platformOf(rt)
-  assertSafeCandidateBeforeRealpath(candidate, roots, platform, outside)
+const readBoundedText = async (filePath, maxBytes, outside = STORE_OUTSIDE) => {
   let info
   try {
-    info = await lstat(candidate)
-  } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    info = await stat(filePath)
+  } catch {
     throw refused(outside)
   }
-  if (!info.isSymbolicLink()) {
-    const real = await realPathOf(rt, candidate)
-    await assertReadable(rt, roots, self, real, outside)
-    return { real, isDir: info.isDirectory(), isFile: info.isFile() }
+  if (!info.isFile() || info.size > maxBytes) throw refused(outside)
+  try {
+    return await readFile(filePath, 'utf8')
+  } catch {
+    throw refused(outside)
   }
-  // Follow every symlink hop explicitly so multi-hop dangling links and Windows UNC/device
-  // targets are caught before `realpath` or git can follow them outside the allowed roots.
-  let cur = candidate
-  for (let hops = 0; hops < SYMLINK_MAX_HOPS; hops += 1) {
-    let linkTarget
-    try {
-      linkTarget = await readlink(cur)
-    } catch {
-      throw refused(outside)
-    }
-    if (isWindowsDeviceNamespace(linkTarget, platform)) throw refused(outside)
-    const parentReal = await realPathOf(rt, dirnameFor(cur, platform))
-    let next
-    if (isUncLike(linkTarget, platform)) {
-      next = win32Path.resolve(parentReal, linkTarget)
-      if (!roots.some(root => withinRoot(next, root, 'win32'))) throw refused(outside)
-    } else {
-      next = resolvePathFor(parentReal, linkTarget, platform)
-    }
-    const nextReal = await realPathOf(rt, next)
-    await assertReadable(rt, roots, self, nextReal, outside)
-    let nextInfo
-    try {
-      nextInfo = await lstat(next)
-    } catch (error) {
-      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
-        return { real: nextReal, isDir: false, isFile: false }
-      }
-      throw refused(outside)
-    }
-    if (!nextInfo.isSymbolicLink()) {
-      return { real: nextReal, isDir: nextInfo.isDirectory(), isFile: nextInfo.isFile() }
-    }
-    cur = next
-  }
-  throw refused(outside)
 }
 
-const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs) => {
+const assertEntryReadable = async (rt, roots, self, candidate, outside = STORE_OUTSIDE, { requireInsideEvenIfMissing = false } = {}) => {
   const platform = platformOf(rt)
-  const stack = [rootDir]
+  let currentTarget = candidate
+  let hops = 0
+  for (;;) {
+    assertSafeCandidateBeforeRealpath(currentTarget, roots, platform, outside)
+    const anchor = deepestContainingRoot(currentTarget, roots, platform)
+    const walkBase = anchor ?? parseRootFor(currentTarget, platform)
+    if (walkBase === '') throw refused(outside)
+    const segments = splitRelativeSegments(walkBase, currentTarget, platform)
+
+    // Walk every path segment with `lstat` BEFORE calling `realPathOf` (`realpath`) so
+    // multi-hop symlinks and intermediate symlinked directories can never trigger
+    // `realpath` onto a Windows UNC share or device namespace.
+    let cur = walkBase
+    let redirected = false
+    let finalInfo = null
+
+    if (segments.length === 0) {
+      try {
+        finalInfo = await lstat(cur)
+      } catch (error) {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+          if (hops > 0 || requireInsideEvenIfMissing || anchor === undefined) {
+            await assertReadable(rt, roots, self, cur, outside)
+          }
+          return hops > 0 ? { real: cur, isDir: false, isFile: false, size: 0 } : null
+        }
+        throw refused(outside)
+      }
+      if (finalInfo.isSymbolicLink()) {
+        hops += 1
+        if (hops > SYMLINK_MAX_HOPS) throw refused(outside)
+        let linkTarget
+        try {
+          linkTarget = await readlink(cur)
+        } catch {
+          throw refused(outside)
+        }
+        if (isWindowsDeviceNamespace(linkTarget, platform)) throw refused(outside)
+        const parentDir = dirnameFor(cur, platform)
+        if (isUncLike(linkTarget, platform)) {
+          const uncNext = win32Path.resolve(parentDir, linkTarget)
+          if (!roots.some(root => withinRoot(uncNext, root, 'win32'))) throw refused(outside)
+          currentTarget = uncNext
+        } else {
+          currentTarget = resolvePathFor(parentDir, linkTarget, platform)
+        }
+        continue
+      }
+    } else {
+      for (let index = 0; index < segments.length; index += 1) {
+        const next = joinFor(cur, segments[index], platform)
+        let info
+        try {
+          info = await lstat(next)
+        } catch (error) {
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+            const remaining = segments.slice(index + 1)
+            const missingTarget = remaining.length === 0
+              ? next
+              : joinFor(next, remaining.join(platform === 'win32' ? '\\' : '/'), platform)
+            if (hops > 0 || requireInsideEvenIfMissing || anchor === undefined) {
+              await assertReadable(rt, roots, self, missingTarget, outside)
+            }
+            return hops > 0 ? { real: missingTarget, isDir: false, isFile: false, size: 0 } : null
+          }
+          throw refused(outside)
+        }
+        if (info.isSymbolicLink()) {
+          hops += 1
+          if (hops > SYMLINK_MAX_HOPS) throw refused(outside)
+          let linkTarget
+          try {
+            linkTarget = await readlink(next)
+          } catch {
+            throw refused(outside)
+          }
+          if (isWindowsDeviceNamespace(linkTarget, platform)) throw refused(outside)
+          let resolvedLink
+          if (isUncLike(linkTarget, platform)) {
+            resolvedLink = win32Path.resolve(cur, linkTarget)
+            if (!roots.some(root => withinRoot(resolvedLink, root, 'win32'))) throw refused(outside)
+          } else {
+            resolvedLink = resolvePathFor(cur, linkTarget, platform)
+          }
+          const remaining = segments.slice(index + 1)
+          const tail = remaining.join(platform === 'win32' ? '\\' : '/')
+          currentTarget = remaining.length === 0
+            ? resolvedLink
+            : (isUncLike(resolvedLink, platform)
+              ? win32Path.resolve(resolvedLink, tail)
+              : resolvePathFor(resolvedLink, tail, platform))
+          redirected = true
+          break
+        }
+        cur = next
+        finalInfo = info
+      }
+      if (redirected) continue
+    }
+
+    // Every component from `walkBase` to `cur` is verified not to be a symlink.
+    if (!roots.some(root => withinRoot(cur, root, platform))) throw refused(outside)
+    const real = await realPathOf(rt, cur)
+    await assertReadable(rt, roots, self, real, outside)
+    return {
+      real,
+      isDir: finalInfo?.isDirectory() === true,
+      isFile: finalInfo?.isFile() === true,
+      size: finalInfo?.size ?? 0,
+    }
+  }
+}
+
+// Strict parser for repository-local Git config files (`config`, `config.worktree`, and
+// included files) matching Git's `config.c` rules: `#`/`;` comments, `\<newline>` line
+// continuations, inline `[section] key = value`, quoted/unquoted concatenation, and
+// `\\`/`\"`/`\n`/`\t`/`\b` escapes. Extracts path-bearing directives so every include
+// and worktree target is validated BEFORE spawning `git`. Fails closed on syntax errors.
+const parseGitConfigPathEntries = (rawText) => {
+  if (rawText.includes('\0')) throw refused(STORE_OUTSIDE)
+  const text = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText
+  const entries = []
+  let index = 0
+  let section = ''
+  let hasSubsection = false
+
+  const skipHorizontal = () => {
+    while (index < text.length && (text[index] === ' ' || text[index] === '\t')) index += 1
+  }
+  const skipComment = () => {
+    while (index < text.length && text[index] !== '\n') index += 1
+  }
+
+  while (index < text.length) {
+    const ch = text[index]
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      index += 1
+      continue
+    }
+    if (ch === '#' || ch === ';') {
+      skipComment()
+      continue
+    }
+    if (ch === '[') {
+      index += 1
+      const nameStart = index
+      while (index < text.length && /[A-Za-z0-9-]/.test(text[index])) index += 1
+      if (index === nameStart) throw refused(STORE_OUTSIDE)
+      section = text.slice(nameStart, index).toLowerCase()
+      hasSubsection = false
+      if (text[index] === '.') {
+        hasSubsection = true
+        index += 1
+        while (index < text.length && text[index] !== ']') {
+          if (text[index] === '\n' || text[index] === '\r') throw refused(STORE_OUTSIDE)
+          index += 1
+        }
+      } else {
+        skipHorizontal()
+        if (text[index] === '"') {
+          hasSubsection = true
+          index += 1
+          let closed = false
+          while (index < text.length) {
+            const sub = text[index]
+            if (sub === '\n' || sub === '\r') throw refused(STORE_OUTSIDE)
+            if (sub === '"') {
+              closed = true
+              index += 1
+              break
+            }
+            if (sub === '\\') {
+              index += 1
+              if (index >= text.length || text[index] === '\n' || text[index] === '\r') throw refused(STORE_OUTSIDE)
+            }
+            index += 1
+          }
+          if (!closed) throw refused(STORE_OUTSIDE)
+          skipHorizontal()
+        }
+      }
+      if (text[index] !== ']') throw refused(STORE_OUTSIDE)
+      index += 1
+      continue
+    }
+    if (section === '' || !/[A-Za-z]/.test(ch)) throw refused(STORE_OUTSIDE)
+    const keyStart = index
+    while (index < text.length && /[A-Za-z0-9-]/.test(text[index])) index += 1
+    const key = text.slice(keyStart, index).toLowerCase()
+    skipHorizontal()
+
+    let value = null
+    if (text[index] === '=') {
+      index += 1
+      skipHorizontal()
+      let inQuote = false
+      let out = ''
+      let pendingSpace = ''
+      while (index < text.length) {
+        const c = text[index]
+        if (!inQuote && (c === '\n' || c === '#' || c === ';')) {
+          if (c === '#' || c === ';') skipComment()
+          break
+        }
+        if (!inQuote && c === '\r' && text[index + 1] === '\n') {
+          index += 1
+          break
+        }
+        if (inQuote && c === '\n') throw refused(STORE_OUTSIDE)
+        if (c === '"') {
+          if (pendingSpace !== '') {
+            out += pendingSpace
+            pendingSpace = ''
+          }
+          inQuote = !inQuote
+          index += 1
+          continue
+        }
+        if (c === '\\') {
+          index += 1
+          if (index >= text.length) throw refused(STORE_OUTSIDE)
+          if (text[index] === '\n') {
+            index += 1
+            continue
+          }
+          if (text[index] === '\r' && text[index + 1] === '\n') {
+            index += 2
+            continue
+          }
+          const esc = { '\\': '\\', '"': '"', n: '\n', t: '\t', b: '\b' }[text[index]]
+          if (esc === undefined) throw refused(STORE_OUTSIDE)
+          if (pendingSpace !== '') {
+            out += pendingSpace
+            pendingSpace = ''
+          }
+          out += esc
+          index += 1
+          continue
+        }
+        if (!inQuote && (c === ' ' || c === '\t')) {
+          pendingSpace += c
+          index += 1
+          continue
+        }
+        if (!inQuote && c === '\r') {
+          index += 1
+          continue
+        }
+        if (pendingSpace !== '') {
+          out += pendingSpace
+          pendingSpace = ''
+        }
+        out += c
+        index += 1
+      }
+      if (inQuote) throw refused(STORE_OUTSIDE)
+      value = out
+    } else if (index < text.length && text[index] !== '\n' && text[index] !== '\r' && text[index] !== '#' && text[index] !== ';') {
+      throw refused(STORE_OUTSIDE)
+    }
+
+    if ((section === 'include' || section === 'includeif') && key === 'path') {
+      entries.push({ kind: 'include', value })
+    } else if (section === 'core' && !hasSubsection && key === 'worktree') {
+      entries.push({ kind: 'worktree', value })
+    } else if (section === 'core' && !hasSubsection && (key === 'attributesfile' || key === 'excludesfile')) {
+      entries.push({ kind: 'path', value })
+    } else if (section === 'mailmap' && !hasSubsection && key === 'file') {
+      entries.push({ kind: 'path', value })
+    }
+  }
+  return entries
+}
+
+const expandGitConfigPath = (raw, baseDir, platform) => {
+  if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) throw refused(STORE_OUTSIDE)
+  if (raw === '~') return homedir()
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    return resolvePathFor(homedir(), raw.slice(2), platform)
+  }
+  if (raw.startsWith('~')) throw refused(STORE_OUTSIDE)
+  if (isWindowsDeviceNamespace(raw, platform)) throw refused(STORE_OUTSIDE)
+  if (isUncLike(raw, platform)) return win32Path.resolve(baseDir, raw)
+  return resolvePathFor(baseDir, raw, platform)
+}
+
+const assertGitConfigFileReadable = async (rt, roots, self, configPath, state) => {
+  const { gitDir, foundTop, depth, seenFiles, fileBudget, signal } = state
+  signal?.throwIfAborted?.()
+  if (depth > GIT_CONFIG_INCLUDE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
+  const platform = platformOf(rt)
+  const checked = await assertEntryReadable(rt, roots, self, configPath, STORE_OUTSIDE, { requireInsideEvenIfMissing: depth > 0 })
+  if (checked === null) return
+  if (!checked.isFile || checked.size > GIT_CONFIG_MAX_BYTES) throw refused(STORE_OUTSIDE)
+  const key = foldKey(checked.real, platform)
+  if (seenFiles.has(key)) return
+  seenFiles.add(key)
+  fileBudget.count += 1
+  if (fileBudget.count > GIT_CONFIG_INCLUDE_MAX_FILES) throw refused(STORE_OUTSIDE)
+  const rawText = await readBoundedText(checked.real, GIT_CONFIG_MAX_BYTES)
+  const pathEntries = parseGitConfigPathEntries(rawText)
+  for (const entry of pathEntries) {
+    signal?.throwIfAborted?.()
+    if (entry.kind === 'include') {
+      if (typeof entry.value !== 'string' || entry.value === '') throw refused(STORE_OUTSIDE)
+      const resolved = expandGitConfigPath(entry.value, dirnameFor(checked.real, platform), platform)
+      assertSafeCandidateBeforeRealpath(resolved, roots, platform, STORE_OUTSIDE)
+      await assertGitConfigFileReadable(rt, roots, self, resolved, {
+        ...state,
+        depth: depth + 1,
+      })
+    } else if (entry.kind === 'worktree') {
+      if (typeof entry.value !== 'string' || entry.value === '') throw refused(STORE_OUTSIDE)
+      const resolved = expandGitConfigPath(entry.value, gitDir, platform)
+      const wtChecked = await assertEntryReadable(rt, roots, self, resolved, 'That repository reaches outside the working folder', { requireInsideEvenIfMissing: true })
+      if (wtChecked === null || !wtChecked.isDir) throw refused('That repository reaches outside the working folder')
+    } else if (entry.kind === 'path') {
+      if (entry.value === '') continue
+      if (typeof entry.value !== 'string') throw refused(STORE_OUTSIDE)
+      const resolved = expandGitConfigPath(entry.value, foundTop ?? gitDir, platform)
+      await assertEntryReadable(rt, roots, self, resolved, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+    }
+  }
+}
+
+const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budget, signal) => {
+  const platform = platformOf(rt)
+  const stack = [{ dir: rootDir, depth: 0 }]
   while (stack.length > 0) {
-    const dir = stack.pop()
+    signal?.throwIfAborted?.()
+    const { dir, depth } = stack.pop()
+    if (depth > GIT_STORE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
     const key = foldKey(dir, platform)
     if (visitedDirs.has(key)) continue
     visitedDirs.add(key)
@@ -463,45 +816,54 @@ const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs) => {
       throw refused(STORE_OUTSIDE)
     }
     for (const entry of entries) {
-      const full = join(dir, entry.name)
+      budget.entries += 1
+      if (budget.entries > GIT_STORE_MAX_ENTRIES) throw refused(STORE_OUTSIDE)
+      const full = joinFor(dir, entry.name, platform)
       if (entry.isSymbolicLink()) {
-        const checked = await assertEntryReadable(rt, roots, self, full, STORE_OUTSIDE)
-        if (checked?.isDir) stack.push(checked.real)
+        // Symlinks inside `.git/{refs,reftable,info,objects}` must stay strictly inside
+        // the validated internal subtree and never redirect directory traversal out into
+        // the workspace or outside allowed roots.
+        const checked = await assertEntryReadable(rt, roots, self, full, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+        if (checked === null || checked.isDir || !withinRoot(checked.real, rootDir, platform)) {
+          throw refused(STORE_OUTSIDE)
+        }
       } else if (entry.isDirectory()) {
-        stack.push(full)
+        if (depth + 1 > GIT_STORE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
+        stack.push({ dir: full, depth: depth + 1 })
       }
     }
   }
 }
 
-const assertObjectStoreReadable = async (rt, roots, self, objectDir, visitedStores, visitedDirs) => {
+const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
+  const { visitedStores, visitedDirs, budget, depth, storeDir, foundTop, signal } = state
+  signal?.throwIfAborted?.()
+  if (depth > GIT_ALTERNATES_MAX_DEPTH) throw refused(STORE_OUTSIDE)
   const platform = platformOf(rt)
   assertSafeCandidateBeforeRealpath(objectDir, roots, platform, STORE_OUTSIDE)
-  const checked = await assertEntryReadable(rt, roots, self, objectDir, STORE_OUTSIDE)
-  if (checked === null) {
-    // Even a missing alternate path must resolve inside allowed roots.
-    const beyond = await realPathOf(rt, objectDir)
-    await assertReadable(rt, roots, self, beyond, STORE_OUTSIDE)
-    return
-  }
+  const checked = await assertEntryReadable(rt, roots, self, objectDir, STORE_OUTSIDE, { requireInsideEvenIfMissing: depth > 0 })
+  if (checked === null) return
   const realObjects = checked.real
+  // An object store or alternate can never point back to an enclosing repo/workspace root.
+  if (
+    (storeDir !== undefined && withinRoot(storeDir, realObjects, platform))
+    || (foundTop !== undefined && withinRoot(foundTop, realObjects, platform))
+  ) {
+    throw refused(STORE_OUTSIDE)
+  }
   const storeKey = foldKey(realObjects, platform)
   if (visitedStores.has(storeKey)) return
   visitedStores.add(storeKey)
   if (checked.isDir) {
-    await assertDirTreeReadable(rt, roots, self, realObjects, visitedDirs)
+    await assertDirTreeReadable(rt, roots, self, realObjects, visitedDirs, budget, signal)
   }
-  const alternatesPath = join(realObjects, 'info', 'alternates')
+  const alternatesPath = joinFor(realObjects, join('info', 'alternates'), platform)
   const altEntry = await assertEntryReadable(rt, roots, self, alternatesPath, STORE_OUTSIDE)
   if (altEntry === null) return
   if (!altEntry.isFile) throw refused(STORE_OUTSIDE)
-  let rawAlternates
-  try {
-    rawAlternates = await readFile(altEntry.real, 'utf8')
-  } catch {
-    throw refused(STORE_OUTSIDE)
-  }
+  const rawAlternates = await readBoundedText(altEntry.real, GIT_CONFIG_MAX_BYTES)
   for (const rawLine of rawAlternates.split('\n')) {
+    signal?.throwIfAborted?.()
     const line = rawLine.replace(/\r$/, '')
     if (line === '' || line.startsWith('#')) continue
     const altRaw = parseAlternateEntry(line)
@@ -513,36 +875,154 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, visitedStor
     } else {
       resolvedAlt = resolvePathFor(realObjects, altRaw, platform)
     }
-    await assertObjectStoreReadable(rt, roots, self, resolvedAlt, visitedStores, visitedDirs)
+    await assertObjectStoreReadable(rt, roots, self, resolvedAlt, {
+      ...state,
+      depth: depth + 1,
+    })
   }
 }
 
-const assertGitStoreReadable = async (rt, roots, self, storeDirs) => {
+const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, signal } = {}) => {
   const platform = platformOf(rt)
   const seenStoreDirs = new Set()
   const visitedStores = new Set()
   const visitedDirs = new Set()
+  const budget = { entries: 0 }
+  const seenConfigFiles = new Set()
+  const configBudget = { count: 0 }
   for (const storeDir of storeDirs) {
+    signal?.throwIfAborted?.()
     const key = foldKey(storeDir, platform)
     if (seenStoreDirs.has(key)) continue
     seenStoreDirs.add(key)
     for (const file of GIT_INTERNAL_FILES) {
-      await assertEntryReadable(rt, roots, self, join(storeDir, file), STORE_OUTSIDE)
+      await assertEntryReadable(rt, roots, self, joinFor(storeDir, file, platform), STORE_OUTSIDE)
+    }
+    for (const configName of ['config', 'config.worktree']) {
+      await assertGitConfigFileReadable(rt, roots, self, joinFor(storeDir, configName, platform), {
+        gitDir: storeDir,
+        foundTop,
+        depth: 0,
+        seenFiles: seenConfigFiles,
+        fileBudget: configBudget,
+        signal,
+      })
     }
     for (const dirName of GIT_INTERNAL_DIRS) {
-      const checked = await assertEntryReadable(rt, roots, self, join(storeDir, dirName), STORE_OUTSIDE)
-      if (checked?.isDir) await assertDirTreeReadable(rt, roots, self, checked.real, visitedDirs)
+      const checked = await assertEntryReadable(rt, roots, self, joinFor(storeDir, dirName, platform), STORE_OUTSIDE)
+      if (checked === null) continue
+      // Internal directories (`refs`, `reftable`, `info`) must stay inside `storeDir`
+      // so a symlink like `.git/info -> ../..` cannot crawl the workspace.
+      if (!withinRoot(checked.real, storeDir, platform)) throw refused(STORE_OUTSIDE)
+      if (checked.isDir) await assertDirTreeReadable(rt, roots, self, checked.real, visitedDirs, budget, signal)
     }
-    await assertObjectStoreReadable(rt, roots, self, join(storeDir, 'objects'), visitedStores, visitedDirs)
+    await assertObjectStoreReadable(rt, roots, self, joinFor(storeDir, 'objects', platform), {
+      visitedStores,
+      visitedDirs,
+      budget,
+      depth: 0,
+      storeDir,
+      foundTop,
+      signal,
+    })
   }
+}
+
+// Locate and fence `.git`, `gitdir:` pointers, `commondir`, internals, alternates, and
+// config `[include]` / `[includeIf]` targets strictly within the allowed root BEFORE
+// spawning any `git` subprocess.
+const preFenceGitRepo = async (rt, roots, self, dir, signal) => {
+  const platform = platformOf(rt)
+  const matchedRoot = deepestContainingRoot(dir, roots, platform)
+  if (matchedRoot === undefined) throw refused('That path leaves the working folder')
+
+  let foundTop
+  let dotGitPath
+  for (let cur = dir; ; ) {
+    signal?.throwIfAborted?.()
+    const candidate = joinFor(cur, '.git', platform)
+    let info
+    try {
+      info = await lstat(candidate)
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw refused(STORE_OUTSIDE)
+      info = null
+    }
+    if (info !== null) {
+      foundTop = cur
+      dotGitPath = candidate
+      break
+    }
+    const parent = dirnameFor(cur, platform)
+    if (parent === cur || !withinRoot(parent, matchedRoot, platform)) break
+    cur = parent
+  }
+
+  if (foundTop === undefined) {
+    // Check via `lstat` alone (never reading the entry or spawning `git`) whether an
+    // enclosing repository exists above the allowed root.
+    for (let cur = dirnameFor(matchedRoot, platform); ; ) {
+      signal?.throwIfAborted?.()
+      if (cur === matchedRoot) break
+      const hasParentGit = await lstat(joinFor(cur, '.git', platform)).then(() => true, () => false)
+      if (hasParentGit) throw refused('That repository reaches outside the working folder')
+      const parent = dirnameFor(cur, platform)
+      if (parent === cur) break
+      cur = parent
+    }
+    throw notFound('That folder is not a Git repository')
+  }
+
+  const dotGitChecked = await assertEntryReadable(rt, roots, self, dotGitPath, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+  if (dotGitChecked === null) throw refused(STORE_OUTSIDE)
+  let gitDir
+  if (dotGitChecked.isDir) {
+    gitDir = dotGitChecked.real
+  } else if (dotGitChecked.isFile) {
+    const rawPointer = await readBoundedText(dotGitChecked.real, GIT_POINTER_MAX_BYTES)
+    const trimmed = rawPointer.replace(/(?:\r?\n)+$/, '')
+    if (!trimmed.startsWith('gitdir:') || trimmed.includes('\n') || trimmed.includes('\r') || trimmed.includes('\0')) {
+      throw refused(STORE_OUTSIDE)
+    }
+    const rawTarget = trimmed.slice('gitdir:'.length).replace(/^[ \t]+/, '')
+    if (rawTarget === '' || isWindowsDeviceNamespace(rawTarget, platform)) throw refused(STORE_OUTSIDE)
+    const resolvedTarget = isUncLike(rawTarget, platform)
+      ? win32Path.resolve(foundTop, rawTarget)
+      : resolvePathFor(foundTop, rawTarget, platform)
+    const targetChecked = await assertEntryReadable(rt, roots, self, resolvedTarget, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+    if (targetChecked === null || !targetChecked.isDir) throw refused(STORE_OUTSIDE)
+    gitDir = targetChecked.real
+  } else {
+    throw refused(STORE_OUTSIDE)
+  }
+
+  const storeDirs = [gitDir]
+  const commondirChecked = await assertEntryReadable(rt, roots, self, joinFor(gitDir, 'commondir', platform), STORE_OUTSIDE)
+  if (commondirChecked !== null) {
+    if (!commondirChecked.isFile) throw refused(STORE_OUTSIDE)
+    const rawCommon = (await readBoundedText(commondirChecked.real, GIT_POINTER_MAX_BYTES)).replace(/(?:\r?\n)+$/, '')
+    if (rawCommon === '' || rawCommon.includes('\n') || rawCommon.includes('\r') || rawCommon.includes('\0') || isWindowsDeviceNamespace(rawCommon, platform)) {
+      throw refused(STORE_OUTSIDE)
+    }
+    const resolvedCommon = isUncLike(rawCommon, platform)
+      ? win32Path.resolve(gitDir, rawCommon)
+      : resolvePathFor(gitDir, rawCommon, platform)
+    const commonChecked = await assertEntryReadable(rt, roots, self, resolvedCommon, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+    if (commonChecked === null || !commonChecked.isDir) throw refused(STORE_OUTSIDE)
+    storeDirs.push(commonChecked.real)
+  }
+
+  await assertGitStoreReadable(rt, roots, self, storeDirs, { foundTop, signal })
+  return { foundTop, storeDirs }
 }
 
 // The repository behind a request. Without a path it is the session's primary folder. A
 // repository whose top level sits above an allowed root would expose history from outside
-// it, and a .git symlink, a gitdir: pointer, a linked worktree, internal .git symlinks or
-// objects/info/alternates keep the top level inside while reading objects/refs outside,
-// so every layer is fenced.
-const repoOf = async (rt, body) => {
+// it, and a .git symlink, a gitdir: pointer, a linked worktree, internal .git symlinks,
+// config [include] directives or objects/info/alternates keep the top level inside while
+// reading objects/refs/config outside, so every layer is fenced BEFORE spawning `git`.
+const repoOf = async (rt, body, signal) => {
+  signal?.throwIfAborted?.()
   const sessionId = body?.sessionId
   if (sessionId !== undefined && sessionId !== null && typeof sessionId !== 'string') {
     throw invalid('sessionId must be a string')
@@ -554,14 +1034,17 @@ const repoOf = async (rt, body) => {
   await assertReadable(rt, roots, self, dir, 'That path leaves the working folder')
   if (!(await stat(dir).then(info => info.isDirectory(), () => false))) throw invalid('That path is not a folder')
   const platform = platformOf(rt)
-  const top = (await tryGit(dir, 'rev-parse', ['--show-toplevel']))?.trim()
+  const preFenced = await preFenceGitRepo(rt, roots, self, dir, signal)
+  const ceilingDirs = ceilingDirsOf(roots, platform)
+  const gitOpts = { ceilingDirs, signal }
+  const top = (await tryGit(dir, 'rev-parse', ['--show-toplevel'], 'quick', gitOpts))?.trim()
   if (top === undefined || top === '') throw notFound('That folder is not a Git repository')
   assertSafeCandidateBeforeRealpath(top, roots, platform, 'That repository reaches outside the working folder')
   const realTop = await canonicalDir(rt, top)
   await assertReadable(rt, roots, self, realTop, 'That repository reaches outside the working folder')
   const [gitDir, commonDir] = await Promise.all([
-    tryGit(dir, 'rev-parse', ['--git-dir']),
-    tryGit(dir, 'rev-parse', ['--git-common-dir']),
+    tryGit(dir, 'rev-parse', ['--git-dir'], 'quick', gitOpts),
+    tryGit(dir, 'rev-parse', ['--git-common-dir'], 'quick', gitOpts),
   ])
   const storeDirs = []
   for (const store of [gitDir, commonDir]) {
@@ -575,17 +1058,21 @@ const repoOf = async (rt, body) => {
     await assertReadable(rt, roots, self, real, STORE_OUTSIDE)
     storeDirs.push(real)
   }
-  await assertGitStoreReadable(rt, roots, self, storeDirs)
-  const configOverrides = await neutralizedConfigOverrides(realTop)
-  return { root: realTop, configOverrides }
+  const preValidated = new Set(preFenced.storeDirs.map(item => foldKey(item, platform)))
+  const extraStores = storeDirs.filter(item => !preValidated.has(foldKey(item, platform)))
+  if (extraStores.length > 0) {
+    await assertGitStoreReadable(rt, roots, self, extraStores, { foundTop: realTop, signal })
+  }
+  const configOverrides = await neutralizedConfigOverrides(realTop, gitOpts)
+  return { root: realTop, configOverrides, ceilingDirs }
 }
 
-const headOf = async (root, configOverrides = []) => {
+const headOf = async (root, options = {}) => {
   const [sha, short, abbrev, symbolic] = await Promise.all([
-    tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', configOverrides),
-    tryGit(root, 'rev-parse', ['--short', 'HEAD'], 'quick', configOverrides),
-    tryGit(root, 'rev-parse', ['--abbrev-ref', 'HEAD'], 'quick', configOverrides),
-    tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', configOverrides),
+    tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', options),
+    tryGit(root, 'rev-parse', ['--short', 'HEAD'], 'quick', options),
+    tryGit(root, 'rev-parse', ['--abbrev-ref', 'HEAD'], 'quick', options),
+    tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', options),
   ])
   const head = sha?.trim() ?? ''
   // An unborn HEAD has no commit yet, but it does have a branch name, and that is the
@@ -684,11 +1171,37 @@ const parseNumstat = (text) => {
   return files
 }
 
+const hasControlChar = (text) => {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+// Valid Git ref name (git-check-ref-format): allows non-ASCII and `@` (e.g. `feat/中文`,
+// `user@host/topic`), while forbidding leading `-`, whitespace, ASCII control chars,
+// NUL, `..`, `@{`, `//`, `/.`, `~`, `^`, `:`, `?`, `*`, `[`, and `\`.
 const checkRef = (value) => {
   if (value === undefined || value === null || value === '') return 'all'
   if (typeof value !== 'string') throw invalid('ref must be a string')
   const ref = value.trim()
-  if (!REF_RE.test(ref) || ref.includes('..')) throw invalid('That ref name is not allowed')
+  if (
+    ref === ''
+    || ref.length > 200
+    || ref === '@'
+    || ref.startsWith('-')
+    || ref.startsWith('/')
+    || ref.startsWith('.')
+    || ref.endsWith('/')
+    || ref.endsWith('.')
+    || ref.includes('..')
+    || ref.includes('@{')
+    || ref.includes('//')
+    || ref.includes('/.')
+    || hasControlChar(ref)
+    || REF_FORBIDDEN_RE.test(ref)
+  ) throw invalid('That ref name is not allowed')
   return ref
 }
 
@@ -715,15 +1228,16 @@ const checkSha = (value) => {
   return value
 }
 
-async function gitRepo(rt, body) {
-  const { root, configOverrides } = await repoOf(rt, body)
+async function gitRepo(rt, body, signal) {
+  const { root, configOverrides, ceilingDirs } = await repoOf(rt, body, signal)
+  const opts = { configOverrides, ceilingDirs, signal }
   const [head, count, branchText, remoteText, tagText, statusText] = await Promise.all([
-    headOf(root, configOverrides),
-    runGit(root, 'rev-list', ['--all', '--count'], 'medium', configOverrides),
-    runGit(root, 'for-each-ref', [`--format=${BRANCH_FORMAT}`, 'refs/heads'], 'quick', configOverrides),
-    runGit(root, 'for-each-ref', [`--format=${REMOTE_FORMAT}`, 'refs/remotes'], 'quick', configOverrides),
-    runGit(root, 'tag', ['--list'], 'quick', configOverrides),
-    runGit(root, 'status', ['--porcelain=v1', '-z', '--ignore-submodules=all'], 'quick', configOverrides),
+    headOf(root, opts),
+    runGit(root, 'rev-list', ['--all', '--count'], 'medium', opts),
+    runGit(root, 'for-each-ref', [`--format=${BRANCH_FORMAT}`, 'refs/heads'], 'quick', opts),
+    runGit(root, 'for-each-ref', [`--format=${REMOTE_FORMAT}`, 'refs/remotes'], 'quick', opts),
+    runGit(root, 'tag', ['--list'], 'quick', opts),
+    runGit(root, 'status', ['--porcelain=v1', '-z', '--ignore-submodules=all'], 'quick', opts),
   ])
   const branches = parseBranches(branchText)
   const remotes = parseRemotes(remoteText)
@@ -746,35 +1260,36 @@ async function gitRepo(rt, body) {
   }
 }
 
-async function gitLog(rt, body) {
+async function gitLog(rt, body, signal) {
   const ref = checkRef(body?.ref)
   const limit = checkLimit(body?.limit)
   const offset = checkOffset(body?.offset)
   const q = checkFilter(body?.q, 'q')
   const author = checkFilter(body?.author, 'author')
-  const { root, configOverrides } = await repoOf(rt, body)
+  const { root, configOverrides, ceilingDirs } = await repoOf(rt, body, signal)
   const args = ['--topo-order', '--decorate=full', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
   if (q !== undefined || author !== undefined) args.push('--fixed-strings')
   if (q !== undefined) args.push('-i', `--grep=${q}`)
   if (author !== undefined) args.push(`--author=${author}`)
   args.push(ref === 'all' ? '--all' : ref, '--')
-  const rows = parseCommits(await logText(root, args, configOverrides))
+  const rows = parseCommits(await logText(root, args, { configOverrides, ceilingDirs, signal }))
   const hasMore = rows.length > limit
   return { root, ref, limit, offset, hasMore, commits: hasMore ? rows.slice(0, limit) : rows }
 }
 
-async function gitCommit(rt, body) {
+async function gitCommit(rt, body, signal) {
   const sha = checkSha(body?.sha)
-  const { root, configOverrides } = await repoOf(rt, body)
-  const verified = (await tryGit(root, 'rev-parse', ['--verify', '--quiet', `${sha}^{commit}`], 'quick', configOverrides))?.trim()
+  const { root, configOverrides, ceilingDirs } = await repoOf(rt, body, signal)
+  const opts = { configOverrides, ceilingDirs, signal }
+  const verified = (await tryGit(root, 'rev-parse', ['--verify', '--quiet', `${sha}^{commit}`], 'quick', opts))?.trim()
   if (verified === undefined || verified === '') throw notFound('Unknown commit')
   const [meta, numstat, branchText, tagText] = await Promise.all([
-    runGit(root, 'show', ['-s', `--format=${COMMIT_FORMAT}`, verified, '--'], 'heavy', configOverrides),
+    runGit(root, 'show', ['-s', `--format=${COMMIT_FORMAT}`, verified, '--'], 'heavy', opts),
     // A merge prints a combined diff, which has no numstat rows at all; the first parent
     // is the diff the panel means to show.
-    runGit(root, 'show', ['--numstat', '--format=', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy', configOverrides),
-    runGit(root, 'for-each-ref', ['--format=%(refname:short)', `--contains=${verified}`, 'refs/heads'], 'quick', configOverrides),
-    runGit(root, 'tag', ['--contains', verified], 'quick', configOverrides),
+    runGit(root, 'show', ['--numstat', '--format=', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy', opts),
+    runGit(root, 'for-each-ref', ['--format=%(refname:short)', `--contains=${verified}`, 'refs/heads'], 'quick', opts),
+    runGit(root, 'tag', ['--contains', verified], 'quick', opts),
   ])
   const [
     fullSha, short, parents, authorName, authorEmail, authorDate,
@@ -807,17 +1322,19 @@ async function gitCommit(rt, body) {
 export function gitRoutes(rt) {
   const route = handler => ({
     readOnly: true,
-    handler: async ({ body, remote }) => {
+    handler: async ({ body, signal, remote }) => {
       // The transport already refuses these endpoints from a phone or a remote window;
       // an in-process call that claims to be remote must fail the same way.
       if (remote) throw refused('Git history is only available on this computer')
+      signal?.throwIfAborted?.()
       await rt.load?.()
-      return await handler(body ?? {})
+      signal?.throwIfAborted?.()
+      return await handler(body ?? {}, signal)
     },
   })
   return {
-    'git-repo': route(body => gitRepo(rt, body)),
-    'git-log': route(body => gitLog(rt, body)),
-    'git-commit': route(body => gitCommit(rt, body)),
+    'git-repo': route((body, signal) => gitRepo(rt, body, signal)),
+    'git-log': route((body, signal) => gitLog(rt, body, signal)),
+    'git-commit': route((body, signal) => gitCommit(rt, body, signal)),
   }
 }

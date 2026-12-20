@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { delimiter, join, relative } from 'node:path'
 import { after, test } from 'node:test'
 import { READ_ONLY_SUBCOMMANDS, gitEnv, gitRoutes } from '../src/host/git.js'
 
@@ -829,4 +829,265 @@ test('resolveInRoot rejects Windows UNC and device namespace paths before realpa
   const inside = await failure(call(uncRoutes, 'git-repo', { sessionId: 's1', path: '\\\\fileserver\\team\\work\\sub' }))
   assert.equal(inside?.code, 'bot/invalid', 'reaches stat() check after passing lexical + realpath containment')
   assert.deepEqual(probed, ['\\\\fileserver\\team\\work\\sub'])
+})
+
+const withFakeGitInPath = async (t, scriptBody, fn) => {
+  const binDir = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-fake-git-')))
+  t.after(() => rmSync(binDir, { recursive: true, force: true, maxRetries: 5 }))
+  const fakeGit = join(binDir, 'git')
+  writeFileSync(fakeGit, scriptBody)
+  chmodSync(fakeGit, 0o755)
+  const previousPath = process.env.PATH
+  process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+  try {
+    return await fn()
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+  }
+}
+
+test('pre-fencing rejects external .git pointers and config [include]/[includeIf] BEFORE spawning git', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'prefence-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside commit')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-prefence-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // (a) .git file with UNC gitdir pointer (\\attacker\share\repo and //attacker/share/repo on win32).
+  const uncBackslash = join(workspace, 'unc-backslash')
+  mkdirSync(uncBackslash)
+  writeFileSync(join(uncBackslash, '.git'), 'gitdir: \\\\attacker\\share\\repo\n')
+
+  const uncForward = join(workspace, 'unc-forward')
+  mkdirSync(uncForward)
+  writeFileSync(join(uncForward, '.git'), 'gitdir: //attacker/share/repo\n')
+
+  // (b) .git symlink outside workspace.
+  const symGit = join(workspace, 'sym-git')
+  mkdirSync(symGit)
+  symlinkSync(join(outside, '.git'), join(symGit, '.git'))
+
+  // (c) .git/commondir pointing outside workspace.
+  const badCommon = join(workspace, 'bad-commondir')
+  mkdirSync(badCommon)
+  git(badCommon, 'init', '-q', '-b', 'main')
+  writeFileSync(join(badCommon, '.git', 'commondir'), `${join(outside, '.git')}\n`)
+
+  // (d) .git/config with [include] pointing outside workspace.
+  const incOutside = join(workspace, 'inc-outside')
+  mkdirSync(incOutside)
+  git(incOutside, 'init', '-q', '-b', 'main')
+  writeFileSync(join(incOutside, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${join(outside, '.git', 'config')}\n`)
+
+  // (e) .git/config with inline [Include] Path = \\\\attacker\\share\\cfg.
+  const incUnc = join(workspace, 'inc-unc')
+  mkdirSync(incUnc)
+  git(incUnc, 'init', '-q', '-b', 'main')
+  writeFileSync(join(incUnc, '.git', 'config'), '[core]\n\tbare = false\n[Include] Path = "\\\\\\\\attacker\\\\share\\\\cfg"\n')
+
+  // (f) .git/config with [includeIf "gitdir:/"] pointing outside workspace.
+  const incIf = join(workspace, 'inc-if')
+  mkdirSync(incIf)
+  git(incIf, 'init', '-q', '-b', 'main')
+  writeFileSync(join(incIf, '.git', 'config'), `[core]\n\tbare = false\n[includeIf "gitdir:/"]\n\tpath = ${join(outside, '.git', 'config')}\n`)
+
+  // (g) Transitive [include]: local cfg -> outside cfg.
+  const incChain = join(workspace, 'inc-chain')
+  mkdirSync(incChain)
+  git(incChain, 'init', '-q', '-b', 'main')
+  const hopCfg = join(incChain, 'hop.gitconfig')
+  writeFileSync(hopCfg, `[include]\n\tpath = ${join(outside, '.git', 'config')}\n`)
+  writeFileSync(join(incChain, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${hopCfg}\n`)
+
+  // (h) .git/config including a private Bot repo's config inside the same workspace.
+  const privateRepo = join(workspace, 'private-bot-cfg')
+  mkdirSync(privateRepo)
+  git(privateRepo, 'init', '-q', '-b', 'main')
+  const incPrivate = join(workspace, 'inc-private')
+  mkdirSync(incPrivate)
+  git(incPrivate, 'init', '-q', '-b', 'main')
+  writeFileSync(join(incPrivate, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${join(privateRepo, '.git', 'config')}\n`)
+
+  // (i) Plain non-git directory inside workspace.
+  const plain = join(workspace, 'plain-dir')
+  mkdirSync(plain)
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    for (const relPath of ['unc-backslash', 'sym-git', 'bad-commondir', 'inc-outside', 'inc-unc', 'inc-if', 'inc-chain']) {
+      const err = await failure(call(routes, 'git-repo', { sessionId: 's1', path: relPath }))
+      assert.equal(err?.code, 'bot/refused', relPath)
+    }
+    const uncForwardErr = await failure(call(gitRoutes(rtFor(workspace, { platform: 'win32' })), 'git-repo', { sessionId: 's1', path: 'unc-forward' }))
+    assert.equal(uncForwardErr?.code, 'bot/refused', 'unc-forward')
+
+    const privErr = await failure(call(gitRoutes(rtFor(workspace, {
+      privateOwnerOf: async target => (target.startsWith(privateRepo) ? { id: 'bot-private' } : undefined),
+    })), 'git-repo', { sessionId: 's1', path: 'inc-private' }))
+    assert.equal(privErr?.code, 'bot/refused')
+    assert.match(privErr.message, /private Bot/)
+
+    const plainErr = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'plain-dir' }))
+    assert.equal(plainErr?.code, 'bot/not-found')
+
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT be spawned before pre-fencing succeeds')
+  })
+
+  // GIT_CEILING_DIRECTORIES is set explicitly from ceilingDirs and never inherited from host env.
+  const prevCeiling = process.env.GIT_CEILING_DIRECTORIES
+  process.env.GIT_CEILING_DIRECTORIES = '/attacker/ceiling'
+  try {
+    assert.equal(gitEnv().GIT_CEILING_DIRECTORIES, undefined)
+    assert.equal(gitEnv([], { ceilingDirs: ['/tmp/ws-parent', '/var/other'] }).GIT_CEILING_DIRECTORIES, `/tmp/ws-parent${delimiter}/var/other`)
+  } finally {
+    if (prevCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+    else process.env.GIT_CEILING_DIRECTORIES = prevCeiling
+  }
+})
+
+test('multi-hop symlinks and symlinked intermediate directories never invoke realPathOf on hop targets', { skip: process.platform === 'win32' }, async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-multihop-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Case 1: 2-hop symlink inside .git/info: hop1 -> hop2 -> \\attacker\share\evil.
+  const repo1 = join(workspace, 'r1')
+  mkdirSync(repo1)
+  git(repo1, 'init', '-q', '-b', 'main')
+  symlinkSync('hop2', join(repo1, '.git', 'info', 'hop1'))
+  symlinkSync('\\\\attacker\\share\\evil', join(repo1, '.git', 'info', 'hop2'))
+
+  // Case 2: 2-hop symlink ending in Windows device namespace: hop1 -> hop2 -> \\?\C:\Windows\evil.
+  const repo2 = join(workspace, 'r2')
+  mkdirSync(repo2)
+  git(repo2, 'init', '-q', '-b', 'main')
+  symlinkSync('hop2', join(repo2, '.git', 'info', 'hop1'))
+  symlinkSync('\\\\?\\C:\\Windows\\evil', join(repo2, '.git', 'info', 'hop2'))
+
+  // Case 3: symlink traversing an intermediate symlinked directory pointing to UNC share.
+  const repo3 = join(workspace, 'r3')
+  mkdirSync(repo3)
+  git(repo3, 'init', '-q', '-b', 'main')
+  symlinkSync('\\\\attacker\\share', join(repo3, '.git', 'info', 'dirlink'))
+  symlinkSync('dirlink/evil', join(repo3, '.git', 'info', 'hop1'))
+
+  const seenRealPaths = []
+  const spyRt = rtFor(workspace, {
+    realBeyond: async (target) => {
+      seenRealPaths.push(target)
+      return await realpath(target)
+    },
+    real: async (target) => {
+      seenRealPaths.push(target)
+      return await realpath(target)
+    },
+  })
+  const routes = gitRoutes(spyRt)
+
+  for (const name of ['r1', 'r2', 'r3']) {
+    const err = await failure(call(routes, 'git-repo', { sessionId: 's1', path: name }))
+    assert.equal(err?.code, 'bot/refused', name)
+  }
+  const touchedSymlinkHop = seenRealPaths.filter(p => /hop1|hop2|dirlink|attacker/i.test(p))
+  assert.deepEqual(touchedSymlinkHop, [], 'realPathOf must NEVER be called on symlink hops or intermediate symlink dirs')
+})
+
+test('assertDirTreeReadable refuses intra-workspace symlinks out of .git and enforces depth ceilings', { skip: process.platform === 'win32' }, async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-crawl-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Create unrelated workspace folders alongside the repo.
+  mkdirSync(join(workspace, 'sibling-project', 'node_modules', 'pkg'), { recursive: true })
+
+  // 1. .git/info/ws -> ../.. (points to workspace root).
+  const repoWs = join(workspace, 'repo-ws-link')
+  mkdirSync(repoWs)
+  git(repoWs, 'init', '-q', '-b', 'main')
+  symlinkSync(workspace, join(repoWs, '.git', 'info', 'ws'))
+  const eWs = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'repo-ws-link' }))
+  assert.equal(eWs?.code, 'bot/refused')
+
+  // 2. .git/info itself symlinked to workspace root.
+  const repoInfo = join(workspace, 'repo-info-link')
+  mkdirSync(repoInfo)
+  git(repoInfo, 'init', '-q', '-b', 'main')
+  rmSync(join(repoInfo, '.git', 'info'), { recursive: true, force: true })
+  symlinkSync(workspace, join(repoInfo, '.git', 'info'))
+  const eInfo = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'repo-info-link' }))
+  assert.equal(eInfo?.code, 'bot/refused')
+
+  // 3. .git/objects symlinked to workspace root.
+  const repoObj = join(workspace, 'repo-obj-link')
+  mkdirSync(repoObj)
+  git(repoObj, 'init', '-q', '-b', 'main')
+  rmSync(join(repoObj, '.git', 'objects'), { recursive: true, force: true })
+  symlinkSync(workspace, join(repoObj, '.git', 'objects'))
+  const eObj = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'repo-obj-link' }))
+  assert.equal(eObj?.code, 'bot/refused')
+
+  // 4. Deep directory nesting inside .git/info exceeding GIT_STORE_MAX_DEPTH (32) fails closed.
+  const repoDeep = join(workspace, 'repo-deep')
+  mkdirSync(repoDeep)
+  git(repoDeep, 'init', '-q', '-b', 'main')
+  let deepDir = join(repoDeep, '.git', 'info')
+  for (let i = 0; i < 35; i += 1) deepDir = join(deepDir, `d${i}`)
+  mkdirSync(deepDir, { recursive: true })
+  const eDeep = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'repo-deep' }))
+  assert.equal(eDeep?.code, 'bot/refused')
+})
+
+test('git-log accepts valid non-ASCII and @ branch names while still rejecting forbidden ref syntax', async (t) => {
+  const dir = tempRepo(t, 'unicode-refs')
+  writeFileSync(join(dir, 'a.txt'), 'hi\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'initial')
+  git(dir, 'branch', 'feat/\u4e2d\u6587')
+  git(dir, 'branch', 'user@host/topic')
+
+  const routes = gitRoutes(rtFor(dir))
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.ok(repo.branches.some(b => b.name === 'feat/\u4e2d\u6587'))
+  assert.ok(repo.branches.some(b => b.name === 'user@host/topic'))
+
+  const zhLog = await call(routes, 'git-log', { sessionId: 's1', ref: 'feat/\u4e2d\u6587' })
+  assert.equal(zhLog.ref, 'feat/\u4e2d\u6587')
+  assert.equal(zhLog.commits.length, 1)
+
+  const atLog = await call(routes, 'git-log', { sessionId: 's1', ref: 'user@host/topic' })
+  assert.equal(atLog.ref, 'user@host/topic')
+  assert.equal(atLog.commits.length, 1)
+
+  for (const badRef of ['main@{0}', '^main', 'main~1', 'main:a.txt', 'feat/a b', 'feat/a\\b', '@', '/leading', 'trailing/', 'a//b', 'a/.b', 'a\x00b']) {
+    const err = await failure(call(routes, 'git-log', { sessionId: 's1', ref: badRef }))
+    assert.equal(err?.code, 'bot/invalid', badRef)
+  }
+})
+
+test('gitRoutes forwards AbortSignal to cancel pre-aborted and in-flight git commands', async (t) => {
+  const routes = gitRoutes(rtFor(REPO))
+  const aborted = new AbortController()
+  aborted.abort()
+
+  for (const [endpoint, body] of [
+    ['git-repo', { sessionId: 's1' }],
+    ['git-log', { sessionId: 's1' }],
+    ['git-commit', { sessionId: 's1', sha: 'deadbeef' }],
+  ]) {
+    const err = await failure(routes[endpoint].handler({ body, signal: aborted.signal }))
+    assert.equal(err?.name, 'AbortError', endpoint)
+  }
+
+  if (process.platform !== 'win32') {
+    const slowController = new AbortController()
+    const startedAt = Date.now()
+    setTimeout(() => slowController.abort(), 50)
+    await withFakeGitInPath(t, '#!/bin/sh\nexec sleep 10\n', async () => {
+      const err = await failure(routes['git-repo'].handler({ body: { sessionId: 's1' }, signal: slowController.signal }))
+      assert.equal(err?.name, 'AbortError')
+      assert.ok(Date.now() - startedAt < 5000, 'in-flight git child process must terminate quickly on abort')
+    })
+  }
 })
