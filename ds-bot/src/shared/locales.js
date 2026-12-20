@@ -8,58 +8,60 @@
 /** @typedef {'system' | LocaleId} MobileLangPref */
 /** @typedef {'auto' | LocaleId} DesktopLangPref */
 
+const freeze = Object.freeze
+
 /**
  * @type {readonly { id: LocaleId, label: string, fallback?: LocaleId, dateLocale: string }[]}
  */
-export const LOCALE_CATALOG = Object.freeze([
-  Object.freeze({ id: 'en', label: 'English', dateLocale: 'en-US' }),
-  Object.freeze({ id: 'zh', label: '简体中文', fallback: 'en', dateLocale: 'zh-CN' }),
-  Object.freeze({ id: 'zh-TW', label: '繁體中文', fallback: 'zh', dateLocale: 'zh-TW' }),
-  Object.freeze({ id: 'ja', label: '日本語', fallback: 'en', dateLocale: 'ja-JP' }),
-  Object.freeze({ id: 'ko', label: '한국어', fallback: 'en', dateLocale: 'ko-KR' }),
-  Object.freeze({ id: 'es', label: 'Español', fallback: 'en', dateLocale: 'es-ES' }),
-  Object.freeze({ id: 'fr', label: 'Français', fallback: 'en', dateLocale: 'fr-FR' }),
-  Object.freeze({ id: 'de', label: 'Deutsch', fallback: 'en', dateLocale: 'de-DE' }),
-])
+export const LOCALE_CATALOG = /* @__PURE__ */ (() => freeze([
+  freeze({ id: 'en', label: 'English', dateLocale: 'en-US' }),
+  freeze({ id: 'zh', label: '简体中文', fallback: 'en', dateLocale: 'zh-CN' }),
+  freeze({ id: 'zh-TW', label: '繁體中文', fallback: 'zh', dateLocale: 'zh-TW' }),
+  freeze({ id: 'ja', label: '日本語', fallback: 'en', dateLocale: 'ja-JP' }),
+  freeze({ id: 'ko', label: '한국어', fallback: 'en', dateLocale: 'ko-KR' }),
+  freeze({ id: 'es', label: 'Español', fallback: 'en', dateLocale: 'es-ES' }),
+  freeze({ id: 'fr', label: 'Français', fallback: 'en', dateLocale: 'fr-FR' }),
+  freeze({ id: 'de', label: 'Deutsch', fallback: 'en', dateLocale: 'de-DE' }),
+]))()
 
 /** @type {readonly LocaleId[]} */
-export const SUPPORTED_LOCALES = Object.freeze(LOCALE_CATALOG.map(entry => entry.id))
+export const SUPPORTED_LOCALES = /* @__PURE__ */ (() => freeze(LOCALE_CATALOG.map(entry => entry.id)))()
 
 /** @type {readonly Exclude<LocaleId, 'en'>[]} */
-export const NON_ENGLISH_LOCALES = Object.freeze(
+export const NON_ENGLISH_LOCALES = /* @__PURE__ */ (() => freeze(
   LOCALE_CATALOG.filter(entry => entry.id !== 'en').map(entry => entry.id),
-)
+))()
 
 /** @type {Readonly<Record<LocaleId, string>>} */
-export const LOCALE_LABELS = Object.freeze(
+export const LOCALE_LABELS = /* @__PURE__ */ (() => freeze(
   Object.fromEntries(LOCALE_CATALOG.map(entry => [entry.id, entry.label])),
-)
+))()
 
 /** @type {Readonly<Record<LocaleId, string>>} */
-export const DATE_LOCALES = Object.freeze(
+export const DATE_LOCALES = /* @__PURE__ */ (() => freeze(
   Object.fromEntries(LOCALE_CATALOG.map(entry => [entry.id, entry.dateLocale])),
-)
+))()
 
 /**
  * Desktop settings language options (`[id, nativeLabel | null]`).
  * @type {readonly (readonly [DesktopLangPref, string | null])[]}
  */
-export const DESKTOP_LANGUAGE_OPTIONS = Object.freeze([
-  Object.freeze(['auto', null]),
-  ...LOCALE_CATALOG.map(entry => Object.freeze([entry.id, entry.label])),
-])
+export const DESKTOP_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
+  freeze(['auto', null]),
+  ...LOCALE_CATALOG.map(entry => freeze([entry.id, entry.label])),
+]))()
 
 /**
  * Mobile & browser remote settings language options (`{ id, label }`).
  * @type {readonly { id: MobileLangPref, label: string | null }[]}
  */
-export const MOBILE_LANGUAGE_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'system', label: null }),
-  ...LOCALE_CATALOG.map(entry => Object.freeze({ id: entry.id, label: entry.label })),
-])
+export const MOBILE_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
+  freeze({ id: 'system', label: null }),
+  ...LOCALE_CATALOG.map(entry => freeze({ id: entry.id, label: entry.label })),
+]))()
 
-const SUPPORTED_SET = new Set(SUPPORTED_LOCALES)
-const PRIMARY_SET = new Set(['en', 'ja', 'ko', 'es', 'fr', 'de'])
+const SUPPORTED_SET = /* @__PURE__ */ (() => new Set(SUPPORTED_LOCALES))()
+const PRIMARY_SET = /* @__PURE__ */ new Set(['en', 'ja', 'ko', 'es', 'fr', 'de'])
 
 /**
  * Matches a BCP-47 / POSIX language tag to one of the 8 supported locale IDs, or null.

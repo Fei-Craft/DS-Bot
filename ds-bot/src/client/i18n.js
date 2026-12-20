@@ -75,7 +75,7 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
 
 const LOCALE_LOADERS = {
   zh: async (attempt = 0) => {
-    const { ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS } = await importLocaleChunk('zh', () => import('./locales/zh.js'), attempt)
+    const { ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS } = await importLocaleChunk('zh', () => import('../shared/locales/zh.js'), attempt)
     return { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS }
   },
   'zh-TW': async (attempt = 0) => {
@@ -85,7 +85,7 @@ const LOCALE_LOADERS = {
       LOCAL_AGENT_HOST_ERRORS_TW,
       convertDict,
       toTraditional,
-    } = await importLocaleChunk('zh-tw', () => import('./locales/zh-tw.js'), attempt)
+    } = await importLocaleChunk('zh-tw', () => import('../shared/locales/zh-tw.js'), attempt)
     return {
       dict: ZH_TW,
       hostErrors: HOST_ERRORS_TW,
@@ -95,23 +95,23 @@ const LOCALE_LOADERS = {
     }
   },
   ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, LOCAL_AGENT_HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
+    const { DSH_JA, HOST_ERRORS_JA, LOCAL_AGENT_HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('../shared/locales/ja.js'), attempt)
     return { dict: JA, hostErrors: HOST_ERRORS_JA, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_JA, dsh: DSH_JA }
   },
   ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, LOCAL_AGENT_HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
+    const { DSH_KO, HOST_ERRORS_KO, LOCAL_AGENT_HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('../shared/locales/ko.js'), attempt)
     return { dict: KO, hostErrors: HOST_ERRORS_KO, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_KO, dsh: DSH_KO }
   },
   es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, LOCAL_AGENT_HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
+    const { DSH_ES, HOST_ERRORS_ES, LOCAL_AGENT_HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('../shared/locales/es.js'), attempt)
     return { dict: ES, hostErrors: HOST_ERRORS_ES, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_ES, dsh: DSH_ES }
   },
   fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, LOCAL_AGENT_HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
+    const { DSH_FR, HOST_ERRORS_FR, LOCAL_AGENT_HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('../shared/locales/fr.js'), attempt)
     return { dict: FR, hostErrors: HOST_ERRORS_FR, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_FR, dsh: DSH_FR }
   },
   de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, LOCAL_AGENT_HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
+    const { DSH_DE, HOST_ERRORS_DE, LOCAL_AGENT_HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('../shared/locales/de.js'), attempt)
     return { dict: DE, hostErrors: HOST_ERRORS_DE, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_DE, dsh: DSH_DE }
   },
 }

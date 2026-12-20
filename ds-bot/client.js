@@ -40,6 +40,12 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // src/shared/locales/zh.js
+var zh_exports = {};
+__export(zh_exports, {
+  HOST_ERRORS: () => HOST_ERRORS,
+  LOCAL_AGENT_HOST_ERRORS: () => LOCAL_AGENT_HOST_ERRORS,
+  ZH: () => ZH
+});
 var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/shared/locales/zh.js"() {
@@ -4176,20 +4182,16 @@ var init_zh = __esm({
   }
 });
 
-// src/client/locales/zh.js
-var zh_exports = {};
-__export(zh_exports, {
-  HOST_ERRORS: () => HOST_ERRORS,
-  LOCAL_AGENT_HOST_ERRORS: () => LOCAL_AGENT_HOST_ERRORS,
-  ZH: () => ZH
-});
-var init_zh2 = __esm({
-  "src/client/locales/zh.js"() {
-    init_zh();
-  }
-});
-
 // src/shared/locales/zh-tw.js
+var zh_tw_exports = {};
+__export(zh_tw_exports, {
+  HOST_ERRORS_TW: () => HOST_ERRORS_TW,
+  LOCAL_AGENT_HOST_ERRORS_TW: () => LOCAL_AGENT_HOST_ERRORS_TW,
+  ZH_TW: () => ZH_TW,
+  convertDict: () => convertDict,
+  convertHostErrors: () => convertHostErrors,
+  toTraditional: () => toTraditional
+});
 function toTraditional(text) {
   if (typeof text !== "string" || !text) return text;
   let out = text;
@@ -4588,23 +4590,14 @@ var init_zh_tw = __esm({
   }
 });
 
-// src/client/locales/zh-tw.js
-var zh_tw_exports = {};
-__export(zh_tw_exports, {
-  HOST_ERRORS_TW: () => HOST_ERRORS_TW,
-  LOCAL_AGENT_HOST_ERRORS_TW: () => LOCAL_AGENT_HOST_ERRORS_TW,
-  ZH_TW: () => ZH_TW,
-  convertDict: () => convertDict,
-  convertHostErrors: () => convertHostErrors,
-  toTraditional: () => toTraditional
-});
-var init_zh_tw2 = __esm({
-  "src/client/locales/zh-tw.js"() {
-    init_zh_tw();
-  }
-});
-
 // src/shared/locales/ja.js
+var ja_exports = {};
+__export(ja_exports, {
+  DSH_JA: () => DSH_JA,
+  HOST_ERRORS_JA: () => HOST_ERRORS_JA,
+  JA: () => JA,
+  LOCAL_AGENT_HOST_ERRORS_JA: () => LOCAL_AGENT_HOST_ERRORS_JA
+});
 var JA, HOST_ERRORS_JA, LOCAL_AGENT_HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/shared/locales/ja.js"() {
@@ -9323,21 +9316,14 @@ var init_ja = __esm({
   }
 });
 
-// src/client/locales/ja.js
-var ja_exports = {};
-__export(ja_exports, {
-  DSH_JA: () => DSH_JA,
-  HOST_ERRORS_JA: () => HOST_ERRORS_JA,
-  JA: () => JA,
-  LOCAL_AGENT_HOST_ERRORS_JA: () => LOCAL_AGENT_HOST_ERRORS_JA
-});
-var init_ja2 = __esm({
-  "src/client/locales/ja.js"() {
-    init_ja();
-  }
-});
-
 // src/shared/locales/ko.js
+var ko_exports = {};
+__export(ko_exports, {
+  DSH_KO: () => DSH_KO,
+  HOST_ERRORS_KO: () => HOST_ERRORS_KO,
+  KO: () => KO,
+  LOCAL_AGENT_HOST_ERRORS_KO: () => LOCAL_AGENT_HOST_ERRORS_KO
+});
 var KO, HOST_ERRORS_KO, LOCAL_AGENT_HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/shared/locales/ko.js"() {
@@ -14101,21 +14087,14 @@ var init_ko = __esm({
   }
 });
 
-// src/client/locales/ko.js
-var ko_exports = {};
-__export(ko_exports, {
-  DSH_KO: () => DSH_KO,
-  HOST_ERRORS_KO: () => HOST_ERRORS_KO,
-  KO: () => KO,
-  LOCAL_AGENT_HOST_ERRORS_KO: () => LOCAL_AGENT_HOST_ERRORS_KO
-});
-var init_ko2 = __esm({
-  "src/client/locales/ko.js"() {
-    init_ko();
-  }
-});
-
 // src/shared/locales/es.js
+var es_exports = {};
+__export(es_exports, {
+  DSH_ES: () => DSH_ES,
+  ES: () => ES,
+  HOST_ERRORS_ES: () => HOST_ERRORS_ES,
+  LOCAL_AGENT_HOST_ERRORS_ES: () => LOCAL_AGENT_HOST_ERRORS_ES
+});
 var ES, HOST_ERRORS_ES, LOCAL_AGENT_HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/shared/locales/es.js"() {
@@ -18879,21 +18858,14 @@ var init_es = __esm({
   }
 });
 
-// src/client/locales/es.js
-var es_exports = {};
-__export(es_exports, {
-  DSH_ES: () => DSH_ES,
-  ES: () => ES,
-  HOST_ERRORS_ES: () => HOST_ERRORS_ES,
-  LOCAL_AGENT_HOST_ERRORS_ES: () => LOCAL_AGENT_HOST_ERRORS_ES
-});
-var init_es2 = __esm({
-  "src/client/locales/es.js"() {
-    init_es();
-  }
-});
-
 // src/shared/locales/fr.js
+var fr_exports = {};
+__export(fr_exports, {
+  DSH_FR: () => DSH_FR,
+  FR: () => FR,
+  HOST_ERRORS_FR: () => HOST_ERRORS_FR,
+  LOCAL_AGENT_HOST_ERRORS_FR: () => LOCAL_AGENT_HOST_ERRORS_FR
+});
 var FR, HOST_ERRORS_FR, LOCAL_AGENT_HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/shared/locales/fr.js"() {
@@ -23612,21 +23584,14 @@ var init_fr = __esm({
   }
 });
 
-// src/client/locales/fr.js
-var fr_exports = {};
-__export(fr_exports, {
-  DSH_FR: () => DSH_FR,
-  FR: () => FR,
-  HOST_ERRORS_FR: () => HOST_ERRORS_FR,
-  LOCAL_AGENT_HOST_ERRORS_FR: () => LOCAL_AGENT_HOST_ERRORS_FR
-});
-var init_fr2 = __esm({
-  "src/client/locales/fr.js"() {
-    init_fr();
-  }
-});
-
 // src/shared/locales/de.js
+var de_exports = {};
+__export(de_exports, {
+  DE: () => DE,
+  DSH_DE: () => DSH_DE,
+  HOST_ERRORS_DE: () => HOST_ERRORS_DE,
+  LOCAL_AGENT_HOST_ERRORS_DE: () => LOCAL_AGENT_HOST_ERRORS_DE
+});
 var DE, HOST_ERRORS_DE, LOCAL_AGENT_HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/shared/locales/de.js"() {
@@ -28390,20 +28355,6 @@ var init_de = __esm({
   }
 });
 
-// src/client/locales/de.js
-var de_exports = {};
-__export(de_exports, {
-  DE: () => DE,
-  DSH_DE: () => DSH_DE,
-  HOST_ERRORS_DE: () => HOST_ERRORS_DE,
-  LOCAL_AGENT_HOST_ERRORS_DE: () => LOCAL_AGENT_HOST_ERRORS_DE
-});
-var init_de2 = __esm({
-  "src/client/locales/de.js"() {
-    init_de();
-  }
-});
-
 // src/shared/locales.js
 function matchSupportedLocale(tag) {
   const lower = String(tag ?? "").trim().replaceAll("_", "-").toLowerCase();
@@ -28432,38 +28383,39 @@ function normalizeMobileLangPref(value) {
   if (isSupportedLocale(value)) return value;
   return "system";
 }
-var LOCALE_CATALOG, SUPPORTED_LOCALES, NON_ENGLISH_LOCALES, LOCALE_LABELS, DATE_LOCALES, DESKTOP_LANGUAGE_OPTIONS, MOBILE_LANGUAGE_OPTIONS, SUPPORTED_SET, PRIMARY_SET;
+var freeze, LOCALE_CATALOG, SUPPORTED_LOCALES, NON_ENGLISH_LOCALES, LOCALE_LABELS, DATE_LOCALES, DESKTOP_LANGUAGE_OPTIONS, MOBILE_LANGUAGE_OPTIONS, SUPPORTED_SET, PRIMARY_SET;
 var init_locales = __esm({
   "src/shared/locales.js"() {
-    LOCALE_CATALOG = Object.freeze([
-      Object.freeze({ id: "en", label: "English", dateLocale: "en-US" }),
-      Object.freeze({ id: "zh", label: "简体中文", fallback: "en", dateLocale: "zh-CN" }),
-      Object.freeze({ id: "zh-TW", label: "繁體中文", fallback: "zh", dateLocale: "zh-TW" }),
-      Object.freeze({ id: "ja", label: "日本語", fallback: "en", dateLocale: "ja-JP" }),
-      Object.freeze({ id: "ko", label: "한국어", fallback: "en", dateLocale: "ko-KR" }),
-      Object.freeze({ id: "es", label: "Español", fallback: "en", dateLocale: "es-ES" }),
-      Object.freeze({ id: "fr", label: "Français", fallback: "en", dateLocale: "fr-FR" }),
-      Object.freeze({ id: "de", label: "Deutsch", fallback: "en", dateLocale: "de-DE" })
-    ]);
-    SUPPORTED_LOCALES = Object.freeze(LOCALE_CATALOG.map((entry) => entry.id));
-    NON_ENGLISH_LOCALES = Object.freeze(
+    freeze = Object.freeze;
+    LOCALE_CATALOG = /* @__PURE__ */ (() => freeze([
+      freeze({ id: "en", label: "English", dateLocale: "en-US" }),
+      freeze({ id: "zh", label: "简体中文", fallback: "en", dateLocale: "zh-CN" }),
+      freeze({ id: "zh-TW", label: "繁體中文", fallback: "zh", dateLocale: "zh-TW" }),
+      freeze({ id: "ja", label: "日本語", fallback: "en", dateLocale: "ja-JP" }),
+      freeze({ id: "ko", label: "한국어", fallback: "en", dateLocale: "ko-KR" }),
+      freeze({ id: "es", label: "Español", fallback: "en", dateLocale: "es-ES" }),
+      freeze({ id: "fr", label: "Français", fallback: "en", dateLocale: "fr-FR" }),
+      freeze({ id: "de", label: "Deutsch", fallback: "en", dateLocale: "de-DE" })
+    ]))();
+    SUPPORTED_LOCALES = /* @__PURE__ */ (() => freeze(LOCALE_CATALOG.map((entry) => entry.id)))();
+    NON_ENGLISH_LOCALES = /* @__PURE__ */ (() => freeze(
       LOCALE_CATALOG.filter((entry) => entry.id !== "en").map((entry) => entry.id)
-    );
-    LOCALE_LABELS = Object.freeze(
+    ))();
+    LOCALE_LABELS = /* @__PURE__ */ (() => freeze(
       Object.fromEntries(LOCALE_CATALOG.map((entry) => [entry.id, entry.label]))
-    );
-    DATE_LOCALES = Object.freeze(
+    ))();
+    DATE_LOCALES = /* @__PURE__ */ (() => freeze(
       Object.fromEntries(LOCALE_CATALOG.map((entry) => [entry.id, entry.dateLocale]))
-    );
-    DESKTOP_LANGUAGE_OPTIONS = Object.freeze([
-      Object.freeze(["auto", null]),
-      ...LOCALE_CATALOG.map((entry) => Object.freeze([entry.id, entry.label]))
-    ]);
-    MOBILE_LANGUAGE_OPTIONS = Object.freeze([
-      Object.freeze({ id: "system", label: null }),
-      ...LOCALE_CATALOG.map((entry) => Object.freeze({ id: entry.id, label: entry.label }))
-    ]);
-    SUPPORTED_SET = new Set(SUPPORTED_LOCALES);
+    ))();
+    DESKTOP_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
+      freeze(["auto", null]),
+      ...LOCALE_CATALOG.map((entry) => freeze([entry.id, entry.label]))
+    ]))();
+    MOBILE_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
+      freeze({ id: "system", label: null }),
+      ...LOCALE_CATALOG.map((entry) => freeze({ id: entry.id, label: entry.label }))
+    ]))();
+    SUPPORTED_SET = /* @__PURE__ */ (() => new Set(SUPPORTED_LOCALES))();
     PRIMARY_SET = /* @__PURE__ */ new Set(["en", "ja", "ko", "es", "fr", "de"]);
   }
 });
@@ -28784,7 +28736,7 @@ var init_i18n = __esm({
     localeTestHooks = null;
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
-        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh2(), zh_exports)), attempt);
+        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
         return { dict: ZH2, hostErrors: HOST_ERRORS2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS2 };
       },
       "zh-TW": async (attempt = 0) => {
@@ -28794,7 +28746,7 @@ var init_i18n = __esm({
           LOCAL_AGENT_HOST_ERRORS_TW: LOCAL_AGENT_HOST_ERRORS_TW2,
           convertDict: convertDict2,
           toTraditional: toTraditional2
-        } = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw2(), zh_tw_exports)), attempt);
+        } = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt);
         return {
           dict: ZH_TW2,
           hostErrors: HOST_ERRORS_TW2,
@@ -28804,23 +28756,23 @@ var init_i18n = __esm({
         };
       },
       ja: async (attempt = 0) => {
-        const { DSH_JA: DSH_JA2, HOST_ERRORS_JA: HOST_ERRORS_JA2, LOCAL_AGENT_HOST_ERRORS_JA: LOCAL_AGENT_HOST_ERRORS_JA2, JA: JA2 } = await importLocaleChunk("ja", () => Promise.resolve().then(() => (init_ja2(), ja_exports)), attempt);
+        const { DSH_JA: DSH_JA2, HOST_ERRORS_JA: HOST_ERRORS_JA2, LOCAL_AGENT_HOST_ERRORS_JA: LOCAL_AGENT_HOST_ERRORS_JA2, JA: JA2 } = await importLocaleChunk("ja", () => Promise.resolve().then(() => (init_ja(), ja_exports)), attempt);
         return { dict: JA2, hostErrors: HOST_ERRORS_JA2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_JA2, dsh: DSH_JA2 };
       },
       ko: async (attempt = 0) => {
-        const { DSH_KO: DSH_KO2, HOST_ERRORS_KO: HOST_ERRORS_KO2, LOCAL_AGENT_HOST_ERRORS_KO: LOCAL_AGENT_HOST_ERRORS_KO2, KO: KO2 } = await importLocaleChunk("ko", () => Promise.resolve().then(() => (init_ko2(), ko_exports)), attempt);
+        const { DSH_KO: DSH_KO2, HOST_ERRORS_KO: HOST_ERRORS_KO2, LOCAL_AGENT_HOST_ERRORS_KO: LOCAL_AGENT_HOST_ERRORS_KO2, KO: KO2 } = await importLocaleChunk("ko", () => Promise.resolve().then(() => (init_ko(), ko_exports)), attempt);
         return { dict: KO2, hostErrors: HOST_ERRORS_KO2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_KO2, dsh: DSH_KO2 };
       },
       es: async (attempt = 0) => {
-        const { DSH_ES: DSH_ES2, HOST_ERRORS_ES: HOST_ERRORS_ES2, LOCAL_AGENT_HOST_ERRORS_ES: LOCAL_AGENT_HOST_ERRORS_ES2, ES: ES2 } = await importLocaleChunk("es", () => Promise.resolve().then(() => (init_es2(), es_exports)), attempt);
+        const { DSH_ES: DSH_ES2, HOST_ERRORS_ES: HOST_ERRORS_ES2, LOCAL_AGENT_HOST_ERRORS_ES: LOCAL_AGENT_HOST_ERRORS_ES2, ES: ES2 } = await importLocaleChunk("es", () => Promise.resolve().then(() => (init_es(), es_exports)), attempt);
         return { dict: ES2, hostErrors: HOST_ERRORS_ES2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_ES2, dsh: DSH_ES2 };
       },
       fr: async (attempt = 0) => {
-        const { DSH_FR: DSH_FR2, HOST_ERRORS_FR: HOST_ERRORS_FR2, LOCAL_AGENT_HOST_ERRORS_FR: LOCAL_AGENT_HOST_ERRORS_FR2, FR: FR2 } = await importLocaleChunk("fr", () => Promise.resolve().then(() => (init_fr2(), fr_exports)), attempt);
+        const { DSH_FR: DSH_FR2, HOST_ERRORS_FR: HOST_ERRORS_FR2, LOCAL_AGENT_HOST_ERRORS_FR: LOCAL_AGENT_HOST_ERRORS_FR2, FR: FR2 } = await importLocaleChunk("fr", () => Promise.resolve().then(() => (init_fr(), fr_exports)), attempt);
         return { dict: FR2, hostErrors: HOST_ERRORS_FR2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_FR2, dsh: DSH_FR2 };
       },
       de: async (attempt = 0) => {
-        const { DSH_DE: DSH_DE2, HOST_ERRORS_DE: HOST_ERRORS_DE2, LOCAL_AGENT_HOST_ERRORS_DE: LOCAL_AGENT_HOST_ERRORS_DE2, DE: DE2 } = await importLocaleChunk("de", () => Promise.resolve().then(() => (init_de2(), de_exports)), attempt);
+        const { DSH_DE: DSH_DE2, HOST_ERRORS_DE: HOST_ERRORS_DE2, LOCAL_AGENT_HOST_ERRORS_DE: LOCAL_AGENT_HOST_ERRORS_DE2, DE: DE2 } = await importLocaleChunk("de", () => Promise.resolve().then(() => (init_de(), de_exports)), attempt);
         return { dict: DE2, hostErrors: HOST_ERRORS_DE2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_DE2, dsh: DSH_DE2 };
       }
     };
@@ -53587,9 +53539,11 @@ var HANDOFF_CSS = `
 .bt-handoff .bt-q-foot{flex-wrap:wrap}
 `;
 
+// src/client/locales/zh-tw.js
+init_zh_tw();
+
 // src/client/approval-helpers.js
 init_i18n();
-init_zh_tw2();
 var ESCALATION_PREFIX = /^(?:Allow this operation with danger-full-access permissions:|escalate sandbox to danger-full-access:)\s*/i;
 function resolveApprovalReason(entry, lang = language()) {
   const map = entry?.displayReason;
@@ -112220,7 +112174,6 @@ function selectReleaseNotes(entry, locale = "en") {
 // src/client/release-notes-dialog.js
 var import_react113 = require("react");
 init_i18n();
-init_zh_tw2();
 var DEFAULT_RELEASES_URL = "https://github.com/Fei-Craft/DS-Bot/releases";
 function localizeSponsor(sponsor) {
   if (!sponsor) return void 0;
@@ -127450,13 +127403,13 @@ function createSessionHistory({
 
 // src/client/locales/all.js
 init_i18n();
-init_zh2();
-init_zh_tw2();
-init_ja2();
-init_ko2();
-init_es2();
-init_fr2();
-init_de2();
+init_zh();
+init_zh_tw();
+init_ja();
+init_ko();
+init_es();
+init_fr();
+init_de();
 registerLocalePack("zh", { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS });
 registerLocalePack("zh-TW", {
   dict: ZH_TW,
