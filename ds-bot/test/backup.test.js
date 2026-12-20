@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createZipBuffer, readZipBuffer } from '../src/shared/zip.js'
+import { DatabaseSync } from 'node:sqlite'
+import { createZipBuffer, readZipBuffer } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets } from '../src/host/secrets-crypto.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
@@ -237,7 +238,7 @@ test('restore rolls back atomically when beforeSwapHook throws', async () => {
   }
 })
 
-test('checkBackupDeferral defers on active writer lock and active SQLite WAL', () => {
+test('checkBackupDeferral defers on active writer lock and allows own lock token', () => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-defer-'))
   try {
     // Active writer lock held by another host/process with different token
@@ -249,14 +250,44 @@ test('checkBackupDeferral defers on active writer lock and active SQLite WAL', (
     // Own lock token does not defer
     const d2 = checkBackupDeferral({ home, ownLockToken: 'other-writer' })
     assert.equal(d2.deferred, false)
-
-    // Active SQLite WAL file just modified defers backup
-    writeFileSync(join(home, 'coordination.sqlite-wal'), Buffer.alloc(4096, 1))
-    const d3 = checkBackupDeferral({ home, ownLockToken: 'other-writer' })
-    assert.equal(d3.deferred, true)
-    assert.match(d3.reason, /wal/i)
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('SQLite WAL-mode coordination.sqlite is snapshotted via VACUUM INTO and restores cleanly', async () => {
+  const home = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-restore-wal-'))
+  const dbPath = join(home, 'coordination.sqlite')
+  const db = new DatabaseSync(dbPath)
+  try {
+    db.exec('PRAGMA journal_mode = WAL;')
+    db.exec('CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL);')
+    db.exec("INSERT INTO tasks (id, title) VALUES ('t1', 'Snapshot consistency test');")
+    // Leave WAL uncheckpointed while taking the backup.
+    const archive = await createBackupArchive({ home, skipDeferralCheck: true })
+    const entries = readZipBuffer(archive.buffer)
+    assert.ok(entries.has('bot-home/coordination.sqlite'), 'coordination.sqlite must be backed up')
+    assert.ok(!entries.has('bot-home/coordination.sqlite-wal'), 'WAL sidecar must not be copied raw')
+
+    const res = await restoreBackupArchive({
+      home: targetHome,
+      archiveBuffer: archive.buffer,
+      mode: 'replace',
+    })
+    assert.equal(res.ok, true)
+
+    const restoredDb = new DatabaseSync(join(targetHome, 'coordination.sqlite'))
+    try {
+      const row = restoredDb.prepare('SELECT id, title FROM tasks WHERE id = ?').get('t1')
+      assert.deepEqual({ ...row }, { id: 't1', title: 'Snapshot consistency test' })
+    } finally {
+      restoredDb.close()
+    }
+  } finally {
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
   }
 })
 
@@ -666,7 +697,14 @@ test('S3 SigV4 uses RFC 3986 encoding + ASCII sorting, validates protocol, and b
   await assert.rejects(() => webdav.test(), /cross-origin redirect/i)
 
   const s3 = createS3Target({ endpoint: 'https://s3.example.com', bucket: 'b', accessKeyId: 'k', secretAccessKey: 's', fetchImpl: redirectFetch })
-  await assert.rejects(() => s3.test(), /cross-origin redirect/i)
+  await assert.rejects(() => s3.test(), /redirect/i)
+
+  const sameOriginRedirectFetch = async () => new Response(null, {
+    status: 307,
+    headers: { location: 'https://s3.example.com/other-bucket' },
+  })
+  const s3Same = createS3Target({ endpoint: 'https://s3.example.com', bucket: 'b', accessKeyId: 'k', secretAccessKey: 's', fetchImpl: sameOriginRedirectFetch })
+  await assert.rejects(() => s3Same.test(), /redirect/i)
 
   // Malformed percent-encoding in WebDAV PROPFIND href must not crash list().
   const badHrefFetch = async () => new Response(
@@ -694,6 +732,174 @@ test('createBackupArchive verifies archive passphrase when secrets.json is alrea
     assert.equal(ok.verified, true)
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('restore refuses empty passphrase for encrypted secrets, blocks live replace, and enforces privacy merge invariants', async () => {
+  const sourceHome = makeTempHome()
+  const targetHome = mkdtempSync(join(tmpdir(), 'ds-bot-restore-guards-'))
+  try {
+    // 1. Archive with encrypted secrets must refuse restore when passphrase is omitted.
+    const secArchive = await createBackupArchive({
+      home: sourceHome,
+      skipDeferralCheck: true,
+      includeSecrets: true,
+      passphrase: 'strong-passphrase-123',
+    })
+    await assert.rejects(
+      () => restoreBackupArchive({
+        home: targetHome,
+        archiveBuffer: secArchive.buffer,
+        mode: 'merge',
+        passphrase: '',
+      }),
+      /passphrase/i,
+    )
+
+    // 2. Live host refuses replace mode; offline replace refuses active state.lock.
+    const plainArchive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    await assert.rejects(
+      () => restoreBackupArchive({
+        home: targetHome,
+        archiveBuffer: plainArchive.buffer,
+        mode: 'replace',
+        liveHost: true,
+      }),
+      /offline|replace/i,
+    )
+    writeFileSync(join(targetHome, 'state.lock'), JSON.stringify({ host: 'other', pid: 99999, token: 'busy', ts: Date.now() }))
+    await assert.rejects(
+      () => restoreBackupArchive({
+        home: targetHome,
+        archiveBuffer: plainArchive.buffer,
+        mode: 'replace',
+      }),
+      /running|writer|lock/i,
+    )
+    rmSync(join(targetHome, 'state.lock'), { force: true })
+
+    // 3. Merge preserves privateArchives/deletedBots and rejects overlapping private folders.
+    writeFileSync(join(sourceHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-priv-src': { id: 'bot-priv-src', name: 'SrcPriv', private: true, workDir: '/tmp/shared-proj/sub' },
+      },
+      rooms: {},
+      privateArchives: [{ id: 'arch-src', name: 'ArchSrc', workDir: '/tmp/arch-src' }],
+      deletedBots: { 'del-src': { id: 'del-src', name: 'OldSrc' } },
+    }))
+    writeFileSync(join(targetHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-priv-local': { id: 'bot-priv-local', name: 'LocalPriv', private: true, workDir: '/tmp/shared-proj' },
+      },
+      rooms: {},
+      privateArchives: [{ id: 'arch-local', name: 'ArchLocal', workDir: '/tmp/arch-local' }],
+      deletedBots: { 'del-local': { id: 'del-local', name: 'OldLocal' } },
+    }))
+    const overlapArchive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    await assert.rejects(
+      () => restoreBackupArchive({
+        home: targetHome,
+        archiveBuffer: overlapArchive.buffer,
+        mode: 'merge',
+      }),
+      /overlap|private/i,
+    )
+
+    // Non-overlapping private bots merge cleanly and preserve privateArchives + deletedBots.
+    writeFileSync(join(sourceHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-priv-src': { id: 'bot-priv-src', name: 'SrcPriv', private: true, workDir: '/tmp/other-proj' },
+      },
+      rooms: {},
+      privateArchives: [{ id: 'arch-src', name: 'ArchSrc', workDir: '/tmp/arch-src' }],
+      deletedBots: { 'del-src': { id: 'del-src', name: 'OldSrc' } },
+    }))
+    const cleanArchive = await createBackupArchive({ home: sourceHome, skipDeferralCheck: true })
+    const mergeRes = await restoreBackupArchive({
+      home: targetHome,
+      archiveBuffer: cleanArchive.buffer,
+      mode: 'merge',
+    })
+    assert.equal(mergeRes.ok, true)
+    const mergedState = JSON.parse(readFileSync(join(targetHome, 'state.json'), 'utf8'))
+    assert.deepEqual(mergedState.privateArchives.map(a => a.id).sort(), ['arch-local', 'arch-src'])
+    assert.ok(mergedState.deletedBots['del-local'])
+    assert.ok(mergedState.deletedBots['del-src'])
+  } finally {
+    rmSync(sourceHome, { recursive: true, force: true })
+    rmSync(targetHome, { recursive: true, force: true })
+  }
+})
+
+test('S3 target paginates IsTruncated responses and decodes XML entities', async () => {
+  let calls = 0
+  const pagedFetch = async (url) => {
+    calls++
+    const parsed = new URL(url)
+    const token = parsed.searchParams.get('continuation-token')
+    if (!token) {
+      return new Response(`<?xml version="1.0"?><ListBucketResult>
+        <IsTruncated>true</IsTruncated>
+        <NextContinuationToken>tok&amp;2</NextContinuationToken>
+        <Contents><Key>ds-bot/ds-bot-20260101-010000.zip</Key><Size>10</Size><LastModified>2026-01-01T01:00:00.000Z</LastModified></Contents>
+      </ListBucketResult>`, { status: 200 })
+    }
+    assert.equal(token, 'tok&2', 'NextContinuationToken XML entities must be decoded')
+    return new Response(`<?xml version="1.0"?><ListBucketResult>
+      <IsTruncated>false</IsTruncated>
+      <Contents><Key>ds-bot/ds-bot-20260101-020000.zip</Key><Size>20</Size><LastModified>2026-01-01T02:00:00.000Z</LastModified></Contents>
+    </ListBucketResult>`, { status: 200 })
+  }
+  const s3 = createS3Target({
+    endpoint: 'https://s3.example.com',
+    bucket: 'b',
+    prefix: 'ds-bot',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    fetchImpl: pagedFetch,
+  })
+  const listed = await s3.list()
+  assert.equal(calls, 2)
+  assert.equal(listed.length, 2)
+  assert.equal(listed[0].name, 'ds-bot-20260101-020000.zip')
+  assert.equal(listed[1].name, 'ds-bot-20260101-010000.zip')
+})
+
+test('backup scheduler enforces read-only function check, passphrase for includeSecrets, and safe archivePath', async () => {
+  const home = makeTempHome()
+  const dest = mkdtempSync(join(tmpdir(), 'ds-bot-sched-dest-'))
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    let roReason = 'viewing-only'
+    const scheduler = createBackupScheduler({
+      home,
+      isReadOnly: () => roReason !== undefined,
+      readSecrets: () => ({}),
+      writeSecret: () => {},
+    })
+    await assert.rejects(() => scheduler.saveConfig({ target: 'local', local: { dir: dest } }), /read-only/i)
+
+    roReason = undefined
+    await scheduler.saveConfig({ target: 'local', local: { dir: dest }, includeSecrets: true })
+    // Manual run with includeSecrets=true and no passphrase must throw.
+    await assert.rejects(() => scheduler.runBackup({ trigger: 'manual' }), /passphrase/i)
+    // Scheduled run with includeSecrets=true and no passphrase records warning and skips secrets.
+    const schedRes = await scheduler.runBackup({ trigger: 'scheduled' })
+    assert.equal(schedRes.ok, true)
+    assert.match(schedRes.warning || '', /passphrase/i)
+
+    // archivePath outside local.dir / <home>/backups must be rejected.
+    await assert.rejects(
+      () => scheduler.restore({ archivePath: '/etc/passwd', mode: 'merge' }),
+      /configured backup folder/i,
+    )
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dest, { recursive: true, force: true })
   }
 })
 

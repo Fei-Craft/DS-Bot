@@ -94,6 +94,27 @@ export const BACKUP_PAGE_CSS = `
 .bt-bk-file-input {
   width: 100%;
 }
+.bt-bk-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--bt-accent);
+  color: var(--bt-accent-ink);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 14px;
+  cursor: pointer;
+  flex: none;
+  white-space: nowrap;
+}
+.bt-bk-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 `
 
 const TARGET_OPTIONS = [
@@ -201,8 +222,11 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
   const [restoreHistoryItem, setRestoreHistoryItem] = useState(null)
   const [restoreMode, setRestoreMode] = useState('merge')
   const [restorePassphrase, setRestorePassphrase] = useState('')
+  const [restoreHasEncryptedSecrets, setRestoreHasEncryptedSecrets] = useState(false)
   const [restoreFile, setRestoreFile] = useState(null)
   const fileInputRef = useRef(null)
+
+  const MAX_BROWSER_RESTORE_BYTES = 25 * 1024 * 1024
 
   const applyStatus = (next) => {
     if (!next) return
@@ -266,6 +290,11 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
     ...overrides,
   })
 
+  const saveIfDirty = (draftValue, savedValue) => {
+    if (String(draftValue ?? '').trim() === String(savedValue ?? '').trim()) return
+    void saveConfigPatch(buildConfigPatch())
+  }
+
   const onTestConnection = async () => {
     setError('')
     setTestResult('')
@@ -308,6 +337,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
     setRestoreFile(null)
     setRestoreMode('merge')
     setRestorePassphrase('')
+    setRestoreHasEncryptedSecrets(historyItem?.includesSecrets === true)
     setError('')
     setRestoreOpen(true)
   }
@@ -324,6 +354,9 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
       if (restoreHistoryItem) {
         payload = { ...payload, filename: restoreHistoryItem.filename, target: restoreHistoryItem.target }
       } else if (restoreFile) {
+        if (restoreFile.size > MAX_BROWSER_RESTORE_BYTES) {
+          throw new Error(t('Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.'))
+        }
         const archiveBase64 = await readFileAsBase64(restoreFile)
         payload = { ...payload, archiveBase64 }
       } else {
@@ -391,7 +424,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
         }, t('Restore archive')),
         h('button', {
           type: 'button',
-          className: 'bt-send',
+          className: 'bt-bk-primary',
           disabled: readOnly || busy !== '',
           onClick: onBackupNow,
         }, busy === 'backup' ? t('Backing up…') : t('Back up now')))),
@@ -423,7 +456,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
           placeholder: '~/.ds-bot/bot/backups',
           'aria-label': t('Folder path'),
           onChange: e => setLocalDir(e.target.value),
-          onBlur: () => void saveConfigPatch(buildConfigPatch()),
+          onBlur: () => saveIfDirty(localDir, status?.config?.local?.dir),
         })) : null,
 
       target === 'webdav' ? [
@@ -436,7 +469,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'https://dav.example.com/ds-bot',
             'aria-label': t('Server URL'),
             onChange: e => setWebdavUrl(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url),
           })),
         h(Row, { key: 'user', label: t('Username') },
           h('input', {
@@ -447,7 +480,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'ds-bot-backup',
             'aria-label': t('Username'),
             onChange: e => setWebdavUser(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+            onBlur: () => saveIfDirty(webdavUser, status?.config?.webdav?.username),
           })),
         h(Row, { key: 'pass', label: t('Password'), hint: t('Stored in Secrets') },
           h('div', { className: 'bt-bk-field-col' },
@@ -473,7 +506,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'https://s3.amazonaws.com',
             'aria-label': t('Endpoint URL'),
             onChange: e => setS3Endpoint(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint),
           })),
         h(Row, { key: 'bucket', label: t('Bucket') },
           h('input', {
@@ -484,7 +517,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'my-ds-bot-backups',
             'aria-label': t('Bucket'),
             onChange: e => setS3Bucket(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+            onBlur: () => saveIfDirty(s3Bucket, status?.config?.s3?.bucket),
           })),
         h(Row, { key: 'region', label: t('Region') },
           h('input', {
@@ -495,7 +528,7 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
             placeholder: 'us-east-1',
             'aria-label': t('Region'),
             onChange: e => setS3Region(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+            onBlur: () => saveIfDirty(s3Region, status?.config?.s3?.region),
           })),
         h(Row, { key: 'access', label: t('Access key ID'), hint: t('Stored in Secrets') },
           h('input', {
@@ -533,7 +566,9 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
 
       h(Row, {
         label: t('Include encrypted secrets'),
-        hint: t('Excludes secrets.json by default unless an archive passphrase is set.'),
+        hint: target === 'local'
+          ? t('Excludes secrets.json by default unless an archive passphrase is set.')
+          : t('Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.'),
       },
         h(Switch, {
           label: t('Include encrypted secrets'),
@@ -592,10 +627,15 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
         })),
       lastBackup ? h('div', { className: 'bt-set-row bt-bk-status-line' },
         h('span', { className: 'bt-set-hint' },
-          t('Last backup: {time} · {size} · Verified', {
-            time: formatDate(lastBackup.createdAt),
-            size: formatBytes(lastBackup.sizeBytes),
-          }))) : null),
+          lastBackup.verified === false || lastBackup.status === 'unverified'
+            ? t('Last backup: {time} · {size} · Unverified', {
+              time: formatDate(lastBackup.createdAt),
+              size: formatBytes(lastBackup.sizeBytes),
+            })
+            : t('Last backup: {time} · {size} · Verified', {
+              time: formatDate(lastBackup.createdAt),
+              size: formatBytes(lastBackup.sizeBytes),
+            }))) : null),
 
     // Section 3: Recent backups
     h(Section, { key: 'recent', title: t('Recent backups') },
@@ -669,21 +709,27 @@ export function BackupPage({ roster, run, Section = SettingSection, Row = Settin
         h('div', { className: 'bt-set-hint' },
           restoreMode === 'merge'
             ? t('Keeps existing Bots and re-binds workspaceId automatically for this computer.')
-            : t('Replaces team data atomically while re-binding workspaceId for this computer.')),
-        h('input', {
+            : t('Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".')),
+        !restoreHistoryItem ? h(Row, { label: t('Archive includes encrypted secrets') },
+          h(Switch, {
+            label: t('Archive includes encrypted secrets'),
+            on: restoreHasEncryptedSecrets,
+            onChange: setRestoreHasEncryptedSecrets,
+          })) : null,
+        (restoreHistoryItem ? restoreHistoryItem.includesSecrets === true : restoreHasEncryptedSecrets) ? h('input', {
           className: 'bt-input',
           type: 'password',
           value: restorePassphrase,
           placeholder: t('Archive passphrase (only if secrets were encrypted)'),
           'aria-label': t('Archive passphrase'),
           onChange: e => setRestorePassphrase(e.target.value),
-        }),
+        }) : null,
         h('div', { className: 'bt-bk-modal-actions' },
           h('button', { type: 'button', className: 'bt-soft', onClick: () => setRestoreOpen(false) }, t('Cancel')),
           h('button', {
             type: 'button',
-            className: 'bt-send',
-            disabled: busy === 'restore' || (!restoreHistoryItem && !restoreFile),
+            className: 'bt-bk-primary',
+            disabled: busy === 'restore' || restoreMode === 'replace' || (!restoreHistoryItem && !restoreFile),
             onClick: onConfirmRestore,
           }, busy === 'restore' ? t('Restoring…') : t('Restore'))))) : null,
   ]

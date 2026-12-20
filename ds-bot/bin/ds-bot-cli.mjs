@@ -470,10 +470,12 @@ export async function main(argv) {
     try {
       if (command === 'backup') {
         const [
+          { rm },
           { createBackupArchive },
           { buildBackupTarget, pruneRetention },
           { BACKUP_CONFIG_FILE },
         ] = await Promise.all([
+          import('node:fs/promises'),
           import('../src/host/backup.js'),
           import('../src/host/backup-targets.js'),
           import('../src/host/backup-scheduler.js'),
@@ -482,12 +484,15 @@ export async function main(argv) {
         const includeSecrets = flags['with-secrets'] === true
         const includeSessions = flags['no-sessions'] !== true
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
+        const explicitOut = typeof flags.out === 'string' && flags.out.trim() !== '' ? resolve(flags.out.trim()) : ''
         const result = await createBackupArchive({
           home,
           dshHome,
           includeSessions,
           includeSecrets,
           passphrase,
+          outputPath: explicitOut,
+          keepTempFile: !explicitOut,
         })
         if (result.deferred) {
           if (asJson) console.log(JSON.stringify(result, null, 2))
@@ -497,39 +502,44 @@ export async function main(argv) {
         const targetKind = typeof flags.target === 'string' ? flags.target.trim().toLowerCase() : 'local'
         let outputLocation = ''
         let pruned = []
-        if (typeof flags.out === 'string' && flags.out.trim() !== '') {
-          const outPath = resolve(flags.out.trim())
-          mkdirSync(dirname(outPath), { recursive: true })
-          writeFileSync(outPath, result.buffer)
-          outputLocation = outPath
-        } else if (targetKind === 'local') {
-          const dir = typeof flags.dir === 'string' && flags.dir.trim() !== '' ? resolve(flags.dir.trim()) : join(home, 'backups')
-          const localTarget = buildBackupTarget({ target: 'local', local: { dir } })
-          const uploaded = await localTarget.upload(result.filename, result.buffer)
-          outputLocation = uploaded.location
-          const retention = flags.retention !== undefined ? Number(flags.retention) : 0
-          if (Number.isInteger(retention) && retention > 0) {
-            pruned = await pruneRetention({ list: () => localTarget.list(), remove: n => localTarget.remove(n), maxBackups: retention })
+        try {
+          if (explicitOut) {
+            outputLocation = explicitOut
+          } else if (targetKind === 'local') {
+            const dir = typeof flags.dir === 'string' && flags.dir.trim() !== '' ? resolve(flags.dir.trim()) : join(home, 'backups')
+            const localTarget = buildBackupTarget({ target: 'local', local: { dir } })
+            const uploaded = await localTarget.uploadFile(result.filename, result.archivePath)
+            outputLocation = uploaded.location
+            const retention = flags.retention !== undefined ? Number(flags.retention) : 0
+            if (Number.isInteger(retention) && retention > 0) {
+              pruned = await pruneRetention({ list: () => localTarget.list(), remove: n => localTarget.remove(n), maxBackups: retention })
+            }
+          } else if (targetKind === 'webdav' || targetKind === 's3') {
+            const cfgPath = join(home, BACKUP_CONFIG_FILE)
+            const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, 'utf8')) : {}
+            const remoteTarget = buildBackupTarget(
+              { ...cfg, target: targetKind },
+              {
+                webdavPassword: process.env.DS_BOT_BACKUP_WEBDAV_PASSWORD ?? '',
+                s3AccessKey: process.env.DS_BOT_BACKUP_S3_ACCESS_KEY ?? '',
+                s3SecretKey: process.env.DS_BOT_BACKUP_S3_SECRET_KEY ?? '',
+              },
+            )
+            const uploaded = typeof remoteTarget.uploadFile === 'function'
+              ? await remoteTarget.uploadFile(result.filename, result.archivePath)
+              : await remoteTarget.upload(result.filename, readFileSync(result.archivePath))
+            outputLocation = uploaded.location
+            const retention = flags.retention !== undefined ? Number(flags.retention) : (cfg?.schedule?.retention ?? 0)
+            if (Number.isInteger(retention) && retention > 0) {
+              pruned = await pruneRetention({ list: () => remoteTarget.list(), remove: n => remoteTarget.remove(n), maxBackups: retention })
+            }
+          } else {
+            throw new Error(`Unsupported backup target "${targetKind}". Expected local, webdav, or s3.`)
           }
-        } else if (targetKind === 'webdav' || targetKind === 's3') {
-          const cfgPath = join(home, BACKUP_CONFIG_FILE)
-          const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, 'utf8')) : {}
-          const remoteTarget = buildBackupTarget(
-            { ...cfg, target: targetKind },
-            {
-              webdavPassword: process.env.DS_BOT_BACKUP_WEBDAV_PASSWORD ?? '',
-              s3AccessKey: process.env.DS_BOT_BACKUP_S3_ACCESS_KEY ?? '',
-              s3SecretKey: process.env.DS_BOT_BACKUP_S3_SECRET_KEY ?? '',
-            },
-          )
-          const uploaded = await remoteTarget.upload(result.filename, result.buffer)
-          outputLocation = uploaded.location
-          const retention = flags.retention !== undefined ? Number(flags.retention) : (cfg?.schedule?.retention ?? 0)
-          if (Number.isInteger(retention) && retention > 0) {
-            pruned = await pruneRetention({ list: () => remoteTarget.list(), remove: n => remoteTarget.remove(n), maxBackups: retention })
+        } finally {
+          if (!explicitOut && result.archivePath) {
+            await rm(result.archivePath, { force: true }).catch(() => {})
           }
-        } else {
-          throw new Error(`Unsupported backup target "${targetKind}". Expected local, webdav, or s3.`)
         }
         const summary = {
           ok: true,
@@ -561,9 +571,8 @@ export async function main(argv) {
           ? 'merge'
           : (typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : 'replace')
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
-        const archiveBuffer = readFileSync(resolve(archivePath))
         const restored = await restoreBackupArchive({
-          archiveBuffer,
+          archivePath: resolve(archivePath),
           home,
           dshHome,
           mode,
@@ -579,13 +588,21 @@ export async function main(argv) {
 
       if (command === 'export') {
         const [
+          { readdirSync },
+          zlibMod,
           { formatConversationExport, formatTimestamp, normalizeExportFormat },
           { createZipBuffer },
+          { bookFile, parseBook },
+          { decompressZstdFrames, parseSessionLogBuffer },
         ] = await Promise.all([
-          import('../src/shared/chat-export.js'),
-          import('../src/shared/zip.js'),
+          import('node:fs'),
+          import('node:zlib'),
+          import('../src/host/chat-export-format.js'),
+          import('../src/host/zip.js'),
+          import('../src/host/ledger.js'),
+          import('../src/host/session-log-repair.js'),
         ])
-        const { home } = resolveBotHome()
+        const { home, dshHome } = resolveBotHome()
         const format = normalizeExportFormat(typeof flags.format === 'string' ? flags.format : 'md')
         const stateFile = join(home, 'state.json')
         if (!existsSync(stateFile)) {
@@ -595,32 +612,29 @@ export async function main(argv) {
         const bots = state.bots ?? {}
         const rooms = state.rooms ?? {}
 
-        const readLedgerEntries = (bookName) => {
-          const file = join(home, 'ledger', `${bookName}.jsonl`)
+        const readGroupLedger = (roomId) => {
+          const file = join(home, 'ledger', bookFile(`group-${roomId}`))
           if (!existsSync(file)) return []
-          return readFileSync(file, 'utf8')
-            .split('\n')
-            .map(line => line.trim())
-            .filter(Boolean)
-            .map(line => { try { return JSON.parse(line) } catch { return null } })
-            .filter(Boolean)
+          return parseBook(readFileSync(file, 'utf8'))
         }
 
         const buildGroupTranscript = (room) => {
-          const ledgerRows = readLedgerEntries(`group-${room.id}`)
+          const ledgerRows = readGroupLedger(room.id)
           const rawRows = ledgerRows.length > 0 ? ledgerRows : (Array.isArray(room.log) ? room.log : [])
-          const messages = rawRows
-            .filter(row => typeof row?.text === 'string')
-            .map((row) => {
-              const who = row.who ?? row.from ?? 'Unknown'
-              const isUser = who === 'User' || who === 'user' || row.role === 'user'
-              return {
-                role: isUser ? 'user' : 'assistant',
-                speaker: isUser ? 'User' : (bots[who]?.name ?? String(who)),
-                timestamp: formatTimestamp(row.at ?? row.ts ?? row.time),
-                text: row.text,
-              }
+          const messages = []
+          for (const row of rawRows) {
+            if (!row || typeof row.text !== 'string') continue
+            // Skip round system events (`kind` present and not `'user'`).
+            if (row.kind !== undefined && row.kind !== 'user') continue
+            const isUser = row.kind === 'user' || row.who === 'User' || row.who === 'user'
+            const bot = (row.botId && bots[row.botId]) || (row.who && bots[row.who])
+            messages.push({
+              role: isUser ? 'user' : 'assistant',
+              speaker: isUser ? 'User' : String(row.name || bot?.name || row.botId || row.who || 'Bot'),
+              timestamp: formatTimestamp(row.time ?? row.at ?? row.ts),
+              text: row.text,
             })
+          }
           return {
             title: room.name || room.id,
             exportedAt: new Date().toISOString(),
@@ -629,19 +643,97 @@ export async function main(argv) {
           }
         }
 
-        const buildBotTranscript = (bot) => {
-          const ledgerRows = readLedgerEntries(`bot-${bot.id}`)
-          const messages = ledgerRows
-            .filter(row => typeof row?.text === 'string')
-            .map((row) => {
-              const isUser = row.role === 'user' || row.who === 'User'
-              return {
-                role: isUser ? 'user' : 'assistant',
-                speaker: isUser ? 'User' : (bot.name || bot.id),
-                timestamp: formatTimestamp(row.at ?? row.ts ?? row.time),
-                text: row.text,
+        const extractContentText = (content) => {
+          if (typeof content === 'string') return content
+          if (!Array.isArray(content)) return ''
+          return content
+            .filter(block => block?.type === 'text' && typeof block.text === 'string')
+            .map(block => block.text)
+            .join('\n')
+            .trim()
+        }
+
+        const readSessionEvents = (sessionId) => {
+          const sessionDir = join(dshHome, 'sessions', sessionId)
+          if (!existsSync(sessionDir)) return null
+          const files = readdirSync(sessionDir).sort()
+          const events = []
+          let foundLog = false
+          for (const fname of files) {
+            const full = join(sessionDir, fname)
+            if (fname.endsWith('.v4.jsonl.zstd') || fname.endsWith('.jsonl.zstd')) {
+              foundLog = true
+              const rawBytes = readFileSync(full)
+              const decompressed = decompressZstdFrames(rawBytes, zlibMod)
+              const parsed = parseSessionLogBuffer(decompressed)
+              for (const row of parsed.rows) {
+                if (row?.kind === 'event' && row.event) events.push(row.event)
+                else if (row?.type) events.push(row)
               }
-            })
+            } else if (fname.endsWith('.jsonl')) {
+              foundLog = true
+              const text = readFileSync(full, 'utf8')
+              for (const line of text.split('\n')) {
+                if (!line.trim()) continue
+                try {
+                  const row = JSON.parse(line)
+                  if (row?.kind === 'event' && row.event) events.push(row.event)
+                  else if (row?.type) events.push(row)
+                } catch { /* skip partial line */ }
+              }
+            }
+          }
+          return foundLog ? events : null
+        }
+
+        const buildBotTranscript = (bot, { requireReadable = false } = {}) => {
+          const sessionIds = []
+          const seenIds = new Set()
+          for (const seg of Array.isArray(bot.segments) ? bot.segments : []) {
+            if (typeof seg?.sessionId === 'string' && seg.sessionId !== '' && !seenIds.has(seg.sessionId)) {
+              seenIds.add(seg.sessionId)
+              sessionIds.push(seg.sessionId)
+            }
+          }
+          for (const sid of [bot.sessionId, bot.id]) {
+            if (typeof sid === 'string' && sid !== '' && !seenIds.has(sid)) {
+              seenIds.add(sid)
+              sessionIds.push(sid)
+            }
+          }
+
+          const messages = []
+          let readableSessions = 0
+          for (const sid of sessionIds) {
+            const events = readSessionEvents(sid)
+            if (events === null) continue
+            readableSessions += 1
+            for (const ev of events) {
+              if (ev?.type === 'user/message') {
+                if (ev.data?.source?.kind !== 'user') continue
+                const text = extractContentText(ev.data?.content)
+                if (!text) continue
+                messages.push({
+                  role: 'user',
+                  speaker: 'User',
+                  timestamp: formatTimestamp(ev.time),
+                  text,
+                })
+              } else if (ev?.type === 'assistant/message') {
+                const text = extractContentText(ev.data?.message?.content)
+                if (!text) continue
+                messages.push({
+                  role: 'assistant',
+                  speaker: bot.name || bot.id,
+                  timestamp: formatTimestamp(ev.time),
+                  text,
+                })
+              }
+            }
+          }
+          if (requireReadable && readableSessions === 0) {
+            throw new Error(`No readable DSH session logs found for Bot "${bot.name || bot.id}" under ${join(dshHome, 'sessions')}. Start DS Bot and export from Settings → Backup & export, or check --home / DSH_HOME.`)
+          }
           return {
             title: bot.name || bot.id,
             exportedAt: new Date().toISOString(),
@@ -705,7 +797,7 @@ export async function main(argv) {
           const bot = findByIdOrName(bots, query)
           const room = bot ? null : findByIdOrName(rooms, query)
           if (!bot && !room) throw new Error(`Conversation "${query}" not found`)
-          const transcript = bot ? buildBotTranscript(bot) : buildGroupTranscript(room)
+          const transcript = bot ? buildBotTranscript(bot, { requireReadable: true }) : buildGroupTranscript(room)
           const formatted = formatConversationExport(transcript, format)
           outFilename = formatted.filename
           outBytes = formatted.bytes

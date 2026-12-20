@@ -21,8 +21,8 @@ export function normalizeExportFormat(raw) {
 export function sanitizeExportSlug(raw, fallback = 'conversation') {
   const cleaned = String(raw ?? '')
     .trim()
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
-    .replace(/\s+/g, '-')
+    .replace(/[<>:"/\\|?*]/g, '-')
+    .replace(/[\s\p{Cc}]+/gu, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 80)

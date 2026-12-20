@@ -1,53 +1,101 @@
 // Host full-conversation export service for Bot chats, Group chats, and bulk workspace export.
-import { createZipBuffer } from '../shared/zip.js'
+// Uses real host contracts: `rt.chatPage(botId, cursor, false)` returning `{ sessionId, items, cursor }`
+// and `rt.mobileEndpoint('room-chat', { roomId, cursor })` returning `{ roomId, items, cursor }`.
+import { createZipBuffer } from './zip.js'
 import {
   EXPORT_MIME,
   formatConversationExport,
   formatTimestamp,
   normalizeExportFormat,
   sanitizeExportSlug,
-} from '../shared/chat-export.js'
+} from './chat-export-format.js'
 
-const MAX_PAGES = 200
+const MAX_PAGES = 500
 
-function normalizeBotMessage(item, botName) {
-  const role = item?.role === 'user' ? 'user' : 'assistant'
-  const speaker = role === 'user' ? 'User' : (item?.speaker || botName || 'Bot')
-  let text = ''
-  if (typeof item?.text === 'string') {
-    text = item.text
-  } else if (typeof item?.content === 'string') {
-    text = item.content
-  } else if (Array.isArray(item?.content)) {
-    text = item.content
+function extractText(item) {
+  if (typeof item?.text === 'string') return item.text
+  if (Array.isArray(item?.texts)) return item.texts.filter(t => typeof t === 'string').join('\n\n')
+  if (typeof item?.content === 'string') return item.content
+  if (Array.isArray(item?.content)) {
+    return item.content
       .map(block => (typeof block === 'string' ? block : (block?.text ?? block?.content ?? '')))
       .filter(Boolean)
       .join('\n')
   }
-  return {
-    role,
-    speaker,
-    timestamp: formatTimestamp(item?.at ?? item?.ts ?? item?.timestamp ?? item?.createdAt),
-    text,
-  }
+  return ''
 }
 
-function normalizeGroupEntry(entry, rosterById) {
-  const whoRaw = entry?.who ?? entry?.from ?? entry?.sender ?? 'Unknown'
-  const isUser = whoRaw === 'User' || whoRaw === 'user' || entry?.role === 'user'
-  const bot = rosterById?.[whoRaw]
-  const speaker = isUser ? 'User' : (bot?.name ?? String(whoRaw))
-  const text = typeof entry?.text === 'string' ? entry.text : String(entry?.body ?? '')
-  return {
-    role: isUser ? 'user' : 'assistant',
-    speaker,
-    timestamp: formatTimestamp(entry?.at ?? entry?.ts ?? entry?.timestamp ?? entry?.time),
-    text,
+function normalizeBotItem(item, botName) {
+  if (!item || typeof item !== 'object') return null
+  const kind = item.kind
+  if (kind === 'divider' || kind === 'event' || kind === 'view' || kind === 'closed' || kind === 'deliverables' || kind === 'relay') {
+    return null
   }
+  if (kind === 'user') {
+    return {
+      role: 'user',
+      speaker: 'User',
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text: extractText(item),
+    }
+  }
+  if (kind === 'bot' || kind === 'post') {
+    return {
+      role: 'assistant',
+      speaker: item.name || item.speaker || botName || 'Bot',
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text: extractText(item),
+    }
+  }
+  return null
+}
+
+function normalizeGroupItem(item, botsById) {
+  if (!item || typeof item !== 'object') return null
+  if (item.kind === 'event' || item.kind === 'divider' || item.kind === 'relay') return null
+  if (item.kind === 'user') {
+    return {
+      role: 'user',
+      speaker: 'User',
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text: extractText(item),
+    }
+  }
+  if (item.kind === 'bot' || item.kind === 'post') {
+    const bot = item.botId ? botsById?.[item.botId] : undefined
+    const speaker = item.name || bot?.name || item.botId || 'Bot'
+    return {
+      role: 'assistant',
+      speaker: String(speaker),
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts ?? item.timestamp),
+      text: extractText(item),
+    }
+  }
+  // Fallback for inline legacy `room.log` or raw ledger rows where `kind === undefined` is a Bot reply.
+  if (item.kind === undefined && typeof item.text === 'string') {
+    const whoRaw = item.who ?? item.from ?? item.botId
+    if (whoRaw === 'User' || whoRaw === 'user') {
+      return {
+        role: 'user',
+        speaker: 'User',
+        timestamp: formatTimestamp(item.time ?? item.at ?? item.ts),
+        text: item.text,
+      }
+    }
+    const bot = (item.botId && botsById?.[item.botId]) || (whoRaw && botsById?.[whoRaw])
+    return {
+      role: 'assistant',
+      speaker: String(item.name || bot?.name || whoRaw || 'Bot'),
+      timestamp: formatTimestamp(item.time ?? item.at ?? item.ts),
+      text: item.text,
+    }
+  }
+  return null
 }
 
 /**
  * Collect all messages for a single Bot across all conversation parts (oldest first).
+ * Paginates backwards via `rt.chatPage(botId, cursor, false)` using `page.cursor`.
  */
 export async function collectBotTranscript(rt, botId) {
   const bot = rt.botOf?.(botId) ?? rt.state?.bots?.[botId]
@@ -55,23 +103,25 @@ export async function collectBotTranscript(rt, botId) {
 
   const pages = []
   let cursor = undefined
+  const seenCursors = new Set()
   if (typeof rt.chatPage === 'function') {
     for (let i = 0; i < MAX_PAGES; i += 1) {
       const page = await rt.chatPage(bot.id, cursor, false)
       if (!page) break
-      const items = Array.isArray(page.items)
-        ? page.items
-        : Array.isArray(page.messages)
-          ? page.messages
-          : []
+      const items = Array.isArray(page.items) ? page.items : []
       if (items.length > 0) pages.push(items)
-      if (!page.older && !page.nextCursor) break
-      cursor = page.older ?? page.nextCursor
-      if (cursor === null || cursor === undefined) break
+      if (page.cursor === null || page.cursor === undefined) break
+      const cursorKey = JSON.stringify(page.cursor)
+      if (seenCursors.has(cursorKey)) break
+      seenCursors.add(cursorKey)
+      cursor = page.cursor
     }
   }
   pages.reverse()
-  const messages = pages.flat().map(item => normalizeBotMessage(item, bot.name))
+  const messages = pages
+    .flat()
+    .map(item => normalizeBotItem(item, bot.name || bot.id))
+    .filter(Boolean)
 
   return {
     title: bot.name || bot.id,
@@ -82,28 +132,47 @@ export async function collectBotTranscript(rt, botId) {
 }
 
 /**
- * Collect all messages for a single Group room from the ledger or inline room log.
+ * Collect all messages for a single Group room across all parts (oldest first).
+ * Paginates backwards via `rt.mobileEndpoint('room-chat', { roomId, cursor })` using `page.cursor`.
  */
 export async function collectGroupTranscript(rt, roomId) {
   const room = rt.roomOf?.(roomId) ?? rt.state?.rooms?.[roomId]
   if (!room) throw new Error(`Unknown group "${roomId}"`)
 
-  let entries = []
+  const pages = []
   if (typeof rt.mobileEndpoint === 'function') {
+    let cursor = undefined
+    const seenCursors = new Set()
     try {
-      const page = await rt.mobileEndpoint('room-chat', { roomId: room.id, limit: 10_000 })
-      if (Array.isArray(page?.entries)) entries = page.entries
-      else if (Array.isArray(page?.items)) entries = page.items
-    } catch { /* fall back to room.log */ }
+      for (let i = 0; i < MAX_PAGES; i += 1) {
+        const body = cursor === undefined ? { roomId: room.id } : { roomId: room.id, cursor }
+        const page = await rt.mobileEndpoint('room-chat', body)
+        if (!page) break
+        const items = Array.isArray(page.items) ? page.items : []
+        if (items.length > 0) pages.push(items)
+        if (page.cursor === null || page.cursor === undefined) break
+        const cursorKey = JSON.stringify(page.cursor)
+        if (seenCursors.has(cursorKey)) break
+        seenCursors.add(cursorKey)
+        cursor = page.cursor
+      }
+    } catch { /* fall back to room.log if mobileEndpoint fails */ }
   }
-  if (entries.length === 0 && Array.isArray(room.log)) {
-    entries = room.log
+
+  let rawItems
+  if (pages.length > 0) {
+    pages.reverse()
+    rawItems = pages.flat()
+  } else if (Array.isArray(room.log)) {
+    rawItems = room.log
+  } else {
+    rawItems = []
   }
 
   const botsById = rt.state?.bots ?? {}
-  const messages = entries
-    .filter(entry => entry && (typeof entry.text === 'string' || typeof entry.body === 'string'))
-    .map(entry => normalizeGroupEntry(entry, botsById))
+  const messages = rawItems
+    .map(item => normalizeGroupItem(item, botsById))
+    .filter(Boolean)
 
   return {
     title: room.name || room.id,

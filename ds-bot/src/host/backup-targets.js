@@ -1,11 +1,14 @@
 // Backup storage targets: Local folder, WebDAV (compatible with Nutstore), and S3-compatible HTTP.
 // Remote credentials are stored in secrets.json via the host secrets vault, never in plain-text config.
 import { createHash, createHmac } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { access, constants as fsConstants, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { createReadStream, existsSync } from 'node:fs'
+import { access, constants as fsConstants, copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { BACKUP_ARCHIVE_PREFIX } from './backup.js'
+
+const DEFAULT_FETCH_TIMEOUT_MS = 30_000
+const MAX_S3_LIST_PAGES = 100
 
 export const BACKUP_SECRET_NAMES = Object.freeze({
   webdavPassword: 'DS_BOT_BACKUP_WEBDAV_PASSWORD',
@@ -51,12 +54,32 @@ function encodeUriPath(pathStr) {
     .join('/')
 }
 
-async function fetchNoCrossOriginRedirect(fetchImpl, url, init, label) {
+function decodeXmlEntities(text) {
+  return String(text ?? '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, '\'')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+async function fetchWithTimeout(fetchImpl, url, init, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+  const signal = init?.signal ?? (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined)
+  return await fetchImpl(url, { ...init, ...(signal ? { signal } : {}) })
+}
+
+async function fetchNoCrossOriginRedirect(fetchImpl, url, init, label, { allowSameOriginRedirect = true, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   const initialOrigin = new URL(url).origin
   let currentUrl = url
   for (let hops = 0; hops <= 3; hops += 1) {
-    const res = await fetchImpl(currentUrl, { ...init, redirect: 'manual' })
+    const res = await fetchWithTimeout(fetchImpl, currentUrl, { ...init, redirect: 'manual' }, timeoutMs)
     if (res.status >= 300 && res.status < 400) {
+      if (!allowSameOriginRedirect) {
+        const location = res.headers?.get?.('location') ?? ''
+        throw new Error(`${label} failed: unexpected redirect (HTTP ${res.status}${location ? ` -> ${location}` : ''}); check endpoint and region`)
+      }
       const location = res.headers?.get?.('location')
       if (!location) {
         throw new Error(`${label} failed: unexpected redirect (HTTP ${res.status})`)
@@ -129,6 +152,15 @@ export function createLocalTarget({ dir }) {
       await replaceFile(temp, dest)
       return { location: dest, sizeBytes: buffer.length }
     },
+    async uploadFile(filename, srcPath) {
+      await mkdir(root, { recursive: true })
+      const dest = resolveArchivePath(filename)
+      const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
+      await copyFile(srcPath, temp)
+      await replaceFile(temp, dest)
+      const st = await stat(dest)
+      return { location: dest, sizeBytes: st.size }
+    },
     async list() {
       if (!existsSync(root)) return []
       const names = await readdir(root)
@@ -172,7 +204,7 @@ function parseWebdavPropfind(xmlText) {
     const block = match[1]
     const hrefMatch = /<(?:\w+:)?href\b[^>]*>([^<]+)<\/(?:\w+:)?href>/i.exec(block)
     if (!hrefMatch) continue
-    const rawHref = hrefMatch[1].trim()
+    const rawHref = decodeXmlEntities(hrefMatch[1].trim())
     let decodedHref
     try {
       decodedHref = decodeURIComponent(rawHref)
@@ -191,7 +223,7 @@ function parseWebdavPropfind(xmlText) {
   return out.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
 }
 
-export function createWebdavTarget({ url, username = '', password = '', fetchImpl = fetch }) {
+export function createWebdavTarget({ url, username = '', password = '', fetchImpl = fetch, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS }) {
   if (typeof url !== 'string' || url.trim() === '') {
     throw new Error('WebDAV server URL is required')
   }
@@ -212,7 +244,7 @@ export function createWebdavTarget({ url, username = '', password = '', fetchImp
       const res = await fetchNoCrossOriginRedirect(fetchImpl, `${baseUrl}/`, {
         method: 'PROPFIND',
         headers: webdavHeaders(username, password, { Depth: '0' }),
-      }, 'WebDAV connection')
+      }, 'WebDAV connection', { timeoutMs })
       if (!res.ok && res.status !== 207) {
         throw new Error(`WebDAV connection failed (HTTP ${res.status})`)
       }
@@ -228,17 +260,36 @@ export function createWebdavTarget({ url, username = '', password = '', fetchImp
           'Content-Length': String(buffer.length),
         }),
         body: buffer,
-      }, 'WebDAV upload')
+      }, 'WebDAV upload', { timeoutMs })
       if (!res.ok) {
         throw new Error(`WebDAV upload failed (HTTP ${res.status})`)
       }
       return { location: targetUrl, sizeBytes: buffer.length }
     },
+    async uploadFile(filename, srcPath) {
+      assertSafeArchiveFilename(filename)
+      const st = await stat(srcPath)
+      const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
+      const body = createReadStream(srcPath)
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, targetUrl, {
+        method: 'PUT',
+        headers: webdavHeaders(username, password, {
+          'Content-Type': 'application/zip',
+          'Content-Length': String(st.size),
+        }),
+        body,
+        duplex: 'half',
+      }, 'WebDAV upload', { allowSameOriginRedirect: false, timeoutMs })
+      if (!res.ok) {
+        throw new Error(`WebDAV upload failed (HTTP ${res.status})`)
+      }
+      return { location: targetUrl, sizeBytes: st.size }
+    },
     async list() {
       const res = await fetchNoCrossOriginRedirect(fetchImpl, `${baseUrl}/`, {
         method: 'PROPFIND',
         headers: webdavHeaders(username, password, { Depth: '1' }),
-      }, 'WebDAV list')
+      }, 'WebDAV list', { timeoutMs })
       if (!res.ok && res.status !== 207) {
         throw new Error(`WebDAV list failed (HTTP ${res.status})`)
       }
@@ -251,7 +302,7 @@ export function createWebdavTarget({ url, username = '', password = '', fetchImp
       const res = await fetchNoCrossOriginRedirect(fetchImpl, targetUrl, {
         method: 'GET',
         headers: webdavHeaders(username, password),
-      }, 'WebDAV download')
+      }, 'WebDAV download', { timeoutMs })
       if (!res.ok) {
         throw new Error(`WebDAV download failed (HTTP ${res.status})`)
       }
@@ -263,7 +314,7 @@ export function createWebdavTarget({ url, username = '', password = '', fetchImp
       const res = await fetchNoCrossOriginRedirect(fetchImpl, targetUrl, {
         method: 'DELETE',
         headers: webdavHeaders(username, password),
-      }, 'WebDAV delete')
+      }, 'WebDAV delete', { timeoutMs })
       if (!res.ok && res.status !== 404) {
         throw new Error(`WebDAV delete failed (HTTP ${res.status})`)
       }
@@ -336,26 +387,30 @@ export function signAwsV4Request({
 }
 
 function parseS3ListXml(xmlText, prefix) {
-  const out = []
+  const items = []
   const itemRe = /<Contents>([\s\S]*?)<\/Contents>/gi
   let match
   while ((match = itemRe.exec(xmlText)) !== null) {
     const block = match[1]
     const keyMatch = /<Key>([^<]+)<\/Key>/i.exec(block)
     if (!keyMatch) continue
-    const key = keyMatch[1].trim()
+    const key = decodeXmlEntities(keyMatch[1].trim())
     const name = prefix && key.startsWith(prefix) ? key.slice(prefix.length) : key.split('/').pop()
     if (!isBackupArchiveName(name)) continue
     const sizeMatch = /<Size>(\d+)<\/Size>/i.exec(block)
     const modMatch = /<LastModified>([^<]+)<\/LastModified>/i.exec(block)
-    out.push({
+    items.push({
       name,
       key,
       sizeBytes: sizeMatch ? Number(sizeMatch[1]) : 0,
-      mtimeMs: modMatch ? Date.parse(modMatch[1].trim()) || 0 : 0,
+      mtimeMs: modMatch ? Date.parse(decodeXmlEntities(modMatch[1].trim())) || 0 : 0,
     })
   }
-  return out.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
+  const truncatedMatch = /<IsTruncated>\s*([^<]+?)\s*<\/IsTruncated>/i.exec(xmlText)
+  const isTruncated = truncatedMatch?.[1]?.toLowerCase() === 'true'
+  const tokenMatch = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/i.exec(xmlText)
+  const nextContinuationToken = isTruncated && tokenMatch ? decodeXmlEntities(tokenMatch[1].trim()) : null
+  return { items, isTruncated, nextContinuationToken }
 }
 
 export function createS3Target({
@@ -366,6 +421,7 @@ export function createS3Target({
   accessKeyId = '',
   secretAccessKey = '',
   fetchImpl = fetch,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
 }) {
   if (typeof endpoint !== 'string' || endpoint.trim() === '') {
     throw new Error('S3 endpoint URL is required')
@@ -394,10 +450,11 @@ export function createS3Target({
     const key = `${cleanPrefix}${filename}`
     return `${cleanEndpoint}/${encodeURIComponent(cleanBucket)}/${encodeUriPath(key)}`
   }
-  const listUrl = () => {
+  const listUrl = (continuationToken = null) => {
     const u = new URL(`${cleanEndpoint}/${encodeURIComponent(cleanBucket)}`)
     u.searchParams.set('list-type', '2')
     if (cleanPrefix) u.searchParams.set('prefix', cleanPrefix)
+    if (continuationToken) u.searchParams.set('continuation-token', continuationToken)
     return u.toString()
   }
 
@@ -406,7 +463,7 @@ export function createS3Target({
     async test() {
       const url = listUrl()
       const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 connection')
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 connection', { allowSameOriginRedirect: false, timeoutMs })
       if (!res.ok) {
         throw new Error(`S3 connection failed (HTTP ${res.status})`)
       }
@@ -423,26 +480,34 @@ export function createS3Target({
         payload: buffer,
         headers: { 'Content-Type': 'application/zip' },
       })
-      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'PUT', headers, body: buffer }, 'S3 upload')
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'PUT', headers, body: buffer }, 'S3 upload', { allowSameOriginRedirect: false, timeoutMs })
       if (!res.ok) {
         throw new Error(`S3 upload failed (HTTP ${res.status})`)
       }
       return { location: url, sizeBytes: buffer.length }
     },
     async list() {
-      const url = listUrl()
-      const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 list')
-      if (!res.ok) {
-        throw new Error(`S3 list failed (HTTP ${res.status})`)
+      const all = []
+      let token = null
+      for (let page = 0; page < MAX_S3_LIST_PAGES; page += 1) {
+        const url = listUrl(token)
+        const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
+        const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 list', { allowSameOriginRedirect: false, timeoutMs })
+        if (!res.ok) {
+          throw new Error(`S3 list failed (HTTP ${res.status})`)
+        }
+        const xml = await res.text()
+        const parsed = parseS3ListXml(xml, cleanPrefix)
+        all.push(...parsed.items)
+        if (!parsed.isTruncated || !parsed.nextContinuationToken) break
+        token = parsed.nextContinuationToken
       }
-      const xml = await res.text()
-      return parseS3ListXml(xml, cleanPrefix)
+      return all.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
     },
     async download(filename) {
       const url = objectUrl(filename)
       const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 download')
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 download', { allowSameOriginRedirect: false, timeoutMs })
       if (!res.ok) {
         throw new Error(`S3 download failed (HTTP ${res.status})`)
       }
@@ -451,7 +516,7 @@ export function createS3Target({
     async remove(filename) {
       const url = objectUrl(filename)
       const headers = signAwsV4Request({ method: 'DELETE', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'DELETE', headers }, 'S3 delete')
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'DELETE', headers }, 'S3 delete', { allowSameOriginRedirect: false, timeoutMs })
       if (!res.ok && res.status !== 404) {
         throw new Error(`S3 delete failed (HTTP ${res.status})`)
       }

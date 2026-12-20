@@ -1,11 +1,11 @@
-// Host backup scheduler modeled on Cherry Studio AutoBackupService:
-// anchored wall-clock intervals, retry backoff, active-writer & SQLite WAL deferral,
+// Host backup scheduler: anchored wall-clock intervals, retry backoff, active-writer deferral,
 // maxBackups retention pruning, secrets.json credential storage, and channel RPC routes.
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, rm } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
-import { createBackupArchive, restoreBackupArchive } from './backup.js'
+import { within } from './folders.js'
+import { BACKUP_ARCHIVE_PREFIX, createBackupArchive, restoreBackupArchive } from './backup.js'
 import { BACKUP_SECRET_NAMES, buildBackupTarget, pruneRetention } from './backup-targets.js'
 import { exportConversation } from './chat-export.js'
 
@@ -152,10 +152,11 @@ export function createBackupScheduler({
   writeSecret = async () => {},
   deleteSecret = async () => {},
   isReadOnly = () => false,
-  isWalActive = () => false,
+  assertWriteLease = null,
   ownLockToken = () => null,
   ensureWorkspace = null,
   reloadHost = null,
+  liveHost = false,
   fetchImpl = fetch,
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
   deferDelayMs = DEFAULT_DEFER_DELAY_MS,
@@ -234,6 +235,7 @@ export function createBackupScheduler({
     if (isReadOnly()) {
       throw Object.assign(new Error('Cannot change backup settings in read-only mode'), { code: 'bot/read-only' })
     }
+    assertWriteLease?.('backup-config')
     // Store remote credentials in secrets.json, never in backup-config.json.
     if (typeof patch.webdavPassword === 'string' && patch.webdavPassword !== '') {
       await writeSecret(BACKUP_SECRET_NAMES.webdavPassword, patch.webdavPassword, 'WebDAV backup password')
@@ -290,15 +292,28 @@ export function createBackupScheduler({
       const effectiveConfig = overrideTarget ? normalizeConfig({ ...config, target: overrideTarget }, home) : config
       const nowDate = new Date(nowFn())
 
+      let includeSecretsEffective = false
+      let secretsWarning = ''
+      if (effectiveConfig.includeSecrets) {
+        if (typeof passphrase === 'string' && passphrase.trim() !== '') {
+          includeSecretsEffective = true
+        } else if (trigger === 'manual') {
+          throw new Error('Archive passphrase is required when "Include encrypted secrets" is enabled.')
+        } else {
+          secretsWarning = 'Scheduled backup skipped secrets.json because no archive passphrase is stored for unattended runs.'
+          warn('ds-bot: %s', secretsWarning)
+        }
+      }
+
       const archive = await createBackupArchive({
         home,
         dshHome,
         includeSessions: effectiveConfig.includeSessions,
-        includeSecrets: effectiveConfig.includeSecrets && Boolean(passphrase),
+        includeSecrets: includeSecretsEffective,
         passphrase,
         ownLockToken: ownLockToken(),
         readOnly: isReadOnly(),
-        walActive: isWalActive(),
+        keepTempFile: true,
         now: nowDate,
       })
 
@@ -315,13 +330,23 @@ export function createBackupScheduler({
         }
       }
 
-      const target = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
-      const uploaded = await target.upload(archive.filename, archive.buffer)
-      const pruned = await pruneRetention({
-        list: () => target.list(),
-        remove: name => target.remove(name),
-        maxBackups: effectiveConfig.schedule.retention,
-      })
+      let uploaded
+      let pruned
+      try {
+        const target = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
+        uploaded = typeof target.uploadFile === 'function' && archive.archivePath
+          ? await target.uploadFile(archive.filename, archive.archivePath)
+          : await target.upload(archive.filename, archive.buffer ?? await readFile(archive.archivePath))
+        pruned = await pruneRetention({
+          list: () => target.list(),
+          remove: name => target.remove(name),
+          maxBackups: effectiveConfig.schedule.retention,
+        })
+      } finally {
+        if (archive.archivePath) {
+          await rm(archive.archivePath, { force: true }).catch(() => {})
+        }
+      }
 
       const entry = {
         filename: archive.filename,
@@ -333,12 +358,13 @@ export function createBackupScheduler({
         roomCount: archive.manifest.roomCount,
         includesSessions: archive.manifest.includesSessions,
         includesSecrets: archive.manifest.includesSecrets,
+        ...(secretsWarning ? { warning: secretsWarning } : {}),
         location: uploaded.location,
         trigger,
       }
 
       consecutiveFailures = 0
-      config.lastBackup = { ...entry, status: 'verified' }
+      config.lastBackup = { ...entry, status: archive.verified ? 'verified' : 'unverified' }
       config.history = [entry, ...config.history.filter(item => item.filename !== entry.filename)].slice(0, MAX_HISTORY_ITEMS)
       if (!isReadOnly()) {
         await persistConfig().catch(error => warn('ds-bot: could not save backup history: %s', error))
@@ -351,6 +377,7 @@ export function createBackupScheduler({
         ok: true,
         deferred: false,
         entry,
+        ...(secretsWarning ? { warning: secretsWarning } : {}),
         pruned,
       }
     })().catch((error) => {
@@ -384,11 +411,26 @@ export function createBackupScheduler({
     if (isReadOnly()) {
       throw Object.assign(new Error('Cannot restore a backup in read-only mode'), { code: 'bot/read-only' })
     }
-    let archiveBuffer
+    assertWriteLease?.('backup-restore')
+    let archiveBuffer = null
+    let validatedArchivePath = ''
     if (typeof archiveBase64 === 'string' && archiveBase64.trim() !== '') {
       archiveBuffer = Buffer.from(archiveBase64.trim(), 'base64')
     } else if (typeof archivePath === 'string' && archivePath.trim() !== '') {
-      archiveBuffer = await readFile(archivePath.trim())
+      const candidate = resolve(archivePath.trim())
+      const allowedRoots = [
+        resolve(config.local?.dir || join(home, 'backups')),
+        resolve(join(home, 'backups')),
+      ]
+      const insideAllowed = allowedRoots.some(root => within(candidate, root))
+      const name = basename(candidate)
+      if (!insideAllowed || !name.startsWith(BACKUP_ARCHIVE_PREFIX) || !name.endsWith('.zip')) {
+        throw Object.assign(
+          new Error('archivePath must point to a ds-bot-*.zip archive inside the configured backup folder'),
+          { code: 'bot/invalid-archive-path' },
+        )
+      }
+      validatedArchivePath = candidate
     } else if (typeof filename === 'string' && filename.trim() !== '') {
       const effectiveConfig = targetOverride ? normalizeConfig({ ...config, target: targetOverride }, home) : config
       const adapter = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
@@ -398,11 +440,12 @@ export function createBackupScheduler({
     }
 
     return await restoreBackupArchive({
-      archiveBuffer,
+      ...(validatedArchivePath ? { archivePath: validatedArchivePath } : { archiveBuffer }),
       home,
       dshHome,
       mode,
       passphrase,
+      liveHost,
       ensureWorkspace,
       reloadHost,
     })
@@ -467,13 +510,19 @@ export function install(rt) {
         await rt.secretEndpoint('secret-delete', { name })
       }
     },
-    isReadOnly: () => rt.readOnly === true,
-    isWalActive: () => rt.coordDb?.walCheckpointActive === true,
+    isReadOnly: () => rt.readOnly?.() !== undefined
+      || (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease() === undefined),
+    assertWriteLease: (context) => {
+      if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+        rt.assertTeamWriteLease(rt.teamWriteLease(), context)
+      }
+    },
     ownLockToken: () => null,
     ensureWorkspace: () => rt.ensureWorkspace?.(),
     reloadHost: async () => {
-      if (typeof rt.load === 'function') await rt.load(true)
+      if (typeof rt.reloadStateFromDisk === 'function') await rt.reloadStateFromDisk()
     },
+    liveHost: true,
     warn: (...args) => rt.warn?.(...args),
   })
 

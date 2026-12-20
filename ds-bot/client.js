@@ -97,6 +97,11 @@ var init_zh = __esm({
       "Keep last 30 backups": "保留最近 30 份备份",
       "Keep all backups": "保留全部备份",
       "Last backup: {time} · {size} · Verified": "上次备份：{time} · {size} · 已校验",
+      "Last backup: {time} · {size} · Unverified": "上次备份：{time} · {size} · 未校验",
+      'Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.': '归档超过 25 MB 浏览器上传限制。大归档请使用命令行 "ds-bot restore <archive.zip>"。',
+      "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "仅加密 secrets.json；对话记录与 Bot 记忆在归档中以未加密形式存储。",
+      'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '完全覆盖需要离线恢复。请先退出 DS Bot，再运行 "ds-bot restore <archive.zip> --mode replace"。',
+      "Archive includes encrypted secrets": "归档包含加密密钥",
       "Recent backups": "最近备份",
       "No backups yet.": "暂无备份记录。",
       "Conversation export": "对话导出",
@@ -4448,6 +4453,11 @@ var init_ja = __esm({
       "Keep last 30 backups": "最新 30 件のバックアップを保持",
       "Keep all backups": "すべてのバックアップを保持",
       "Last backup: {time} · {size} · Verified": "前回のバックアップ：{time} · {size} · 検証済み",
+      "Last backup: {time} · {size} · Unverified": "前回のバックアップ：{time} · {size} · 未検証",
+      'Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.': 'アーカイブがブラウザの 25 MB アップロード上限を超えています。大容量アーカイブには CLI コマンド "ds-bot restore <archive.zip>" を使用してください。',
+      "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "secrets.json のみを暗号化します。会話履歴や Bot メモリはアーカイブ内に未暗号化で保存されます。",
+      'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '完全置換にはオフライン復元が必要です。DS Bot を終了してから "ds-bot restore <archive.zip> --mode replace" を実行してください。',
+      "Archive includes encrypted secrets": "アーカイブに暗号化されたシークレットが含まれる",
       "Recent backups": "最近のバックアップ",
       "No backups yet.": "バックアップはまだありません。",
       "Conversation export": "会話のエクスポート",
@@ -9199,6 +9209,11 @@ var init_ko = __esm({
       "Keep last 30 backups": "최근 백업 30개 보관",
       "Keep all backups": "모든 백업 보관",
       "Last backup: {time} · {size} · Verified": "마지막 백업: {time} · {size} · 검증됨",
+      "Last backup: {time} · {size} · Unverified": "마지막 백업: {time} · {size} · 미검증",
+      'Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.': '아카이브가 브라우저 업로드 제한(25 MB)을 초과했습니다. 대용량 아카이브는 CLI 명령 "ds-bot restore <archive.zip>"을 사용하세요.',
+      "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "secrets.json만 암호화되며, 대화 기록과 Bot 메모리는 아카이브에 암호화되지 않은 상태로 저장됩니다.",
+      'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': '전체 덮어쓰기는 오프라인 복원이 필요합니다. DS Bot을 종료한 뒤 "ds-bot restore <archive.zip> --mode replace"를 실행하세요.',
+      "Archive includes encrypted secrets": "아카이브에 암호화된 시크릿 포함",
       "Recent backups": "최근 백업",
       "No backups yet.": "아직 백업이 없습니다.",
       "Conversation export": "대화 내보내기",
@@ -13995,6 +14010,11 @@ var init_es = __esm({
       "Keep last 30 backups": "Conservar las últimas 30 copias",
       "Keep all backups": "Conservar todas las copias",
       "Last backup: {time} · {size} · Verified": "Última copia: {time} · {size} · Verificada",
+      "Last backup: {time} · {size} · Unverified": "Última copia: {time} · {size} · Sin verificar",
+      'Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.': 'El archivo supera el límite de carga del navegador de 25 MB. Usa el comando CLI "ds-bot restore <archive.zip>" para archivos grandes.',
+      "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "Cifra solo secrets.json; las conversaciones y la memoria de los Bots se guardan sin cifrar en el archivo.",
+      'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': 'El reemplazo completo requiere restauración sin conexión. Cierra DS Bot y ejecuta "ds-bot restore <archive.zip> --mode replace".',
+      "Archive includes encrypted secrets": "El archivo incluye secretos cifrados",
       "Recent backups": "Copias recientes",
       "No backups yet.": "Aún no hay copias de seguridad.",
       "Conversation export": "Exportación de conversaciones",
@@ -18791,6 +18811,11 @@ var init_fr = __esm({
       "Keep last 30 backups": "Conserver les 30 dernières sauvegardes",
       "Keep all backups": "Conserver toutes les sauvegardes",
       "Last backup: {time} · {size} · Verified": "Dernière sauvegarde : {time} · {size} · Vérifiée",
+      "Last backup: {time} · {size} · Unverified": "Dernière sauvegarde : {time} · {size} · Non vérifiée",
+      'Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.': "L’archive dépasse la limite d’envoi du navigateur de 25 Mo. Utilisez la commande CLI « ds-bot restore <archive.zip> » pour les archives volumineuses.",
+      "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "Chiffre uniquement secrets.json ; les conversations et la mémoire des Bots sont stockées non chiffrées dans l’archive.",
+      'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': "Le remplacement complet nécessite une restauration hors ligne. Quittez DS Bot et exécutez « ds-bot restore <archive.zip> --mode replace ».",
+      "Archive includes encrypted secrets": "L’archive contient des secrets chiffrés",
       "Recent backups": "Sauvegardes récentes",
       "No backups yet.": "Aucune sauvegarde pour le moment.",
       "Conversation export": "Export de conversation",
@@ -23542,6 +23567,11 @@ var init_de = __esm({
       "Keep last 30 backups": "Letzte 30 Sicherungen behalten",
       "Keep all backups": "Alle Sicherungen behalten",
       "Last backup: {time} · {size} · Verified": "Letzte Sicherung: {time} · {size} · Geprüft",
+      "Last backup: {time} · {size} · Unverified": "Letzte Sicherung: {time} · {size} · Ungeprüft",
+      'Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.': "Das Archiv überschreitet das 25-MB-Upload-Limit des Browsers. Verwende für große Archive den CLI-Befehl „ds-bot restore <archive.zip>“.",
+      "Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.": "Verschlüsselt nur secrets.json; Unterhaltungen und Bot-Gedächtnis werden unverschlüsselt im Archiv gespeichert.",
+      'Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".': "Vollständiges Ersetzen erfordert eine Offline-Wiederherstellung. Beende DS Bot und führe „ds-bot restore <archive.zip> --mode replace“ aus.",
+      "Archive includes encrypted secrets": "Archiv enthält verschlüsselte Geheimnisse",
       "Recent backups": "Letzte Sicherungen",
       "No backups yet.": "Noch keine Sicherungen vorhanden.",
       "Conversation export": "Unterhaltungsexport",
@@ -89374,6 +89404,27 @@ var BACKUP_PAGE_CSS = `
 .bt-bk-file-input {
   width: 100%;
 }
+.bt-bk-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--bt-accent);
+  color: var(--bt-accent-ink);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 14px;
+  cursor: pointer;
+  flex: none;
+  white-space: nowrap;
+}
+.bt-bk-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 `;
 var TARGET_OPTIONS = [
   ["local", "Local folder"],
@@ -89461,8 +89512,10 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
   const [restoreHistoryItem, setRestoreHistoryItem] = (0, import_react78.useState)(null);
   const [restoreMode, setRestoreMode] = (0, import_react78.useState)("merge");
   const [restorePassphrase, setRestorePassphrase] = (0, import_react78.useState)("");
+  const [restoreHasEncryptedSecrets, setRestoreHasEncryptedSecrets] = (0, import_react78.useState)(false);
   const [restoreFile, setRestoreFile] = (0, import_react78.useState)(null);
   const fileInputRef = (0, import_react78.useRef)(null);
+  const MAX_BROWSER_RESTORE_BYTES = 25 * 1024 * 1024;
   const applyStatus = (next) => {
     if (!next) return;
     setStatus(next);
@@ -89520,6 +89573,10 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     ...s3SecretKey ? { s3SecretKey } : {},
     ...overrides
   });
+  const saveIfDirty = (draftValue, savedValue) => {
+    if (String(draftValue ?? "").trim() === String(savedValue ?? "").trim()) return;
+    void saveConfigPatch(buildConfigPatch());
+  };
   const onTestConnection = async () => {
     setError("");
     setTestResult("");
@@ -89560,6 +89617,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     setRestoreFile(null);
     setRestoreMode("merge");
     setRestorePassphrase("");
+    setRestoreHasEncryptedSecrets(historyItem?.includesSecrets === true);
     setError("");
     setRestoreOpen(true);
   };
@@ -89575,6 +89633,9 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
       if (restoreHistoryItem) {
         payload = { ...payload, filename: restoreHistoryItem.filename, target: restoreHistoryItem.target };
       } else if (restoreFile) {
+        if (restoreFile.size > MAX_BROWSER_RESTORE_BYTES) {
+          throw new Error(t('Archive exceeds 25 MB browser upload limit. Use the CLI command "ds-bot restore <archive.zip>" for large archives.'));
+        }
         const archiveBase64 = await readFileAsBase64(restoreFile);
         payload = { ...payload, archiveBase64 };
       } else {
@@ -89645,7 +89706,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         }, t("Restore archive")),
         (0, import_react78.createElement)("button", {
           type: "button",
-          className: "bt-send",
+          className: "bt-bk-primary",
           disabled: readOnly || busy !== "",
           onClick: onBackupNow
         }, busy === "backup" ? t("Backing up…") : t("Back up now"))
@@ -89681,7 +89742,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           placeholder: "~/.ds-bot/bot/backups",
           "aria-label": t("Folder path"),
           onChange: (e) => setLocalDir(e.target.value),
-          onBlur: () => void saveConfigPatch(buildConfigPatch())
+          onBlur: () => saveIfDirty(localDir, status?.config?.local?.dir)
         })
       ) : null,
       target === "webdav" ? [
@@ -89696,7 +89757,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "https://dav.example.com/ds-bot",
             "aria-label": t("Server URL"),
             onChange: (e) => setWebdavUrl(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch())
+            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url)
           })
         ),
         (0, import_react78.createElement)(
@@ -89710,7 +89771,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "ds-bot-backup",
             "aria-label": t("Username"),
             onChange: (e) => setWebdavUser(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch())
+            onBlur: () => saveIfDirty(webdavUser, status?.config?.webdav?.username)
           })
         ),
         (0, import_react78.createElement)(
@@ -89746,7 +89807,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "https://s3.amazonaws.com",
             "aria-label": t("Endpoint URL"),
             onChange: (e) => setS3Endpoint(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch())
+            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint)
           })
         ),
         (0, import_react78.createElement)(
@@ -89760,7 +89821,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "my-ds-bot-backups",
             "aria-label": t("Bucket"),
             onChange: (e) => setS3Bucket(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch())
+            onBlur: () => saveIfDirty(s3Bucket, status?.config?.s3?.bucket)
           })
         ),
         (0, import_react78.createElement)(
@@ -89774,7 +89835,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "us-east-1",
             "aria-label": t("Region"),
             onChange: (e) => setS3Region(e.target.value),
-            onBlur: () => void saveConfigPatch(buildConfigPatch())
+            onBlur: () => saveIfDirty(s3Region, status?.config?.s3?.region)
           })
         ),
         (0, import_react78.createElement)(
@@ -89829,7 +89890,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         Row4,
         {
           label: t("Include encrypted secrets"),
-          hint: t("Excludes secrets.json by default unless an archive passphrase is set.")
+          hint: target === "local" ? t("Excludes secrets.json by default unless an archive passphrase is set.") : t("Encrypts secrets.json only; conversations and Bot memory are stored unencrypted in the archive.")
         },
         (0, import_react78.createElement)(Switch, {
           label: t("Include encrypted secrets"),
@@ -89906,7 +89967,10 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         (0, import_react78.createElement)(
           "span",
           { className: "bt-set-hint" },
-          t("Last backup: {time} · {size} · Verified", {
+          lastBackup.verified === false || lastBackup.status === "unverified" ? t("Last backup: {time} · {size} · Unverified", {
+            time: formatDate(lastBackup.createdAt),
+            size: formatBytes(lastBackup.sizeBytes)
+          }) : t("Last backup: {time} · {size} · Verified", {
             time: formatDate(lastBackup.createdAt),
             size: formatBytes(lastBackup.sizeBytes)
           })
@@ -90010,24 +90074,33 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
         (0, import_react78.createElement)(
           "div",
           { className: "bt-set-hint" },
-          restoreMode === "merge" ? t("Keeps existing Bots and re-binds workspaceId automatically for this computer.") : t("Replaces team data atomically while re-binding workspaceId for this computer.")
+          restoreMode === "merge" ? t("Keeps existing Bots and re-binds workspaceId automatically for this computer.") : t('Full replace requires offline restore. Quit DS Bot and run "ds-bot restore <archive.zip> --mode replace".')
         ),
-        (0, import_react78.createElement)("input", {
+        !restoreHistoryItem ? (0, import_react78.createElement)(
+          Row4,
+          { label: t("Archive includes encrypted secrets") },
+          (0, import_react78.createElement)(Switch, {
+            label: t("Archive includes encrypted secrets"),
+            on: restoreHasEncryptedSecrets,
+            onChange: setRestoreHasEncryptedSecrets
+          })
+        ) : null,
+        (restoreHistoryItem ? restoreHistoryItem.includesSecrets === true : restoreHasEncryptedSecrets) ? (0, import_react78.createElement)("input", {
           className: "bt-input",
           type: "password",
           value: restorePassphrase,
           placeholder: t("Archive passphrase (only if secrets were encrypted)"),
           "aria-label": t("Archive passphrase"),
           onChange: (e) => setRestorePassphrase(e.target.value)
-        }),
+        }) : null,
         (0, import_react78.createElement)(
           "div",
           { className: "bt-bk-modal-actions" },
           (0, import_react78.createElement)("button", { type: "button", className: "bt-soft", onClick: () => setRestoreOpen(false) }, t("Cancel")),
           (0, import_react78.createElement)("button", {
             type: "button",
-            className: "bt-send",
-            disabled: busy === "restore" || !restoreHistoryItem && !restoreFile,
+            className: "bt-bk-primary",
+            disabled: busy === "restore" || restoreMode === "replace" || !restoreHistoryItem && !restoreFile,
             onClick: onConfirmRestore
           }, busy === "restore" ? t("Restoring…") : t("Restore"))
         )

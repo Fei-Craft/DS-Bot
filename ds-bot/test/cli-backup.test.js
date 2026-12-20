@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readZipBuffer } from '../src/shared/zip.js'
+import { readZipBuffer } from '../src/host/zip.js'
 
 const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
 
@@ -17,29 +17,38 @@ function runCli(args, env = {}) {
 }
 
 function makeCliHome() {
-  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-home-'))
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dsh-'))
+  const dir = join(dshRoot, 'bot')
   mkdirSync(join(dir, 'memory'), { recursive: true })
   mkdirSync(join(dir, 'ledger'), { recursive: true })
+  mkdirSync(join(dshRoot, 'sessions', 'part-cli'), { recursive: true })
   writeFileSync(join(dir, 'state.json'), JSON.stringify({
     version: 1,
     workspaceId: 'ws-cli-source',
     bots: {
-      'bot-cli': { id: 'bot-cli', name: 'CliBot', role: 'Tester', model: 'deepseek-chat', parts: ['part-cli'] },
+      'bot-cli': { id: 'bot-cli', name: 'CliBot', role: 'Tester', model: 'deepseek-chat', segments: [{ sessionId: 'part-cli' }] },
     },
     rooms: {
       'room-cli': { id: 'room-cli', name: 'CliGroup', members: ['bot-cli'] },
     },
   }, null, 2))
   writeFileSync(join(dir, 'memory', 'MEMORY.md'), '# CLI Memory\n')
-  writeFileSync(join(dir, 'ledger', 'group-room-cli.jsonl'), [
-    JSON.stringify({ role: 'user', who: 'User', text: 'Ping group', at: '2026-01-15T10:00:00Z' }),
-    JSON.stringify({ role: 'assistant', who: 'bot-cli', text: 'Pong group', at: '2026-01-15T10:00:02Z' }),
+  // Real DSH session log file for Bot CLI export
+  writeFileSync(join(dshRoot, 'sessions', 'part-cli', 'session.jsonl'), [
+    JSON.stringify({ type: 'user/message', time: '2026-01-15T09:00:00Z', data: { source: { kind: 'user' }, content: 'Hello from DSH session' } }),
+    JSON.stringify({ type: 'assistant/message', time: '2026-01-15T09:00:03Z', data: { message: { content: 'Reply from CliBot' } } }),
   ].join('\n') + '\n')
-  return dir
+  // Real group ledger book format (user: kind='user', bot: no kind, round event: kind='round' skipped)
+  writeFileSync(join(dir, 'ledger', 'group-room-cli.jsonl'), [
+    JSON.stringify({ kind: 'user', text: 'Ping group', at: '2026-01-15T10:00:00Z' }),
+    JSON.stringify({ kind: 'round', status: 'done', at: '2026-01-15T10:00:01Z' }),
+    JSON.stringify({ botId: 'bot-cli', name: 'CliBot', text: 'Pong group', at: '2026-01-15T10:00:02Z' }),
+  ].join('\n') + '\n')
+  return { dshRoot, home: dir }
 }
 
 test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with --json', () => {
-  const srcHome = makeCliHome()
+  const { dshRoot, home: srcHome } = makeCliHome()
   const destDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dest-'))
   const dstHome = mkdtempSync(join(tmpdir(), 'ds-bot-cli-restore-'))
   try {
@@ -74,16 +83,25 @@ test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with -
     const replacedState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
     assert.deepEqual(Object.keys(replacedState.bots), ['bot-cli'])
   } finally {
-    rmSync(srcHome, { recursive: true, force: true })
+    rmSync(dshRoot, { recursive: true, force: true })
     rmSync(destDir, { recursive: true, force: true })
     rmSync(dstHome, { recursive: true, force: true })
   }
 })
 
-test('ds-bot CLI export supports md, json, and docx formats', () => {
-  const home = makeCliHome()
+test('ds-bot CLI export reads real DSH session logs and group ledgers for md, json, and docx formats', () => {
+  const { dshRoot, home } = makeCliHome()
   const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-export-'))
   try {
+    // 1. Bot export from real DSH session log
+    const botMdPath = join(outDir, 'bot.md')
+    const botRes = JSON.parse(runCli(['export', '--home', home, '--bot', 'bot-cli', '--format', 'md', '--out', botMdPath, '--json']))
+    assert.equal(botRes.ok, true)
+    const botMd = readFileSync(botMdPath, 'utf8')
+    assert.match(botMd, /Hello from DSH session/)
+    assert.match(botMd, /Reply from CliBot/)
+
+    // 2. Group export from real ledger book (skipping round events)
     const mdPath = join(outDir, 'group.md')
     const mdRes = JSON.parse(runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'md', '--out', mdPath, '--json']))
     assert.equal(mdRes.ok, true)
@@ -94,6 +112,8 @@ test('ds-bot CLI export supports md, json, and docx formats', () => {
     assert.equal(jsonRes.ok, true)
     const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'))
     assert.equal(parsed.messages.length, 2)
+    assert.equal(parsed.messages[0].speaker, 'User')
+    assert.equal(parsed.messages[1].speaker, 'CliBot')
 
     const docxPath = join(outDir, 'group.docx')
     const docxRes = JSON.parse(runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'docx', '--out', docxPath, '--json']))
@@ -101,11 +121,17 @@ test('ds-bot CLI export supports md, json, and docx formats', () => {
     const zipEntries = readZipBuffer(readFileSync(docxPath))
     assert.ok(zipEntries.has('word/document.xml'))
 
-    // Duplicate Bot and group display names must be deduplicated in bulk --all ZIP export.
+    // 3. Bot without readable DSH session logs must fail loudly on single --bot export.
     const state = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-    state.bots['bot-cli-2'] = { id: 'bot-cli-2', name: 'CliBot', role: 'Tester 2', model: 'deepseek-chat', parts: [] }
+    state.bots['bot-cli-2'] = { id: 'bot-cli-2', name: 'CliBot', role: 'Tester 2', model: 'deepseek-chat', parts: ['missing-part'] }
     state.rooms['room-cli-2'] = { id: 'room-cli-2', name: 'CliGroup', members: ['bot-cli'] }
     writeFileSync(join(home, 'state.json'), JSON.stringify(state, null, 2))
+    assert.throws(
+      () => runCli(['export', '--home', home, '--bot', 'bot-cli-2', '--format', 'md', '--out', join(outDir, 'missing.md')]),
+      /session/i,
+    )
+
+    // 4. Duplicate Bot and group display names must be deduplicated in bulk --all ZIP export.
     const allPath = join(outDir, 'all.zip')
     const allRes = JSON.parse(runCli(['export', '--home', home, '--all', '--format', 'md', '--out', allPath, '--json']))
     assert.equal(allRes.ok, true)
@@ -113,7 +139,7 @@ test('ds-bot CLI export supports md, json, and docx formats', () => {
     const allEntries = readZipBuffer(readFileSync(allPath))
     assert.equal(allEntries.size, 4, 'all 4 conversations must produce unique ZIP entries')
   } finally {
-    rmSync(home, { recursive: true, force: true })
+    rmSync(dshRoot, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })
   }
 })

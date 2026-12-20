@@ -79,6 +79,7 @@
 | [xAI 套餐 OAuth 登录（`xai-plan`）](2026-12-09-xai-subscription.md) | SpaceXSI / xAI 套餐 OAuth 接入、本机回调中继与 `0600` 凭据存储（英文） |
 | [MCP 调用日志](2026-12-18-mcp-call-log.md) | 团队 Bot 的 MCP 工具调用只读元数据日志与 `mcp-calls` 端点：只记形状与大小，不记参数值、返回内容与错误文本 |
 | [密钥的静态加密](2026-11-12-encrypted-secrets.md) | `secrets.json` 可选 scrypt + AES-256-GCM 口令加密与无人值守解锁 |
+| [备份恢复与对话导出](2026-12-20-backup-restore-and-chat-export.md) | 基于 `STORAGE_MANIFEST` 的流式 Zip64 备份、SQLite `VACUUM INTO` 快照、离线/热合并恢复与多格式对话导出（英文） |
 | [搜索来源摘要](2026-11-14-search-summaries.md) | `auto` 联网搜索接入同源官方 Search API 与来源 summary 透传 |
 | [DeepSeek 文档识别](2026-11-14-read-document.md) | 独立 DeepSeek API Key 驱动的只读 `read_document` OCR 与凭据隔离 |
 | [DeepSeek 语音](2026-11-14-deepseek-services.md) | 独立 DeepSeek API Key 驱动的 ASR 听写与分段串行 TTS 朗读 |

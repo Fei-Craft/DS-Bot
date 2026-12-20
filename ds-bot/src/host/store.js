@@ -1159,6 +1159,27 @@ export function install(rt) {
     return tracked
   }
 
+  // Controlled reload of state.json from disk (e.g. after a validated merge restore).
+  // Queued behind any in-flight write/adopt and clears stale queued saves so an older
+  // in-memory snapshot cannot overwrite the freshly restored state.json on disk.
+  const reloadStateFromDisk = async () => {
+    const run = (adopting ?? writing).then(async () => {
+      const next = await prepareReadStateAsync(await readFileStateAsync())
+      seen = next.seen
+      stuck = next.stuck
+      adopt(next.state)
+      notifyStoreSync()
+      if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+    })
+    writing = run.catch(() => {})
+    queued = undefined
+    const tracked = run.finally(() => {
+      if (adopting === tracked) adopting = undefined
+    })
+    adopting = tracked
+    return await tracked
+  }
+
   // The lock was this host's and is its own again. An adopt still queued is
   // awaited; otherwise the file is compared with what this host last saw:
   // unchanged means nothing external happened and the in-memory state stays,
@@ -1852,7 +1873,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onSaved, onAdopted, closeCard,
+    state, load, save, refresh, reloadStateFromDisk, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onSaved, onAdopted, closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

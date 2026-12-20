@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readZipBuffer } from '../src/shared/zip.js'
-import { buildConversationDocx } from '../src/shared/docx.js'
+import { readZipBuffer } from '../src/host/zip.js'
+import { buildConversationDocx } from '../src/host/docx.js'
 import {
   formatConversationMarkdown,
   formatConversationJson,
   formatConversationExport,
-} from '../src/shared/chat-export.js'
+} from '../src/host/chat-export-format.js'
 import { exportConversation } from '../src/host/chat-export.js'
 
 const SAMPLE_TRANSCRIPT = {
@@ -90,7 +90,9 @@ test('formatConversationExport handles md, json, and docx formats', () => {
   assert.equal(docx.mime, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
 })
 
-test('host exportConversation supports single bot, group, and bulk all zip export', async () => {
+test('host exportConversation paginates real chatPage and room-chat item shapes and skips events', async () => {
+  const botCalls = []
+  const roomCalls = []
   const fakeRt = {
     state: {
       bots: {
@@ -101,18 +103,48 @@ test('host exportConversation supports single bot, group, and bulk all zip expor
       },
     },
     home: '/nonexistent-ds-bot-test-home',
-    chatPage: async () => ({
-      items: [
-        { role: 'user', text: 'Hello Coder', at: '2026-01-15T10:00:00Z' },
-        { role: 'assistant', text: 'Hi there!', at: '2026-01-15T10:00:05Z' },
-      ],
-    }),
-    mobileEndpoint: async (name) => {
-      if (name === 'room-chat') {
+    // Real parts.js chatPage(botId, cursor, false) contract: { sessionId, items, cursor }
+    chatPage: async (botId, cursor) => {
+      botCalls.push({ botId, cursor })
+      if (!cursor) {
         return {
-          entries: [
-            { role: 'user', who: 'User', text: 'Status update?', at: '2026-01-15T10:05:00Z' },
-            { role: 'assistant', who: 'bot-1', text: 'All green.', at: '2026-01-15T10:05:02Z' },
+          sessionId: 'part-1',
+          cursor: 'bot-page-1',
+          items: [
+            { kind: 'divider', text: 'Part 2' },
+            { kind: 'user', text: 'Second question', at: 1736935210000 },
+            { kind: 'bot', text: 'Second answer', at: 1736935215000 },
+          ],
+        }
+      }
+      return {
+        sessionId: 'part-1',
+        cursor: null,
+        items: [
+          { kind: 'user', text: 'Hello Coder', at: 1736935200000 },
+          { kind: 'bot', text: 'Hi there!', at: 1736935205000 },
+        ],
+      }
+    },
+    // Real mobile.js room-chat contract: { roomId, items, cursor } with kind: 'user' | 'bot' | 'event'
+    mobileEndpoint: async (name, params) => {
+      if (name === 'room-chat') {
+        roomCalls.push(params)
+        if (!params?.cursor) {
+          return {
+            roomId: 'room-1',
+            cursor: 'room-page-1',
+            items: [
+              { kind: 'event', text: 'Coder joined', at: 1736935501000 },
+              { kind: 'bot', who: 'bot-1', name: 'Coder', text: 'All green.', at: 1736935502000 },
+            ],
+          }
+        }
+        return {
+          roomId: 'room-1',
+          cursor: null,
+          items: [
+            { kind: 'user', who: 'user', text: 'Status update?', at: 1736935500000 },
           ],
         }
       }
@@ -121,8 +153,24 @@ test('host exportConversation supports single bot, group, and bulk all zip expor
   }
 
   const botMd = await exportConversation(fakeRt, { targetId: 'bot-1', kind: 'bot', format: 'md' })
+  assert.equal(botCalls.length, 2, 'chatPage must paginate backwards via page.cursor')
   assert.match(botMd.filename, /\.md$/)
-  assert.match(botMd.bytes.toString('utf8'), /Hello Coder/)
+  const botText = botMd.bytes.toString('utf8')
+  assert.match(botText, /Hello Coder/)
+  assert.match(botText, /Second answer/)
+  assert.ok(botText.indexOf('Hello Coder') < botText.indexOf('Second question'), 'older page must appear before newer page')
+  assert.doesNotMatch(botText, /Part 2/, 'divider items must be skipped')
+
+  const groupJson = await exportConversation(fakeRt, { targetId: 'room-1', kind: 'group', format: 'json' })
+  assert.equal(roomCalls.length, 2, 'room-chat must paginate backwards via page.cursor')
+  const parsedGroup = JSON.parse(groupJson.bytes.toString('utf8'))
+  assert.equal(parsedGroup.messages.length, 2, 'event items must be skipped')
+  assert.equal(parsedGroup.messages[0].role, 'user')
+  assert.equal(parsedGroup.messages[0].speaker, 'User')
+  assert.equal(parsedGroup.messages[0].text, 'Status update?')
+  assert.equal(parsedGroup.messages[1].role, 'assistant')
+  assert.equal(parsedGroup.messages[1].speaker, 'Coder')
+  assert.equal(parsedGroup.messages[1].text, 'All green.')
 
   const groupDocx = await exportConversation(fakeRt, { targetId: 'room-1', kind: 'group', format: 'docx' })
   assert.match(groupDocx.filename, /\.docx$/)

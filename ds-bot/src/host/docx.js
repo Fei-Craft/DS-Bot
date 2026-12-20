@@ -138,7 +138,7 @@ function markdownToBlocks(markdown) {
       const lang = fence[1] || ''
       const codeLines = []
       i += 1
-      while (i < lines.length && !/^```/.test(lines[i].trim())) {
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
         codeLines.push(lines[i])
         i += 1
       }
