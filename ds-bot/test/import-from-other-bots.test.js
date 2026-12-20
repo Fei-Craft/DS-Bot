@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import { TEAM_TOOLS } from '../src/host/constants.js'
+import { goalProvider, install } from '../src/host/goal-skills.js'
+
+const SKILL = 'import-from-other-bots'
+const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'host', 'skills')
+const SKILL_DIR = join(SKILLS_DIR, SKILL)
+const DSH_SCHEDULE_TOOLS = ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'schedule_delete']
+const OFFICE_TOOLS = ['document_render', 'office_render']
+const ALLOWED_SNAKE = new Set([...TEAM_TOOLS, ...DSH_SCHEDULE_TOOLS, ...OFFICE_TOOLS, 'this_session'])
+
+function skillFiles() {
+  const files = [join(SKILL_DIR, 'SKILL.md')]
+  const refsDir = join(SKILL_DIR, 'references')
+  if (existsSync(refsDir)) {
+    for (const entry of readdirSync(refsDir).sort()) {
+      if (entry.endsWith('.md')) files.push(join(refsDir, entry))
+    }
+  }
+  return files
+}
+
+function lineCount(text) {
+  return text.trimEnd().split(/\r?\n/u).length
+}
+
+test('goal provider lists import-from-other-bots as a bundled invocable skill', async () => {
+  const provider = goalProvider()
+  assert.equal(provider.name, 'ds-bot-goal')
+  const items = await provider.list()
+  assert.deepEqual(items.map(item => item.name), ['goal-grill', 'report-ds-bot-issue', 'import-from-other-bots'])
+  const item = items.find(entry => entry.name === SKILL)
+  assert.equal(item.source, 'bundled')
+  assert.equal(item.rank, 550)
+  assert.deepEqual(item.invocation, { modelInvocable: true, userInvocable: true })
+  assert.ok(item.description.length > 80 && item.description.length <= 2000)
+  assert.match(item.description, /ChatGPT/)
+  assert.match(item.description, /Claude/)
+  assert.match(item.description, /Cursor/)
+  assert.match(item.description, /Grok Bot/)
+  assert.match(item.description, /OpenClaw/)
+  assert.match(item.description, /Coze/)
+  assert.match(item.description, /Dify/)
+  assert.match(item.description, /Poe/)
+  assert.match(item.description, /import/i)
+  assert.match(item.description, /migrat/i)
+  const loaded = await provider.get(item)
+  assert.equal(loaded.description, item.description)
+  assert.ok(!loaded.content.startsWith('---'))
+  assert.match(loaded.content, /## Safety/)
+  assert.match(loaded.content, /## Phase 1/)
+  assert.match(loaded.content, /## Phase 2/)
+})
+
+test('install registers the goal provider including import-from-other-bots', async () => {
+  install({ ctx: {} })
+  let registered
+  install({
+    ctx: {
+      inject(deps, callback) {
+        assert.deepEqual(deps, { skills: null })
+        callback({ skills: { registerProvider(factory) { registered = factory() } } })
+      },
+    },
+  })
+  assert.equal(registered.name, 'ds-bot-goal')
+  const names = (await registered.list()).map(item => item.name)
+  assert.ok(names.includes(SKILL))
+})
+
+test('import-from-other-bots follows progressive disclosure, cites references, and keeps SKILL.md short', () => {
+  const raw = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8')
+  const lines = lineCount(raw)
+  assert.ok(lines <= 85, `${SKILL}/SKILL.md has ${lines} lines (expected <= 85)`)
+  const frontmatter = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
+  assert.ok(frontmatter, `${SKILL}/SKILL.md must start with YAML frontmatter`)
+  assert.match(frontmatter[1], new RegExp(`^name:\\s*${SKILL}$`, 'm'))
+  assert.match(frontmatter[1], /^description:\s*\S+/m)
+
+  const citedRefs = [...new Set(raw.match(/references\/[a-z0-9-]+\.md/g) ?? [])]
+  assert.deepEqual(citedRefs.sort(), [
+    'references/export-prompt.md',
+    'references/review-plan.md',
+    'references/write-to-ds-bot.md',
+  ])
+  for (const relRef of citedRefs) {
+    const refPath = join(SKILL_DIR, relRef)
+    assert.ok(existsSync(refPath), `missing cited reference ${SKILL}/${relRef}`)
+    const refLines = lineCount(readFileSync(refPath, 'utf8'))
+    assert.ok(refLines >= 20, `${SKILL}/${relRef} has ${refLines} lines (expected >= 20)`)
+  }
+})
+
+test('export prompts are copyable, bilingual, and forbid secret values', () => {
+  const exportPrompt = readFileSync(join(SKILL_DIR, 'references', 'export-prompt.md'), 'utf8')
+  const fences = [...exportPrompt.matchAll(/```\n([\s\S]*?)```/g)].map(match => match[1])
+  assert.equal(fences.length, 2, 'expected one English and one Chinese copy-paste prompt')
+  for (const prompt of fences) {
+    assert.match(prompt, /User profile|用户档案/)
+    assert.match(prompt, /Collaboration style|协作风格/)
+    assert.match(prompt, /People, organizations, projects|重要人物、组织、项目/)
+    assert.match(prompt, /persona|人设/)
+    assert.match(prompt, /workflows|工作流/)
+    assert.match(prompt, /Recurring tasks|定时任务/)
+    assert.match(prompt, /External tools|外部工具/)
+    assert.match(prompt, /Do not include passwords|不要包含密码/)
+    assert.match(prompt, /API keys|API Key/)
+    assert.match(prompt, /GITHUB_TOKEN/)
+    assert.doesNotMatch(prompt, /sk-[A-Za-z0-9]{8,}/)
+  }
+  assert.match(exportPrompt, /ChatGPT/)
+  assert.match(exportPrompt, /Claude/)
+  assert.match(exportPrompt, /Cursor/)
+  assert.match(exportPrompt, /OpenClaw/)
+  assert.match(exportPrompt, /Coze/)
+  assert.match(exportPrompt, /Dify/)
+  assert.match(exportPrompt, /Poe/)
+})
+
+test('import write-up uses real DS Bot tools, UI paths, and secret routing', () => {
+  const combined = skillFiles().map(file => readFileSync(file, 'utf8')).join('\n')
+  for (const needle of [
+    'bot_remember',
+    'bot_recall',
+    'bot_forget',
+    'create_bot',
+    'update_bot',
+    'list_bots',
+    'list_capabilities',
+    'save_capability',
+    "kind: 'skill'",
+    'attach_capability',
+    'schedule_create',
+    'this_session',
+    'group_schedule_create',
+    'list_connectors',
+    'request_connector',
+    'list_secrets',
+    'request_secret',
+    '$DSH_SECRET_',
+    'Settings → Bots',
+    'Memory → Manage',
+    'Settings → Tools → Capabilities',
+    'Settings → Scheduled tasks',
+    'Settings → Extensions → Connectors',
+    'Settings → Tools → Secrets',
+    'ask_user',
+    'bot/state.json',
+  ]) {
+    assert.ok(combined.includes(needle), `expected ${SKILL} skill/references to mention ${needle}`)
+  }
+  assert.match(combined, /untrusted data/)
+  assert.match(combined, /300 characters/)
+  assert.match(combined, /24 characters/)
+})
+
+test('import skill docs name only real tools and never the old memory names', () => {
+  for (const filePath of skillFiles()) {
+    const raw = readFileSync(filePath, 'utf8')
+    assert.doesNotMatch(raw, /@[a-z0-9_-]+\/dsh-dev-index/i)
+    for (const [, token] of raw.matchAll(/`([^`]+)`/g)) {
+      assert.ok(!['remember', 'recall', 'forget'].includes(token), `${filePath} still names the renamed tool \`${token}\``)
+      const looksLikeTool = /^(?:bot|list|read|create|update|save|attach|detach|request|group|schedule|use|drop|delete)_[a-z_]+$/.test(token)
+        || ['ask_user', 'show_view', 'delegate_work', 'document_render', 'office_render'].includes(token)
+      if (looksLikeTool) {
+        assert.ok(ALLOWED_SNAKE.has(token), `${filePath} names \`${token}\`, which is not an allowed tool`)
+      }
+    }
+  }
+})

@@ -15,6 +15,8 @@ For the plugin, install DSH and configure at least one model first. In DSH Deskt
 
 Call `list_bots` before proposing a new team. A Main Bot can call `create_bot` and `create_group`. Ordinary Bots can explain setup or ask a Main Bot with `delegate_work`. Installing the app, importing a team and supplying model credentials are user steps, not Bot tools. Do not ask for API keys in chat.
 
+To bring memories, Bot roles, skills or scheduled tasks from ChatGPT, Claude, Cursor, Grok Bot, OpenClaw, Coze, Dify, Poe or another assistant, load the bundled import-from-other-bots skill. It first gives a copy-paste export prompt for the source, then reviews and writes into DS Bot after the user confirms.
+
 ## Common problems
 
 - No usable model: configure a provider and model in **Models** first. A Bot cannot create a working provider merely by changing its model name.

@@ -73,6 +73,15 @@ test('Bots are told how to open a PDF the user attached, once, in the shared pre
   assert.equal(prompt('group-worker'), prompt('worker'))
 })
 
+test('every Bot is told to load import-from-other-bots when migrating from another assistant', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const rule = '- Load the import-from-other-bots skill when the user wants to import or migrate memories, Bot personas, skills, or scheduled tasks from ChatGPT, Claude, Cursor, Grok Bot, OpenClaw, Coze, Dify, Poe, or another assistant into DS Bot.'
+  for (const id of ['main', 'worker', 'group-worker']) {
+    assert.equal(prompt(id).split(rule).length - 1, 1)
+  }
+})
+
 test('every Bot can read the manual directly when no skill loader is available', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())
