@@ -1365,7 +1365,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     setSettling(false)
     chatRoom.hold(true)
     const columns = chatRoom.columns()
-    for (const column of columns) column.style.setProperty('transition', 'none', 'important')
+    for (const column of columns) chatRoom.setColumnTransition(column, 'none')
     const onMove = (move) => {
       next = fitWidth(from.width + from.x - move.clientX, range)
       panel.style.width = `${next}px`
@@ -1377,7 +1377,8 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
       dragCleanup.current = null
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
-      for (const column of columns) { column.style.removeProperty('margin-right'); column.style.removeProperty('transition') }
+      for (const column of columns) column.style.removeProperty('margin-right')
+      chatRoom.clearColumnTransitions(columns)
       panel?.style.removeProperty('width')
     }
     const onEnd = (end) => {
