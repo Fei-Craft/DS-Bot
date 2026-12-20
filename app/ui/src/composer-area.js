@@ -1,6 +1,7 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { memo } from './memo.js'
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
@@ -523,14 +524,10 @@ function countNewlines(str) {
 }
 
 export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
-  bridgeRef,
+  refs,
+  classicActions,
+  callbacks,
   initialText,
-  textRef,
-  quotesRef,
-  attachmentsRef,
-  lastEscAtRef,
-  steeringRef,
-  lastSubmitAtRef,
   sessionId,
   chatKey,
   placeholder,
@@ -547,22 +544,36 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   sessions,
   actions,
   planActive,
-  ensureClassicCommands,
-  runClassicCommand,
-  openModelPicker,
-  openFilePicker,
-  openPermissionPicker,
-  openSessionFeedback,
-  noteTextEdit,
-  saveDraftNow,
-  onDraftFlagsChange,
-  onPaste,
-  onRemoveQuote,
-  onSubmit,
-  onExecuteNewPart,
-  onClearError,
-  onReportError,
 }) {
+  const {
+    bridge: bridgeRef,
+    menuPortal: menuPortalRef,
+    text: textRef,
+    quotes: quotesRef,
+    attachments: attachmentsRef,
+    lastEscAt: lastEscAtRef,
+    steering: steeringRef,
+    lastSubmitAt: lastSubmitAtRef,
+  } = refs
+  const {
+    ensureCommands: ensureClassicCommands,
+    runCommand: runClassicCommand,
+    openModelPicker,
+    openFilePicker,
+    openPermissionPicker,
+    openSessionFeedback,
+  } = classicActions
+  const {
+    noteTextEdit,
+    saveDraftNow,
+    onDraftFlagsChange,
+    onPaste,
+    onRemoveQuote,
+    onSubmit,
+    onExecuteNewPart,
+    onClearError,
+    onReportError,
+  } = callbacks
   const [text, setText] = useState(() => textRef.current ?? initialText)
   const [caret, setCaret] = useState(() => (textRef.current ?? initialText).length)
   const [menuIndex, setMenuIndex] = useState(0)
@@ -571,14 +582,13 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
   const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
   const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
+  const [, setPortalReady] = useState(false)
 
   const field = useRef(null)
   const caretRef = useRef((textRef.current ?? initialText).length)
   const mountedRef = useRef(true)
   const sessionIdRef = useRef(sessionId)
-  sessionIdRef.current = sessionId
   const chatKeyRef = useRef(chatKey)
-  chatKeyRef.current = chatKey
   const fileQuerySeq = useRef(0)
   const skillsLoadedForRef = useRef(null)
   const skillsPromiseRef = useRef(null)
@@ -592,7 +602,8 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     height: null,
     baseHeight: null,
     newlineCount: countNewlines(textRef.current ?? initialText),
-    length: (textRef.current ?? initialText).length,
+    text: textRef.current ?? initialText,
+    width: null,
     wrapped: false,
   })
 
@@ -660,9 +671,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   }, [sessionId, actions])
 
   const ensureClassicCommandsRef = useRef(ensureClassicCommands)
-  ensureClassicCommandsRef.current = ensureClassicCommands
   const ensureClassicSkillsRef = useRef(ensureClassicSkills)
-  ensureClassicSkillsRef.current = ensureClassicSkills
 
   useEffect(() => {
     skillsLoadedForRef.current = null
@@ -677,30 +686,30 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
   useEffect(() => { saveDraftNow() }, [text, saveDraftNow])
 
-  useLayoutEffect(() => {
+  const syncFallbackHeight = useCallback((value, { forceRemeasure = false } = {}) => {
     const node = field.current
-    if (!node) return
-    if (supportsFieldSizing()) return
+    if (!node || supportsFieldSizing()) return
     const prev = resizeStateRef.current
-    if (!text) {
+    const width = Number.isFinite(node.clientWidth) ? node.clientWidth : null
+    if (!value) {
       if (node.style.height !== '') node.style.height = ''
       prev.height = null
       prev.newlineCount = 0
-      prev.length = 0
+      prev.text = ''
+      prev.width = width
       prev.wrapped = false
       return
     }
-    const newlines = countNewlines(text)
-    const length = text.length
-    const singleLineUnwrapped = newlines === 0 && prev.newlineCount === 0 && !prev.wrapped
-    if (singleLineUnwrapped && prev.height !== null && prev.baseHeight !== null && length <= prev.length) {
-      prev.length = length
-      return
-    }
-    const mightShrink = newlines < prev.newlineCount
-      || (prev.wrapped && length <= prev.length)
-      || (prev.newlineCount > 0 && length < prev.length)
-      || (prev.baseHeight === null && prev.height !== null && length < prev.length)
+    const newlines = countNewlines(value)
+    const isPureAppend = prev.text.length > 0 && value.length >= prev.text.length && value.startsWith(prev.text)
+    const atBaseHeight = prev.baseHeight !== null && prev.height !== null && prev.height <= prev.baseHeight
+    const mightShrink = !atBaseHeight && (
+      forceRemeasure
+      || newlines < prev.newlineCount
+      || (prev.wrapped && !isPureAppend)
+      || (prev.newlineCount > 0 && !isPureAppend)
+      || (prev.baseHeight === null && prev.height !== null && !isPureAppend)
+    )
     if (mightShrink) {
       node.style.height = 'auto'
       const nextHeight = node.scrollHeight
@@ -724,7 +733,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
             if (clientH > 0) {
               prev.baseHeight = clientH
               prev.wrapped = nextHeight > clientH
-            } else if (length <= 2) {
+            } else if (value.length <= 2) {
               prev.baseHeight = nextHeight
               prev.wrapped = false
             } else {
@@ -747,8 +756,28 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       }
     }
     prev.newlineCount = newlines
-    prev.length = length
-  }, [text])
+    prev.text = value
+    prev.width = width
+  }, [])
+
+  useLayoutEffect(() => {
+    syncFallbackHeight(text)
+  }, [text, syncFallbackHeight])
+
+  useEffect(() => {
+    if (supportsFieldSizing() || typeof ResizeObserver !== 'function') return undefined
+    const node = field.current
+    if (!node) return undefined
+    const observer = new ResizeObserver(() => {
+      const width = Number.isFinite(node.clientWidth) ? node.clientWidth : null
+      const prevWidth = resizeStateRef.current.width
+      if (width === null || width === prevWidth) return
+      const grewWider = prevWidth !== null && width > prevWidth
+      syncFallbackHeight(textRef.current ?? '', { forceRemeasure: grewWider })
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [syncFallbackHeight, textRef])
 
   const mountedFocusRef = useRef(false)
   useEffect(() => {
@@ -834,7 +863,6 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   const menuOpenRef = useRef(false)
-  menuOpenRef.current = menuItems.length > 0
   useEffect(() => { setMenuIndex(0) }, [triggerKey])
 
   const bridge = useMemo(() => ({
@@ -858,13 +886,33 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     isComposing,
     getFieldNode: () => field.current,
   }), [textRef, applyText, isComposing])
+
+  // Assign bridge synchronously: `bridge` is a pure useMemo of stable callbacks with no external
+  // side effects, and parent `Composer` mount effects hydrate drafts through `bridgeRef.current`
+  // (including in minimal React test harnesses that execute parent effects before child layout effects).
   if (bridgeRef) bridgeRef.current = bridge
+
+  useLayoutEffect(() => {
+    sessionIdRef.current = sessionId
+    chatKeyRef.current = chatKey
+    ensureClassicCommandsRef.current = ensureClassicCommands
+    ensureClassicSkillsRef.current = ensureClassicSkills
+    menuOpenRef.current = menuItems.length > 0
+  }, [sessionId, chatKey, ensureClassicCommands, ensureClassicSkills, menuItems.length])
+
   useEffect(() => {
     if (bridgeRef) bridgeRef.current = bridge
     return () => {
       if (bridgeRef && bridgeRef.current === bridge) bridgeRef.current = null
     }
   }, [bridgeRef, bridge])
+
+  const menuPortalTarget = menuPortalRef?.current ?? null
+  useLayoutEffect(() => {
+    if (menuItems.length > 0 && !menuPortalTarget && menuPortalRef?.current) {
+      setPortalReady(true)
+    }
+  }, [menuItems.length, menuPortalTarget, menuPortalRef])
 
   const menuBreadcrumb = useMemo(() => {
     if (trigger?.kind !== 'mention' || typeof trigger.query !== 'string') return ''
@@ -955,15 +1003,17 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
         : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
       : placeholder
 
+  const menuNode = menuItems.length > 0 ? h(ComposerMenu, {
+    items: menuItems,
+    activeIndex: clampedMenuIndex,
+    label: menuLabel,
+    breadcrumb: menuBreadcrumb,
+    onHover: setMenuIndex,
+    onSelect: item => selectMenuItem(item, { via: 'click' }),
+  }) : null
+
   return h(Fragment, null,
-    menuItems.length > 0 ? h(ComposerMenu, {
-      items: menuItems,
-      activeIndex: clampedMenuIndex,
-      label: menuLabel,
-      breadcrumb: menuBreadcrumb,
-      onHover: setMenuIndex,
-      onSelect: item => selectMenuItem(item, { via: 'click' }),
-    }) : null,
+    menuNode ? (menuPortalTarget && typeof createPortal === 'function' ? createPortal(menuNode, menuPortalTarget) : menuNode) : null,
     h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
       h('textarea', {
         ref: field,
@@ -1271,7 +1321,8 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     const timer = setTimeout(() => setCommandNotice(null), 4500)
     return () => clearTimeout(timer)
   }, [commandNotice])
-  const inputBridgeRef = useRef(null)
+  const wrapRef = useRef(undefined)
+  const inputBridgeRef = useRef(undefined)
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
@@ -3272,15 +3323,41 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   }, [])
   const onCompactClassic = useCallback(() => runClassicCommand('/compact'), [runClassicCommand])
 
+  const inputRefs = useMemo(() => ({
+    bridge: inputBridgeRef,
+    menuPortal: wrapRef,
+    text: textRef,
+    quotes: quotesRef,
+    attachments: attachmentsRef,
+    lastEscAt,
+    steering: steeringRef,
+    lastSubmitAt: lastSubmitAtRef,
+  }), [])
+  const inputClassicActions = useMemo(() => ({
+    ensureCommands: ensureClassicCommands,
+    runCommand: runClassicCommand,
+    openModelPicker,
+    openFilePicker,
+    openPermissionPicker,
+    openSessionFeedback,
+  }), [ensureClassicCommands, runClassicCommand, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
+  const inputCallbacks = useMemo(() => ({
+    noteTextEdit,
+    saveDraftNow,
+    onDraftFlagsChange,
+    onPaste,
+    onRemoveQuote: removeQuote,
+    onSubmit: onSubmitFromInput,
+    onExecuteNewPart,
+    onClearError,
+    onReportError,
+  }), [noteTextEdit, saveDraftNow, onDraftFlagsChange, onPaste, removeQuote, onSubmitFromInput, onExecuteNewPart, onClearError, onReportError])
+
   const inputField = h(ComposerInput, {
-    bridgeRef: inputBridgeRef,
+    refs: inputRefs,
+    classicActions: inputClassicActions,
+    callbacks: inputCallbacks,
     initialText,
-    textRef,
-    quotesRef,
-    attachmentsRef,
-    lastEscAtRef: lastEscAt,
-    steeringRef,
-    lastSubmitAtRef,
     sessionId,
     chatKey,
     placeholder,
@@ -3297,21 +3374,6 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     sessions,
     actions,
     planActive,
-    ensureClassicCommands,
-    runClassicCommand,
-    openModelPicker,
-    openFilePicker,
-    openPermissionPicker,
-    openSessionFeedback,
-    noteTextEdit,
-    saveDraftNow,
-    onDraftFlagsChange,
-    onPaste,
-    onRemoveQuote: removeQuote,
-    onSubmit: onSubmitFromInput,
-    onExecuteNewPart,
-    onClearError,
-    onReportError,
   })
 
   const sendLabel = hasUploadingAttachment
@@ -3386,7 +3448,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
-  return h('div', { className: 'dsb-composer-wrap' },
+  return h('div', { ref: wrapRef, className: 'dsb-composer-wrap' },
     h(FailedSendBar, {
       items: failedSends,
       disabled,
@@ -3411,7 +3473,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         if (!target) return
         // Ignore React portal events bubbling from dialogs/menus rendered outside the card DOM.
         if (typeof event.currentTarget?.contains === 'function' && !event.currentTarget.contains(target)) return
-        if (typeof target.closest === 'function' && target.closest('textarea, input, button, a, select, label, [role="button"], [role="slider"], [role="listbox"], [contenteditable="true"]')) return
+        if (typeof target.closest === 'function' && target.closest('textarea, input, button, a, select, label, [role="button"], [role="slider"], [contenteditable="true"]')) return
         event.preventDefault()
         inputBridgeRef.current?.focus?.({ preventScroll: true })
       },

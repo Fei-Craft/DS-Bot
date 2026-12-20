@@ -305,9 +305,9 @@ function mountComposer(extraProps = {}, { agent = false } = {}) {
     running: false,
     onSend: async (text) => { sent.push(text) },
     onStop: async () => {},
-    actions,
     ...stores,
     ...extraProps,
+    actions,
   }
   act(() => {
     root.render(h(Composer, baseProps))
@@ -542,6 +542,39 @@ test('guarded JS resize fallback skips auto reset on single-line edits and resiz
     assert.ok(writes.includes('auto'), 'unwrapping must reset height to auto to measure shrunk height')
     assert.equal(ta.style.height, '24px', 'should shrink back to 24px')
 
+    // Equal-length wide-character (CJK / emoji) replacement that soft-wraps -> must measure scrollHeight and grow!
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'aaaa', 4) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0)
+    writes.length = 0
+    simulatedScrollHeight = 48
+    act(() => { setReactInputValue(ta, '中文中文', 4) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0, 'growing via equal-length CJK wrap should not reset to auto')
+    assert.equal(ta.style.height, '48px', 'equal-length CJK replacement that wraps must grow to 48px')
+
+    // Replacing wrapped CJK with longer-but-narrower ASCII that unwraps -> must reset auto and shrink!
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'aaaaa', 5) })
+    assert.ok(writes.includes('auto'), 'replacing wrapped CJK with narrower ASCII must reset height to auto')
+    assert.equal(ta.style.height, '24px', 'should shrink back to 24px after unwrapping')
+
+    // Shorter-length emoji replacement that soft-wraps -> must also measure scrollHeight and grow!
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'aaaaaaaaaa', 10) })
+    writes.length = 0
+    simulatedScrollHeight = 48
+    act(() => { setReactInputValue(ta, '😀😀😀😀', 8) })
+    assert.equal(ta.style.height, '48px', 'shorter-length emoji replacement that wraps must grow to 48px')
+
+    // Unwrap back to single line before testing line addition from base height
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'short', 5) })
+    assert.equal(ta.style.height, '24px')
+
     // Line addition -> grows to 72px without auto reset
     writes.length = 0
     simulatedScrollHeight = 72
@@ -563,6 +596,99 @@ test('guarded JS resize fallback skips auto reset on single-line edits and resiz
     assert.equal(ta.style.height, '', 'clearing draft must reset inline height to empty string')
   } finally {
     mounted.unmount()
+  }
+})
+
+test('guarded JS resize fallback recalculates height on container width changes via ResizeObserver', () => {
+  globalThis.CSS = { supports: () => false }
+  const origRO = globalThis.ResizeObserver
+  const callbacks = []
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(cb) { this.cb = cb }
+    observe() { callbacks.push(this.cb) }
+    disconnect() {}
+  }
+  const mounted = mountComposer({}, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    const writes = []
+    let rawHeight = ''
+    let simulatedWidth = 400
+    let simulatedScrollHeight = 24
+    Object.defineProperty(ta.style, 'height', {
+      configurable: true,
+      get() { return rawHeight },
+      set(v) { writes.push(v); rawHeight = v },
+    })
+    Object.defineProperty(ta, 'clientHeight', { configurable: true, get: () => 24 })
+    Object.defineProperty(ta, 'clientWidth', { configurable: true, get: () => simulatedWidth })
+    Object.defineProperty(ta, 'scrollHeight', { configurable: true, get: () => simulatedScrollHeight })
+
+    act(() => { setReactInputValue(ta, 'some text that wraps when narrow', 32) })
+    assert.equal(ta.style.height, '')
+    assert.ok(callbacks.length > 0, 'ResizeObserver should be attached in JS fallback mode')
+
+    // Narrow container -> wraps to 48px
+    writes.length = 0
+    simulatedWidth = 200
+    simulatedScrollHeight = 48
+    act(() => { for (const cb of callbacks) cb() })
+    assert.equal(ta.style.height, '48px', 'narrowing container must grow textarea to wrapped height')
+
+    // Widen container -> unwraps back to 24px via auto reset
+    writes.length = 0
+    simulatedWidth = 500
+    simulatedScrollHeight = 24
+    act(() => { for (const cb of callbacks) cb() })
+    assert.ok(writes.includes('auto'), 'widening container must reset height to auto to shrink')
+    assert.equal(ta.style.height, '24px', 'widening container must shrink textarea back to 24px')
+  } finally {
+    mounted.unmount()
+    if (origRO === undefined) delete globalThis.ResizeObserver
+    else globalThis.ResizeObserver = origRO
+  }
+})
+
+test('ComposerMenu portals into .dsb-composer-wrap (outside .dsb-composer) so it does not cover error/notice banners', async () => {
+  globalThis.CSS = { supports: () => true }
+
+  for (const agent of [false, true]) {
+    const mounted = mountComposer({
+      onSend: async () => { throw new Error('send failed banner') },
+      actions: {
+        sessionFiles: async () => ({ files: [{ path: 'src/index.js', kind: 'file' }] }),
+        sessionCommands: async () => ({ commands: [{ name: 'compact', description: 'Compact context' }] }),
+      },
+    }, { agent })
+    try {
+      const ta = mounted.getTextarea()
+      const wrap = findInTree(mounted.container, n => n.className === 'dsb-composer-wrap')
+      const card = mounted.getComposerBox()
+      assert.ok(wrap, 'expected .dsb-composer-wrap')
+      assert.ok(card, 'expected .dsb-composer')
+
+      // Trigger an error banner inside .dsb-composer-wrap
+      act(() => { setReactInputValue(ta, 'hello', 5) })
+      await act(async () => {
+        fireReactEvent(mounted.getSendBtn(), 'onClick')
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const errorBanner = findInTree(wrap, n => n.className === 'dsb-composer-error')
+      assert.ok(errorBanner, `expected .dsb-composer-error banner in ${agent ? 'Classic' : 'Bot DM'} mode`)
+
+      // Trigger @ mention (Bot DM) or / command (Classic) menu
+      await act(async () => {
+        setReactInputValue(ta, agent ? '/' : '@', 1)
+        await new Promise(resolve => setTimeout(resolve, 20))
+      })
+      const menu = findInTree(wrap, n => n.getAttribute?.('role') === 'listbox')
+      assert.ok(menu, `expected ComposerMenu listbox in ${agent ? 'Classic' : 'Bot DM'} mode`)
+      assert.equal(menu.parentNode, wrap, 'ComposerMenu must be a direct child of .dsb-composer-wrap')
+      assert.equal(findInTree(card, n => n.getAttribute?.('role') === 'listbox'), null, 'ComposerMenu must NOT be rendered inside .dsb-composer')
+    } finally {
+      mounted.unmount()
+    }
   }
 })
 
