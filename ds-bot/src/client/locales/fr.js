@@ -1781,6 +1781,7 @@ export const FR = {
   "New browser tab": "Nouvel onglet de navigateur",
   "Terminal": "Terminal",
   "Files": "Fichiers",
+  "Start page": "Page de démarrage",
   "Close side chat": "Fermer la discussion parallèle",
   "Delete side chat": "Supprimer la discussion parallèle",
   "Ask without interrupting": "Poser une question sans interrompre",
@@ -3947,6 +3948,12 @@ export const FR = {
   "Title": "Titre",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Items": "Éléments",
+  "Previous": "Précédent",
+  "The interface could not be shown": "Impossible d’afficher l’interface",
+  "Preparing card…": "Préparation de la carte…",
+  "Loading card…": "Chargement de la carte…",
+  "Search plugins": "Rechercher des extensions",
 }
 
 export const HOST_ERRORS_FR = [

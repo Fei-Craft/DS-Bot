@@ -342,6 +342,85 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   assert.equal(JSON.parse(posts[0].params.content).text, 'first\n\nsecond')
 })
 
+test('sendFile uploads a file as a stream and posts its file_key', async (t) => {
+  const bytes = Buffer.from('quarterly report\n')
+  const fake = await scriptableFeishu(({ req, res, json, canned }) => {
+    if (canned()) return
+    if (req.url === '/open-apis/im/v1/files') {
+      json({ code: 0, data: { file_key: 'file_v3_1' } })
+      return
+    }
+    if (req.url.startsWith('/open-apis/im/v1/messages?')) {
+      json({ code: 0, data: { message_id: 'om_file' } })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake)
+  assert.equal(feishu.fileMaxBytes, 20 * 1024 * 1024, 'the shared outbound pipeline sees the Feishu file size cap')
+  const result = await handle.sendFile({ key: 'oc_1', kind: 'direct' }, {
+    data: bytes,
+    mediaType: 'text/plain',
+    name: 'report.txt',
+  })
+  assert.deepEqual(result, { messageId: 'om_file' })
+  const upload = fake.calls.find(call => call.path === '/open-apis/im/v1/files')
+  assert.ok(upload, 'file upload called')
+  assert.equal(upload.method, 'POST')
+  assert.match(upload.headers['content-type'], /^multipart\/form-data; boundary=/)
+  const multipart = upload.body.toString('utf8')
+  assert.match(multipart, /name="file_type"\r\n\r\nstream\r\n/)
+  assert.match(multipart, /name="file_name"\r\n\r\nreport\.txt\r\n/)
+  assert.match(multipart, /filename="report\.txt"/)
+  assert.match(multipart, /content-type: text\/plain/i)
+  assert.ok(multipart.includes('quarterly report\n'))
+  const post = fake.calls.find(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.equal(post.params.receive_id, 'oc_1')
+  assert.equal(post.params.msg_type, 'file')
+  assert.deepEqual(JSON.parse(post.params.content), { file_key: 'file_v3_1' })
+})
+
+test('sendFile refuses empty and over-limit files before touching the wire', async (t) => {
+  const fake = await scriptableFeishu(({ res, canned }) => {
+    if (canned()) return
+    res.writeHead(404)
+    res.end()
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake)
+  const before = fake.calls.length
+  await assert.rejects(
+    () => handle.sendFile({ key: 'oc_1', kind: 'direct' }, { data: Buffer.alloc(0), name: 'empty.pdf' }),
+    error => error.permanent === true && /Empty file/.test(error.message),
+  )
+  await assert.rejects(
+    () => handle.sendFile({ key: 'oc_1', kind: 'direct' }, { data: Buffer.alloc(feishu.fileMaxBytes + 1), name: 'big.bin' }),
+    error => error.permanent === true && /too large/i.test(error.message),
+  )
+  assert.equal(fake.calls.length, before, 'size validation made no request')
+})
+
+test('a refused file upload is permanent and never posts a file message', async (t) => {
+  const fake = await scriptableFeishu(({ req, res, json, canned }) => {
+    if (canned()) return
+    if (req.url === '/open-apis/im/v1/files') {
+      json({ code: 99991672, msg: 'no im:resource permission' }, { status: 400 })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake)
+  const error = await outcomeOf(handle.sendFile({ key: 'oc_1', kind: 'direct' }, { data: Buffer.from('x'), name: 'a.txt' }))
+  assert.equal(error.status, 400)
+  assert.equal(error.permanent, true)
+  assert.match(error.message, /no im:resource permission/)
+  assert.equal(fake.calls.some(call => call.path.startsWith('/open-apis/im/v1/messages?')), false, 'no message is posted')
+})
+
 test('a dropped socket rediscovers the endpoint while OpenAPI calls still renew expired tokens', async (t) => {
   const fake = await fakeFeishu()
   const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
@@ -1261,7 +1340,7 @@ async function scriptableFeishu(respond) {
       // The image upload is multipart, not JSON: only the JSON endpoints parse.
       let params = {}
       try { params = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { /* multipart or empty */ }
-      calls.push({ method: req.method, path: req.url, params })
+      calls.push({ method: req.method, path: req.url, params, headers: req.headers, body: Buffer.concat(chunks) })
       const canned = () => {
         if (req.url === '/open-apis/auth/v3/tenant_access_token/internal') {
           json(res)({ code: 0, tenant_access_token: `fs-tok-${calls.length}`, expire: 7200 })
@@ -1351,7 +1430,7 @@ test('stop() interrupting a hung message POST rejects retryably, without stopped
   assert.notEqual(error.permanent, true)
 })
 
-test('send, sendImage and edit after stop() reject with stopped before touching the wire', async (t) => {
+test('send, sendImage, sendFile and edit after stop() reject with stopped before touching the wire', async (t) => {
   const fake = await scriptableFeishu(({ res, canned }) => {
     if (canned()) return
     res.writeHead(404)
@@ -1364,6 +1443,7 @@ test('send, sendImage and edit after stop() reject with stopped before touching 
   for (const call of [
     () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'hi' }),
     () => handle.sendImage({ key: 'oc_1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'x.png' }),
+    () => handle.sendFile({ key: 'oc_1', kind: 'direct' }, { data: Buffer.from('x'), name: 'a.txt' }),
     () => handle.edit({ key: 'oc_1', kind: 'direct' }, 'om_1', { text: 'hi' }),
   ]) {
     const error = await outcomeOf(call())
@@ -1481,6 +1561,31 @@ test('a permanent refusal carries no Retry-After steering hint', async (t) => {
 
 // The image upload posts nothing into any chat: a timeout there is plainly
 // retryable. Only the message POST behind a successful upload can duplicate.
+test('a file upload timeout is retryable, while a hung final file send is unknown', async (t) => {
+  let hangUpload = true
+  const fake = await scriptableFeishu(({ req, res, json, canned }) => {
+    if (canned()) return
+    if (req.url === '/open-apis/im/v1/files') {
+      if (hangUpload) return // accepted, never answered
+      json({ code: 0, data: { file_key: 'file_v3_hung' } })
+      return
+    }
+    if (req.url.startsWith('/open-apis/im/v1/messages?')) return // accepted, never answered
+    res.writeHead(404)
+    res.end()
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake, { fetchTimeoutMs: 150 })
+  const file = { data: Buffer.from('hello'), mediaType: 'text/plain', name: 'x.txt' }
+  const uploadTimeout = await outcomeOf(handle.sendFile({ key: 'oc_1', kind: 'direct' }, file))
+  assert.equal(uploadTimeout.unknown, undefined, 'the upload itself cannot duplicate a message, so its timeout stays retryable')
+  assert.equal(uploadTimeout.name, 'TimeoutError')
+  assert.notEqual(uploadTimeout.permanent, true)
+  hangUpload = false
+  const sendTimeout = await outcomeOf(handle.sendFile({ key: 'oc_1', kind: 'direct' }, file))
+  assert.equal(sendTimeout.unknown, true, 'the file message POST behind the upload is a delivery: its timeout is unknown')
+})
+
 test('an image upload timeout is retryable, while a hung final image send is unknown', async (t) => {
   let hangUpload = true
   const fake = await scriptableFeishu(({ req, res, json, canned }) => {

@@ -619,3 +619,71 @@ test('SHELL_CSS and icons enforce PopoverMenu specificity, unmasked anchor divid
   assert.equal(render(mod.GearIcon, {}).props.className, undefined)
   assert.equal(findAll(render(mod.CopyIcon, {}), n => n.props?.className === 'bt-ico-copy-front').length, 1)
 })
+
+test('HoverTip suppresses focus-triggered tooltips on touch and when disabled while keeping explicit touch pin', () => {
+  const focusVisibleEvent = { target: { matches: sel => sel === ':focus-visible' } }
+
+  // Positive control: desktop focus-visible with disabled=false opens the tooltip.
+  {
+    const { mod, h, render } = loadBundle()
+    function DesktopTip() {
+      return h(mod.HoverTip, { label: 'Reset 2 custom shortcuts' }, h('button', { type: 'button' }, 'Reset all'))
+    }
+    let tree = render(DesktopTip, {})
+    const wrap = findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))[0]
+    wrap.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 180, top: 100, bottom: 128, width: 80, height: 28 }) }
+    wrap.props.onFocus?.(focusVisibleEvent)
+    tree = render(DesktopTip, {})
+    assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 1, 'positive control: desktop focus-visible opens tooltip')
+  }
+
+  // Touch device (`hover: none`) must not open HoverTip via focus-visible, while explicit `openNow('pin')` still works.
+  {
+    const { mod, h, render } = loadBundle({
+      window: {
+        innerWidth: 390,
+        innerHeight: 844,
+        matchMedia: query => ({ matches: query === '(hover: none)' }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    })
+    function TouchTip() {
+      return h(mod.HoverTip, { label: 'Reset 2 custom shortcuts' }, h('button', { type: 'button' }, 'Reset all'))
+    }
+    let tree = render(TouchTip, {})
+    const wrap = findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))[0]
+    wrap.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 180, top: 100, bottom: 128, width: 80, height: 28 }) }
+    wrap.props.onFocus?.(focusVisibleEvent)
+    tree = render(TouchTip, {})
+    assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'touch focus-visible must not open tooltip')
+
+    const pinEvents = []
+    let ctl = null
+    function PinProbe({ disabled = false }) {
+      ctl = mod.useHoverIntent({ disabled, onOpen: (reason) => pinEvents.push(reason) })
+      return h('div')
+    }
+    render(PinProbe, { disabled: false })
+    ctl.openNow('pin')
+    assert.deepEqual(pinEvents, ['pin'], 'explicit pin must still open on touch devices (e.g. QuotaPopover)')
+    render(PinProbe, { disabled: true })
+    ctl.closeNow('reset', { cool: false })
+    ctl.openNow('pin')
+    assert.deepEqual(pinEvents, ['pin'], 'disabled hover intent must block even explicit pin')
+  }
+
+  // Disabled HoverTip must not open via focus-visible on desktop either.
+  {
+    const { mod, h, render } = loadBundle()
+    function DisabledTip() {
+      return h(mod.HoverTip, { label: 'Reset 2 custom shortcuts', disabled: true }, h('button', { type: 'button' }, 'Reset all'))
+    }
+    let tree = render(DisabledTip, {})
+    const wrap = findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))[0]
+    wrap.props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 180, top: 100, bottom: 128, width: 80, height: 28 }) }
+    wrap.props.onFocus?.(focusVisibleEvent)
+    tree = render(DisabledTip, {})
+    assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'disabled HoverTip must not open on focus-visible')
+  }
+})
