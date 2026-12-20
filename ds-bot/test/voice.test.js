@@ -137,6 +137,7 @@ test('watchReply waits for the reply, speaks it once, then stops', () => {
 function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
   let reduced = osReduced
   const mediaListeners = new Set()
+  const observers = new Set()
   const rafQueue = []
   let rafId = 0
   let cancelled = []
@@ -166,6 +167,11 @@ function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
     AbortController, AbortSignal, btoa, atob,
     window,
     document,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; this.targets = new Set() }
+      observe(target) { this.targets.add(target); observers.add(this) }
+      disconnect() { this.targets.clear(); observers.delete(this) }
+    },
     navigator: {
       mediaDevices: {
         getUserMedia: async () => {
@@ -197,7 +203,12 @@ function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
       reduced = next
       for (const fn of [...mediaListeners]) fn({ matches: next })
     },
-    setEffects(next) { document.body.dataset.btEffects = next },
+    setEffects(next) {
+      document.body.dataset.btEffects = next
+      for (const obs of [...observers]) {
+        if (obs.targets.has(document.body)) obs.cb([{ type: 'attributes', attributeName: 'data-bt-effects', target: document.body }])
+      }
+    },
     stepFrame() { const item = rafQueue.shift(); item?.cb() },
     unmount() { cleanup?.() },
   }
@@ -240,5 +251,26 @@ test('useMicLevel reacts to runtime prefers-reduced-motion media query changes',
   await Promise.resolve()
   assert.equal(m.stats.getUserMediaCalls, 2)
   assert.notEqual(m.stats.levelWrites.at(-1), '0')
+  m.unmount()
+})
+
+test('useMicLevel reacts to runtime data-bt-effects off/full transitions without remounting', async () => {
+  const m = mountMicLevel({ osReduced: false, effects: 'off' })
+  await Promise.resolve()
+  assert.equal(m.stats.getUserMediaCalls, 0)
+  assert.deepEqual(m.stats.levelWrites, ['0'])
+
+  // Switching data-bt-effects from off to full resumes the meter without remounting.
+  m.setEffects('full')
+  await Promise.resolve()
+  assert.equal(m.stats.getUserMediaCalls, 1)
+  assert.equal(m.stats.rafCount, 1)
+  assert.notEqual(m.stats.levelWrites.at(-1), '0')
+
+  // Switching back to off immediately stops the meter and resets --bt-level to 0.
+  m.setEffects('off')
+  assert.equal(m.stats.trackStopped, 1)
+  assert.equal(m.stats.audioClosed, 1)
+  assert.equal(m.stats.levelWrites.at(-1), '0')
   m.unmount()
 })

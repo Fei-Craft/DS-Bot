@@ -225,14 +225,11 @@ test('botOwnCss preserves effects tokens, backdrop relief and off-tier rules whi
   assert.doesNotMatch(own, /\[class\^="bt-"\]/)
 })
 
-test('targeted reduced-motion rules cover tool dots, settings spinner, and active retry dots', () => {
-  const deepViewSrc = readFileSync(join(PLUGIN, 'src/client/ui/deep-view.js'), 'utf8')
+test('targeted reduced-motion rules cover settings spinner and active retry dots', () => {
   const settingsShellSrc = readFileSync(join(PLUGIN, 'src/client/settings-shell.js'), 'utf8')
   const appCss = readFileSync(join(PLUGIN, '../app/ui/src/app.css'), 'utf8')
 
-  assert.match(deepViewSrc, /@media \(prefers-reduced-motion:reduce\)\{[^\n]*\.dsb-tool\[data-phase=preparing\] \.dsb-tool-dot,\.dsb-tool\[data-phase=start\] \.dsb-tool-dot\{animation:none\}/)
-  assert.match(deepViewSrc, /body\[data-bt-effects=off\] \.dsb-tool\[data-phase=preparing\] \.dsb-tool-dot,body\[data-bt-effects=off\] \.dsb-tool\[data-phase=start\] \.dsb-tool-dot\{animation:none\}/)
-  assert.match(settingsShellSrc, /@media \(prefers-reduced-motion:reduce\)\{\.bt-spin\{animation:none\}\}/)
+  assert.match(settingsShellSrc, /@media \(prefers-reduced-motion:reduce\)\{\.bt-spin\{animation-duration:2s;animation-timing-function:steps\(8\)\}\}/)
   assert.match(appCss, /@media \(prefers-reduced-motion:reduce\)\{[^\n]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot\{animation:none\}\}/)
   assert.match(appCss, /body\[data-bt-effects=off\] :is\([^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot\)\{animation:none\}/)
 })

@@ -36504,6 +36504,21 @@ var effectsTier = () => {
 var systemReducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var reducedMotion = () => effectsTier() === "off" || systemReducedMotion();
 var reducedEffects = () => effectsTier() !== "full" || systemReducedMotion();
+function watchReducedMotion(listener) {
+  const query = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+  query?.addEventListener?.("change", listener);
+  let observer2 = null;
+  if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
+    observer2 = new MutationObserver(listener);
+    const opts = { attributes: true, attributeFilter: ["data-bt-effects"] };
+    if (document.body) observer2.observe(document.body, opts);
+    if (document.documentElement) observer2.observe(document.documentElement, opts);
+  }
+  return () => {
+    query?.removeEventListener?.("change", listener);
+    observer2?.disconnect();
+  };
+}
 var PAGE_LOADING = "data-page-loading";
 
 // src/shared/motion-rest.js
@@ -46182,10 +46197,15 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-menu:has(>.bt-menu-scroll){padding:0;overflow:hidden}
 .bt-menu-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:6px;display:flex;flex-direction:column;gap:2px;box-sizing:border-box}
 .bt-tip-wrap{display:inline-flex;align-items:center}
-.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:auto;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
+.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:auto;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
+.bt-hover-tip-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Hover bridge over the exact 6px gap (+1px subpixel overlap) between a trigger and its HoverTip. */
+.bt-hover-tip::before{content:"";position:absolute;left:0;right:0;bottom:-7px;height:7px}
 .bt-hover-tip[data-side=bottom]{transform-origin:top center;animation-name:bt-tip-in-down,bt-veil-in}
+.bt-hover-tip[data-side=bottom]::before{bottom:auto;top:-7px}
 .bt-hover-tip[data-warm]{animation:none}
 .bt-hover-tip[data-leaving]{pointer-events:none;animation:bt-tip-out .09s ease-out forwards}
+.bt-hover-tip[data-leaving]::before{display:none}
 @keyframes bt-tip-in{from{opacity:0;translate:0 3px;scale:.95}}
 @keyframes bt-tip-in-down{from{opacity:0;translate:0 -3px;scale:.95}}
 @keyframes bt-tip-out{to{opacity:0;scale:.96}}
@@ -47551,8 +47571,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
-@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving],.dsb-tool[data-phase=preparing] .dsb-tool-dot,.dsb-tool[data-phase=start] .dsb-tool-dot{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
-body[data-bt-effects=off] .dsb-tool[data-phase=preparing] .dsb-tool-dot,body[data-bt-effects=off] .dsb-tool[data-phase=start] .dsb-tool-dot{animation:none}
+@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
 `;
 
 // src/client/enter-key.js
@@ -50432,7 +50451,7 @@ function HoverTip({
   const hover = useHoverIntent({
     group,
     openDelay,
-    closeDelay: HOVER_TIMING.BRIDGE_LEAVE_MS,
+    closeDelay: HOVER_TIMING.GROUP_GAP_MS,
     disabled: !active,
     onOpen: (_reason, meta) => {
       setSuppressed(false);
@@ -50460,8 +50479,10 @@ function HoverTip({
     if (place === null || typeof window === "undefined") return void 0;
     const hide = () => hover.closeNow("dismiss", { cool: false });
     window.addEventListener("scroll", hide, true);
+    window.addEventListener("pointerdown", hide, true);
     return () => {
       window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("pointerdown", hide, true);
     };
   }, [place, hover]);
   const open = place !== null && active;
@@ -50484,7 +50505,7 @@ function HoverTip({
       left: shownPlace.left,
       ...shownPlace.top !== void 0 ? { top: shownPlace.top } : { bottom: shownPlace.bottom }
     }
-  }, label), document.body) : null;
+  }, (0, import_react14.createElement)("span", { className: "bt-hover-tip-label" }, label)), document.body) : null;
   return (0, import_react14.createElement)("span", {
     ref: wrap3,
     className: className ? `bt-tip-wrap ${className}` : "bt-tip-wrap",
@@ -110877,7 +110898,7 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-faded{opacity:.5}
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
-@media (prefers-reduced-motion:reduce){.bt-spin{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-spin{animation-duration:2s;animation-timing-function:steps(8)}}
 `;
 
 // src/client/frame-watch.js
@@ -118170,17 +118191,16 @@ function useMicLevel(enabled, targetRef) {
         running = false;
       });
     };
-    const query = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
     const onMotionChange = () => {
       if (reducedMotion()) stopMeter();
       else startMeter();
     };
-    query?.addEventListener?.("change", onMotionChange);
+    const unwatch2 = watchReducedMotion(onMotionChange);
     if (reducedMotion()) write(0);
     else startMeter();
     return () => {
       stopped = true;
-      query?.removeEventListener?.("change", onMotionChange);
+      unwatch2();
       stopMeter();
     };
   }, [enabled]);

@@ -5,7 +5,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
-import { reducedMotion } from './motion.js'
+import { reducedMotion, watchReducedMotion } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { hostText, t } from './i18n.js'
 import { openCapture, preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave, turnDetector } from './speech.js'
@@ -125,17 +125,16 @@ export function useMicLevel(enabled, targetRef) {
         }
       }).catch(() => { running = false })
     }
-    const query = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null
     const onMotionChange = () => {
       if (reducedMotion()) stopMeter()
       else startMeter()
     }
-    query?.addEventListener?.('change', onMotionChange)
+    const unwatch = watchReducedMotion(onMotionChange)
     if (reducedMotion()) write(0)
     else startMeter()
     return () => {
       stopped = true
-      query?.removeEventListener?.('change', onMotionChange)
+      unwatch()
       stopMeter()
     }
   }, [enabled])

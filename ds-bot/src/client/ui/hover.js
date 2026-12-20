@@ -223,7 +223,7 @@ export function HoverTip({
   const hover = useHoverIntent({
     group,
     openDelay,
-    closeDelay: HOVER_TIMING.BRIDGE_LEAVE_MS,
+    closeDelay: HOVER_TIMING.GROUP_GAP_MS,
     disabled: !active,
     onOpen: (_reason, meta) => {
       setSuppressed(false)
@@ -255,7 +255,11 @@ export function HoverTip({
     if (place === null || typeof window === 'undefined') return undefined
     const hide = () => hover.closeNow('dismiss', { cool: false })
     window.addEventListener('scroll', hide, true)
-    return () => { window.removeEventListener('scroll', hide, true) }
+    window.addEventListener('pointerdown', hide, true)
+    return () => {
+      window.removeEventListener('scroll', hide, true)
+      window.removeEventListener('pointerdown', hide, true)
+    }
   }, [place, hover])
 
   const open = place !== null && active
@@ -284,7 +288,7 @@ export function HoverTip({
         left: shownPlace.left,
         ...(shownPlace.top !== undefined ? { top: shownPlace.top } : { bottom: shownPlace.bottom }),
       },
-    }, label), document.body)
+    }, h('span', { className: 'bt-hover-tip-label' }, label)), document.body)
     : null
 
   return h('span', {
