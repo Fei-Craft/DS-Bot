@@ -2,7 +2,13 @@
 /* The frame around the Bot views. The views bring their own stylesheets (main.js); these
    rules give the frame the sizes the views have in DSH. Colors come from the --bt-* variables. */
 html,body,#root{height:100%;margin:0;overflow:hidden;overflow:clip}
-body{--bt-reply-font-default:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;color-scheme:light;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif);-webkit-font-smoothing:antialiased}
+html,body,#root{overscroll-behavior:none}
+body{--bt-reply-font-default:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;color-scheme:light;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif);-webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none}
+/* Keep desktop chrome unselectable while restoring selection on content surfaces and preventing ghost drags on images/links. */
+img:not([draggable="true"]),a:not([draggable="true"]){-webkit-user-drag:none}
+input,textarea,[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],[data-text-interaction-source],[role="alert"],.bt-bubble,.bt-ububble,.bt-ubody,.bt-think-text,.bt-msg,.bt-note,.bt-error,.bt-toast,.bt-dialog-log,.bt-about-version,.bt-fail-reason,.bt-fail-tech,.bt-fail-row-details,.bt-task-code-preview,:not(.bt-q-fold)>.bt-q-text,.bt-q-error,.bt-q-summary,.bt-q-expand,.bt-q-kv-val,.bt-card-error-min,.dv-view-body,.dsb-dsh-user-bubble,.dsb-dsh-asst-body,.dsb-dsh-plugin-surface,.dsb-quote-full,.dsb-lightbox-cap,.md_markdown,pre,code,.dsb-tool-body,.dsb-code-box,.dsb-diff-file,.dsb-json-body,.dsb-ask-list,.dsb-retry-details,.dsb-trigger-body,.dsb-ctx-body,.dsb-turn-status,.dsb-tool-errline,.dsb-office-out,.dsb-office-warn,.dsb-deliverables,.dsb-composer-error,.dsb-failed-meta,.dsb-composer-notice-text,.dsb-plan-card-note,.dsb-risk-body,.dsb-risk-error,.dsb-term-cwd,.dsb-rp-error,.dsb-pv-path,.dsb-pv-body,.dsb-chg-banner,.dsb-chg-summary,.dsb-chg-body,.dsb-modal-desc,.dsb-modal-body,.dsb-preset-desc,.dsb-preset-code,.dsb-inv-error,.dsb-inv-fact,.dsb-inv-mono,.dsb-engine-field-err,.dsb-engine-notice,.dsb-engine-readonly,.dsb-engine-val{-webkit-user-select:text;user-select:text}
+button,summary,[role="tab"],[role="switch"],[role="menuitem"],.bt-q-fold,.bt-q-fold .bt-q-text{-webkit-user-select:none;user-select:none}
+.dsb-quote-note{-webkit-user-select:text;user-select:text}
 body[data-ds-dark-theme]{color-scheme:dark}
 ::-webkit-scrollbar{width:12px;height:12px}
 ::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:12px;background:var(--bt-line-2) content-box}
