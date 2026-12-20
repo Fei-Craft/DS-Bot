@@ -6,9 +6,10 @@
 // along with explicit allowlist entries below.
 //
 // Usage: node scripts/check-dead-exports.mjs
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { transformSync } from 'esbuild'
 import { parseModule, walkAst } from './lib/acorn.mjs'
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -104,10 +105,175 @@ function resolveSpecifier(fromFile, spec, exportMap) {
   return null
 }
 
-function stripCommentsForRegex(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1 ')
+const ESBUILD_TSCONFIG = { compilerOptions: { verbatimModuleSyntax: true } }
+
+// Callees that receive JS/TS source strings as parser/assertion fixtures rather
+// than bundler entry snippets.
+const NON_BUNDLE_CALLEES = new Set(['parseModule', 'console', 'assert', 'RegExp', 'Error'])
+
+export function stripCommentsForRegex(text) {
+  let out = ''
+  let i = 0
+  const len = text.length
+  while (i < len) {
+    const ch = text[i]
+    const next = text[i + 1]
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch
+      out += ch
+      i++
+      while (i < len) {
+        const c = text[i]
+        out += c
+        if (c === '\\' && i + 1 < len) {
+          out += text[i + 1]
+          i += 2
+          continue
+        }
+        i++
+        if (c === quote) break
+      }
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      out += ' '
+      i += 2
+      while (i < len && !(text[i] === '*' && text[i + 1] === '/')) i++
+      i = Math.min(len, i + 2)
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      out += ' '
+      i += 2
+      while (i < len && text[i] !== '\n') i++
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+export function parseSourceToAst(text, file) {
+  const isTs = file.endsWith('.ts')
+  const isTsx = file.endsWith('.tsx')
+  const isJsx = file.endsWith('.jsx')
+  const isJs = file.endsWith('.js') || file.endsWith('.mjs')
+  if (!isJs && !isTs && !isTsx && !isJsx) return null
+
+  if (isJs) {
+    try {
+      return parseModule(text, file)
+    } catch {
+      // Fall through to esbuild JSX transform for JSX-in-.js files.
+    }
+  }
+
+  const loader = isTsx ? 'tsx' : (isTs ? 'ts' : 'jsx')
+  try {
+    const transformed = transformSync(text, {
+      loader,
+      tsconfigRaw: ESBUILD_TSCONFIG,
+    })
+    return parseModule(transformed.code, file)
+  } catch {
+    return null
+  }
+}
+
+function getCalleeRootName(callee) {
+  if (!callee) return null
+  if (callee.type === 'Identifier') return callee.name
+  if (callee.type === 'MemberExpression') return getCalleeRootName(callee.object)
+  return null
+}
+
+function extractSingleParamTemplate(node, paramIndexByName) {
+  if (!node || node.type !== 'TemplateLiteral') return null
+  if (node.expressions.length !== 1 || node.quasis.length !== 2) return null
+  const expr = node.expressions[0]
+  if (expr?.type !== 'Identifier') return null
+  const paramIndex = paramIndexByName.get(expr.name)
+  if (paramIndex === undefined) return null
+  const prefix = node.quasis[0].value.cooked ?? node.quasis[0].value.raw
+  const suffix = node.quasis[1].value.cooked ?? node.quasis[1].value.raw
+  return { paramIndex, prefix, suffix }
+}
+
+function collectParamTemplateHelpers(ast) {
+  const helpers = new Map()
+  const exported = new Map()
+
+  const inspectFn = (name, fnNode, isExported) => {
+    if (!name || !fnNode?.body) return
+    const paramIndexByName = new Map()
+    for (let idx = 0; idx < (fnNode.params ?? []).length; idx++) {
+      const p = fnNode.params[idx]
+      if (p?.type === 'Identifier') paramIndexByName.set(p.name, idx)
+      else if (p?.type === 'AssignmentPattern' && p.left?.type === 'Identifier') {
+        paramIndexByName.set(p.left.name, idx)
+      }
+    }
+    if (paramIndexByName.size === 0) return
+
+    const rules = []
+    walkAst(fnNode.body, (node) => {
+      if (node.type !== 'Property' || node.computed) return
+      const key = node.key?.type === 'Identifier'
+        ? node.key.name
+        : (node.key?.type === 'Literal' ? node.key.value : null)
+      if (key === 'entryPoints' && node.value?.type === 'ArrayExpression') {
+        walkAst(node.value, (child) => {
+          const tpl = extractSingleParamTemplate(child, paramIndexByName)
+          if (tpl) rules.push({ ...tpl, kind: 'path' })
+        })
+      } else if (key === 'stdin' && node.value?.type === 'ObjectExpression') {
+        const contentsProp = node.value.properties.find(p =>
+          p.type === 'Property'
+          && !p.computed
+          && ((p.key?.type === 'Identifier' && p.key.name === 'contents')
+            || (p.key?.type === 'Literal' && p.key.value === 'contents')))
+        const tpl = extractSingleParamTemplate(contentsProp?.value, paramIndexByName)
+        if (tpl) rules.push({ ...tpl, kind: 'snippet' })
+      }
+    })
+
+    if (rules.length > 0) {
+      helpers.set(name, rules)
+      if (isExported) exported.set(name, rules)
+    }
+  }
+
+  for (const node of ast.body) {
+    const isExported = node.type === 'ExportNamedDeclaration'
+    const decl = isExported ? node.declaration : node
+    if (!decl) continue
+    if (decl.type === 'FunctionDeclaration' && decl.id?.type === 'Identifier') {
+      inspectFn(decl.id.name, decl, isExported)
+    } else if (decl.type === 'VariableDeclaration') {
+      for (const item of decl.declarations) {
+        if (
+          item.id?.type === 'Identifier'
+          && (item.init?.type === 'ArrowFunctionExpression' || item.init?.type === 'FunctionExpression')
+        ) {
+          inspectFn(item.id.name, item.init, isExported)
+        }
+      }
+    }
+  }
+
+  for (const node of ast.body) {
+    if (node.type !== 'ExportNamedDeclaration' || node.source) continue
+    for (const spec of node.specifiers ?? []) {
+      const local = spec.local?.name
+      const exp = spec.exported?.name ?? spec.exported?.value
+      if (local && exp && helpers.has(local)) {
+        exported.set(exp, helpers.get(local))
+      }
+    }
+  }
+
+  return { helpers, exported }
 }
 
 function extractStaticText(node) {
@@ -134,13 +300,16 @@ function extractStaticText(node) {
   return null
 }
 
+// Regex fallback used only for non-AST files (.html, .cjs, or files that fail
+// both Acorn and esbuild parsing). Known limitation: regex literals containing
+// slashes or import-like text inside string literals in fallback files are not
+// semantically parsed.
 function collectImportsFromText(text, file, exportMap, add) {
   const cleaned = stripCommentsForRegex(text)
   const importRe = /\bimport\s+(?:type\s+)?([^;]*?)\s+from\s+['"]([^'"]+)['"]/g
   const exportFromRe = /\bexport\s+(?:type\s+)?([^;]*?)\s+from\s+['"]([^'"]+)['"]/g
   const dynImportRe = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g
   const entryPointRe = /\bentryPoints\s*:\s*\[([^\]]+)\]/g
-  const loadClientRe = /\bloadClientModule\(\s*['"]([^'"]+)['"]/g
 
   for (const re of [importRe, exportFromRe]) {
     re.lastIndex = 0
@@ -183,16 +352,9 @@ function collectImportsFromText(text, file, exportMap, add) {
       if (target) add(target, '*')
     }
   }
-
-  loadClientRe.lastIndex = 0
-  let lm
-  while ((lm = loadClientRe.exec(cleaned)) !== null) {
-    const target = resolveCandidate(resolve(PLUGIN, 'src', 'client', lm[1]))
-    if (target) add(target, '*')
-  }
 }
 
-export function collectImportsFromAst(ast, file, exportMap, add) {
+export function collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers = null) {
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
       const target = resolveSpecifier(file, node.source.value, exportMap)
@@ -220,13 +382,20 @@ export function collectImportsFromAst(ast, file, exportMap, add) {
     }
   }
 
-  let hasEsbuildStdin = false
-  const parseSnippet = (snippet) => {
+  const { helpers: localParamHelpers } = collectParamTemplateHelpers(ast)
+  const paramHelpers = new Map(localParamHelpers)
+  if (externalParamHelpers) {
+    for (const [name, rules] of externalParamHelpers) {
+      if (!paramHelpers.has(name)) paramHelpers.set(name, rules)
+    }
+  }
+
+  const parseSnippet = (snippet, allowRegexFallback = false) => {
     if (!snippet) return
-    try {
-      const snippetAst = parseModule(snippet, `${file}#stdin`)
+    const snippetAst = parseSourceToAst(snippet, `${file}#stdin.js`)
+    if (snippetAst) {
       collectImportsFromAst(snippetAst, file, exportMap, add)
-    } catch {
+    } else if (allowRegexFallback) {
       collectImportsFromText(snippet, file, exportMap, add)
     }
   }
@@ -237,15 +406,34 @@ export function collectImportsFromAst(ast, file, exportMap, add) {
       if (target) add(target, '*')
       return
     }
-    if (
-      node.type === 'CallExpression'
-      && node.callee?.type === 'Identifier'
-      && node.callee.name === 'loadClientModule'
-      && node.arguments[0]?.type === 'Literal'
-      && typeof node.arguments[0].value === 'string'
-    ) {
-      const target = resolveCandidate(resolve(PLUGIN, 'src', 'client', node.arguments[0].value))
-      if (target) add(target, '*')
+    if (node.type === 'CallExpression') {
+      if (node.callee?.type === 'Identifier' && paramHelpers.has(node.callee.name)) {
+        for (const rule of paramHelpers.get(node.callee.name)) {
+          const argVal = extractStaticText(node.arguments[rule.paramIndex])
+          if (typeof argVal !== 'string') continue
+          const expanded = `${rule.prefix}${argVal}${rule.suffix}`
+          if (rule.kind === 'path') {
+            const spec = expanded.startsWith('.') ? expanded : `./${expanded}`
+            const target = resolveSpecifier(file, spec, exportMap)
+            if (target) add(target, '*')
+          } else {
+            parseSnippet(expanded, true)
+          }
+        }
+      }
+      // Support both same-file and cross-file esbuild stdin wrappers (e.g.
+      // `loadClientBundle("export { foo } from './src/client/bar.js'")`) by
+      // parsing call-argument strings that contain valid ESM import/export
+      // statements, without requiring a literal `stdin:` in the same file.
+      const rootCallee = getCalleeRootName(node.callee)
+      if (!NON_BUNDLE_CALLEES.has(rootCallee)) {
+        for (const arg of node.arguments) {
+          const snippet = extractStaticText(arg)
+          if (snippet && /\b(?:import|export)\b[\s\S]*\bfrom\s+['"]/.test(snippet)) {
+            parseSnippet(snippet, false)
+          }
+        }
+      }
       return
     }
     if (node.type === 'Property' && !node.computed) {
@@ -261,31 +449,15 @@ export function collectImportsFromAst(ast, file, exportMap, add) {
           }
         })
       } else if (key === 'stdin' && node.value?.type === 'ObjectExpression') {
-        hasEsbuildStdin = true
         const contentsProp = node.value.properties.find(p =>
           p.type === 'Property'
           && !p.computed
           && ((p.key?.type === 'Identifier' && p.key.name === 'contents')
             || (p.key?.type === 'Literal' && p.key.value === 'contents')))
-        parseSnippet(extractStaticText(contentsProp?.value))
+        parseSnippet(extractStaticText(contentsProp?.value), true)
       }
     }
   })
-
-  // Test helpers often wrap esbuild `stdin: { contents: source }` inside a
-  // helper like `load("export * from './src/client/foo.js'")`. Only inspect
-  // call-argument module snippets in files that actually invoke esbuild stdin.
-  if (hasEsbuildStdin) {
-    walkAst(ast, (node) => {
-      if (node.type !== 'CallExpression') return
-      for (const arg of node.arguments) {
-        const snippet = extractStaticText(arg)
-        if (snippet && /\b(?:import|export)\b[\s\S]*\bfrom\s+['"]/.test(snippet)) {
-          parseSnippet(snippet)
-        }
-      }
-    })
-  }
 }
 
 function collectImports(allFiles, exportMap) {
@@ -299,21 +471,46 @@ function collectImports(allFiles, exportMap) {
     set.add(name)
   }
 
+  const parsedFiles = []
+  const astByFile = new Map()
+  const exportedParamHelpersByFile = new Map()
+
   for (const file of allFiles) {
     const text = readFileSync(file, 'utf8')
-    if (file.endsWith('.js') || file.endsWith('.mjs')) {
-      try {
-        const ast = parseModule(text, file)
-        collectImportsFromAst(ast, file, exportMap, add)
-        continue
-      } catch {
-        // Fall back to regex extraction for JSX-in-.js or non-module scripts.
+    const ast = parseSourceToAst(text, file)
+    if (ast) {
+      parsedFiles.push({ file, ast })
+      astByFile.set(file, ast)
+      if (text.includes('entryPoints') || text.includes('stdin')) {
+        const { exported } = collectParamTemplateHelpers(ast)
+        if (exported.size > 0) exportedParamHelpersByFile.set(file, exported)
       }
+    } else {
+      collectImportsFromText(text, file, exportMap, add)
     }
-    collectImportsFromText(text, file, exportMap, add)
   }
 
-  return importedFrom
+  for (const { file, ast } of parsedFiles) {
+    const externalParamHelpers = new Map()
+    for (const node of ast.body) {
+      if (node.type !== 'ImportDeclaration' || typeof node.source?.value !== 'string') continue
+      const target = resolveSpecifier(file, node.source.value, exportMap)
+      const exported = target ? exportedParamHelpersByFile.get(target) : null
+      if (!exported) continue
+      for (const spec of node.specifiers ?? []) {
+        if (spec.type === 'ImportSpecifier') {
+          const importedName = spec.imported?.name ?? spec.imported?.value
+          const localName = spec.local?.name
+          if (importedName && localName && exported.has(importedName)) {
+            externalParamHelpers.set(localName, exported.get(importedName))
+          }
+        }
+      }
+    }
+    collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers)
+  }
+
+  return { importedFrom, astByFile }
 }
 
 function collectPatternNames(pattern, out) {
@@ -443,7 +640,7 @@ export function findDeadExports() {
   const { entries: publicEntries, exportMap } = loadPublicEntrypoints()
   const scanFiles = walk(REPO, ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.html'])
     .filter(file => !GENERATED_FILES.has(file))
-  const importedFrom = collectImports(scanFiles, exportMap)
+  const { importedFrom, astByFile } = collectImports(scanFiles, exportMap)
 
   const srcFiles = walk(join(PLUGIN, 'src'), ['.js', '.mjs'])
   const issues = []
@@ -456,8 +653,7 @@ export function findDeadExports() {
     const imps = importedFrom.get(file)
     if (imps?.has('*')) continue
 
-    const source = readFileSync(file, 'utf8')
-    const ast = parseModule(source, relPath)
+    const ast = astByFile.get(file) ?? parseModule(readFileSync(file, 'utf8'), relPath)
     const exports = collectDeclaredExports(ast)
     if (exports.length === 0) continue
 
@@ -480,7 +676,19 @@ export function findDeadExports() {
   return issues
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+export function isDirectExecution(argv1 = process.argv[1], metaUrl = import.meta.url) {
+  if (!argv1) return false
+  const entry = resolve(argv1)
+  const self = fileURLToPath(metaUrl)
+  if (entry === self) return true
+  try {
+    return realpathSync(entry) === realpathSync(self)
+  } catch {
+    return false
+  }
+}
+
+if (isDirectExecution()) {
   const issues = findDeadExports()
   if (issues.length > 0) {
     console.error(`check-dead-exports: found ${issues.length} dead export(s):`)

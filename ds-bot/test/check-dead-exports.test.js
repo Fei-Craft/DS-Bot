@@ -1,15 +1,35 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { dirname, relative, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   collectDeclaredExports,
   collectImportsFromAst,
   countIdentifierUses,
   findDeadExports,
+  isDirectExecution,
+  parseSourceToAst,
+  stripCommentsForRegex,
 } from '../scripts/check-dead-exports.mjs'
 import { parseModule } from '../scripts/lib/acorn.mjs'
 
 const THIS_FILE = fileURLToPath(import.meta.url)
+const PLUGIN_DIR = resolve(dirname(THIS_FILE), '..')
+const SCRIPT_PATH = resolve(PLUGIN_DIR, 'scripts', 'check-dead-exports.mjs')
+
+function collectNames(ast, file = THIS_FILE) {
+  const collected = new Map()
+  collectImportsFromAst(ast, file, new Map(), (target, name) => {
+    let set = collected.get(target)
+    if (!set) {
+      set = new Set()
+      collected.set(target, set)
+    }
+    set.add(name)
+  })
+  return collected
+}
 
 test('collectDeclaredExports covers direct, declare-then-export, re-export, and destructured exports', () => {
   const ast = parseModule(`
@@ -76,18 +96,104 @@ test('collectImportsFromAst ignores comments and ordinary strings containing imp
     export const ok = Boolean(doc && parseSemver)
   `, 'fixture.js')
 
-  const collected = new Map()
-  collectImportsFromAst(ast, THIS_FILE, new Map(), (target, name) => {
-    let set = collected.get(target)
-    if (!set) {
-      set = new Set()
-      collected.set(target, set)
-    }
-    set.add(name)
-  })
-
+  const collected = collectNames(ast)
   const importedNames = [...collected.values()].flatMap(set => [...set])
   assert.deepEqual(importedNames, ['parseSemver'])
+})
+
+test('collectImportsFromAst recognizes cross-file esbuild helper snippets without same-file stdin', () => {
+  const ast = parseModule(`
+    import { loadBundle } from './external-helper.js'
+    const code = await loadBundle("export { parseSemver } from '../src/shared/semver.js'")
+    const joined = await loadBundle([
+      "import { compareSemver } from '../src/shared/semver.js'",
+      'export { compareSemver }',
+    ].join('\\n'))
+    export const ok = Boolean(code && joined)
+  `, 'fixture.js')
+
+  const collected = collectNames(ast)
+  const semverPath = resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')
+  assert.deepEqual([...(collected.get(semverPath) ?? [])].sort(), ['compareSemver', 'parseSemver'])
+})
+
+test('collectImportsFromAst ignores non-bundler calls and non-ESM prose arguments', () => {
+  const ast = parseModule(`
+    import { helper } from './external-helper.js'
+    console.log("export { parseSemver } from '../src/shared/semver.js'")
+    assert.equal(src, "import { parseSemver } from '../src/shared/semver.js'")
+    parseModule("import { parseSemver } from '../src/shared/semver.js'", 'fixture.js')
+    helper("please import this item from '../src/shared/semver.js' later")
+  `, 'fixture.js')
+
+  const collected = collectNames(ast)
+  const semverPath = resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')
+  assert.equal(collected.get(semverPath), undefined)
+})
+
+test('collectImportsFromAst resolves generic parameterized entryPoints and stdin template helpers', () => {
+  const ast = parseModule(`
+    async function customEntryLoader(entry) {
+      return build({
+        entryPoints: [fileURLToPath(new URL(\`../src/shared/\${entry}\`, import.meta.url))],
+      })
+    }
+    async function customStdinLoader(name) {
+      return build({
+        stdin: { contents: \`export * from '../src/shared/\${name}'\` },
+      })
+    }
+    await customEntryLoader('semver.js')
+    await customStdinLoader('failure-reason.js')
+  `, 'fixture.js')
+
+  const collected = collectNames(ast)
+  assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')) ?? [])], ['*'])
+  assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'failure-reason.js')) ?? [])], ['*'])
+})
+
+test('parseSourceToAst parses TSX files via esbuild and ignores comments and strings', () => {
+  const tsx = `
+    // import { fakeComment } from '../src/shared/semver.js'
+    const sample = "/* not a comment */ import { fakeStr } from '../src/shared/semver.js'"
+    import { parseSemver } from '../src/shared/semver.js'
+    export const View = (props: { label: string }) => <span>{props.label}{String(parseSemver)}{sample}</span>
+  `
+  const ast = parseSourceToAst(tsx, 'fixture.tsx')
+  assert.ok(ast)
+  const collected = collectNames(ast)
+  const semverPath = resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')
+  assert.deepEqual([...(collected.get(semverPath) ?? [])], ['parseSemver'])
+})
+
+test('stripCommentsForRegex preserves /* and // inside string literals', () => {
+  const input = [
+    'const glob = "src/**/*.js" /* real block comment */',
+    'const url = "https://example.com/a/b" // real line comment',
+    "const open = '/* not a comment'",
+    'import { parseSemver } from "../src/shared/semver.js"',
+  ].join('\n')
+  const stripped = stripCommentsForRegex(input)
+  assert.match(stripped, /"src\/\*\*\/\*\.js"/)
+  assert.match(stripped, /"https:\/\/example\.com\/a\/b"/)
+  assert.match(stripped, /'\/\* not a comment'/)
+  assert.doesNotMatch(stripped, /real block comment/)
+  assert.doesNotMatch(stripped, /real line comment/)
+  assert.match(stripped, /import \{ parseSemver \}/)
+})
+
+test('isDirectExecution handles relative paths, absolute paths, and missing argv[1]', () => {
+  const scriptUrl = pathToFileURL(SCRIPT_PATH).href
+  const relPath = relative(process.cwd(), SCRIPT_PATH)
+  assert.equal(isDirectExecution(SCRIPT_PATH, scriptUrl), true)
+  assert.equal(isDirectExecution(relPath, scriptUrl), true)
+  assert.equal(isDirectExecution(undefined, scriptUrl), false)
+  assert.equal(isDirectExecution(THIS_FILE, scriptUrl), false)
+  // Verify running the CLI via a relative path executes cleanly.
+  execFileSync(process.execPath, ['scripts/check-dead-exports.mjs'], {
+    cwd: PLUGIN_DIR,
+    stdio: 'pipe',
+  })
 })
 
 test('findDeadExports reports zero dead exports in the repository', () => {

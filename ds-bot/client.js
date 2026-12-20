@@ -62444,6 +62444,15 @@ function subscribeDocumentColorScheme(doc, listener) {
     }
   };
 }
+function applyDvuiColorScheme(root, doc = root?.ownerDocument ?? (typeof document !== "undefined" ? document : void 0)) {
+  const scheme = readDocumentColorScheme(doc);
+  if (root && root.getAttribute?.("data-dvui-scheme") !== scheme) {
+    root.setAttribute?.("data-dvui-scheme", scheme);
+  }
+  const style = root?.style;
+  if (style && style.colorScheme !== scheme) style.colorScheme = scheme;
+  return scheme;
+}
 function serializeHostThemeDeclarations(doc, scopeElement) {
   if (!doc?.documentElement && !doc?.body) return "";
   const view = doc.defaultView;
