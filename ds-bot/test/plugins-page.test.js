@@ -21,7 +21,7 @@ async function loadBundle(contents) {
 
 const bundleCode = await loadBundle("export { PluginsPage } from './src/client/plugins-page.js'")
 
-function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow, viewCache } = {}) {
+function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null } = {}) {
   const states = new Map()
   const effects = new Map()
   const memos = new Map()
@@ -132,7 +132,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, windowPlugins, openEnginePlugins, ...(ownWindow === undefined ? {} : { ownWindow }) }))
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
@@ -193,7 +193,7 @@ const SAMPLE_VIEW = {
       status: 'ready', builtin: true, removable: false, supportsPerBot: false, toolPrefixes: ['read_browser'],
     },
     {
-      id: 'builtin:refs', name: 'Playwright Refs', description: 'Click by ref',
+      id: 'builtin:bot-browser', name: 'Bot Browser', description: 'Built-in browser control',
       category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: false, active: false,
       status: 'inactive', builtin: true, removable: false, supportsPerBot: false, toolPrefixes: ['browser_open'],
     },
@@ -221,48 +221,43 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
   let tree = draw()
 
   assert.match(textOf(tree), /Browser control/)
-  assert.match(textOf(tree), /browser:\/\/readonly/)
+  assert.match(textOf(tree), /Bot Browser/)
   assert.match(textOf(tree), /Ego Lite Browser/)
   assert.match(textOf(tree), /Notes MCP/)
+  // Read-only Browser is an internal fallback, not a competing tile in Browser control.
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Read-only Browser')).length, 0)
 
   // Browser Control Stage & tiles render official marks; inactive tiles start without data-active.
   const stage = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
   assert.ok(stage)
-  const refsTileBefore = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Playwright Refs'))[0]
-  assert.ok(refsTileBefore)
-  assert.equal(refsTileBefore.props['data-active'], undefined)
+  assert.equal(stage.props['data-tone'], 'off')
+  assert.match(textOf(stage), /Off/)
+  const botBrowserTileBefore = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
+  assert.ok(botBrowserTileBefore)
+  assert.equal(botBrowserTileBefore.props['data-active'], undefined)
 
   // General plugin switch renders real `.bt-switch-knob`.
   const generalSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Notes MCP')[0]
   assert.ok(generalSwitch)
   assert.ok(findAll(generalSwitch, n => n.type === 'span' && n.props?.className === 'bt-switch-knob').length === 1)
 
-  // Click "Use" on Playwright Refs → stage switches to Playwright emerald and plays activation sweep.
-  const useBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Use')[0]
+  // Click "Use" on Bot Browser → stage switches to Bot Browser and plays activation sweep.
+  const useBtn = findAll(botBrowserTileBefore, n => n.type === 'button' && textOf(n) === 'Use')[0]
   useBtn.props.onClick()
   await flush()
-  assert.deepEqual(calls[0], ['slot', 'browser', 'builtin:refs'])
+  assert.deepEqual(calls[0], ['slot', 'browser', 'builtin:bot-browser'])
 
   // First draw updates props/effect (`setFresh(true)`); next draw reflects `data-fresh`.
   tree = draw()
   tree = draw()
   const stageAfter = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
   assert.ok(stageAfter)
-  assert.match(textOf(stageAfter), /browser:\/\/playwright\/refs/)
+  assert.match(textOf(stageAfter), /In use/)
+  assert.equal(stageAfter.props['data-tone'], 'ready')
   assert.equal(stageAfter.props['data-fresh'], '')
-  const refsTileAfter = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Playwright Refs'))[0]
-  assert.equal(refsTileAfter.props['data-active'], '')
-  assert.equal(refsTileAfter.props['data-fresh'], '')
-
-  // Switching away within the 1100ms sweep window immediately clears `data-fresh` on the deactivated tile.
-  const backUseBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Use')[0]
-  backUseBtn.props.onClick()
-  await flush()
-  tree = draw()
-  tree = draw()
-  const refsTileDeactivated = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Playwright Refs'))[0]
-  assert.equal(refsTileDeactivated.props['data-active'], undefined)
-  assert.equal(refsTileDeactivated.props['data-fresh'], undefined)
+  const botBrowserTileAfter = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
+  assert.equal(botBrowserTileAfter.props['data-active'], '')
+  assert.equal(botBrowserTileAfter.props['data-fresh'], '')
 
   // Open Notes MCP detail subview → unsafe `javascript:` homepage is NOT rendered; per-Bot switches include `.bt-switch-knob`.
   const notesBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Notes MCP'))[0]
@@ -275,7 +270,7 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
   assert.ok(findAll(writerSwitch, n => n.type === 'span' && n.props?.className === 'bt-switch-knob').length === 1)
   writerSwitch.props.onClick()
   await flush()
-  assert.deepEqual(calls[2], ['bot', 'mcp:notes', 'writer', false])
+  assert.deepEqual(calls[1], ['bot', 'mcp:notes', 'writer', false])
 
   // Two-step remove confirmation executes removal.
   tree = draw()
@@ -283,7 +278,7 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
   tree = draw()
   findAll(tree, n => n.type === 'button' && textOf(n) === 'Confirm remove')[0].props.onClick()
   await flush()
-  assert.deepEqual(calls[3], ['remove', 'mcp:notes'])
+  assert.deepEqual(calls[2], ['remove', 'mcp:notes'])
 
   // Back on main catalog, open Ego Lite Browser detail subview → safe `https:` links rendered with `noopener noreferrer`.
   tree = draw()
@@ -444,34 +439,130 @@ test('PluginsPage clears busyId when exec falls back to load(false) without wedg
   assert.equal(useBtnAfter.props.disabled, false)
 })
 
-test('PluginsPage keeps Use button on active read-only fallback when another browser is desired and reloads on live roster change', async () => {
-  const fallbackView = {
-    ...SAMPLE_VIEW,
+test('PluginsPage shows clean single Bot Browser stage with Switch when no third-party browser plugin exists, and reloads on live roster change', async () => {
+  const singleView = {
+    managerAvailable: true,
     slots: {
-      browser: { active: 'builtin:readonly', desired: 'dsh:dsh-ego-browser', status: 'restart-required', error: null, restartReason: 'no-hmr' },
+      browser: { active: 'builtin:bot-browser', desired: 'builtin:bot-browser', status: 'ready', error: null, restartReason: null },
     },
-    plugins: SAMPLE_VIEW.plugins.map(p => (p.id === 'builtin:readonly' ? { ...p, active: true, desired: false } : p)),
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [] },
+    sources: [],
+    plugins: [
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', description: 'Built-in browser',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: true, active: true, desired: true,
+        status: 'ready', builtin: true, supportsPerBot: false, offFor: [], toolPrefixes: ['browser_open'],
+      },
+      {
+        id: 'builtin:readonly', name: 'Read-only Browser', description: 'Read open page',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: false, active: false, desired: false,
+        status: 'inactive', builtin: true, supportsPerBot: false, offFor: [], toolPrefixes: ['read_browser'],
+      },
+    ],
   }
   let listCalls = 0
-  const currentRoster = { ...DEFAULT_ROSTER, plugins: { slots: { browser: { active: 'builtin:readonly' } } } }
-  const { draw } = mountPluginsPage({
-    view: fallbackView,
+  const currentRoster = { ...DEFAULT_ROSTER, plugins: { slots: { browser: { active: 'builtin:bot-browser' } } } }
+  const { draw, calls } = mountPluginsPage({
+    view: singleView,
     roster: currentRoster,
     actions: {
-      pluginsList: () => { listCalls += 1; return Promise.resolve(fallbackView) },
+      pluginsList: () => { listCalls += 1; return Promise.resolve(singleView) },
     },
   })
   draw()
   await flush()
   const tree = draw()
-  const readonlyTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Read-only Browser'))[0]
-  assert.ok(findAll(readonlyTile, n => n.type === 'button' && textOf(n) === 'Use').length === 1)
+  // Only the single Bot Browser stage card is rendered — no redundant tile grid or Read-only tile.
+  const stage = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.ok(stage)
+  assert.equal(stage.props['data-tone'], 'ready')
+  assert.match(textOf(stage), /Bot Browser/)
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile').length, 0)
+  assert.match(textOf(tree), /1 installed/)
+
+  // Direct Switch on the stage card toggles Bot Browser off (to internal read-only fallback).
+  const botSwitch = findAll(stage, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.ok(botSwitch)
+  botSwitch.props.onClick()
+  await flush()
+  assert.deepEqual(calls[0], ['toggle', 'builtin:bot-browser', false])
   assert.equal(listCalls, 1)
 
-  currentRoster.plugins = { slots: { browser: { active: 'builtin:refs' } } }
+  currentRoster.plugins = { slots: { browser: { active: 'builtin:readonly' } } }
   draw()
   await flush()
   assert.equal(listCalls, 2)
+
+  // When Bot Browser is unavailable (desired=true, active=false), the Switch still reflects
+  // desired=true so clicking it cleanly turns Bot Browser OFF (to internal read-only) instead
+  // of becoming a dead no-op switch.
+  const unavailableView = {
+    ...singleView,
+    slots: {
+      browser: { active: 'builtin:readonly', desired: 'builtin:bot-browser', status: 'unavailable', error: 'No Chromium found', restartReason: null },
+    },
+    plugins: singleView.plugins.map(p => (p.id === 'builtin:bot-browser'
+      ? { ...p, active: false, enabled: false, desired: true, status: 'unavailable', error: 'No Chromium found' }
+      : p)),
+  }
+  const unavail = mountPluginsPage({ view: unavailableView })
+  unavail.draw()
+  await flush()
+  const unavailTree = unavail.draw()
+  const unavailStage = findAll(unavailTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.equal(unavailStage.props['data-tone'], 'error')
+  const unavailSwitch = findAll(unavailStage, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.equal(unavailSwitch.props['aria-checked'], true)
+  unavailSwitch.props.onClick()
+  await flush()
+  assert.deepEqual(unavail.calls[0], ['toggle', 'builtin:bot-browser', false])
+
+  // When a saved provider is missing from the plugin list (desired='provider:gone', active='builtin:readonly'),
+  // the stage falls back to displaying Bot Browser with desired=false so clicking the Switch enables Bot Browser.
+  const missingProviderView = {
+    ...singleView,
+    slots: {
+      browser: { active: 'builtin:readonly', desired: 'provider:gone', status: 'unavailable', error: 'Missing provider', restartReason: null },
+    },
+    plugins: singleView.plugins.map(p => (p.id === 'builtin:bot-browser'
+      ? { ...p, active: false, enabled: false, desired: false, status: 'inactive' }
+      : p)),
+  }
+  const missing = mountPluginsPage({ view: missingProviderView })
+  missing.draw()
+  await flush()
+  const missingTree = missing.draw()
+  const missingStage = findAll(missingTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  const missingSwitch = findAll(missingStage, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.equal(missingSwitch.props['aria-checked'], false)
+  missingSwitch.props.onClick()
+  await flush()
+  assert.deepEqual(missing.calls[0], ['toggle', 'builtin:bot-browser', true])
+
+  // Even when a third-party browser plugin exists in the catalog (multi-browser mode),
+  // BrowserStage keeps its Switch so the user can turn browser control off (to read-only).
+  const multiView = {
+    ...singleView,
+    plugins: [
+      ...singleView.plugins,
+      {
+        id: 'dsh:alt-browser', name: 'Alt Browser', description: 'Alternative browser',
+        category: 'browser', slot: 'browser', kind: 'dsh', installed: false, enabled: false, active: false, desired: false,
+        status: 'available', builtin: false, supportsPerBot: false, offFor: [], toolPrefixes: ['alt_'],
+      },
+    ],
+  }
+  const multi = mountPluginsPage({ view: multiView })
+  multi.draw()
+  await flush()
+  const multiTree = multi.draw()
+  const multiStage = findAll(multiTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  const multiSwitch = findAll(multiStage, n => n.type === 'button' && n.props?.role === 'switch' && n.props['aria-label'] === 'Bot Browser')[0]
+  assert.ok(multiSwitch, 'BrowserStage must keep off-switch even when alternative browsers are listed')
+  assert.equal(multiSwitch.props['aria-checked'], true)
+  multiSwitch.props.onClick()
+  await flush()
+  assert.deepEqual(multi.calls[0], ['toggle', 'builtin:bot-browser', false])
 })
 
 test('PluginsPage allows disabling failed MCP plugins via desired state and disables Add form while view is pending', async () => {
@@ -548,10 +639,11 @@ test('PluginsPage hides uninstalled engine bundles and internal DSH profile/suba
   const emptyTree = emptyMount.draw()
   const emptyText = textOf(emptyTree)
   assert.doesNotMatch(emptyText, /ACP Profile|Agent Team|Subagent Core|Developer Tools|Headless Profile|DS Bot Engine/)
-  assert.match(emptyText, /Extend Bots with more capabilities/)
-  // Category bar must not include an empty "Other" tab from hidden engine bundles.
-  const catLabels = findAll(emptyTree, n => n.props?.className === 'bt-plg-cats')[0]
-  assert.doesNotMatch(textOf(catLabels), /Other/)
+  assert.match(emptyText, /Add plugin/)
+  // With only the browser plugins left, a filter would show the same list either way; none of
+  // the hidden engine bundles brings an "Other" back.
+  assert.equal(findAll(emptyTree, n => n.props?.className === 'bt-plg-cats').length, 0)
+  assert.doesNotMatch(emptyText, /Other/)
 
   // Real catalog plugins from official/custom registries still appear in Discover.
   const catalogView = {
@@ -568,9 +660,13 @@ test('PluginsPage hides uninstalled engine bundles and internal DSH profile/suba
   const catalogMount = mountPluginsPage({ view: catalogView })
   catalogMount.draw()
   await flush()
-  const catalogText = textOf(catalogMount.draw())
+  const catalogTree = catalogMount.draw()
+  const catalogText = textOf(catalogTree)
   assert.match(catalogText, /Discover/)
   assert.match(catalogText, /DS Bot Notes/)
+  const notesDiscoverTile = findAll(catalogTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('DS Bot Notes'))[0]
+  assert.ok(notesDiscoverTile)
+  assert.equal(notesDiscoverTile.props['data-error'], undefined, 'uninstalled Discover plugin must not show red error styling')
   assert.doesNotMatch(catalogText, /ACP Profile|Agent Team|Subagent Core|Developer Tools|Headless Profile|DS Bot Engine/)
 })
 
@@ -738,9 +834,9 @@ test('PluginsPage labels external browser plugins as External window and shows B
   assert.ok(egoTile)
   assert.ok(findAll(egoTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length === 1)
 
-  const refsTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Playwright Refs'))[0]
-  assert.ok(refsTile)
-  assert.equal(findAll(refsTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length, 0)
+  const botBrowserTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Bot Browser'))[0]
+  assert.ok(botBrowserTile)
+  assert.equal(findAll(botBrowserTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'External window').length, 0)
 
   // Open Ego Lite details -> Browser window: External window
   findAll(egoTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
@@ -748,11 +844,11 @@ test('PluginsPage labels external browser plugins as External window and shows B
   assert.match(textOf(tree), /Browser window/)
   assert.match(textOf(tree), /External window/)
 
-  // Navigate back and open Playwright Refs details -> Browser window: Sidebar browser
+  // Navigate back and open Bot Browser details -> Browser window: Sidebar browser
   findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
   tree = draw()
-  const refsMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Playwright Refs'))[0]
-  refsMain.props.onClick()
+  const botBrowserMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Bot Browser'))[0]
+  botBrowserMain.props.onClick()
   tree = draw()
   assert.match(textOf(tree), /Browser window/)
   assert.match(textOf(tree), /Sidebar browser/)
@@ -844,4 +940,260 @@ test('PluginsPage shares the unified engine blocklist, uses ownWindow prop, and 
   assert.doesNotMatch(desktopText, /Developer tools/, 'desktop hides disabled desktop-unsupported bundles')
   assert.match(desktopText, /Live share/, 'desktop keeps already-enabled desktop-unsupported bundles visible so users can disable them')
   assert.match(desktopText, /Auto review/, 'desktop keeps host-backed engine bundles')
+})
+
+test('PluginsPage hides @deepseek-ai/dsh-cua-bundle, renders unsupported installed plugins cleanly without raw code, attaches browser error to stage, and uses full-width list for installed plugins', async () => {
+  const linuxSandboxView = {
+    managerAvailable: true,
+    officialRegistryUrl: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [] },
+    sources: [],
+    slots: {
+      browser: {
+        active: 'builtin:readonly',
+        desired: 'builtin:bot-browser',
+        status: 'unavailable',
+        error: 'No local Chromium-compatible browser was found.',
+        restartReason: null,
+      },
+    },
+    plugins: [
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', description: 'Built-in browser for Bots',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: false, active: false, desired: true,
+        status: 'unavailable', error: 'No local Chromium-compatible browser was found.', builtin: true,
+      },
+      {
+        id: 'builtin:readonly', name: 'Read-only Browser', description: 'Read open page',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: true, active: true, desired: false,
+        status: 'ready', builtin: true,
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-cua-bundle', name: 'Computer use', description: 'macOS CUA bundle',
+        category: 'other', slot: null, kind: 'dsh', installed: true, enabled: false, active: false,
+        status: 'inactive', error: 'unsupported-platform', unsupportedPlatform: true,
+        sourceId: 'installed', packageName: '@deepseek-ai/dsh-cua-bundle',
+      },
+      {
+        id: 'dsh:@vendor/uninstalled-mac-only', name: 'Mac Helper', description: 'macOS only helper',
+        category: 'other', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'inactive', error: 'unsupported-platform', unsupportedPlatform: true,
+        sourceId: 'installed', packageName: '@vendor/uninstalled-mac-only',
+      },
+      {
+        id: 'dsh:@vendor/installed-mac-tool', name: 'Legacy Mac Tool', description: 'macOS only tool',
+        category: 'other', slot: null, kind: 'dsh', installed: true, enabled: false, active: false,
+        status: 'inactive', error: 'unsupported-platform', unsupportedPlatform: true, removable: true,
+        sourceId: 'installed', packageName: '@vendor/installed-mac-tool',
+      },
+    ],
+  }
+
+  let toggleFailed = false
+  const { draw, calls } = mountPluginsPage({
+    view: linuxSandboxView,
+    ownWindow: false,
+    actions: {
+      pluginsToggle: () => {
+        toggleFailed = true
+        return Promise.reject(new Error('unsupported-platform'))
+      },
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+  const text = textOf(tree)
+
+  // DSH CUA bundle and uninstalled unsupported bundles are completely hidden.
+  assert.doesNotMatch(text, /Computer use/)
+  assert.doesNotMatch(text, /Mac Helper/)
+  assert.doesNotMatch(text, /unsupported-platform/, 'raw error code must never appear in UI')
+
+  // Browser unavailable error is rendered inline inside BrowserStage (not duplicated as a top banner).
+  const stage = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.ok(stage)
+  const stageAlert = findAll(stage, n => n.type === 'div' && n.props?.className === 'bt-plg-stage-alert')[0]
+  assert.ok(stageAlert, 'browser error attaches directly inside BrowserStage')
+  assert.match(textOf(stageAlert), /No local Chromium-compatible browser was found/)
+  const topSlotBanners = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner' && textOf(n).includes('Chromium'))
+  assert.equal(topSlotBanners.length, 0, 'browser error must not duplicate at top of page when stage is visible')
+  const retryBtn = findAll(stageAlert, n => n.type === 'button' && textOf(n) === 'Try again')[0]
+  assert.ok(retryBtn)
+  retryBtn.props.onClick()
+  await flush()
+  assert.deepEqual(calls[0], ['retry'])
+
+  // Installed plugins use the full-width unified `.bt-plg-list` card (not half-width 2-col `.bt-plg-grid`).
+  const installedList = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-list')[0]
+  assert.ok(installedList, 'Installed plugins render in full-width .bt-plg-list container')
+  const legacyTile = findAll(installedList, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Legacy Mac Tool'))[0]
+  assert.ok(legacyTile)
+  assert.match(textOf(legacyTile), /Not supported on this platform\./)
+  assert.ok(findAll(legacyTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Not supported').length === 1)
+  assert.equal(findAll(legacyTile, n => n.type === 'button' && n.props?.role === 'switch').length, 0, 'unsupported disabled plugin has no misleading enable switch')
+
+  // Triggering an action error renders a dismissible .bt-plg-banner (never raw .bt-error) with human-readable copy.
+  const stageSwitch = findAll(stage, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  stageSwitch.props.onClick()
+  await flush()
+  await flush()
+  tree = draw()
+  assert.equal(toggleFailed, true)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-error').length, 0, 'no raw .bt-error element on PluginsPage')
+  const errBanner = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner' && n.props?.['data-tone'] === 'error')[0]
+  assert.ok(errBanner)
+  assert.match(textOf(errBanner), /Not supported on this platform\./)
+  assert.doesNotMatch(textOf(errBanner), /unsupported-platform/)
+  const dismissBtn = findAll(errBanner, n => n.type === 'button' && n.props?.['aria-label'] === 'Dismiss')[0]
+  assert.ok(dismissBtn)
+  dismissBtn.props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner' && n.props?.['data-tone'] === 'error').length, 0)
+})
+
+test('PluginsPage omits redundant category chips when only Browser exists and keeps Engine plugins link accessible', async () => {
+  const browserOnlyView = {
+    managerAvailable: true,
+    officialRegistryUrl: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [] },
+    sources: [],
+    slots: { browser: { active: 'builtin:bot-browser', desired: 'builtin:bot-browser', status: 'ready', error: null } },
+    plugins: [
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', description: 'Built-in browser',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: true, active: true, desired: true, status: 'ready', builtin: true,
+      },
+    ],
+  }
+  const { draw } = mountPluginsPage({ view: browserOnlyView, openEnginePlugins: () => {} })
+  draw()
+  await flush()
+  const tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-cats').length, 0, 'hide redundant All/Browser pills when no other categories exist')
+  assert.ok(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-engine-link').length === 1, 'Engine plugins link stays accessible')
+
+  // Deep-linking with initialFilter="browser" on a browser-only catalog keeps All/Browser
+  // controls visible so users can switch back to All and see Window plugins.
+  const deepLink = mountPluginsPage({
+    view: browserOnlyView,
+    initialFilter: 'browser',
+    windowPlugins: { type: 'div', props: { className: 'test-window-plugins' }, children: ['Sidebar Widget'] },
+  })
+  deepLink.draw()
+  await flush()
+  let dlTree = deepLink.draw()
+  assert.doesNotMatch(textOf(dlTree), /Sidebar Widget/, 'browser filter initially hides Window plugins')
+  const allBtn = findAll(dlTree, n => n.type === 'button' && textOf(n) === 'All')[0]
+  assert.ok(allBtn, 'All filter button stays visible when initialFilter="browser" is active')
+  allBtn.props.onClick()
+  dlTree = deepLink.draw()
+  assert.match(textOf(dlTree), /Sidebar Widget/, 'clicking All restores Window plugins')
+  assert.equal(findAll(dlTree, n => n.props?.className === 'bt-plg-cats').length, 0, 'once back on All with only Browser, redundant pills hide again')
+
+  // A pre-existing custom entry for @deepseek-ai/dsh-cua-bundle (even when enabled in Engine plugins)
+  // stays visible without a dead toggle so users can open Details and remove the legacy record.
+  const legacyCustomCua = {
+    ...browserOnlyView,
+    plugins: [
+      ...browserOnlyView.plugins,
+      {
+        id: 'dsh:@deepseek-ai/dsh-cua-bundle', name: 'My Saved CUA', description: 'Legacy custom entry',
+        category: 'tools', slot: null, kind: 'dsh', installed: true, enabled: true, active: true, custom: true, removable: true,
+        status: 'ready', sourceId: 'custom', packageName: '@deepseek-ai/dsh-cua-bundle',
+      },
+    ],
+  }
+  const legacyMount = mountPluginsPage({ view: legacyCustomCua })
+  legacyMount.draw()
+  await flush()
+  let legacyTree = legacyMount.draw()
+  const legacyTile = findAll(legacyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('My Saved CUA'))[0]
+  assert.ok(legacyTile, 'existing custom CUA entry stays visible to remove')
+  assert.equal(findAll(legacyTile, n => n.type === 'button' && n.props?.role === 'switch').length, 0, 'no dead switch on reserved CUA custom entry')
+  findAll(legacyTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  legacyTree = legacyMount.draw()
+  assert.equal(findAll(legacyTree, n => n.type === 'button' && n.props?.role === 'switch').length, 0, 'no dead switch in detail hero either')
+  assert.ok(findAll(legacyTree, n => n.type === 'button' && textOf(n) === 'Remove').length === 1, 'Remove stays available in Details')
+
+  // Browser slot raw 'unsupported-platform' error code is formatted via pluginErrorText.
+  const rawSlotErrView = {
+    ...browserOnlyView,
+    slots: { browser: { active: 'builtin:readonly', desired: 'dsh:mac-browser', status: 'error', error: 'unsupported-platform' } },
+  }
+  const slotErrMount = mountPluginsPage({ view: rawSlotErrView })
+  slotErrMount.draw()
+  await flush()
+  const slotErrTree = slotErrMount.draw()
+  assert.match(textOf(slotErrTree), /Not supported on this platform\./)
+  assert.doesNotMatch(textOf(slotErrTree), /unsupported-platform/)
+
+  // Selecting a category that later disappears on reload resets cleanly to All,
+  // while never resetting prematurely while loading.
+  const toolsView = {
+    ...browserOnlyView,
+    plugins: [
+      ...browserOnlyView.plugins,
+      {
+        id: 'mcp:linear', name: 'Linear', description: 'Track issues',
+        category: 'tools', slot: null, kind: 'mcp', installed: true, enabled: true, active: true, status: 'ready',
+      },
+    ],
+  }
+  let currentListView = toolsView
+  const toolsMount = mountPluginsPage({
+    actions: {
+      pluginsList: async () => currentListView,
+      pluginsCatalogRefresh: async () => currentListView,
+    },
+  })
+  toolsMount.draw()
+  await flush()
+  let toolsTree = toolsMount.draw()
+  const toolsBtn = findAll(toolsTree, n => n.type === 'button' && textOf(n) === 'Tools')[0]
+  assert.ok(toolsBtn, 'Tools category pill renders when a tools plugin exists')
+  toolsBtn.props.onClick()
+  toolsTree = toolsMount.draw()
+  assert.equal(findAll(toolsTree, n => n.type === 'button' && textOf(n) === 'Tools')[0]?.props?.['aria-pressed'], true)
+  assert.match(textOf(toolsTree), /Linear/)
+  currentListView = browserOnlyView
+  const refreshBtn = findAll(toolsTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Refresh')[0]
+  assert.ok(refreshBtn)
+  refreshBtn.props.onClick()
+  await flush()
+  await flush()
+  toolsMount.draw()
+  toolsTree = toolsMount.draw()
+  assert.match(textOf(toolsTree), /Bot Browser/, 'disappeared category resets cleanly back to All')
+  assert.equal(findAll(toolsTree, n => n.props?.className === 'bt-plg-cats').length, 0)
+
+  // An unsupported disabled plugin with consentRequired suppresses orphan Approval needed badge/banner
+  // AND keeps the platform-unsupported explanation instead of stale consent-drift copy.
+  const unsupportedConsentView = {
+    ...browserOnlyView,
+    plugins: [
+      ...browserOnlyView.plugins,
+      {
+        id: 'dsh:@vendor/mac-only', name: 'Mac Only', description: 'macOS only',
+        category: 'tools', slot: null, kind: 'dsh', installed: true, enabled: false, active: false,
+        status: 'consent-required', consentRequired: true, unsupportedPlatform: true,
+        error: 'This plugin changed since it was approved.', removable: true,
+      },
+    ],
+  }
+  const ucMount = mountPluginsPage({ view: unsupportedConsentView })
+  ucMount.draw()
+  await flush()
+  let ucTree = ucMount.draw()
+  const ucTile = findAll(ucTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Mac Only'))[0]
+  assert.ok(ucTile)
+  assert.ok(findAll(ucTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Not supported').length === 1)
+  assert.equal(findAll(ucTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Approval needed').length, 0)
+  assert.match(textOf(ucTile), /Not supported on this platform\./, 'tile subtitle prioritizes unsupported-platform reason over stale consent drift')
+  assert.doesNotMatch(textOf(ucTile), /changed since it was approved/)
+  findAll(ucTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  ucTree = ucMount.draw()
+  assert.equal(findAll(ucTree, n => n.type === 'button' && textOf(n) === 'Approve').length, 0, 'no misleading Approve button for unsupported disabled plugin')
+  assert.match(textOf(ucTree), /Not supported on this platform\./, 'detail hero error prioritizes unsupported-platform reason')
+  assert.doesNotMatch(textOf(ucTree), /changed since it was approved/)
 })

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   assembleTeamActions,
   changedFileTarget,
+  changedFileTargets,
   clearFailedSends,
   createBrowserController,
   createDraftFiles,
@@ -567,8 +568,10 @@ test('team-core assembleTeamActions orchestrates openChanges, steerQueued, openS
 })
 
 // #3640: the diff goes with the Session that produced it, so an unavailable row opens the file
-// through the same action a file click uses. Deleted files cannot be opened, and a host without a
-// per-file open has to say so instead of claiming something happened.
+// through the same action a file click uses. The row's line counts are not a deletion marker: a
+// file that only lost lines has added 0, and a deleted empty or binary file has 0/0, so the open
+// itself decides whether the file is there. A host without a per-file open has to say so instead
+// of claiming something happened.
 test('an unavailable change row opens a live file, or says why it cannot (#3640)', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })
@@ -609,12 +612,51 @@ test('an unavailable change row opens a live file, or says why it cannot (#3640)
   assert.equal(typeof opened.at(-1).onUnavailable, 'function', 'the preview gets a fallback for a file that vanished')
   const saidBefore = toasts.length
   opened.at(-1).onUnavailable()
-  assert.equal(toasts.length, saidBefore + 1, 'a file that vanished while previewing still says so')
-  assert.match(toasts.at(-1), /no longer available/)
+  await Promise.resolve()
+  assert.equal(toasts.length, saidBefore + 1, 'a file that cannot be opened says so')
+  assert.match(toasts.at(-1), /Could not open this file/)
+  assert.doesNotMatch(toasts.at(-1), /no longer available/, 'one file that failed is not the session going away')
 
-  // The header skips a deleted file and takes the first live one.
+  // The header no longer guesses a deletion from the line counts: it opens the first listed
+  // file, and when the preview reports that it cannot be opened, the next file is tried.
   await actions.openChanges({ sessionId: 'bot-a', seq: 4, turn: 1, files: [{ path: 'gone.js', added: 0, deleted: 9 }, { path: 'shown.js', added: 1, deleted: 0 }] })
-  assert.equal(opened.at(-1).path, 'shown.js')
+  assert.equal(opened.at(-1).path, 'gone.js', 'the header tries the first file whatever its counts')
+  const saidInChain = toasts.length
+  opened.at(-1).onUnavailable()
+  await Promise.resolve()
+  assert.equal(opened.at(-1).path, 'shown.js', 'a candidate that cannot be opened hands over to the next one')
+  assert.equal(toasts.length, saidInChain, 'no notice while a candidate is still left')
+
+  // A file that only lost lines is still a live file: its row and the header open it.
+  await actions.openChanges({ sessionId: 'bot-a', seq: 5, turn: 1, initialPath: 'src/util.js', files: [{ path: 'src/util.js', added: 0, deleted: 6 }] })
+  assert.equal(opened.at(-1).path, 'src/util.js', 'a row that deleted lines without adding any still opens')
+  await actions.openChanges({ sessionId: 'bot-a', seq: 6, turn: 1, files: [{ path: 'src/util.js', added: 0, deleted: 6 }] })
+  assert.equal(opened.at(-1).path, 'src/util.js', 'and so does the header')
+
+  // A deleted empty file (0/0) or one without counts is tried too; the preview reports it missing
+  // and the notice says the file could not be opened instead of claiming the session is gone.
+  for (const file of [{ path: 'empty-gone.js', added: 0, deleted: 0 }, { path: 'countless-gone.js' }]) {
+    const before = toasts.length
+    await actions.openChanges({ sessionId: 'bot-a', seq: 7, turn: 1, files: [file] })
+    assert.equal(opened.at(-1).path, file.path, 'a deleted file is still tried: the counts do not prove it is gone')
+    opened.at(-1).onUnavailable()
+    await Promise.resolve()
+    assert.equal(toasts.length, before + 1)
+    assert.match(toasts.at(-1), /Could not open this file/)
+  }
+
+  // A clicked row that is really gone only reports that file: the card's other files are not
+  // tried in its place.
+  const openedBeforeClickedGone = opened.length
+  const beforeClickedGone = toasts.length
+  await actions.openChanges({ sessionId: 'bot-a', seq: 8, turn: 1, initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 3 }, { path: 'alive.js', added: 1, deleted: 0 }] })
+  assert.equal(opened.length, openedBeforeClickedGone + 1)
+  assert.equal(opened.at(-1).path, 'gone.js')
+  opened.at(-1).onUnavailable()
+  await Promise.resolve()
+  assert.equal(opened.length, openedBeforeClickedGone + 1, 'the clicked row does not open another file')
+  assert.equal(toasts.length, beforeClickedGone + 1)
+  assert.match(toasts.at(-1), /Could not open this file/)
 
   // A host that keeps `openFile` on the host still works.
   const hostOpened = []
@@ -626,18 +668,7 @@ test('an unavailable change row opens a live file, or says why it cannot (#3640)
   await makeActions({ host: { canOpenFiles: () => false }, extra: { openFile: async () => { throw Object.assign(new Error('nope'), { code: 'bot/not-found' }) } } })
     .openChanges({ sessionId: 'bot-a', seq: 6, turn: 1, files: [{ path: 'x.js', added: 1, deleted: 0 }] })
   assert.equal(opened.length, before)
-  assert.match(toasts.at(-1), /no longer available/)
-
-  // A card whose files were all deleted opens nothing and says so.
-  await actions.openChanges({ sessionId: 'bot-a', seq: 7, turn: 1, files: [{ path: 'gone.js', added: 0, deleted: 3 }] })
-  assert.equal(opened.length, before)
-  assert.equal(filesTab.length, 0)
-  assert.match(toasts.at(-1), /no longer available/)
-
-  // A clicked deleted row is not opened either, even when the card also lists a live file.
-  await actions.openChanges({ sessionId: 'bot-a', seq: 8, turn: 1, initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 3 }, { path: 'alive.js', added: 1, deleted: 0 }] })
-  assert.equal(opened.length, before)
-  assert.match(toasts.at(-1), /no longer available/)
+  assert.match(toasts.at(-1), /Could not open this file/)
 
   // Without a per-file open the Files tab is opened, but only when the host can actually show it.
   const filesTabActions = makeActions()
@@ -666,20 +697,23 @@ test('an unavailable change row opens a live file, or says why it cannot (#3640)
     .openChanges({ sessionId: 'bot-a', seq: 12, files: [{ path: 'still.js', added: 1, deleted: 0 }] })
   assert.equal(opened.at(-1).path, 'still.js')
 
-  // The pure helper: deleted entries are skipped, empty paths are ignored.
+  // The pure helper: every listed file is a candidate now, in order; empty paths are ignored.
   assert.equal(changedFileTarget({ files: [{ path: '' }, { path: 'b.js', added: 1 }] }), 'b.js')
   assert.equal(changedFileTarget({ files: [] }), undefined)
-  assert.equal(changedFileTarget({ files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), undefined)
-  assert.equal(changedFileTarget({ initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), undefined)
+  assert.equal(changedFileTarget({ files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), 'gone.js', 'line counts are not a deletion marker')
+  assert.equal(changedFileTarget({ initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), 'gone.js')
   assert.equal(changedFileTarget({ initialPath: 'own.js', files: [] }), 'own.js')
+  assert.deepEqual(changedFileTargets({ files: [{ path: 'a.js', added: 0, deleted: 3 }, { path: 'b.js', added: 1 }] }), ['a.js', 'b.js'])
+  assert.deepEqual(changedFileTargets({ initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 2 }, { path: 'alive.js', added: 1 }] }), ['gone.js'], 'a clicked row only names its own file')
 
   // A row can show a friendlier path than the file has (`display` next to `rawPath`): the card
   // header opens the workspace's own path, and a click naming it still recognises the row.
   assert.equal(changedFileTarget({ files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 1 }] }), 'src/real.js')
   assert.equal(changedFileTarget({ files: [{ path: 'shown.js', rawPath: '', added: 1 }] }), 'shown.js')
-  assert.equal(changedFileTarget({ initialPath: 'src/real.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 0, deleted: 2 }] }), undefined)
+  assert.equal(changedFileTarget({ initialPath: 'src/real.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 0, deleted: 2 }] }), 'src/real.js')
   assert.equal(changedFileTarget({ initialPath: 'src/real.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 3, deleted: 1 }] }), 'src/real.js')
   assert.equal(changedFileTarget({ initialPath: 'shown.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 3, deleted: 1 }] }), 'shown.js')
+  assert.deepEqual(changedFileTargets({ initialPath: 'shown.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 3, deleted: 1 }] }), ['shown.js', 'src/real.js'], 'the workspace path is tried after the clicked display path')
 
   // Through the action: a row whose workspace path differs from its shown path opens that path.
   await makeActions({ host: { canOpenFiles: () => false }, extra: { openFile: async file => { opened.push(file) } } })
@@ -1272,11 +1306,16 @@ test('team-core sends include a request ID and retry an unconfirmed Web send wit
   })
   assert.equal(await actions.send('bot-a', 'hello'), true)
   assert.ok(calls[0].requestId)
-  assert.deepEqual(calls[1], { ...calls[0], requestId: 'host-id' })
+  assert.equal(calls[0].fresh, true)
+  const { fresh: _firstFresh, ...firstWithoutFresh } = calls[0]
+  assert.deepEqual(calls[1], { ...firstWithoutFresh, requestId: 'host-id' })
+  assert.equal(calls[1].fresh, undefined)
   assert.equal(await actions.send('bot-a', 'hello'), true)
   assert.notEqual(calls[2].requestId, calls[0].requestId)
+  assert.equal(calls[2].fresh, true)
   assert.equal(await actions.send('bot-a', 'hello', { requestId: 'explicit-id' }), true)
   assert.equal(calls[3].requestId, 'explicit-id')
+  assert.equal(calls[3].fresh, undefined)
 })
 
 test('team-core send resolves on host confirmation without waiting on a slow background pull', async () => {

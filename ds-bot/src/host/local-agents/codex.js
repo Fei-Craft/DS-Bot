@@ -204,7 +204,10 @@ export class CodexEngine {
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
         thread.interruptFailed = false
-        if (thread.pendingStart !== undefined) thread.pendingStart.aborted = true
+        if (thread.pendingStart !== undefined) {
+          thread.pendingStart.aborted = true
+          thread.pendingStart.release?.()
+        }
         thread.pendingStart = undefined
         thread.cancelledTurns?.clear()
         thread.dead = true
@@ -533,7 +536,6 @@ export class CodexEngine {
               timedOut = true
               resolve()
             }, this.cancelAckTimeoutMs)
-            timer.unref?.()
           }),
         ])
       } finally {
@@ -545,7 +547,7 @@ export class CodexEngine {
     }
     const starting = thread?.pendingStart
     if (starting !== undefined) {
-      const startTimedOut = await awaitBounded(starting.promise.catch(() => {}))
+      const startTimedOut = await awaitBounded(starting.waitPromise ?? starting.promise.catch(() => {}))
       if (startTimedOut && thread.pendingStart === starting) {
         // Never overlap a second `turn/start` onto a thread whose prior
         // `turn/start` RPC never replied: retire the thread so the adapter
@@ -571,12 +573,19 @@ export class CodexEngine {
     }
   }
 
-  async prompt(thread, blocks, { signal, effort, onDispatch } = {}) {
+  async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     await this.waitForInterrupt(thread, signal)
     const peer = await this.ensure()
     signal?.throwIfAborted()
+    if (thread.dead === true || thread.forgotten === true) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    beforeDispatch?.(true)
     thread.awaitingFirstPrompt = false
-    const start = { aborted: false, promise: undefined }
+    const startReleased = Promise.withResolvers()
+    const start = { aborted: false, promise: undefined, waitPromise: undefined, release: () => startReleased.resolve() }
     // Keep the `turn/start` RPC pending even if `signal` aborts while it is on
     // the wire so we still learn `turnId` and send `turn/interrupt` instead of
     // orphaning an active turn on Codex. All start/abort state is scoped to
@@ -586,7 +595,14 @@ export class CodexEngine {
       input: codexInput(blocks),
       // The app-server takes the level per turn and keeps it for the next ones.
       ...(effort === undefined ? {} : { effort }),
-    }, { timeout: 0, onSent: onDispatch })
+    }, {
+      timeout: 0,
+      onBeforeSend,
+      onSent: onDispatch === undefined ? undefined : () => {
+        if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true) return
+        onDispatch()
+      },
+    })
     const handled = req.then((reply) => {
       const isCurrent = thread.pendingStart === start
       if (isCurrent) thread.pendingStart = undefined
@@ -594,7 +610,11 @@ export class CodexEngine {
       const wasAborted = start.aborted || signal?.aborted === true
       if (wasAborted || !isCurrent) {
         if (turnId !== undefined && thread.completedTurnId !== turnId && !thread.cancelledTurns?.has(turnId)) {
-          void this.cancelTurnId(thread, turnId)
+          if (thread.forgotten === true || thread.dead === true) {
+            void this.peer?.request('turn/interrupt', { threadId: thread.threadId, turnId }, { timeout: 15_000 })?.catch(() => {})
+          } else {
+            void this.cancelTurnId(thread, turnId)
+          }
         }
         return turnId
       }
@@ -606,6 +626,7 @@ export class CodexEngine {
       throw error
     })
     start.promise = handled
+    start.waitPromise = Promise.race([handled.catch(() => {}), startReleased.promise])
     thread.pendingStart = start
     handled.catch(() => {})
     if (signal === undefined) return await handled
@@ -660,26 +681,44 @@ export class CodexEngine {
   }
 
   // The thread's own compaction: a turn of its own, which ends with turn/completed.
-  compact(thread, { signal } = {}) {
+  compact(thread, { signal, beforeDispatch, onDispatch } = {}) {
     if (this.peer === undefined) return false
-    thread.awaitingFirstPrompt = false
-    thread.turnId = undefined
-    thread.pendingCompaction = true
-    const needsWait = thread.pendingStart !== undefined || thread.pendingInterrupt !== undefined || thread.interruptFailed === true
     const startCompact = () => {
+      signal?.throwIfAborted()
       if (this.peer === undefined) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
-      return this.peer.request('thread/compact/start', { threadId: thread.threadId }, { timeout: 30_000 })
+      beforeDispatch?.(true)
+      thread.awaitingFirstPrompt = false
+      thread.turnId = undefined
+      thread.pendingCompaction = true
+      const req = this.peer.request('thread/compact/start', { threadId: thread.threadId }, { timeout: 30_000 })
+      onDispatch?.()
+      return req
     }
-    const pending = needsWait
-      ? this.waitForInterrupt(thread, signal).then(() => {
-        signal?.throwIfAborted()
-        if (thread.compactionCancel !== undefined) {
-          this.releaseCompaction(thread)
-          return
-        }
-        return startCompact()
-      })
-      : startCompact()
+    const needsWait = thread.pendingStart !== undefined || thread.pendingInterrupt !== undefined || thread.interruptFailed === true
+    let pending
+    try {
+      signal?.throwIfAborted()
+      beforeDispatch?.()
+      if (needsWait) {
+        thread.awaitingFirstPrompt = false
+        thread.turnId = undefined
+        thread.pendingCompaction = true
+        pending = this.waitForInterrupt(thread, signal).then(() => {
+          signal?.throwIfAborted()
+          if (thread.compactionCancel !== undefined) {
+            this.releaseCompaction(thread)
+            return
+          }
+          return startCompact()
+        })
+      } else {
+        pending = startCompact()
+      }
+    } catch (error) {
+      this.releaseCompaction(thread)
+      thread.push({ type: 'error', error })
+      return true
+    }
     void pending.catch(error => {
       this.releaseCompaction(thread)
       thread.push({ type: 'error', error })
@@ -687,10 +726,14 @@ export class CodexEngine {
     return true
   }
 
-  async steer(thread, input) {
+  async steer(thread, input, { signal, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     const expectedTurnId = thread?.turnId
     if (expectedTurnId === undefined) throw new Error('the turn this input steers has already ended')
     const blocks = Array.isArray(input) ? input : [{ type: 'text', text: input }]
+    signal?.throwIfAborted()
+    beforeDispatch?.(true)
     await this.peer?.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
   }
 
@@ -726,7 +769,6 @@ export class CodexEngine {
       return
     }
     timer = setTimeout(() => settle('timeout'), this.cancelAckTimeoutMs)
-    timer.unref?.()
     thread.pendingInterrupt = { turnId, promise: barrier.promise, settle }
     return barrier.promise
   }
@@ -745,6 +787,15 @@ export class CodexEngine {
     return this.cancelTurnId(thread, turnId)
   }
 
+  hasPendingCancel(thread) {
+    return thread !== undefined && (
+      thread.pendingInterrupt !== undefined
+      || thread.interruptFailed === true
+      || thread.pendingStart?.aborted === true
+      || thread.compactionCancel !== undefined
+    )
+  }
+
   // The adapter stopped reading this thread: a later open starts a new queue, or
   // the pump that waits on this one would swallow its first event.
   forget(dshSessionId) {
@@ -755,7 +806,11 @@ export class CodexEngine {
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false
-      if (thread.pendingStart !== undefined) thread.pendingStart.aborted = true
+      thread.forgotten = true
+      if (thread.pendingStart !== undefined) {
+        thread.pendingStart.aborted = true
+        thread.pendingStart.release?.()
+      }
       thread.pendingStart = undefined
       thread.cancelledTurns?.clear()
     }

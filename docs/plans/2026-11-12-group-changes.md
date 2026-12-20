@@ -47,12 +47,23 @@ a member of that room.
 
 The change line is one button. Its action, `openChanges` in `src/client/index.js`:
 
-1. asks the Host whether the summary is still served — a disposed Session says
-   `These changes are no longer available`;
+1. asks the Host whether the summary is still served;
 2. opens the review through one isolated function, `openChangesReview`, which opens the
    turn's Session in the shell and then opens
    `dsh-resource://changes-review/session/<sessionId>/<seq>/<turn>` once that Session's
    right column is mounted.
+
+When the summary is gone (the Session was disposed, or the Host restarted), the diff cannot be
+shown, but the changed-file list is still persisted with the room message. The action then opens
+the files instead: a clicked row opens its own path, and the header tries the listed files in
+order, moving on when the preview reports that a file cannot be opened. The preview is the in-app
+one (`openFile`); the Files tab is opened only when the host has no per-file preview and can show
+it. The notice is the last resort: `Could not open this file` when a file was tried and could not
+be opened, `These changes are no longer available` when there is nothing to open at all. A row's
+line counts are not a deletion marker (a file that only lost lines has `added: 0`, a deleted
+empty or binary file has `0/0`), so whether a file still exists is decided by the open itself.
+Limits: only paths inside the workspace resolve (a row keeps its display path, so `../x` or
+`~/x` ends in the notice), and the diff itself is still gone.
 
 DSH's review tab reads the changes of the Session the shell shows; the Session inside the
 address names the content, but the tab's data requests use the viewed Session. A group's

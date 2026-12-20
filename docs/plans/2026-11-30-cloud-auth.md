@@ -28,7 +28,7 @@ DS Bot 的本地使用保持零登录，团队、聊天和记忆留在用户自�
   - `mobile`：仅 `dsbot://auth/callback`（及显式配置白名单）；
   - `web`：仅白名单 `ALLOWED_WEB_ORIGINS` 下的同源回调。
 - 令牌机制：
-  - **Access Token**：Ed25519（`EdDSA`）非对称签名 JWT，默认 15 分钟有效，`aud = "dsbot-cloud"`，通过 `GET /.well-known/jwks.json` 暴露公钥，支持平滑密钥轮换。
+  - **Access Token**：Ed25519（`EdDSA`）非对称签名 JWT，默认 1 小时有效，`aud = "dsbot-cloud"`，通过 `GET /.well-known/jwks.json` 暴露公钥，支持平滑密钥轮换。
   - **Refresh Token**：随机高熵令牌，数据库只存 SHA-256 哈希，默认 30 天有效；每次刷新强制轮换，若检测到已轮换的旧令牌被重放，立即吊销该令牌家族（`family_id`）。
 - 未配置对应 `CLIENT_ID` / `CLIENT_SECRET` 的提供方自动从 `/v1/providers` 隐藏。
 

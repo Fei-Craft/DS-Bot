@@ -53,6 +53,7 @@ export {
 export {
   assembleTeamActions,
   changedFileTarget,
+  changedFileTargets,
   sectionFoldWrites,
   SETTINGS_PANEL_IDS,
   teamActions,

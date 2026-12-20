@@ -83,8 +83,8 @@ const SECTION_TOURS = {
     },
   ],
   connectors: [
-    { target: 'conn-search', title: 'Search connectors', cue: 'Search an app here, or click "+ Custom" to add your own MCP server.' },
     { target: 'conn-grid', title: 'Connectors', cue: 'Click "Connect" on any card to sign in or paste credentials.' },
+    { target: 'conn-custom', title: 'Custom', cue: 'Click "+ Custom" to add your own MCP server.' },
   ],
   im: [
     { target: 'im-platforms', title: 'Add an IM bot', cue: 'Click a platform below and follow its steps to bind a Bot.' },
@@ -121,7 +121,7 @@ export const hasSectionTour = page => Object.hasOwn(SECTION_TOURS, page)
 export function stepsForTour(mode, { hasProviders = true } = {}) {
   if (mode === 'full') {
     return [
-      { page: 'overview', target: 'search', title: 'Search settings', cue: 'Click here to search any setting, Bot, or model.' },
+      { page: 'overview', target: 'search', title: 'Say what to change', cue: 'Type what you want to change in your own words, or the name of any setting, Bot, or model.' },
       hasProviders
         ? { page: 'models', target: 'provider-list', title: 'Models', cue: 'Click a provider to enter your API key, or click "+ Add a provider".' }
         : { page: 'bot-models', target: 'bm-bar', title: 'Bot models', cue: 'Select Bots below and pick a model here to switch them together.' },
@@ -167,12 +167,11 @@ function resolveStep(dialogEl, step) {
   return fallback ? { step: step.fallback, targetEl: fallback } : { step, targetEl: null }
 }
 
-export function measureSpotlight(dialogEl, targetKey) {
-  const el = findTourTarget(dialogEl, targetKey)
-  if (!el || typeof dialogEl.getBoundingClientRect !== 'function') return null
+export function measureSpotlightElement(dialogEl, el) {
+  if (!el || !dialogEl || typeof dialogEl.getBoundingClientRect !== 'function' || typeof el.getBoundingClientRect !== 'function') return null
   const dialogRect = dialogEl.getBoundingClientRect()
   const rect = el.getBoundingClientRect()
-  if (dialogRect.width <= 0 || dialogRect.height <= 0) return null
+  if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 || rect.height <= 0) return null
 
   let left = rect.left - dialogRect.left - PAD
   let top = rect.top - dialogRect.top - PAD
@@ -210,6 +209,10 @@ export function measureSpotlight(dialogEl, targetKey) {
     dialogW: Math.round(dialogRect.width),
     dialogH: Math.round(dialogRect.height),
   }
+}
+
+export function measureSpotlight(dialogEl, targetKey) {
+  return measureSpotlightElement(dialogEl, findTourTarget(dialogEl, targetKey))
 }
 
 export function placeCard(spot, cardW, cardH) {
