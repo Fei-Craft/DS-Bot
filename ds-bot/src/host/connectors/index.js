@@ -20,6 +20,7 @@ import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
+import { createTrackedMap } from '../live-versions.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
 const CHECK_TIMEOUT_MS = 15_000
@@ -54,11 +55,12 @@ export function install(rt) {
   const insecure = (url) => !/^https:\/\//i.test(String(url))
   let stopped = false
   let queue = Promise.resolve()
-  const mounts = new Map()
+  const bumpConnectors = () => rt.bumpLive?.('connectors')
+  const mounts = createTrackedMap(bumpConnectors)
   const botRetries = new Map()
   const botRetryCooldowns = new WeakMap()
-  const statuses = new Map()
-  const pendings = new Map()
+  const statuses = createTrackedMap(bumpConnectors)
+  const pendings = createTrackedMap(bumpConnectors)
   const refreshes = new Map()
   const connectionEpochs = new Map()
   const connectorMutations = new Map()

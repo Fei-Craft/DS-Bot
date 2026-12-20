@@ -633,6 +633,7 @@ export function install(rt) {
     if (liveTimer !== undefined) return
     liveTimer = setTimeout(() => {
       liveTimer = undefined
+      rt.bumpLive?.('inbox')
       rt.publishFeed?.('live', {})
     }, LIVE_SIGNAL_MS)
   }

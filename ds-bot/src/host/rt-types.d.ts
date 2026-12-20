@@ -1794,6 +1794,8 @@ export interface HostRuntime {
   subWorkRun: any
   /** @owner src/host/turns.js */
   suppressToolJobs: any
+  /** @owner src/host/side-app.js */
+  sweepSideAppOpens: any
   /** @owner src/host/parts.js */
   switchJobs: any
   /** @owner src/host/deepseek-services.js */

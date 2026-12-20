@@ -15,6 +15,7 @@ import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { createTrackedMap } from './live-versions.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
@@ -335,11 +336,11 @@ export function install(rt) {
   const retryPromisedWork = (id, info, opts) => retryTurn(id, info, 'you stopped before calling any tool', RETRY_PROMISE_TEXT, opts)
 
   /** @type {Map<string, {turn?:number, pending?:any, pendingText?:string, info?:any, texts:string[], opened?:boolean}>} */
-  const live = new Map()
+  const live = createTrackedMap(() => rt.bumpLive?.('work', 'activity'))
   // Highest numbered turn/start seen per Session in this process, so mobile clients
   // can tell a stopped retry superseded an earlier turn failure just like desktop's outline.
   /** @type {Map<string, number>} */
-  const latestTurns = new Map()
+  const latestTurns = createTrackedMap(() => rt.bumpLive?.('botTails'))
   /** @type {Map<string, number>} */
   const sessionTurnGen = new Map()
   const bumpTurnGen = (id) => {
@@ -1332,7 +1333,10 @@ export function install(rt) {
                   entry.userInput = true
                 }
               } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
-                if (source.kind === 'user') entry.steeredAt = ev.time ?? Date.now()
+                if (source.kind === 'user') {
+                  entry.steeredAt = ev.time ?? Date.now()
+                  rt.bumpLive?.('work')
+                }
                 if (rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
                   entry.userInput = true
                   if (Number.isInteger(entry.turn)) unmarkExchangeTurn(sessionId, entry.turn)
@@ -3114,7 +3118,10 @@ export function install(rt) {
         entry.opened = false
         entry.userInput = entry.pendingUserInput === true
         entry.pendingUserInput = false
-        entry.steeredAt = undefined
+        if (entry.steeredAt !== undefined) {
+          entry.steeredAt = undefined
+          rt.bumpLive?.('work')
+        }
         entry.carried = false
         const claimedPending = entry.pending
         const claimedPendingText = entry.pendingText
@@ -3262,6 +3269,7 @@ export function install(rt) {
         // real elapsed time until the steer takes effect.
         if (entry.turn !== undefined && opened && source?.kind === 'user') {
           entry.steeredAt = event.time ?? Date.now()
+          rt.bumpLive?.('work')
         }
         if (entry.turn !== undefined) {
           entry.hadUserMessage = true
@@ -3587,7 +3595,10 @@ export function install(rt) {
         entry.joined = []
         entry.later = []
         entry.since = undefined
-        entry.steeredAt = undefined
+        if (entry.steeredAt !== undefined) {
+          entry.steeredAt = undefined
+          rt.bumpLive?.('work')
+        }
         entry.tool = undefined
         entry.localDoing = undefined
         entry.calls = undefined

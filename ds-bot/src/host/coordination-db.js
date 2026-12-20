@@ -5845,6 +5845,14 @@ export function openCoordinationDb({
     ensureOpen()
     return db.prepare('PRAGMA user_version').get()?.user_version ?? 0
   }
+  const totalChangesStmt = db.prepare('SELECT total_changes() AS n')
+  const dataVersionStmt = db.prepare('PRAGMA data_version')
+  function changeVersion() {
+    if (closed) return 0
+    return readonly
+      ? (dataVersionStmt.get()?.data_version ?? 0)
+      : (totalChangesStmt.get()?.n ?? 0)
+  }
   function close() {
     if (closed) return
     closed = true
@@ -5857,6 +5865,7 @@ export function openCoordinationDb({
     get readonly() { return readonly },
     get path() { return dbPath },
     isClosed: () => closed,
+    changeVersion,
     assertWritable: ensureWritable,
     schemaVersion,
     transaction,

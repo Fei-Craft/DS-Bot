@@ -13,6 +13,7 @@ import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { createTargetIconResolver } from './target-icons.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
+import { createTrackedMap, createTrackedObject } from '../live-versions.js'
 import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
@@ -206,11 +207,12 @@ const normalizeCuaExecutionArguments = (exec) => {
 
 export function install(rt) {
   const { ctx, state } = rt
-  const leases = createLeases()
+  const bumpComputerLive = () => rt.bumpLive?.('computerLive')
+  const leases = createLeases({ onChange: bumpComputerLive })
   /** @type {Map<string, {state:string, app?:string, waitingFor?:string, steps:any[], lastShot?:any, allowForegroundUntil:number}>} */
-  const control = new Map()
+  const control = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, {id:string, botId:string, sessionId:string, callId?:string, appName:string, icon?:string, resolve:(a:string)=>void}>} */
-  const pendingAsks = new Map()
+  const pendingAsks = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, Map<string, any>>} sessionId -> appHandle/pid -> app record */
   const sessionApps = new Map()
   /** @type {Map<string, Map<string, 'once'|'deny'>>} `${botId}:${sessionId}` -> appKey -> this-session decision */
@@ -267,7 +269,7 @@ export function install(rt) {
   /** @type {Map<string, Map<string, Set<string>>>} sessionId -> windowKey -> Set<`token:${t}`> */
   const windowTokens = new Map()
   /** @type {Map<string, {by:string, reason:string, note:string, callId?:string, surface:'computer'}>} */
-  const holds = new Map()
+  const holds = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, {botId:string, sessionId:string, appKey?:string, abort:AbortController}>} callId -> in-flight call */
   const inFlight = new Map()
   /** @type {Set<{botId:string, sessionId:string, callId?:string, appKey?:string, abort:AbortController, waitingAsk?:boolean, activeAppKey?:string, activeForeground?:boolean}>} calls awaiting pre-execute consent, driver setup, or downstream pre-execute hooks */
@@ -831,7 +833,14 @@ export function install(rt) {
 
   const controlOf = (botId) => {
     let entry = control.get(botId)
-    if (entry === undefined) control.set(botId, entry = { state: 'idle', steps: [], allowForegroundUntil: 0 })
+    if (entry === undefined) {
+      entry = createTrackedObject(
+        { state: 'idle', steps: [], allowForegroundUntil: 0 },
+        ['state', 'app', 'waitingFor', 'lastShot', 'steps'],
+        bumpComputerLive,
+      )
+      control.set(botId, entry)
+    }
     return entry
   }
   // After a stop, takeover, answer, or turn end, a Bot goes idle again only once it
@@ -853,6 +862,7 @@ export function install(rt) {
     const entry = controlOf(botId)
     entry.steps.push(step)
     if (entry.steps.length > STEPS_KEPT) entry.steps.splice(0, entry.steps.length - STEPS_KEPT)
+    bumpComputerLive()
   }
 
   // ---- Provider mount ----
@@ -2109,7 +2119,7 @@ export function install(rt) {
     if (map === undefined) winGeo.set(sessionId, map = new Map())
     return map
   }
-  const cursors = new Map()
+  const cursors = createTrackedMap(bumpComputerLive)
   const lastWindowOf = new Map()
   let cursorSeq = 0
   // Long-poll waiters: each resolves when a newer cursor event exists (or ~25 s

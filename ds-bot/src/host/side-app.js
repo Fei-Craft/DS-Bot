@@ -814,7 +814,14 @@ export function install(rt) {
   /** @type {Map<string, {openId:string, app:string, sessionId:string, descriptor:object, at:number, claimedBy?:string}>} */
   const pendingOpens = new Map()
   const sweepOpens = (now = Date.now()) => {
-    for (const [id, open] of pendingOpens) if (now - open.at > OPEN_KEEP_MS) pendingOpens.delete(id)
+    let removed = false
+    for (const [id, open] of pendingOpens) {
+      if (now - open.at > OPEN_KEEP_MS) {
+        pendingOpens.delete(id)
+        removed = true
+      }
+    }
+    if (removed) rt.bumpLive?.('sideAppOpens')
   }
 
   // The webServer service can load after ds-bot (Web composition ordering), and an
@@ -1161,11 +1168,17 @@ export function install(rt) {
 
   ctx.effect(() => () => {
     tickets.clear()
-    pendingOpens.clear()
+    if (pendingOpens.size > 0) {
+      pendingOpens.clear()
+      rt.bumpLive?.('sideAppOpens')
+    }
     diffBases.clear()
   }, 'ds-bot: side apps')
 
-  Object.assign(rt, { sideAppEndpoint, sideAppOpensView })
+  const sweepSideAppOpens = () => {
+    if (pendingOpens.size > 0) sweepOpens()
+  }
+  Object.assign(rt, { sideAppEndpoint, sideAppOpensView, sweepSideAppOpens })
   // Internals the tests probe without going through a window.
   Object.assign(rt, {
     sideAppInternals: {

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 import { install as installChannel } from '../src/host/channel.js'
-import { install as installLiveVersions, LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS } from '../src/host/live-versions.js'
+import { install as installLiveVersions, LIVE_DOMAINS, LIVE_DOMAIN_DEPENDENTS, REMOTE_EXCLUDED_LIVE_DOMAINS } from '../src/host/live-versions.js'
 import { createTeamPull, createTeamStore, indexRoster, LIVE_ROSTER_FIELDS, mergeLiveRosterDelta } from '../src/client/team-core/index.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -283,8 +286,10 @@ test('single volatile change transmits only changed domain keys and shrinks seri
   assert.equal(deltaRes.ok, true)
   assert.equal(deltaRes.value.unchanged, true)
   assert.equal(deltaRes.value.liveDelta, true)
-  assert.deepEqual(Object.keys(deltaRes.value.liveVersions), ['work'])
+  // DAG propagates `work` -> `inbox` so derived inbox state can never drift.
+  assert.deepEqual(Object.keys(deltaRes.value.liveVersions), ['work', 'inbox'])
   assert.ok('work' in deltaRes.value)
+  assert.ok('inbox' in deltaRes.value)
   assert.equal('secrets' in deltaRes.value, false)
   assert.equal('connectors' in deltaRes.value, false)
   assert.equal('plugins' in deltaRes.value, false)
@@ -553,4 +558,231 @@ test('regression guard: channel.js liveAnswer() must not revert to full-object J
   assert.ok(start !== -1, 'liveAnswer definition must exist in channel.js')
   const slice = src.slice(start, start + 1200)
   assert.equal(slice.includes('JSON.stringify'), false, 'liveAnswer() must not call JSON.stringify on state polls')
+})
+
+test('DAG propagates upstream invalidations to all transitive dependents', () => {
+  const rt = {}
+  installLiveVersions(rt)
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.readOnly.includes('api'))
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.readOnly.includes('phone'))
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.readOnly.includes('inbox'))
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.computerLive.includes('inbox'))
+
+  const snapBefore = Object.fromEntries(LIVE_DOMAINS.map(d => [d, rt.liveVersions.versionOf(d)]))
+  rt.bumpLive('readOnly')
+  for (const d of ['readOnly', 'work', 'activity', 'api', 'phone', 'inbox']) {
+    assert.equal(rt.liveVersions.versionOf(d), snapBefore[d] + 1, `readOnly bump must propagate to ${d}`)
+  }
+  assert.equal(rt.liveVersions.versionOf('secrets'), snapBefore.secrets, 'unrelated domain must not bump')
+
+  const beforeComputer = rt.liveVersions.versionOf('inbox')
+  rt.bumpLive('computerLive')
+  assert.equal(rt.liveVersions.versionOf('inbox'), beforeComputer + 1, 'computerLive bump must propagate to inbox')
+})
+
+function startRealHost(initialState) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-live-delta-'))
+  if (initialState) writeFileSync(join(home, 'state.json'), JSON.stringify(initialState))
+  const ctx = fakeContext()
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home })
+  const call = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
+  const stop = async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
+  return { ctx, rt, call, stop }
+}
+
+test('real host end-to-end: secrets, api, coordDb/handoffs, turns, computer, plugins, connectors, side-app, and readOnly deltas propagate without manual bumpLive', async (t) => {
+  const { rt, call, stop } = startRealHost({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['bot-1'],
+    bots: {
+      'bot-1': { id: 'bot-1', name: 'Alice', color: 'blue', model: 'm1', createdAt: 1 },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+  })
+  t.after(stop)
+
+  // Initial cold poll to establish baseline liveVersions.
+  const init = await call('state', { since: -1, models: '', liveVersions: {} })
+  assert.equal(init.ok, true)
+  const versions = { ...init.value.liveVersions }
+  let rev = init.value.revision
+  let modelsKey = init.value.modelsKey
+
+  const poll = async () => {
+    const res = await call('state', { since: rev, models: modelsKey, liveVersions: versions })
+    assert.equal(res.ok, true)
+    if (res.value.revision !== undefined) rev = res.value.revision
+    if (res.value.modelsKey !== undefined) modelsKey = res.value.modelsKey
+    if (res.value.liveVersions) Object.assign(versions, res.value.liveVersions)
+    return res.value
+  }
+
+  // Confirm idle poll is unchanged.
+  const idle = await poll()
+  assert.equal(idle.unchanged, true)
+  assert.equal(idle.liveDelta, undefined)
+
+  // 1. Real secrets.js: set secret, encrypt/decrypt secretStore, and delete secret.
+  const savedSecret = await call('secret-set', { name: 'DELTA_TEST_KEY', value: 's3cr3t', scope: 'all' })
+  assert.equal(savedSecret.ok, true)
+  const afterSecretSave = await poll()
+  assert.equal(afterSecretSave.liveDelta, true)
+  assert.ok('secrets' in afterSecretSave, 'secret-set must invalidate secrets domain')
+  assert.ok(afterSecretSave.secrets.some(s => s.name === 'DELTA_TEST_KEY'))
+
+  const encrypted = await call('secret-encrypt', { passphrase: 'delta-test-passphrase-123' })
+  assert.equal(encrypted.ok, true)
+  const afterEncrypt = await poll()
+  assert.equal(afterEncrypt.liveDelta, true)
+  assert.ok('secretStore' in afterEncrypt, 'secret-encrypt must invalidate secretStore domain')
+  assert.equal(afterEncrypt.secretStore.mode, 'encrypted')
+
+  const decrypted = await call('secret-decrypt', { passphrase: 'delta-test-passphrase-123' })
+  assert.equal(decrypted.ok, true)
+  const afterDecrypt = await poll()
+  assert.equal(afterDecrypt.liveDelta, true)
+  assert.ok('secretStore' in afterDecrypt, 'secret-decrypt must invalidate secretStore domain')
+  assert.equal(afterDecrypt.secretStore.mode, 'plaintext')
+
+  const deletedSecret = await call('secret-delete', { name: 'DELTA_TEST_KEY' })
+  assert.equal(deletedSecret.ok, true)
+  const afterSecretDelete = await poll()
+  assert.equal(afterSecretDelete.liveDelta, true)
+  assert.ok('secrets' in afterSecretDelete, 'secret-delete must invalidate secrets domain')
+  assert.equal(afterSecretDelete.secrets.some(s => s.name === 'DELTA_TEST_KEY'), false)
+
+  // 2. Real api/index.js: create, update, and revoke API token.
+  const createdTok = await call('api-token-create', { name: 'delta-ci', scopes: ['read'] })
+  assert.equal(createdTok.ok, true)
+  const afterTokCreate = await poll()
+  assert.equal(afterTokCreate.liveDelta, true)
+  assert.ok('api' in afterTokCreate, 'api-token-create must invalidate api domain')
+  assert.ok(afterTokCreate.api.tokens.some(tok => tok.keyId === createdTok.value.meta.keyId))
+
+  const updatedTok = await call('api-token-update', { keyId: createdTok.value.meta.keyId, name: 'delta-ci-v2' })
+  assert.equal(updatedTok.ok, true)
+  const afterTokUpdate = await poll()
+  assert.equal(afterTokUpdate.liveDelta, true)
+  assert.ok('api' in afterTokUpdate, 'api-token-update must invalidate api domain')
+  assert.ok(afterTokUpdate.api.tokens.some(tok => tok.name === 'delta-ci-v2'))
+
+  const revokedTok = await call('api-token-revoke', { keyId: createdTok.value.meta.keyId })
+  assert.equal(revokedTok.ok, true)
+  const afterTokRevoke = await poll()
+  assert.equal(afterTokRevoke.liveDelta, true)
+  assert.ok('api' in afterTokRevoke, 'api-token-revoke must invalidate api domain')
+  assert.equal(afterTokRevoke.api.tokens.some(tok => tok.keyId === createdTok.value.meta.keyId), false)
+
+  // 3. Real coordination-db.js + handoffs.js: paused work written directly to coordDb.
+  const db = rt.coordDb
+  const createdWork = db.createWork({
+    workId: 'w-paused-delta',
+    botId: 'bot-1',
+    kind: 'task',
+    originKind: 'user',
+    title: 'Paused delta check',
+    status: 'paused',
+    pauseReason: 'no_progress',
+  })
+  assert.ok(createdWork?.work?.workId)
+  const afterPausedWork = await poll()
+  assert.equal(afterPausedWork.liveDelta, true)
+  assert.ok('work' in afterPausedWork, 'coordDb write must invalidate work domain via changeVersion()')
+  assert.ok('inbox' in afterPausedWork, 'coordDb write must propagate to inbox via DAG')
+  assert.ok(afterPausedWork.work.paused.some(w => w.id === 'w-paused-delta'))
+
+  // 4. Real turns.js: live Map set & delete.
+  rt.live.set('bot-1', { turn: 1, since: 1234, texts: [], shown: 0 })
+  const afterLiveSet = await poll()
+  assert.equal(afterLiveSet.liveDelta, true)
+  assert.ok('work' in afterLiveSet && 'activity' in afterLiveSet, 'rt.live.set must invalidate work and activity')
+  rt.live.delete('bot-1')
+  const afterLiveDel = await poll()
+  assert.equal(afterLiveDel.liveDelta, true)
+  assert.ok('work' in afterLiveDel && 'activity' in afterLiveDel, 'rt.live.delete must invalidate work and activity')
+
+  // 5. Real computer/index.js: takeover and give-back mutate control/holds -> computerLive + inbox.
+  const takeover = await call('computer-takeover', { botId: 'bot-1' })
+  assert.equal(takeover.ok, true)
+  const afterTakeover = await poll()
+  assert.equal(afterTakeover.liveDelta, true)
+  assert.ok('computerLive' in afterTakeover, 'computer-takeover must invalidate computerLive')
+  assert.ok('inbox' in afterTakeover, 'computerLive change must propagate to inbox via DAG')
+  assert.equal(afterTakeover.computerLive.bots['bot-1']?.state, 'user')
+
+  await call('computer-handback', { botId: 'bot-1' })
+  const afterHandback = await poll()
+  assert.equal(afterHandback.liveDelta, true)
+  assert.ok('computerLive' in afterHandback, 'computer-handback must invalidate computerLive')
+  assert.equal(afterHandback.computerLive.bots['bot-1']?.state, 'idle')
+
+  // 6. Real plugins/index.js: reconcilePlugins invalidates plugins domain.
+  await rt.reconcilePlugins()
+  const afterPluginReconcile = await poll()
+  assert.equal(afterPluginReconcile.liveDelta, true)
+  assert.ok('plugins' in afterPluginReconcile, 'reconcilePlugins must invalidate plugins domain')
+
+  // 7. Real connectors/index.js: non-X connector connect/remove invalidates connectors domain.
+  const addedConn = await call('connector-add', { name: 'Delta MCP', url: 'https://example.com/mcp' })
+  assert.equal(addedConn.ok, true)
+  const afterConnAdd = await poll()
+  assert.equal(afterConnAdd.liveDelta, true)
+  assert.ok('connectors' in afterConnAdd, 'connector-add must invalidate connectors domain')
+  const customConn = afterConnAdd.connectors.connectors.find(c => c.name === 'Delta MCP')
+  assert.ok(customConn, 'custom connector must appear in connectors delta')
+  const removedConn = await call('connector-remove', { id: customConn.id })
+  assert.equal(removedConn.ok, true)
+  const afterConnRemove = await poll()
+  assert.equal(afterConnRemove.liveDelta, true)
+  assert.ok('connectors' in afterConnRemove, 'connector-remove must invalidate connectors domain')
+  assert.equal(afterConnRemove.connectors.connectors.some(c => c.id === customConn.id), false)
+
+  // 8. Real side-app.js: expired pending open is swept and invalidates sideAppOpens on poll.
+  const expiredId = 'open-expired-1'
+  rt.sideAppInternals.pendingOpens.set(expiredId, {
+    openId: expiredId,
+    app: 'canvas',
+    sessionId: 'bot-1',
+    descriptor: { v: 1, app: 'canvas', sessionId: 'bot-1', workspaceTag: 't', displayPath: 'a.html' },
+    at: Date.now() - 31 * 60_000,
+  })
+  const afterSweep = await poll()
+  assert.equal(afterSweep.liveDelta, true)
+  assert.ok('sideAppOpens' in afterSweep, 'expired sideAppOpens sweep must invalidate sideAppOpens')
+  assert.equal(rt.sideAppInternals.pendingOpens.has(expiredId), false)
+
+  // 8. Real readOnly transition invalidates readOnly, api, phone, work, activity, inbox via DAG.
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => 'Another host holds the lock'
+  try {
+    const afterRo = await poll()
+    assert.equal(afterRo.liveDelta, true)
+    assert.equal(afterRo.readOnly, 'Another host holds the lock')
+    assert.ok('api' in afterRo, 'readOnly transition must invalidate api')
+    assert.equal(afterRo.api.status, 'readonly')
+    assert.ok('phone' in afterRo, 'readOnly transition must invalidate phone')
+    assert.ok('work' in afterRo, 'readOnly transition must invalidate work')
+    assert.ok('activity' in afterRo, 'readOnly transition must invalidate activity')
+    assert.ok('inbox' in afterRo, 'readOnly transition must invalidate inbox')
+  } finally {
+    rt.readOnly = origReadOnly
+  }
 })

@@ -705,10 +705,12 @@ export function install(rt) {
   let lastProbeTelemetryPrompt
   let lastProbeMemoryReviews
   let lastProbeReleaseNotesKey
-  let lastReadOnlyCoordDataVersion
-  const readCoordDataVersion = (db) => {
-    if (!db) return undefined
+  let lastCoordDb = null
+  let lastCoordChangeVersion
+  const readCoordChangeVersion = (db) => {
+    if (!db || db.isClosed?.()) return undefined
     try {
+      if (typeof db.changeVersion === 'function') return db.changeVersion()
       const row = db.raw?.prepare?.('PRAGMA data_version')?.get?.()
       return row?.data_version
     } catch {
@@ -721,6 +723,9 @@ export function install(rt) {
     const telemetryPrompt = rt.telemetry?.shouldPromptNotice?.() === true
     const memoryReviews = rt.memoryReviews()
     const releaseNotesKey = `${rt.currentReleaseVersion?.() ?? ''}|${state.lastSeenVersion ?? ''}`
+    rt.sweepSideAppOpens?.()
+    const coordDb = ro !== null ? readOnlyCoord() : (rt.existingCoordDb?.() ?? null)
+    const coordVer = readCoordChangeVersion(coordDb)
     if (!probeInitialized) {
       probeInitialized = true
       lastProbeReadOnly = ro
@@ -728,12 +733,14 @@ export function install(rt) {
       lastProbeTelemetryPrompt = telemetryPrompt
       lastProbeMemoryReviews = memoryReviews
       lastProbeReleaseNotesKey = releaseNotesKey
-      lastReadOnlyCoordDataVersion = ro !== null ? readCoordDataVersion(readOnlyCoord()) : undefined
+      lastCoordDb = coordDb
+      lastCoordChangeVersion = coordVer
       return
     }
     if (ro !== lastProbeReadOnly) {
       lastProbeReadOnly = ro
-      bumpLive('readOnly', 'work', 'activity')
+      // DAG in live-versions.js expands `readOnly` to `work`, `activity`, `api`, `phone`, `inbox`.
+      bumpLive('readOnly')
     }
     if (speech !== lastProbeSpeech) {
       lastProbeSpeech = speech
@@ -751,13 +758,12 @@ export function install(rt) {
       lastProbeReleaseNotesKey = releaseNotesKey
       bumpLive('releaseNotes')
     }
-    if (ro !== null) {
-      const db = readOnlyCoord()
-      const ver = readCoordDataVersion(db)
-      if (ver === undefined || ver !== lastReadOnlyCoordDataVersion) {
-        lastReadOnlyCoordDataVersion = ver
-        bumpLive('work', 'activity')
-      }
+    if (coordDb !== lastCoordDb || (coordDb !== null && (coordVer === undefined || coordVer !== lastCoordChangeVersion))) {
+      lastCoordDb = coordDb
+      lastCoordChangeVersion = coordVer
+      // DAG expands `work` -> `inbox`; read-only hosts also refresh `botTails` on external DB writes.
+      if (ro !== null) bumpLive('work', 'activity', 'botTails')
+      else bumpLive('work', 'activity')
     }
   }
 
