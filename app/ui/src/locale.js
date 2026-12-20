@@ -4,7 +4,7 @@
 // host-side tests (`ds-bot/test/frontend-audit-regressions.test.js`) can import it directly.
 
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { pickPreferredLanguageTag, resolveLocale } from '../../src/locale-match.mjs'
+import { pickPreferredLanguageTag, resolveLocale } from '../../../ds-bot/src/shared/locale-match.js'
 
 export { pickPreferredLanguageTag, resolveLocale }
 

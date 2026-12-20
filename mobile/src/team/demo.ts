@@ -7,7 +7,7 @@ import { demoFolderListing, demoUpdateBot, demoUpdateRoom } from './demo-folders
 import { demoSideAsk, demoSideCancel, demoSideClose, demoSideNew } from './demo-side.ts'
 import { ensureUnlock } from './gate'
 import { validateViewAnswer } from '../../../ds-bot/src/deep-view/core-lite.js'
-import type { ChatItem } from '../screens/chat/items.tsx'
+import type { ChatItem } from './chat-types.ts'
 
 // Demo mode (EXPO_PUBLIC_DSB_DEMO=1): no computer, no link. The fixture answers
 // with exactly the shapes the real host returns (channel.js `state` view + live(),

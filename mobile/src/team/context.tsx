@@ -11,15 +11,11 @@ import { registerHostPushEndpoint, setForegroundLinkDialing, setForegroundLinkOn
 import { readNotifyPrefsFromRecord } from './notifications.ts'
 import { onUnifiedPushEvent } from './notifications-native'
 import { DEMO_HELLO, demoLink } from './demo.ts'
+import type { BinaryCall } from './chat-types.ts'
+
+export type { BinaryCall }
 
 export const DEMO = process.env.EXPO_PUBLIC_DSB_DEMO === '1'
-
-export type BinaryCall = <T = unknown>(
-  endpoint: string,
-  payload?: unknown,
-  binary?: Uint8Array,
-  options?: { signal?: AbortSignal },
-) => Promise<{ value: T; binary?: Uint8Array }>
 
 export interface TeamCtx {
   team: TeamState | null

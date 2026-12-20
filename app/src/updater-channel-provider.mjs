@@ -22,7 +22,7 @@ import {
   isNewer,
   normalizeUpdateChannel,
   parseVersion,
-} from './updates.mjs'
+} from './update-version.mjs'
 
 const SAFE_TAG_RE = /^[A-Za-z0-9._+-]+$/u
 const SAFE_CHANNEL_RE = /^[a-z][0-9a-z-]*$/iu

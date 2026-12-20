@@ -1,27 +1,8 @@
 import { failureReasonText, t } from '../../ui/i18n.ts'
 import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
-import type { ChatItem } from './items.tsx'
+import type { ChatItem, RelayReplyData, SettledQuestionData } from '../../team/chat-types.ts'
 
-export interface SettledQuestionData {
-  id?: string
-  question: string
-  detail?: string
-  options?: (string | { label: string })[]
-}
-
-export interface RelayReplyData {
-  kind?: string
-  event?: string
-  botId?: string
-  name?: string
-  color?: string
-  text?: string
-  code?: string
-  status?: number
-  idle?: boolean
-  count?: number
-  names?: string[]
-}
+export type { RelayReplyData, SettledQuestionData }
 
 export const stripLongNote = (text: string) => text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\r?\n/, '')
 
