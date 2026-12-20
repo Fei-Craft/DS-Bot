@@ -723,3 +723,59 @@ test('unlock input appears when status returns locked without canUnlock and hide
   assert.deepEqual(calls.unlock, [['minimal', 'my-pass']])
   assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Unlock key').length, 0, 'ready status omitting canUnlock must hide Unlock key input')
 })
+
+test('prefixed third-party providers allow spaces and long references while op:// stays strict', async () => {
+  const bw = provider('bitwarden', { label: 'Bitwarden', referencePrefix: 'bw://', referenceHint: 'bw://vault/item/field' })
+  const add = await loadSecretCard()
+  const calls = {}
+  const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [builtinProvider, bw] } }
+  const props = { roster, actions: makeActions(calls), run: p => Promise.resolve(p), Section }
+  let tree = add.render(add.SecretsPage, props)
+  add.buttonWithText(tree, 'Add a key').props.onClick()
+  tree = add.render(add.SecretsPage, props)
+  add.buttonWithText(tree, 'Bitwarden').props.onClick()
+  tree = add.render(add.SecretsPage, props)
+  add.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Key name')[0].props.onChange({ target: { value: 'BW_KEY' } })
+  tree = add.render(add.SecretsPage, props)
+  const refInput = () => add.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Bitwarden reference')[0]
+  const saveKey = () => add.findAll(tree, n => n.type === 'button' && add.textOf(n).trim() === 'Save key')[0]
+
+  // Bare prefix and control chars stay rejected.
+  refInput().props.onChange({ target: { value: 'bw://' } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, true)
+  refInput().props.onChange({ target: { value: 'bw://My Vault\u0001Key' } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, true)
+
+  // References > 512 chars are allowed for non-1Password third-party providers.
+  refInput().props.onChange({ target: { value: `bw://${'a'.repeat(550)}` } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, false)
+
+  // Spaces inside item/vault names work and trim cleanly on save.
+  refInput().props.onChange({ target: { value: '  bw://My Vault/API Key/password  ' } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, false)
+  saveKey().props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.set), [{ name: 'BW_KEY', purpose: '', reference: 'bw://My Vault/API Key/password', providerId: 'bitwarden', scope: 'all' }])
+
+  // SecretCard also accepts prefixed third-party references containing spaces.
+  const card = await loadSecretCard()
+  const cardCalls = {}
+  const bot = { id: 'b1', name: 'Chief' }
+  const cardActions = { holdCard: () => () => {}, secretSet: payload => { cardCalls.set = payload; return Promise.resolve(true) }, secretCancel: () => Promise.resolve(true) }
+  const cardRoster = { bots: [bot], byId: { b1: bot }, secrets: [], secretStore: { providers: [builtinProvider, bw] } }
+  const cardProps = { sessionId: 'b1', bot, request: { id: 'r-bw', kind: 'fill', name: 'BW_KEY' }, roster: cardRoster, actions: cardActions }
+  tree = card.render(card.SecretCard, cardProps)
+  card.buttonWithText(tree, 'Bitwarden').props.onClick()
+  tree = card.render(card.SecretCard, cardProps)
+  card.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Bitwarden reference')[0].props.onChange({ target: { value: 'bw://My Vault/API Key/password' } })
+  tree = card.render(card.SecretCard, cardProps)
+  const submit = card.findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0]
+  assert.equal(submit.props.disabled, false)
+  submit.props.onClick()
+  await tick()
+  assert.deepEqual(plain(cardCalls.set), { requestId: 'r-bw', reference: 'bw://My Vault/API Key/password', providerId: 'bitwarden', scope: 'all' })
+})

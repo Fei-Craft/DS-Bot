@@ -56,16 +56,14 @@ const hasControlChar = (value) => {
 }
 
 // op:// keeps its strict built-in syntax; any other provider gets the basic shape
-// its own referencePrefix declares, and the host does the final validation. A
-// provider with no prefix delegates the reference shape to its own isReference.
+// its own referencePrefix declares, and the host does the final validation.
 const validProviderReference = (provider, value) => {
   const trimmed = String(value ?? '').trim()
-  if (trimmed.length === 0 || trimmed.length > MAX_OP_REF_LENGTH || !provider) return false
+  if (trimmed.length === 0 || !provider) return false
   if (provider.kind === 'onepassword' || provider.referencePrefix === 'op://') return validOpRef(trimmed)
   const prefix = typeof provider.referencePrefix === 'string' ? provider.referencePrefix : ''
   if (prefix === '') return !hasControlChar(trimmed)
-  if (!trimmed.startsWith(prefix) || trimmed.length === prefix.length) return false
-  return !/\s/.test(trimmed) && !hasControlChar(trimmed)
+  return trimmed.startsWith(prefix) && trimmed.length > prefix.length && !hasControlChar(trimmed)
 }
 
 const inLocalWindow = () => {

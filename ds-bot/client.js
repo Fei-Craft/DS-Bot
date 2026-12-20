@@ -69152,12 +69152,11 @@ var hasControlChar = (value) => {
 };
 var validProviderReference = (provider, value) => {
   const trimmed2 = String(value ?? "").trim();
-  if (trimmed2.length === 0 || trimmed2.length > MAX_OP_REF_LENGTH || !provider) return false;
+  if (trimmed2.length === 0 || !provider) return false;
   if (provider.kind === "onepassword" || provider.referencePrefix === "op://") return validOpRef(trimmed2);
   const prefix = typeof provider.referencePrefix === "string" ? provider.referencePrefix : "";
   if (prefix === "") return !hasControlChar(trimmed2);
-  if (!trimmed2.startsWith(prefix) || trimmed2.length === prefix.length) return false;
-  return !/\s/.test(trimmed2) && !hasControlChar(trimmed2);
+  return trimmed2.startsWith(prefix) && trimmed2.length > prefix.length && !hasControlChar(trimmed2);
 };
 var inLocalWindow = () => {
   const loc = typeof location !== "undefined" && location !== null ? location : typeof window !== "undefined" && window !== null ? window.location : void 0;

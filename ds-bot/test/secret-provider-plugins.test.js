@@ -1420,3 +1420,70 @@ test('isTrustedSecretProviderWindow rejects userinfo, path, query, hash, and whi
     assert.equal(isTrustedSecretProviderWindow(rejected), false, `expected reject for ${JSON.stringify(rejected)}`)
   }
 })
+
+test('in-flight transient resolution does not overwrite an updated secret or revive a deleted secret', async (t) => {
+  const { rt, call } = makeRuntime(t, {
+    secrets: [
+      { name: 'ROTATED_TOTP', kind: 'external', providerId: 'fakevault', reference: 'fv://item/old/totp', scope: 'all', createdAt: 1, updatedAt: 1 },
+      { name: 'DELETED_TOTP', kind: 'external', providerId: 'fakevault', reference: 'fv://item/del/totp', scope: 'all', createdAt: 2, updatedAt: 2 },
+    ],
+  })
+  await rt.load()
+  const oldGate = Promise.withResolvers()
+  const delGate = Promise.withResolvers()
+  const driver = {
+    kind: 'fakevault',
+    label: 'Fake Vault',
+    referencePrefix: 'fv://',
+    isReference: value => typeof value === 'string' && value.startsWith('fv://'),
+    isTransientReference: ref => ref.endsWith('/totp'),
+    readBatch: async (_config, refs) => {
+      if (refs.includes('fv://item/old/totp')) {
+        await oldGate.promise
+        return new Map(refs.map(ref => [ref, `stale:${ref}`]))
+      }
+      if (refs.includes('fv://item/del/totp')) {
+        await delGate.promise
+        return new Map(refs.map(ref => [ref, `orphan:${ref}`]))
+      }
+      return new Map(refs.map(ref => [ref, `fresh:${ref}`]))
+    },
+  }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  // 1. Start resolving old transient reference; update secret to new reference and resolve it first.
+  const stalePending = rt.resolveExternalForBot('m1', { names: ['ROTATED_TOTP'] })
+  await new Promise(resolve => setImmediate(resolve))
+  const updated = await call('secret-set', {
+    name: 'ROTATED_TOTP',
+    reference: 'fv://item/new/totp',
+    providerId: 'fakevault',
+    scope: 'all',
+  })
+  assert.equal(updated.ok, true, JSON.stringify(updated.error))
+  const freshOutcome = await rt.resolveExternalForBot('m1', { names: ['ROTATED_TOTP'] })
+  assert.deepEqual(freshOutcome, { resolved: 1, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('ROTATED_TOTP'), 'fresh:fv://item/new/totp')
+
+  // When the stale resolution finishes, it must fail closed and leave the fresh value untouched.
+  oldGate.resolve()
+  const staleOutcome = await stalePending
+  assert.equal(staleOutcome.resolved, 0)
+  assert.equal(staleOutcome.failed, 1)
+  assert.match(staleOutcome.errors.ROTATED_TOTP, /changed during resolution/)
+  assert.equal(rt.secretValue('ROTATED_TOTP'), 'fresh:fv://item/new/totp')
+
+  // 2. Start resolving transient secret, delete it mid-flight, then settle readBatch:
+  //    must not report resolved or store an orphaned transient entry.
+  const deletedPending = rt.resolveExternalForBot('m1', { names: ['DELETED_TOTP'] })
+  await new Promise(resolve => setImmediate(resolve))
+  const deleted = await call('secret-delete', { name: 'DELETED_TOTP' })
+  assert.equal(deleted.ok, true, JSON.stringify(deleted.error))
+  delGate.resolve()
+  const deletedOutcome = await deletedPending
+  assert.equal(deletedOutcome.resolved, 0)
+  assert.equal(deletedOutcome.failed, 1)
+  assert.match(deletedOutcome.errors.DELETED_TOTP, /changed during resolution/)
+  assert.equal(rt.secretValue('DELETED_TOTP'), undefined)
+})

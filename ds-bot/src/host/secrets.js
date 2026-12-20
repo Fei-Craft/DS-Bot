@@ -1727,10 +1727,15 @@ export function install(rt) {
     const errors = {}
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
-      // A lock, provider switch or uninstall bumped this provider's generation while the
-      // driver call was in flight. Even a driver that ignores AbortSignal must not refill
-      // the cache or the environment with its late answer.
-      if (versions.get(item.providerId) !== externalRefreshVersion(item.providerId).join('\0')) {
+      // A lock, provider switch, uninstall, or secret update/delete while the driver call
+      // was in flight invalidates the stale answer so it never overwrites a newer entry
+      // or leaves an orphaned transient timer behind.
+      const liveSecret = secrets.get(item.name)
+      const secretStillMatches = liveSecret !== undefined
+        && liveSecret.kind === 'external'
+        && liveSecret.providerId === item.providerId
+        && liveSecret.reference === item.reference
+      if (versions.get(item.providerId) !== externalRefreshVersion(item.providerId).join('\0') || !secretStillMatches) {
         failed += 1
         errors[item.name] = 'External secret changed during resolution.'
         if (hadBefore[i] === undefined) changedAny = true
