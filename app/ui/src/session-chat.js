@@ -1507,7 +1507,7 @@ const SessionToolRow = memo(function SessionToolRow({
       useBrowserPages,
       useComputer,
       actions,
-    }), callTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, { key: block.callId, block, sessionId, useWork })))
+    }), callTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, { key: block.callId, block, sessionId, botId: bot?.id ?? null, turn: block.turn ?? row.turn, useWork })))
   }
 
   const renderToolFallback = (ownerProps) => {
