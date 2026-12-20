@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark, RoomAvatar, dmPreparingOf } from './mark.js'
 import { Elapsed, Shimmer, PHRASES, localActivityNote, workPhrase } from './cells.js'
@@ -375,24 +375,70 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   // Only rows that take the activity row's place grow out of it.
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300)
   const host = useRunningHost(!away && (running || moveAt !== 0 || preparing || phase !== null))
-  if (!host || phase === null || !shown) return null
+  // Pre-mount a persistent polite status node outside the conditional portal so screen readers
+  // reliably announce the initial phrase, and throttle rapid mode/prepare switches.
+  const livePhrase = !away && phase === 'in' && shown?.text ? `${shown.text}…` : ''
+  const [liveAnnouncement, setLiveAnnouncement] = useState('')
+  const liveAnnounceRef = useRef({ lastText: '', lastAt: 0, timer: null })
+  useEffect(() => {
+    const state = liveAnnounceRef.current
+    if (!livePhrase) {
+      if (state.timer) { clearTimeout(state.timer); state.timer = null }
+      state.lastText = ''
+      state.lastAt = 0
+      setLiveAnnouncement('')
+      return undefined
+    }
+    if (livePhrase === state.lastText) return undefined
+    const now = Date.now()
+    const elapsed = now - state.lastAt
+    if (state.lastAt === 0 || elapsed >= PHRASE_HOLD_MS) {
+      if (state.timer) { clearTimeout(state.timer); state.timer = null }
+      state.lastText = livePhrase
+      state.lastAt = now
+      setLiveAnnouncement(livePhrase)
+      return undefined
+    }
+    if (state.timer) clearTimeout(state.timer)
+    state.timer = setTimeout(() => {
+      state.timer = null
+      state.lastText = livePhrase
+      state.lastAt = Date.now()
+      setLiveAnnouncement(livePhrase)
+    }, PHRASE_HOLD_MS - elapsed)
+    return undefined
+  }, [livePhrase])
+  useEffect(() => () => {
+    if (liveAnnounceRef.current.timer) {
+      clearTimeout(liveAnnounceRef.current.timer)
+      liveAnnounceRef.current.timer = null
+    }
+  }, [])
+  const liveStatus = h('span', {
+    key: 'typing-live',
+    className: 'bt-sr bt-typing-live',
+    role: 'status',
+    'aria-live': 'polite',
+    'aria-atomic': 'true',
+    'data-bt-typing-live': '',
+  }, liveAnnouncement)
+  if (!host || phase === null || !shown) return liveStatus
   const exiting = phase === 'out'
   const elapsedAt = moveAt !== 0 ? moveAt : preparing ? (dmPrep.since || turnAt || runAt.current) : Math.max(turnAt ?? runAt.current, inputAt)
   const textContent = [
     h('span', {
       key: 'status',
       className: 'bt-typing-status',
-      role: 'status',
-      'aria-live': 'polite',
-      'aria-atomic': 'true',
     }, h('span', { key: `${shown.key}:${shown.at}`, className: 'bt-typing-label' }, h(Shimmer, null, `${shown.text}…`))),
     elapsedAt > 0 ? h(Elapsed, { key: 'time', at: elapsedAt, className: 'bt-typing-time', ariaHidden: true }) : null,
   ]
-  return createPortal(h('div', {
-    className: 'bt-typing',
-    'data-exiting': exiting ? '' : undefined,
-  },
+  return h(Fragment, null,
+    liveStatus,
+    createPortal(h('div', {
+      className: 'bt-typing',
+      'data-exiting': exiting ? '' : undefined,
+    },
     h('span', { className: 'bt-typing-mark', 'aria-hidden': true },
       bot ? h(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : h(RoomAvatar, { room, roster, size: 28 })),
-    h('span', { className: 'bt-typing-text' }, ...textContent)), host)
+    h('span', { className: 'bt-typing-text' }, ...textContent)), host))
 }

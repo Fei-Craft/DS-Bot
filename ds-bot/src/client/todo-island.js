@@ -39,6 +39,7 @@ export function TodoIslandPod({ todos, open = false, onToggle }) {
     open,
     onClick: onToggle,
     live: 'polite',
+    livePriority: 1,
     announcement: `${summary} (${doneCount}/${items.length})`,
     barClassName: 'bt-todo-island-bar',
     barAttrs: {

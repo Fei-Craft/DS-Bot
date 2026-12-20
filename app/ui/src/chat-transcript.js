@@ -1205,41 +1205,85 @@ export const Transcript = memo(function Transcript({
   const [replyAnnouncement, setReplyAnnouncement] = useState('')
   const replyAnnounceTickRef = useRef(0)
   const dmWritingTurn = dmWriting ? (dmChat.log.writing?.turn ?? null) : null
-  const dmAssistantCount = useMemo(() => {
-    if (isRoom || !Array.isArray(dmChat.log?.events)) return 0
+  const dmAssistantMeta = useMemo(() => {
+    if (isRoom || !Array.isArray(dmChat.log?.events)) return { count: 0, maxSeq: -1 }
     let count = 0
+    let maxSeq = -1
     for (const ev of dmChat.log.events) {
-      if (ev?.type === 'assistant/message') count += 1
+      if (ev?.type === 'assistant/message') {
+        count += 1
+        if (typeof ev.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq
+      }
     }
-    return count
+    return { count, maxSeq }
   }, [isRoom, dmChat.log?.events])
-  const dmReplyRef = useRef({ sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, assistantCount: dmAssistantCount })
+  const dmReplyRef = useRef({
+    sessionId: viewedSessionId,
+    writing: dmWriting,
+    turn: dmWritingTurn,
+    baselineCount: dmAssistantMeta.count,
+    baselineMaxSeq: dmAssistantMeta.maxSeq,
+    pending: null,
+  })
   useEffect(() => {
     if (isRoom) {
-      dmReplyRef.current = { sessionId: null, writing: false, turn: null, assistantCount: 0 }
+      dmReplyRef.current = { sessionId: null, writing: false, turn: null, baselineCount: 0, baselineMaxSeq: -1, pending: null }
       return
     }
     const prev = dmReplyRef.current
     if (prev.sessionId !== viewedSessionId) {
-      dmReplyRef.current = { sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, assistantCount: dmAssistantCount }
+      dmReplyRef.current = {
+        sessionId: viewedSessionId,
+        writing: dmWriting,
+        turn: dmWritingTurn,
+        baselineCount: dmAssistantMeta.count,
+        baselineMaxSeq: dmAssistantMeta.maxSeq,
+        pending: null,
+      }
       setReplyAnnouncement('')
       return
     }
-    if (dmWriting && !prev.writing) {
-      setReplyAnnouncement('')
-    } else if (prev.writing && !dmWriting && !dmChat.loading && !dmChat.terminalError) {
-      const hasCompletedReply = dmAssistantCount > prev.assistantCount
-        || (prev.turn !== null
+    let pending = dmChat.terminalError ? null : prev.pending
+    let baselineCount = prev.baselineCount
+    let baselineMaxSeq = prev.baselineMaxSeq
+    if (dmWriting) {
+      if (!prev.writing) {
+        setReplyAnnouncement('')
+        baselineCount = dmAssistantMeta.count
+        baselineMaxSeq = dmAssistantMeta.maxSeq
+        pending = null
+      }
+    } else {
+      if (prev.writing && !dmChat.terminalError) {
+        pending = { turn: prev.turn, baselineCount: prev.baselineCount, baselineMaxSeq: prev.baselineMaxSeq }
+      }
+      if (pending && !dmChat.loading && !dmChat.terminalError) {
+        const hasTurnReply = pending.turn !== null
           && Array.isArray(dmChat.log?.events)
-          && dmChat.log.events.some(ev => ev?.type === 'assistant/message' && ev.data?.turn === prev.turn))
-      if (hasCompletedReply) {
-        const sender = bot?.name || name || t('a Bot')
-        const pad = (++replyAnnounceTickRef.current % 2) === 1 ? '\u200B' : ''
-        setReplyAnnouncement(`${t('New reply from {name}', { name: sender })}${pad}`)
+          && dmChat.log.events.some(ev => ev?.type === 'assistant/message' && ev.data?.turn === pending.turn)
+        const hasNewSeqReply = dmAssistantMeta.maxSeq > pending.baselineMaxSeq
+        const hasCountReply = dmAssistantMeta.maxSeq < 0 && !dmChat.paging && dmAssistantMeta.count > pending.baselineCount
+        if (hasTurnReply || hasNewSeqReply || hasCountReply) {
+          const sender = bot?.name || name || t('a Bot')
+          const pad = (++replyAnnounceTickRef.current % 2) === 1 ? '\u200B' : ''
+          setReplyAnnouncement(`${t('New reply from {name}', { name: sender })}${pad}`)
+          pending = null
+        }
+      }
+      if (!pending) {
+        baselineCount = dmAssistantMeta.count
+        baselineMaxSeq = dmAssistantMeta.maxSeq
       }
     }
-    dmReplyRef.current = { sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, assistantCount: dmAssistantCount }
-  }, [isRoom, viewedSessionId, dmWriting, dmWritingTurn, dmAssistantCount, dmChat.loading, dmChat.terminalError, dmChat.log?.events, bot?.name, name])
+    dmReplyRef.current = {
+      sessionId: viewedSessionId,
+      writing: dmWriting,
+      turn: dmWriting ? (dmWritingTurn ?? prev.turn) : null,
+      baselineCount,
+      baselineMaxSeq,
+      pending,
+    }
+  }, [isRoom, viewedSessionId, dmWriting, dmWritingTurn, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, bot?.name, name])
 
   const roomReplyRef = useRef({ roomId: null, seeded: false, seen: new Set() })
   useEffect(() => {

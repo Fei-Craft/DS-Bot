@@ -23,6 +23,7 @@ export function LearningIslandPod({ proposals, open, onToggle, actions, onFailur
     open,
     onClick: onToggle,
     live: 'polite',
+    livePriority: 3,
     announcement: `${label} · ${proposals.length}`,
     barClassName: 'bt-learning-island-bar',
     panel: h(IslandPanel, { label: t('Awaiting approval'), className: 'bt-learning-island-panel' },

@@ -4,8 +4,7 @@
 // Every top-of-conversation notification, status pod, approval deck, background-task
 // deck, goal bar, pending-learning review, or connection alert mounts inside this single
 // morphing glass surface rather than inventing ad-hoc top banners or popups.
-import * as React from 'react'
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, createElement as h, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, reducedMotion, spring, useMorph } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
@@ -39,43 +38,103 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', class
       : null)
 }
 
-const IslandLiveContext = typeof React.createContext === 'function' ? React.createContext(null) : null
-const useIslandLiveContext = IslandLiveContext && typeof React.useContext === 'function'
-  ? () => React.useContext(IslandLiveContext)
-  : () => null
+const IslandLiveContext = /* @__PURE__ */ createContext(null)
+const ISLAND_LIVE_POLITE_THROTTLE_MS = 1000
+
+function pickLiveEntry(entries, politeness) {
+  let best = null
+  for (const entry of entries.values()) {
+    if (entry.politeness !== politeness || !entry.text) continue
+    if (!best || entry.priority > best.priority || (entry.priority === best.priority && entry.seq > best.seq)) {
+      best = entry
+    }
+  }
+  return best
+}
 
 export function useIslandLiveRegion() {
   const entriesRef = useRef(new Map())
+  const seqRef = useRef(0)
+  const politeMetaRef = useRef({ lastAt: 0, timer: null })
   const [liveState, setLiveState] = useState({ polite: '', assertive: '' })
-  const channel = useMemo(() => ({
-    report(token, politeness, text) {
-      if (politeness !== 'polite' && politeness !== 'assertive') {
-        this.clear(token)
+  useEffect(() => () => {
+    if (politeMetaRef.current.timer) {
+      clearTimeout(politeMetaRef.current.timer)
+      politeMetaRef.current.timer = null
+    }
+  }, [])
+  const channel = useMemo(() => {
+    const commit = (politeness) => {
+      const nextText = pickLiveEntry(entriesRef.current, politeness)?.text ?? ''
+      setLiveState(cur => (cur[politeness] === nextText ? cur : { ...cur, [politeness]: nextText }))
+      return nextText
+    }
+    const schedulePolite = () => {
+      const meta = politeMetaRef.current
+      const best = pickLiveEntry(entriesRef.current, 'polite')
+      if (!best) {
+        if (meta.timer) { clearTimeout(meta.timer); meta.timer = null }
+        meta.lastAt = 0
+        setLiveState(cur => (cur.polite === '' ? cur : { ...cur, polite: '' }))
         return
       }
-      const prev = entriesRef.current.get(token)
-      if (prev && prev.politeness === politeness && prev.text === text) return
-      entriesRef.current.set(token, { politeness, text })
-      setLiveState((cur) => {
-        let next = cur
-        if (prev && prev.politeness !== politeness && next[prev.politeness] === prev.text) {
-          next = { ...next, [prev.politeness]: '' }
+      const now = Date.now()
+      const elapsed = now - meta.lastAt
+      if (meta.lastAt === 0 || elapsed >= ISLAND_LIVE_POLITE_THROTTLE_MS) {
+        if (meta.timer) { clearTimeout(meta.timer); meta.timer = null }
+        meta.lastAt = now
+        commit('polite')
+        return
+      }
+      if (!meta.timer) {
+        meta.timer = setTimeout(() => {
+          meta.timer = null
+          const next = commit('polite')
+          meta.lastAt = next ? Date.now() : 0
+        }, ISLAND_LIVE_POLITE_THROTTLE_MS - elapsed)
+      }
+    }
+    return {
+      report(token, politeness, text, priority = 0) {
+        if (politeness !== 'polite' && politeness !== 'assertive') {
+          this.clear(token)
+          return
         }
-        if (text) {
-          if (next[politeness] !== text) next = { ...next, [politeness]: text }
-        } else if (prev && next[politeness] === prev.text) {
-          next = { ...next, [politeness]: '' }
+        const prev = entriesRef.current.get(token)
+        if (prev && prev.politeness === politeness && prev.text === text && prev.priority === priority) return
+        entriesRef.current.set(token, { politeness, text, priority, seq: ++seqRef.current })
+        if (prev && prev.politeness !== politeness) {
+          if (prev.politeness === 'polite') schedulePolite()
+          else commit('assertive')
         }
-        return next
-      })
-    },
-    clear(token) {
-      const prev = entriesRef.current.get(token)
-      if (!prev) return
-      entriesRef.current.delete(token)
-      setLiveState(cur => (cur[prev.politeness] === prev.text ? { ...cur, [prev.politeness]: '' } : cur))
-    },
-  }), [])
+        if (politeness === 'assertive') {
+          commit('assertive')
+        } else {
+          schedulePolite()
+        }
+      },
+      clear(token) {
+        const prev = entriesRef.current.get(token)
+        if (!prev) return
+        entriesRef.current.delete(token)
+        if (prev.politeness === 'assertive') {
+          commit('assertive')
+          return
+        }
+        const remaining = pickLiveEntry(entriesRef.current, 'polite')
+        if (!remaining) {
+          if (politeMetaRef.current.timer) {
+            clearTimeout(politeMetaRef.current.timer)
+            politeMetaRef.current.timer = null
+          }
+          politeMetaRef.current.lastAt = 0
+          setLiveState(cur => (cur.polite === '' ? cur : { ...cur, polite: '' }))
+          return
+        }
+        setLiveState(cur => (cur.polite === prev.text ? { ...cur, polite: remaining.text } : cur))
+      },
+    }
+  }, [])
   return { channel, polite: liveState.polite, assertive: liveState.assertive }
 }
 
@@ -98,17 +157,16 @@ export function IslandLiveNodes({ polite, assertive }) {
 }
 
 export function IslandLiveScope({ channel, children }) {
-  return IslandLiveContext?.Provider
-    ? h(IslandLiveContext.Provider, { value: channel, children }, children)
-    : children
+  return h(IslandLiveContext.Provider, { value: channel }, children)
 }
 
 // Persistent pre-mounted live region host for DynamicIsland pods so screen readers
 // reliably announce the initial message when a conditional pod mounts for the first time.
 export function IslandLiveProvider({ children }) {
   const ownLive = useIslandLiveRegion()
-  const content = h(Fragment, null, children, h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }))
-  return h(IslandLiveScope, { channel: ownLive.channel, children: content }, content)
+  return h(IslandLiveContext.Provider, { value: ownLive.channel },
+    children,
+    h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }))
 }
 
 const ISLAND_EXIT_MS = 230
@@ -187,6 +245,7 @@ export function IslandPod({
   expandable = true,
   onClick = null,
   live = 'off',
+  livePriority = 0,
   announcement = null,
   className = '',
   barClassName = '',
@@ -220,7 +279,7 @@ export function IslandPod({
     : typeof label === 'string' || typeof label === 'number'
       ? String(label)
       : ''
-  const liveChannel = useIslandLiveContext()
+  const liveChannel = useContext(IslandLiveContext)
   const podTokenRef = useRef(null)
   if (!podTokenRef.current) podTokenRef.current = Symbol('island-pod')
   useEffect(() => {
@@ -230,9 +289,12 @@ export function IslandPod({
       liveChannel.clear(token)
       return undefined
     }
-    liveChannel.report(token, live, liveText)
-    return () => liveChannel.clear(token)
-  }, [liveChannel, liveRole, live, liveText])
+    liveChannel.report(token, live, liveText, livePriority)
+    return undefined
+  }, [liveChannel, liveRole, live, liveText, livePriority])
+  useEffect(() => () => {
+    liveChannel?.clear(podTokenRef.current)
+  }, [liveChannel])
   // Keep status/alert live region outside interactive <button> so native button role stays intact.
   // When mounted inside DynamicIsland / IslandLiveProvider, route announcements through its
   // pre-mounted live region instead of inserting a fresh role="status" node with initial text.
@@ -316,6 +378,15 @@ function IslandDismiss({ island, close }) {
   return null
 }
 
+function isKeyboardFocus(target) {
+  if (!target || typeof target.matches !== 'function') return true
+  try {
+    return target.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
 // The single canonical morphing top surface of DS Bot.
 // Accepts the primary `pill` plus an ordered list of active `pods`:
 //   { id: string, node: ReactNode, open?: boolean, hoverOnly?: boolean }
@@ -338,7 +409,9 @@ export function DynamicIsland({
   const suppressFocusReveal = useRef(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
-  const parentLive = useIslandLiveContext()
+  const focusedRef = useRef(false)
+  focusedRef.current = focused
+  const parentLive = useContext(IslandLiveContext)
   const ownLive = useIslandLiveRegion()
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
@@ -367,8 +440,9 @@ export function DynamicIsland({
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
     leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
   } : undefined
-  const onFocus = hoverReveal ? () => {
+  const onFocus = hoverReveal ? (event) => {
     if (suppressFocusReveal.current) return
+    if (!focusedRef.current && !isKeyboardFocus(event?.target)) return
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     setFocused(true)
@@ -424,8 +498,8 @@ export function DynamicIsland({
         visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
           idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
           entry.node)))
-  const wrappedPods = !parentLive && IslandLiveContext?.Provider
-    ? h(IslandLiveContext.Provider, { value: ownLive.channel, children: podsEl }, podsEl)
+  const wrappedPods = !parentLive
+    ? h(IslandLiveContext.Provider, { value: ownLive.channel }, podsEl)
     : podsEl
 
   return h('div', {

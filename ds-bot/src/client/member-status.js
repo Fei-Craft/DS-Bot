@@ -255,6 +255,7 @@ export function MemberWorkIslandPod({
     expandable: model.expandable,
     onClick: onBarClick,
     live: 'polite',
+    livePriority: 1,
     announcement: model.ariaLabel,
     barClassName: 'bt-mw-island-bar',
     barAttrs: {

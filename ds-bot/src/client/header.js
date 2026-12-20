@@ -57,6 +57,7 @@ export function ConnectionIslandPod({ status, onReconnect }) {
     label,
     expandable: false,
     live: isError ? 'assertive' : 'polite',
+    livePriority: 4,
     announcement: label,
     barAttrs: {
       'data-tone': isError ? 'error' : 'warn',
@@ -549,7 +550,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill })
     : null
   const islandSlot = showIsland
-    ? h(IslandLiveScope, { channel: islandLive.channel, children: goalIsland }, goalIsland)
+    ? h(IslandLiveScope, { channel: islandLive.channel }, goalIsland)
     : pill
   return h('div', { ref: headRef, className: 'bt-head' },
     islandSlot,

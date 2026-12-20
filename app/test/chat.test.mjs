@@ -2856,6 +2856,30 @@ test('ChatTranscript keeps role="feed" on .dsb-flow and announces completed DM r
     tree()
     await tick()
     assert.equal(liveText(tree()), 'New reply from Bot')
+
+    // Race condition: turn 2 stream ends (writing=false) one render BEFORE assistant/message lands.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 3, time: 200, data: { turn: 2 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a2', revision: 6, turn: 2, step: 1, startedAfterSeq: 3 } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', revision: 7, index: 0, time: 210, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', revision: 8, index: 1, time: 211, chunk: { type: 'text-delta', index: 0, text: 'Second reply' } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'new turn clears previous announcement while streaming')
+
+    // Stream end arrives first, without assistant/message yet.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a2', revision: 9, index: 2 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'does not announce before assistant/message lands')
+
+    // assistant/message lands on a later frame -> pending turn consumes and announces once.
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 4, time: 220, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Second reply' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'announces once assistant/message lands after writing=false')
   } finally {
     unmount()
   }

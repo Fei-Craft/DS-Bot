@@ -469,6 +469,66 @@ test('DynamicIsland and IslandLiveProvider pre-mount empty live regions and rout
   assert.equal(textOf(findAll(hosted, n => n.props?.['data-bt-island-live'] === 'assertive')[0]), 'Offline')
 })
 
+test('useIslandLiveRegion throttles rapid polite pod updates, respects livePriority, and falls back on unmount', () => {
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  const timers = new Map()
+  let nextTimerId = 1
+  const { ui, h, render } = loadUi()
+  const pill = h('button', { type: 'button', className: 'bt-pill' }, 'Bot')
+
+  try {
+    globalThis.setTimeout = (cb) => {
+      const id = nextTimerId++
+      timers.set(id, cb)
+      return id
+    }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. First polite pod announces immediately.
+    const props1 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (1/3)' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props1)
+    let tree = render(ui.DynamicIsland, props1)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (1/3)')
+
+    // 2. Rapid concurrent updates within the throttle window coalesce and pick the higher-priority pod.
+    const props2 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (2/3)' }) },
+        { id: 'learning', node: h(ui.IslandPod, { label: 'Approval', live: 'polite', livePriority: 3, announcement: 'Awaiting approval · 1' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props2)
+    tree = render(ui.DynamicIsland, props2)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (1/3)', 'rapid polite updates are throttled')
+    assert.equal(timers.size, 1, 'single coalescing throttle timer scheduled')
+    for (const cb of [...timers.values()]) cb()
+    timers.clear()
+    tree = render(ui.DynamicIsland, props2)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Awaiting approval · 1', 'highest-priority polite pod wins when throttle window flushes')
+
+    // 3. Unmounting the active higher-priority pod falls back to the remaining active pod instead of clearing.
+    const props3 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (2/3)' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props3)
+    tree = render(ui.DynamicIsland, props3)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (2/3)', 'unmounting active pod falls back to remaining active pod')
+  } finally {
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
 test('DynamicIsland hoverReveal expands on focus, stays open while focus remains inside, and collapses on blur or Escape with focus return', () => {
   const docListeners = new Map()
   const fakeDoc = {
@@ -540,8 +600,15 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 0)
     tree.props.ref.current = fakeIslandEl
 
-    // 2. Keyboard focus expands hoverReveal pods.
-    tree.props.onFocus()
+    // 1b. Mouse-click focus (:focus-visible === false) must NOT expand hoverReveal pods.
+    tree.props.onFocus({ target: { matches: () => false } })
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], true, 'pointer focus must not stick hoverReveal open')
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 0)
+
+    // 2. Keyboard focus (:focus-visible === true) expands hoverReveal pods.
+    tree.props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
     tree = render(ui.DynamicIsland, props)
     currentTree = tree
     assert.equal(tree.props['data-compact'], undefined)

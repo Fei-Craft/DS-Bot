@@ -49787,7 +49787,6 @@ var DIALOG_CSS = `
 `;
 
 // src/client/ui/island.js
-var React2 = __toESM(require("react"), 1);
 var import_react12 = require("react");
 init_i18n();
 function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", className = "" }) {
@@ -49822,40 +49821,107 @@ function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite"
     }, shown ? label : "") : null
   );
 }
-var IslandLiveContext = typeof React2.createContext === "function" ? React2.createContext(null) : null;
-var useIslandLiveContext = IslandLiveContext && typeof React2.useContext === "function" ? () => React2.useContext(IslandLiveContext) : () => null;
+var IslandLiveContext = /* @__PURE__ */ (0, import_react12.createContext)(null);
+var ISLAND_LIVE_POLITE_THROTTLE_MS = 1e3;
+function pickLiveEntry(entries3, politeness) {
+  let best = null;
+  for (const entry of entries3.values()) {
+    if (entry.politeness !== politeness || !entry.text) continue;
+    if (!best || entry.priority > best.priority || entry.priority === best.priority && entry.seq > best.seq) {
+      best = entry;
+    }
+  }
+  return best;
+}
 function useIslandLiveRegion() {
   const entriesRef = (0, import_react12.useRef)(/* @__PURE__ */ new Map());
+  const seqRef = (0, import_react12.useRef)(0);
+  const politeMetaRef = (0, import_react12.useRef)({ lastAt: 0, timer: null });
   const [liveState, setLiveState] = (0, import_react12.useState)({ polite: "", assertive: "" });
-  const channel3 = (0, import_react12.useMemo)(() => ({
-    report(token, politeness, text) {
-      if (politeness !== "polite" && politeness !== "assertive") {
-        this.clear(token);
+  (0, import_react12.useEffect)(() => () => {
+    if (politeMetaRef.current.timer) {
+      clearTimeout(politeMetaRef.current.timer);
+      politeMetaRef.current.timer = null;
+    }
+  }, []);
+  const channel3 = (0, import_react12.useMemo)(() => {
+    const commit = (politeness) => {
+      const nextText2 = pickLiveEntry(entriesRef.current, politeness)?.text ?? "";
+      setLiveState((cur) => cur[politeness] === nextText2 ? cur : { ...cur, [politeness]: nextText2 });
+      return nextText2;
+    };
+    const schedulePolite = () => {
+      const meta = politeMetaRef.current;
+      const best = pickLiveEntry(entriesRef.current, "polite");
+      if (!best) {
+        if (meta.timer) {
+          clearTimeout(meta.timer);
+          meta.timer = null;
+        }
+        meta.lastAt = 0;
+        setLiveState((cur) => cur.polite === "" ? cur : { ...cur, polite: "" });
         return;
       }
-      const prev = entriesRef.current.get(token);
-      if (prev && prev.politeness === politeness && prev.text === text) return;
-      entriesRef.current.set(token, { politeness, text });
-      setLiveState((cur) => {
-        let next = cur;
-        if (prev && prev.politeness !== politeness && next[prev.politeness] === prev.text) {
-          next = { ...next, [prev.politeness]: "" };
+      const now3 = Date.now();
+      const elapsed = now3 - meta.lastAt;
+      if (meta.lastAt === 0 || elapsed >= ISLAND_LIVE_POLITE_THROTTLE_MS) {
+        if (meta.timer) {
+          clearTimeout(meta.timer);
+          meta.timer = null;
         }
-        if (text) {
-          if (next[politeness] !== text) next = { ...next, [politeness]: text };
-        } else if (prev && next[politeness] === prev.text) {
-          next = { ...next, [politeness]: "" };
+        meta.lastAt = now3;
+        commit("polite");
+        return;
+      }
+      if (!meta.timer) {
+        meta.timer = setTimeout(() => {
+          meta.timer = null;
+          const next = commit("polite");
+          meta.lastAt = next ? Date.now() : 0;
+        }, ISLAND_LIVE_POLITE_THROTTLE_MS - elapsed);
+      }
+    };
+    return {
+      report(token, politeness, text, priority = 0) {
+        if (politeness !== "polite" && politeness !== "assertive") {
+          this.clear(token);
+          return;
         }
-        return next;
-      });
-    },
-    clear(token) {
-      const prev = entriesRef.current.get(token);
-      if (!prev) return;
-      entriesRef.current.delete(token);
-      setLiveState((cur) => cur[prev.politeness] === prev.text ? { ...cur, [prev.politeness]: "" } : cur);
-    }
-  }), []);
+        const prev = entriesRef.current.get(token);
+        if (prev && prev.politeness === politeness && prev.text === text && prev.priority === priority) return;
+        entriesRef.current.set(token, { politeness, text, priority, seq: ++seqRef.current });
+        if (prev && prev.politeness !== politeness) {
+          if (prev.politeness === "polite") schedulePolite();
+          else commit("assertive");
+        }
+        if (politeness === "assertive") {
+          commit("assertive");
+        } else {
+          schedulePolite();
+        }
+      },
+      clear(token) {
+        const prev = entriesRef.current.get(token);
+        if (!prev) return;
+        entriesRef.current.delete(token);
+        if (prev.politeness === "assertive") {
+          commit("assertive");
+          return;
+        }
+        const remaining = pickLiveEntry(entriesRef.current, "polite");
+        if (!remaining) {
+          if (politeMetaRef.current.timer) {
+            clearTimeout(politeMetaRef.current.timer);
+            politeMetaRef.current.timer = null;
+          }
+          politeMetaRef.current.lastAt = 0;
+          setLiveState((cur) => cur.polite === "" ? cur : { ...cur, polite: "" });
+          return;
+        }
+        setLiveState((cur) => cur.polite === prev.text ? { ...cur, polite: remaining.text } : cur);
+      }
+    };
+  }, []);
   return { channel: channel3, polite: liveState.polite, assertive: liveState.assertive };
 }
 function IslandLiveNodes({ polite, assertive }) {
@@ -49879,12 +49945,16 @@ function IslandLiveNodes({ polite, assertive }) {
   );
 }
 function IslandLiveScope({ channel: channel3, children }) {
-  return IslandLiveContext?.Provider ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: channel3, children }, children) : children;
+  return (0, import_react12.createElement)(IslandLiveContext.Provider, { value: channel3 }, children);
 }
 function IslandLiveProvider({ children }) {
   const ownLive = useIslandLiveRegion();
-  const content = (0, import_react12.createElement)(import_react12.Fragment, null, children, (0, import_react12.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }));
-  return (0, import_react12.createElement)(IslandLiveScope, { channel: ownLive.channel, children: content }, content);
+  return (0, import_react12.createElement)(
+    IslandLiveContext.Provider,
+    { value: ownLive.channel },
+    children,
+    (0, import_react12.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive })
+  );
 }
 var ISLAND_EXIT_MS = 230;
 var canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
@@ -49952,6 +50022,7 @@ function IslandPod({
   expandable = true,
   onClick = null,
   live: live2 = "off",
+  livePriority = 0,
   announcement = null,
   className = "",
   barClassName = "",
@@ -49979,7 +50050,7 @@ function IslandPod({
   }, ...content) : (0, import_react12.createElement)("div", { className: barClasses, ...barAttrs }, ...content);
   const liveRole = live2 === "assertive" ? "alert" : live2 === "polite" ? "status" : void 0;
   const liveText = announcement !== null && announcement !== void 0 ? String(announcement) : typeof label === "string" || typeof label === "number" ? String(label) : "";
-  const liveChannel = useIslandLiveContext();
+  const liveChannel = (0, import_react12.useContext)(IslandLiveContext);
   const podTokenRef = (0, import_react12.useRef)(null);
   if (!podTokenRef.current) podTokenRef.current = /* @__PURE__ */ Symbol("island-pod");
   (0, import_react12.useEffect)(() => {
@@ -49989,9 +50060,12 @@ function IslandPod({
       liveChannel.clear(token);
       return void 0;
     }
-    liveChannel.report(token, live2, liveText);
-    return () => liveChannel.clear(token);
-  }, [liveChannel, liveRole, live2, liveText]);
+    liveChannel.report(token, live2, liveText, livePriority);
+    return void 0;
+  }, [liveChannel, liveRole, live2, liveText, livePriority]);
+  (0, import_react12.useEffect)(() => () => {
+    liveChannel?.clear(podTokenRef.current);
+  }, [liveChannel]);
   const liveRegion = !liveChannel && liveRole ? (0, import_react12.createElement)("span", {
     className: "bt-sr",
     role: liveRole,
@@ -50077,6 +50151,14 @@ function IslandDismiss({ island, close }) {
   }, [island]);
   return null;
 }
+function isKeyboardFocus(target) {
+  if (!target || typeof target.matches !== "function") return true;
+  try {
+    return target.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
 function DynamicIsland({
   pill,
   pods = [],
@@ -50096,7 +50178,9 @@ function DynamicIsland({
   const suppressFocusReveal = (0, import_react12.useRef)(false);
   const [hovered, setHovered] = (0, import_react12.useState)(false);
   const [focused, setFocused] = (0, import_react12.useState)(false);
-  const parentLive = useIslandLiveContext();
+  const focusedRef = (0, import_react12.useRef)(false);
+  focusedRef.current = focused;
+  const parentLive = (0, import_react12.useContext)(IslandLiveContext);
   const ownLive = useIslandLiveRegion();
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const hasPods = visiblePods.length > 0;
@@ -50129,8 +50213,9 @@ function DynamicIsland({
       setHovered(false);
     }, 180);
   } : void 0;
-  const onFocus = hoverReveal ? () => {
+  const onFocus = hoverReveal ? (event) => {
     if (suppressFocusReveal.current) return;
+    if (!focusedRef.current && !isKeyboardFocus(event?.target)) return;
     if (blurTimer.current) {
       clearTimeout(blurTimer.current);
       blurTimer.current = null;
@@ -50201,7 +50286,7 @@ function DynamicIsland({
       entry.node
     ))
   );
-  const wrappedPods = !parentLive && IslandLiveContext?.Provider ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: ownLive.channel, children: podsEl }, podsEl) : podsEl;
+  const wrappedPods = !parentLive ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: ownLive.channel }, podsEl) : podsEl;
   return (0, import_react12.createElement)(
     "div",
     {
@@ -54279,6 +54364,7 @@ function ComputerIslandPod({ useComputer, useRoster, actions, open = false, onTo
     open,
     onClick: onToggle,
     live: "polite",
+    livePriority: 2,
     announcement: entries3.length > 1 ? `${label} (${entries3.length})` : label,
     barClassName: "bt-cuse-island-bar",
     panel
@@ -84088,32 +84174,85 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   }, [running, sessionId]);
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300);
   const host = useRunningHost(!away && (running || moveAt !== 0 || preparing || phase !== null));
-  if (!host || phase === null || !shown) return null;
+  const livePhrase = !away && phase === "in" && shown?.text ? `${shown.text}…` : "";
+  const [liveAnnouncement, setLiveAnnouncement] = (0, import_react68.useState)("");
+  const liveAnnounceRef = (0, import_react68.useRef)({ lastText: "", lastAt: 0, timer: null });
+  (0, import_react68.useEffect)(() => {
+    const state = liveAnnounceRef.current;
+    if (!livePhrase) {
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+      state.lastText = "";
+      state.lastAt = 0;
+      setLiveAnnouncement("");
+      return void 0;
+    }
+    if (livePhrase === state.lastText) return void 0;
+    const now3 = Date.now();
+    const elapsed = now3 - state.lastAt;
+    if (state.lastAt === 0 || elapsed >= PHRASE_HOLD_MS) {
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+      state.lastText = livePhrase;
+      state.lastAt = now3;
+      setLiveAnnouncement(livePhrase);
+      return void 0;
+    }
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      state.lastText = livePhrase;
+      state.lastAt = Date.now();
+      setLiveAnnouncement(livePhrase);
+    }, PHRASE_HOLD_MS - elapsed);
+    return void 0;
+  }, [livePhrase]);
+  (0, import_react68.useEffect)(() => () => {
+    if (liveAnnounceRef.current.timer) {
+      clearTimeout(liveAnnounceRef.current.timer);
+      liveAnnounceRef.current.timer = null;
+    }
+  }, []);
+  const liveStatus = (0, import_react68.createElement)("span", {
+    key: "typing-live",
+    className: "bt-sr bt-typing-live",
+    role: "status",
+    "aria-live": "polite",
+    "aria-atomic": "true",
+    "data-bt-typing-live": ""
+  }, liveAnnouncement);
+  if (!host || phase === null || !shown) return liveStatus;
   const exiting = phase === "out";
   const elapsedAt = moveAt !== 0 ? moveAt : preparing ? dmPrep.since || turnAt || runAt.current : Math.max(turnAt ?? runAt.current, inputAt);
   const textContent = [
     (0, import_react68.createElement)("span", {
       key: "status",
-      className: "bt-typing-status",
-      role: "status",
-      "aria-live": "polite",
-      "aria-atomic": "true"
+      className: "bt-typing-status"
     }, (0, import_react68.createElement)("span", { key: `${shown.key}:${shown.at}`, className: "bt-typing-label" }, (0, import_react68.createElement)(Shimmer, null, `${shown.text}…`))),
     elapsedAt > 0 ? (0, import_react68.createElement)(Elapsed, { key: "time", at: elapsedAt, className: "bt-typing-time", ariaHidden: true }) : null
   ];
-  return (0, import_react_dom14.createPortal)((0, import_react68.createElement)(
-    "div",
-    {
-      className: "bt-typing",
-      "data-exiting": exiting ? "" : void 0
-    },
-    (0, import_react68.createElement)(
-      "span",
-      { className: "bt-typing-mark", "aria-hidden": true },
-      bot ? (0, import_react68.createElement)(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : (0, import_react68.createElement)(RoomAvatar, { room: room2, roster, size: 28 })
-    ),
-    (0, import_react68.createElement)("span", { className: "bt-typing-text" }, ...textContent)
-  ), host);
+  return (0, import_react68.createElement)(
+    import_react68.Fragment,
+    null,
+    liveStatus,
+    (0, import_react_dom14.createPortal)((0, import_react68.createElement)(
+      "div",
+      {
+        className: "bt-typing",
+        "data-exiting": exiting ? "" : void 0
+      },
+      (0, import_react68.createElement)(
+        "span",
+        { className: "bt-typing-mark", "aria-hidden": true },
+        bot ? (0, import_react68.createElement)(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : (0, import_react68.createElement)(RoomAvatar, { room: room2, roster, size: 28 })
+      ),
+      (0, import_react68.createElement)("span", { className: "bt-typing-text" }, ...textContent)
+    ), host)
+  );
 }
 
 // src/client/inbox-summary.js
@@ -113617,6 +113756,7 @@ function LearningIslandPod({ proposals, open, onToggle, actions, onFailure = rec
     open,
     onClick: onToggle,
     live: "polite",
+    livePriority: 3,
     announcement: `${label} · ${proposals.length}`,
     barClassName: "bt-learning-island-bar",
     panel: (0, import_react119.createElement)(
@@ -114264,6 +114404,7 @@ function MemberWorkIslandPod({
     expandable: model.expandable,
     onClick: onBarClick,
     live: "polite",
+    livePriority: 1,
     announcement: model.ariaLabel,
     barClassName: "bt-mw-island-bar",
     barAttrs: {
@@ -114510,6 +114651,7 @@ function TodoIslandPod({ todos, open = false, onToggle }) {
     open,
     onClick: onToggle,
     live: "polite",
+    livePriority: 1,
     announcement: `${summary} (${doneCount}/${items.length})`,
     barClassName: "bt-todo-island-bar",
     barAttrs: {
@@ -114574,6 +114716,7 @@ function ConnectionIslandPod({ status, onReconnect }) {
     label,
     expandable: false,
     live: isError ? "assertive" : "polite",
+    livePriority: 4,
     announcement: label,
     barAttrs: {
       "data-tone": isError ? "error" : "warn"
@@ -115030,7 +115173,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const headRef = (0, import_react123.useRef)(null);
   const islandLive = useIslandLiveRegion();
   const goalIsland = showIsland ? (0, import_react123.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : null;
-  const islandSlot = showIsland ? (0, import_react123.createElement)(IslandLiveScope, { channel: islandLive.channel, children: goalIsland }, goalIsland) : pill;
+  const islandSlot = showIsland ? (0, import_react123.createElement)(IslandLiveScope, { channel: islandLive.channel }, goalIsland) : pill;
   return (0, import_react123.createElement)(
     "div",
     { ref: headRef, className: "bt-head" },

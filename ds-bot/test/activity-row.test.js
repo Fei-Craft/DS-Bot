@@ -725,8 +725,15 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     MutationObserver: compDom.window.MutationObserver,
     requestAnimationFrame: fn => setTimeout(fn, 0),
     cancelAnimationFrame: id => clearTimeout(id),
-    setTimeout: (fn, ms = 0) => { pendingTimers.push({ fn, ms }); return pendingTimers.length },
-    clearTimeout: () => {},
+    setTimeout: (fn, ms = 0) => {
+      const entry = { id: pendingTimers.length + 1, fn, ms, cancelled: false }
+      pendingTimers.push(entry)
+      return entry.id
+    },
+    clearTimeout: (id) => {
+      const entry = pendingTimers.find(t => t.id === id)
+      if (entry) entry.cancelled = true
+    },
     require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
   })
   const { ActivityIndicator, installLocale } = compMod.exports
@@ -795,14 +802,22 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     const rowZh = findNode(tree, n => n.props?.className === 'bt-typing')
     assert.equal(textOf(findNode(rowZh, n => n.props?.className === 'bt-typing-label')), '正在准备工具…')
 
-    // 3. Once preparation releases while still idle (running: false), the row hides immediately.
+    // 3. Once preparation releases while still idle (running: false), the row hides immediately
+    //    while the pre-mounted [data-bt-typing-live] polite status node stays in the DOM empty.
     state = { running: false, work: { turns: {}, steered: {}, bots: {} } }
     tree = render(React.createElement(ActivityIndicator, makeProps()))
     for (const timer of pendingTimers.splice(0)) {
-      if (timer.ms <= 200) timer.fn()
+      if (!timer.cancelled && timer.ms <= 200) timer.fn()
     }
     tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
     assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, 'DM ActivityIndicator must hide after preparation clears')
+    const idleLive = findNode(tree, n => n.props?.['data-bt-typing-live'] === '')
+    assert.ok(idleLive, 'pre-mounted polite live region stays mounted while idle')
+    assert.equal(idleLive.props.role, 'status')
+    assert.equal(idleLive.props['aria-live'], 'polite')
+    assert.equal(idleLive.props['aria-atomic'], 'true')
+    assert.equal(textOf(idleLive), '', 'pre-mounted live region clears to empty when idle')
 
     // 4. Group-scoped capabilities preparation (roomId set) must NOT leak into the Bot's 1:1 DM activity row.
     state = { running: false, work: { turns: {}, steered: {}, bots: { b1: { since: prepSince, tool: 'capabilities', roomId: 'r1' } } } }
@@ -811,12 +826,15 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, 'group preparation must not leak into 1:1 DM activity row')
 
     // 5. Transition from DM preparing (running: false) directly into a live turn (running: true, prep cleared)
-    // switches immediately off "Preparing tools" and uses the live turn's own start time.
+    // switches immediately off "Preparing tools" visually, uses the live turn's own start time,
+    // and throttles rapid polite announcements on the pre-mounted live node.
     activeLocale = 'en'
     state = { running: false, work: { turns: {}, steered: {}, bots: { b1: { since: prepSince, tool: 'capabilities' } } } }
     tree = render(React.createElement(ActivityIndicator, makeProps()))
     tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
     assert.equal(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
+    assert.equal(textOf(findNode(tree, n => n.props?.['data-bt-typing-live'] === '')), 'Preparing tools…', 'initial phrase announces immediately on pre-mounted live region')
 
     const liveTurnStart = Date.now() - 12_000
     state = {
@@ -832,12 +850,17 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     assert.ok(typingText, '.bt-typing-text renders inside .bt-typing')
     assert.equal(typingText.props['aria-hidden'], undefined, '.bt-typing-text must not hide status text with aria-hidden')
     const statusRegion = findNode(typingText, n => n.props?.className === 'bt-typing-status')
-    assert.ok(statusRegion, 'activity label is wrapped in a polite live status container')
-    assert.equal(statusRegion.props.role, 'status')
-    assert.equal(statusRegion.props['aria-live'], 'polite')
-    assert.equal(statusRegion.props['aria-atomic'], 'true')
+    assert.ok(statusRegion, 'visual activity label container renders inside .bt-typing-text')
+    assert.equal(statusRegion.props.role, undefined, 'conditionally portaled row must not duplicate role="status"')
     const liveLabel = textOf(findNode(statusRegion, n => n.props?.className === 'bt-typing-label'))
     assert.equal(liveLabel, 'Running shell…', 'live turn switches label off Preparing tools to running tool status')
+    // Rapid prepare -> live transition within PHRASE_HOLD_MS is throttled on the live region until the hold timer fires.
+    assert.equal(textOf(findNode(tree, n => n.props?.['data-bt-typing-live'] === '')), 'Preparing tools…', 'rapid switch is throttled within minimum announcement interval')
+    for (const timer of pendingTimers.splice(0)) {
+      if (!timer.cancelled) timer.fn()
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(textOf(findNode(tree, n => n.props?.['data-bt-typing-live'] === '')), 'Running shell…', 'throttled live region announces latest phrase once interval elapses')
     const liveElapsed = findNode(rowLive, n => n.props?.className === 'bt-typing-time')
     assert.equal(liveElapsed.props['aria-hidden'], true, 'ticking Elapsed counter stays hidden from assistive technology')
     assert.match(textOf(liveElapsed), /^· (12|13)s$/, 'live turn keeps its own start time after prepare clears')

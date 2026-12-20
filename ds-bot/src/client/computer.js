@@ -853,6 +853,7 @@ export function ComputerIslandPod({ useComputer, useRoster, actions, open = fals
     open,
     onClick: onToggle,
     live: 'polite',
+    livePriority: 2,
     announcement: entries.length > 1 ? `${label} (${entries.length})` : label,
     barClassName: 'bt-cuse-island-bar',
     panel,

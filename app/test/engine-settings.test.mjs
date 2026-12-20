@@ -123,6 +123,8 @@ const react = {
     effect(() => subscribe(() => {}), [subscribe])
     return value
   },
+  createContext: value => ({ _default: value, Provider: ({ children }) => children }),
+  useContext: ctx => ctx?._default,
 }
 
 function loadMod(callHandler = async () => ({})) {
