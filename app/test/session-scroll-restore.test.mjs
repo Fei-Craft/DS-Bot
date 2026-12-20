@@ -29,17 +29,25 @@ const entry = `
   let currentProps = null
   let paged = null
   let holdPages = false
+  let holdEarlier = false
   const heldPages = []
+  const heldEarlier = []
   const jsonReply = value => new Response(JSON.stringify({ ok: true, value }), { headers: { 'Content-Type': 'application/json' } })
   // Mirrors chat-transcript.js MAX_RESTORE_PAGES; local so the test also compiles on the
   // pre-fix baseline and fails for behavior rather than a missing export.
   window.MAX_RESTORE_PAGES = 20
   window.pageCalls = []
+  window.earlierCalls = []
   window.setHoldPages = value => {
     holdPages = Boolean(value)
     if (!holdPages) for (const release of heldPages.splice(0)) release()
   }
   window.heldPageCount = () => heldPages.length
+  window.setHoldEarlier = value => {
+    holdEarlier = Boolean(value)
+    if (!holdEarlier) for (const release of heldEarlier.splice(0)) release()
+  }
+  window.heldEarlierCount = () => heldEarlier.length
   const hooks = {
     useRoster: pick => pick(roster),
     useUi: pick => pick({ messageJump: jump }),
@@ -131,7 +139,8 @@ const entry = `
     paged = null
     const isRoom = opts.isRoom === true
     const isClassic = opts.isClassic === true
-    const bot = isRoom ? null : { id, sessionId: id, name: 'Bot', parts: [] }
+    const parts = Array.isArray(opts.parts) ? opts.parts : []
+    const bot = isRoom ? null : { id, sessionId: id, name: 'Bot', parts }
     const room = isRoom ? { id, sessionId: id, name: 'Room', members: ['b1'], parts: [] } : null
     roster = {
       bots: bot ? [bot] : [{ id: 'b1', sessionId: 'b1', name: 'Bot', parts: [] }],
@@ -141,7 +150,17 @@ const entry = `
       prefs: {},
       exchangeTurns: {},
     }
-    const actions = { finishMessageJump() { jump = null; renderCurrent() } }
+    const actions = {
+      finishMessageJump() { jump = null; renderCurrent() },
+      ...(parts.length > 0 && opts.earlier ? {
+        earlier(sessionId, cursor) {
+          window.earlierCalls.push({ sessionId, cursor })
+          const payload = typeof opts.earlier === 'function' ? opts.earlier(sessionId, cursor) : opts.earlier
+          if (!holdEarlier) return Promise.resolve(payload)
+          return new Promise(resolve => { heldEarlier.push(() => resolve(payload)) })
+        },
+      } : {}),
+    }
     currentProps = {
       key: id,
       sessionId: id,
@@ -1081,4 +1100,130 @@ test('PR #3859 R7: cross-part event:N anchor requires matching data-bt-message-s
   await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
   assert.equal(await page.evaluate(() => window.heldPageCount()), 1, 'part-2 event:1 must not falsely match session A anchor')
   await page.evaluate(() => window.setHoldPages(false))
+})
+
+test('PR #3859 R8: EarlierParts cross-part anchor defers exhaustion until earlier part settles and restores row', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const current = historyOf(8, 'text')
+  const earlierPage = {
+    items: Array.from({ length: 12 }, (_, idx) => ({
+      kind: 'user',
+      sessionId: 'part-0',
+      seq: idx + 1,
+      turn: idx + 1,
+      time: 1699990000000 + idx * 1000,
+      text: `Earlier part message ${idx + 1}: ` + 'Long context paragraph spanning several lines. '.repeat(8),
+    })),
+    btw: [],
+    cursor: null,
+    startedAt: 1699990000000,
+  }
+  await page.evaluate((payload) => {
+    window.__earlierPayload = payload
+    window.openChat('A', false, { parts: ['part-0'], earlier: payload })
+  }, earlierPage)
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]', { timeout: 10000 })
+  await position(page)
+  const before = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]')
+    node.scrollTop = Math.max(0, node.scrollTop + (el.getBoundingClientRect().top - node.getBoundingClientRect().top) + 12)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const rect = el.getBoundingClientRect()
+    return {
+      top: node.scrollTop,
+      y: rect.top - node.getBoundingClientRect().top,
+      cached: window.cached('A'),
+    }
+  })
+  assert.equal(before.cached?.anchor?.session, 'part-0', `expected cross-part anchor session=part-0, got ${JSON.stringify(before)}`)
+  assert.equal(before.cached?.anchor?.key, 'event:5')
+
+  // Switch away, return with EarlierParts held in aria-busy="true", then release.
+  await openChat(page, 'B')
+  await page.waitForTimeout(80)
+  await page.evaluate(() => {
+    window.setHoldEarlier(true)
+    window.openChat('A', true, { parts: ['part-0'], earlier: window.__earlierPayload })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForFunction(() => document.querySelector('.bt-earlier')?.getAttribute('aria-busy') === 'true', null, { timeout: 5000 })
+  await page.waitForTimeout(250)
+  await page.evaluate(() => window.setHoldEarlier(false))
+  await page.waitForSelector('.bt-earlier[aria-busy="false"] [data-bt-message-session="part-0"][data-bt-message-id="event:5"]', { timeout: 10000 })
+  await page.waitForTimeout(250)
+  const after = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]')
+    return {
+      top: node.scrollTop,
+      following: node.dataset.btFollowingTail === 'true',
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+    }
+  })
+  assert.ok(!after.following && after.y !== null && Math.abs(after.y - before.y) <= 4,
+    `cross-part EarlierParts anchor must wait for aria-busy=false and restore exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
+test('PR #3859 R8: Classic, Room, and non-virtualized DM preserve scroll position across same-session hide/reveal', async t => {
+  const modes = [
+    { name: 'classic', opts: { isClassic: true } },
+    { name: 'room', opts: { isRoom: true } },
+    { name: 'non-virtual-dm', opts: {} },
+  ]
+  for (const mode of modes) {
+    const page = await fixture(t)
+    if (!page) return
+    await openChat(page, 'S-' + mode.name, false, mode.opts)
+    if (mode.opts.isRoom) {
+      const items = Array.from({ length: 18 }, (_, i) => ({
+        kind: 'user',
+        sessionId: 'S-' + mode.name,
+        seq: i + 1,
+        turn: i + 1,
+        time: 1700000000000 + i * 1000,
+        text: `Room message ${i + 1}: ` + 'Long wrapped body paragraph for scrolling. '.repeat(12),
+      }))
+      await page.evaluate(data => window.deliverRoom(data), items)
+      await page.waitForSelector('[data-bt-message-id="event:8"]', { timeout: 10000 })
+    } else {
+      const shortTall = historyOf(10, 'tall-code')
+      await deliver(page, shortTall)
+      await page.waitForSelector('[data-bt-message-id="event:13"]', { timeout: 10000 })
+      const isVirtual = await page.evaluate(() => Boolean(document.querySelector('[data-bt-virtual]')))
+      assert.equal(isVirtual, false, `${mode.name} fixture must exercise non-virtualized path`)
+    }
+    const targetMsg = mode.opts.isRoom ? 'event:8' : 'event:13'
+    const before = await page.evaluate(async (msgId) => {
+      const node = document.querySelector('.dsb-scroll')
+      const el = node.querySelector(`[data-bt-message-id="${msgId}"]`)
+      node.scrollTop = Math.max(0, node.scrollTop + (el.getBoundingClientRect().top - node.getBoundingClientRect().top) - 60)
+      node.dispatchEvent(new Event('scroll'))
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      return {
+        top: node.scrollTop,
+        y: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
+      }
+    }, targetMsg)
+    assert.ok(before.top > 200, `${mode.name} must start scrolled away from top: ${JSON.stringify(before)}`)
+    // Hide seat and simulate browser resetting scrollTop to 0 during display:none -> reveal.
+    await page.evaluate(() => window.setHidden(true))
+    await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight === 0)
+    await page.evaluate(() => {
+      const node = document.querySelector('.dsb-scroll')
+      node.scrollTop = 0
+      window.setHidden(false)
+    })
+    await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight > 0)
+    await page.waitForTimeout(250)
+    const after = await position(page, targetMsg)
+    assert.ok(!after.following && Math.abs(after.top - before.top) <= 4 && after.y !== null && Math.abs(after.y - before.y) <= 4,
+      `${mode.name} hide/reveal must restore position: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+    await page.close()
+  }
 })

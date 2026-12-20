@@ -2030,7 +2030,7 @@ export function SessionTranscript({
   log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, feed, readOnly = false, onOpenSubagent,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
-  thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
+  thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false, forceEarlierParts = false,
   scrollerRef, following = true, initialScrollTop, followRef, beforeBreakFollowRef, reconcileAnchorRef,
   onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null,
 }) {
@@ -2821,10 +2821,10 @@ export function SessionTranscript({
   // Wait until the opening snapshot lands (`log.header !== null`) before mounting EarlierParts
   // so we never issue wasted RPCs while loading or duplicate a snapshot's `part-start`.
   // Once mounted for this session, keep EarlierParts mounted so scrolling back down does not discard it.
-  if ((!virtualActive || virtualLayout.start === 0) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0) {
+  if ((!virtualActive || virtualLayout.start === 0 || forceEarlierParts) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0) {
     earlierPartsMountedRef.current = sessionId
   }
-  const showTopEarlierParts = !deferHead && (!virtualActive || virtualLayout.start === 0 || earlierPartsMountedRef.current === sessionId) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0
+  const showTopEarlierParts = !deferHead && (!virtualActive || virtualLayout.start === 0 || forceEarlierParts || earlierPartsMountedRef.current === sessionId) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0
   const visibleRowCount = useMemo(() => {
     let count = 0
     for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
