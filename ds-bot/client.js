@@ -108003,6 +108003,7 @@ function useLive2({ env, start }) {
   }), []);
   return {
     at: at3,
+    trail,
     moved: trail.length > 1,
     back: () => {
       setError("");
@@ -108025,17 +108026,23 @@ function useLive2({ env, start }) {
 function Trail({ live: live2, title }) {
   return live2.moved ? (0, import_react109.createElement)("button", { type: "button", className: "bt-live-back", onClick: live2.back }, (0, import_react109.createElement)(ChevronLeftIcon), title) : null;
 }
-function LivePage({ live: live2, only = null }) {
-  const { roster, actions, dsh } = live2.env;
-  const { page, id = null, anchor } = live2.at;
+function LivePages({ live: live2, only }) {
+  return live2.trail.map((route, index) => (0, import_react109.createElement)(import_react109.Activity, {
+    key: JSON.stringify([route.page, route.id ?? null]),
+    mode: route === live2.at ? "visible" : "hidden"
+  }, (0, import_react109.createElement)(PageBoundary, null, (0, import_react109.createElement)(LivePage, { route, env: live2.env, only: index === 0 ? only : null }))));
+}
+function LivePage({ route, env, only = null }) {
+  const { roster, actions, dsh } = env;
+  const { page, id = null, anchor } = route;
   const box = (0, import_react109.useRef)(null);
   (0, import_react109.useLayoutEffect)(() => {
     if (!anchor || page === "dsh") return;
     const selector = settingSelector(box.current, anchor);
     if (selector) box.current.querySelector(selector).scrollIntoView?.({ block: "nearest" });
   }, [page, id, anchor]);
-  if (only !== null && !live2.moved) return settingsPage(page, id, { ...live2.env, only });
-  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live2.env);
+  if (only !== null) return settingsPage(page, id, { ...env, only });
+  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), env);
   return anchor && page !== "dsh" ? (0, import_react109.createElement)("div", { ref: box }, view) : view;
 }
 var SAID = ":is([role=alert],[role=status]):not(:is(.bt-set-section,.bt-set-card,[data-setting],[data-item]) *)";
@@ -108068,7 +108075,7 @@ function LiveSettings({ hits, env }) {
     alone ? (0, import_react109.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react109.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
-    (0, import_react109.createElement)("div", { ref: box, className: "bt-live-page", "data-alone": alone ? "" : void 0 }, (0, import_react109.createElement)(PageBoundary, null, (0, import_react109.createElement)(LivePage, { live: live2 }))),
+    (0, import_react109.createElement)("div", { ref: box, className: "bt-live-page", "data-alone": alone ? "" : void 0 }, (0, import_react109.createElement)(LivePages, { live: live2 })),
     !live2.moved && found === "" && !late ? (0, import_react109.createElement)("div", { className: "bt-live-wait" }, (0, import_react109.createElement)("span", { className: "bt-shimmer" }, hits.map((hit) => hit.title).join(" · "))) : null
   );
 }
@@ -108080,7 +108087,7 @@ function LiveThing({ hit, env }) {
     { className: "bt-live" },
     (0, import_react109.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
-    (0, import_react109.createElement)("div", { className: "bt-live-page" }, (0, import_react109.createElement)(PageBoundary, null, (0, import_react109.createElement)(LivePage, { live: live2, only: hit.only })))
+    (0, import_react109.createElement)("div", { className: "bt-live-page" }, (0, import_react109.createElement)(LivePages, { live: live2, only: hit.only }))
   );
 }
 var face = (hit, roster) => hit.kind === "bot" ? (0, import_react109.createElement)(BotAvatar, { bot: hit.bot, size: 22, badge: false, live: false }) : hit.kind === "room" ? (0, import_react109.createElement)(RoomAvatar, { room: hit.room, roster, size: 22 }) : null;
@@ -108103,7 +108110,7 @@ function LiveFold({ hit, env, open, onToggle }) {
       { className: "bt-live-body" },
       (0, import_react109.createElement)(Trail, { live: live2, title: t("Back") }),
       live2.error,
-      (0, import_react109.createElement)("div", { className: "bt-live-page", "data-page": live2.at.page }, (0, import_react109.createElement)(PageBoundary, { reset: `${live2.at.page}:${live2.at.id ?? ""}` }, (0, import_react109.createElement)(LivePage, { live: live2 })))
+      (0, import_react109.createElement)("div", { className: "bt-live-page", "data-page": live2.at.page }, (0, import_react109.createElement)(LivePages, { live: live2 }))
     ) : null
   );
 }

@@ -2,7 +2,7 @@
 // control of its own is not a link to a page but the page's own row, alive in the window.
 // One setting shows its row alone; a page, a Bot or a group opens in place, and whatever it
 // leads to opens there too.
-import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Activity, createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
@@ -86,7 +86,7 @@ function useLive({ env, start }) {
     .then(() => { setError(''); return true })
     .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
   return {
-    at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
+    at, trail, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
     env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length,
       openExtensionSettings, detailComponents: { ExtensionDetail, ExtensionSettings },
       openAdvanced: at.page === 'general' && at.anchor ? trail.length : env.openAdvanced },
@@ -98,17 +98,24 @@ function Trail({ live, title }) {
   return live.moved ? h('button', { type: 'button', className: 'bt-live-back', onClick: live.back }, h(ChevronLeftIcon), title) : null
 }
 
-function LivePage({ live, only = null }) {
-  const { roster, actions, dsh } = live.env
-  const { page, id = null, anchor } = live.at
+function LivePages({ live, only }) {
+  return live.trail.map((route, index) => h(Activity, {
+    key: JSON.stringify([route.page, route.id ?? null]),
+    mode: route === live.at ? 'visible' : 'hidden',
+  }, h(PageBoundary, null, h(LivePage, { route, env: live.env, only: index === 0 ? only : null }))))
+}
+
+function LivePage({ route, env, only = null }) {
+  const { roster, actions, dsh } = env
+  const { page, id = null, anchor } = route
   const box = useRef(null)
   useLayoutEffect(() => {
     if (!anchor || page === 'dsh') return
     const selector = settingSelector(box.current, anchor)
     if (selector) box.current.querySelector(selector).scrollIntoView?.({ block: 'nearest' })
   }, [page, id, anchor])
-  if (only !== null && !live.moved) return settingsPage(page, id, { ...live.env, only })
-  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live.env)
+  if (only !== null) return settingsPage(page, id, { ...env, only })
+  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), env)
   return anchor && page !== 'dsh' ? h('div', { ref: box }, view) : view
 }
 
@@ -142,7 +149,7 @@ export function LiveSettings({ hits, env }) {
     alone ? h('style', null, aloneStyle(scope, found)) : null,
     h(Trail, { live, title: first.title }),
     live.error,
-    h('div', { ref: box, className: 'bt-live-page', 'data-alone': alone ? '' : undefined }, h(PageBoundary, null, h(LivePage, { live }))),
+    h('div', { ref: box, className: 'bt-live-page', 'data-alone': alone ? '' : undefined }, h(LivePages, { live })),
     !live.moved && found === '' && !late ? h('div', { className: 'bt-live-wait' }, h('span', { className: 'bt-shimmer' }, hits.map(hit => hit.title).join(' · '))) : null)
 }
 
@@ -151,7 +158,7 @@ export function LiveThing({ hit, env }) {
   const start = useMemo(() => ({ page: hit.page, id: hit.target ?? null }), [hit.page, hit.target])
   const live = useLive({ env, start })
   return h('div', { className: 'bt-live' }, h(Trail, { live, title: hit.title }), live.error,
-    h('div', { className: 'bt-live-page' }, h(PageBoundary, null, h(LivePage, { live, only: hit.only }))))
+    h('div', { className: 'bt-live-page' }, h(LivePages, { live, only: hit.only })))
 }
 
 const face = (hit, roster) => (hit.kind === 'bot' ? h(BotAvatar, { bot: hit.bot, size: 22, badge: false, live: false })
@@ -166,7 +173,7 @@ export function LiveFold({ hit, env, open, onToggle }) {
     h('button', { type: 'button', className: 'bt-set-row bt-intent-row bt-live-head', 'aria-expanded': open, onClick: onToggle },
       face(hit, env.roster), headText(hit), h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': open || undefined }, h(ChevronDownIcon))),
     open ? h('div', { className: 'bt-live-body' }, h(Trail, { live, title: t('Back') }), live.error,
-      h('div', { className: 'bt-live-page', 'data-page': live.at.page }, h(PageBoundary, { reset: `${live.at.page}:${live.at.id ?? ''}` }, h(LivePage, { live })))) : null)
+      h('div', { className: 'bt-live-page', 'data-page': live.at.page }, h(LivePages, { live }))) : null)
 }
 
 /** With the pages open below, a whole page is a place to go. */
