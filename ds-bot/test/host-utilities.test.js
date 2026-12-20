@@ -243,6 +243,46 @@ describe('http-bounded-text readBoundedText', () => {
     assert.equal(truncated, 'abcde')
     assert.equal(cancelled, true)
 
+    // Streaming truncate at exact byte boundary (remaining === 0) flushes buffered bytes and cancels.
+    let exactCancelled = false
+    const cjkBytes = encoder.encode('你好') // 6 bytes
+    const exactStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(cjkBytes.subarray(0, 4)) // '你' (3 bytes) + 1st byte of '好'
+        controller.enqueue(cjkBytes.subarray(4)) // +2 bytes exceeds maxBytes=4 with remaining=0
+      },
+      cancel() {
+        exactCancelled = true
+      },
+    })
+    const exactTruncated = await readBoundedText(
+      { headers: new Headers(), body: exactStream },
+      4,
+      { onOverflow: 'truncate' },
+    )
+    assert.equal(exactTruncated, '你\uFFFD')
+    assert.equal(exactCancelled, true)
+
+    // Streaming truncate with remaining > 0 completing a split UTF-8 codepoint across chunks.
+    let splitCancelled = false
+    const splitChunk2 = new Uint8Array([...cjkBytes.subarray(4), ...encoder.encode('extra')])
+    const splitUtf8Stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(cjkBytes.subarray(0, 4)) // 4 bytes
+        controller.enqueue(splitChunk2) // +7 bytes > maxBytes=6, remaining=2 completes '好'
+      },
+      cancel() {
+        splitCancelled = true
+      },
+    })
+    const splitTruncated = await readBoundedText(
+      { headers: new Headers(), body: splitUtf8Stream },
+      6,
+      { onOverflow: 'truncate' },
+    )
+    assert.equal(splitTruncated, '你好')
+    assert.equal(splitCancelled, true)
+
     let sseCancelled = false
     const sseStream = new ReadableStream({
       start(controller) {
