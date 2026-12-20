@@ -177,7 +177,7 @@ test('macOS packaged app calls setLoginItemSettings/getLoginItemSettings and ref
       app: movedApp,
       prefsFile,
       platform: 'darwin',
-      execPath: '/Users/test/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      execPath: '/Applications/DS Bot 2.app/Contents/MacOS/DS Bot',
       env: {},
     })
     assert.deepEqual(moved.reconcile(), { enabled: true, supported: true, reason: null })
@@ -187,7 +187,7 @@ test('macOS packaged app calls setLoginItemSettings/getLoginItemSettings and ref
     })
     assert.deepEqual(readLoginItemPrefs(prefsFile), {
       openAtLogin: true,
-      lastExecPath: '/Users/test/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      lastExecPath: '/Applications/DS Bot 2.app/Contents/MacOS/DS Bot',
     })
 
     assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
