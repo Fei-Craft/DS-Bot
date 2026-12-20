@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
@@ -121,29 +121,29 @@ export const Composer = memo(function Composer({
       mountedFocus: false,
       stop: null,
       isComposing: null,
-      mountedRef: { current: true },
-      draftScopeIdRef: { current: draftScopeId },
-      chatKeyRef: { current: chatKey },
-      sessionIdRef: { current: sessionId },
-      rosterRef: { current: roster },
-      draftsRef: { current: null },
-      onSwitchChatRef: { current: null },
-      onSyncFailedRef: { current: null },
-      lastSubmitAtRef: { current: 0 },
-      submittingSideRef: { current: false },
-      submittingNewPartRef: { current: false },
-      executeNewPartRef: { current: null },
+      mounted: true,
+      scopeId: draftScopeId,
+      chatKey,
+      sessionId,
+      roster,
+      drafts: null,
+      onSwitch: null,
+      onSyncFailed: null,
+      lastSubmitAt: 0,
+      submittingSide: false,
+      submittingNewPart: false,
+      execNewPart: null,
     }
   }
   const rt = runtimeRef.current
-  rt.draftScopeIdRef.current = draftScopeId
-  rt.chatKeyRef.current = chatKey
-  rt.sessionIdRef.current = sessionId
-  rt.rosterRef.current = roster
+  rt.scopeId = draftScopeId
+  rt.chatKey = chatKey
+  rt.sessionId = sessionId
+  rt.roster = roster
 
   useEffect(() => {
-    rt.mountedRef.current = true
-    return () => { rt.mountedRef.current = false }
+    rt.mounted = true
+    return () => { rt.mounted = false }
   }, [rt])
 
   useEffect(() => {
@@ -158,96 +158,20 @@ export const Composer = memo(function Composer({
     if (!running) setStopping(false)
   }, [running, sessionId])
 
-  const attachmentsState = useComposerAttachments({
-    sessionId,
-    chatId,
-    chatKey,
-    disabled,
-    actions,
-    field,
-    addFilesRef,
-    rosterRef: rt.rosterRef,
-    sessionIdRef: rt.sessionIdRef,
-    mountedRef: rt.mountedRef,
-    setError,
-    draftsRef: rt.draftsRef,
-  })
+  const att = useComposerAttachments(rt, sessionId, chatId, chatKey, disabled, actions, field, addFilesRef, setError)
+  const dr = useComposerDrafts(rt, sessionId, chatId, draftScopeId, chatKey, disabled, rescued, actions, field, insertQuoteRef, insertTextRef, withdrawRef, att, setError)
+  rt.drafts = dr
 
-  const drafts = useComposerDrafts({
-    sessionId,
-    chatId,
-    draftScopeId,
-    chatKey,
-    disabled,
-    rescued,
-    actions,
-    field,
-    insertQuoteRef,
-    insertTextRef,
-    withdrawRef,
-    draftScopeIdRef: rt.draftScopeIdRef,
-    chatKeyRef: rt.chatKeyRef,
-    sessionIdRef: rt.sessionIdRef,
-    attachmentsState,
-    setError,
-    onSwitchChatRef: rt.onSwitchChatRef,
-    onSyncFailedRef: rt.onSyncFailedRef,
-  })
-  rt.draftsRef.current = drafts
+  const fs = useComposerFailedSends(rt, chatKey, disabled, onSend, field, dr, att, setError)
+  rt.onSyncFailed = fs[4]
 
-  const failedSendsState = useComposerFailedSends({
-    chatKey,
-    disabled,
-    onSend,
-    field,
-    mountedRef: rt.mountedRef,
-    chatKeyRef: rt.chatKeyRef,
-    draftScopeIdRef: rt.draftScopeIdRef,
-    sessionIdRef: rt.sessionIdRef,
-    rosterRef: rt.rosterRef,
-    drafts,
-    attachmentsState,
-    setError,
-  })
-  rt.onSyncFailedRef.current = failedSendsState.syncFailedForCurrentChat
+  const cl = useComposerClassicControls(rt, sessionId, chatKey, disabled, isAgentChat, isBotDm, roster, sessions, actions, feed, externalControls, onExternalControlsChange, field, fileInput, dr, setError)
+  rt.onSwitch = cl[20]
 
-  const classic = useComposerClassicControls({
-    sessionId,
-    chatKey,
-    disabled,
-    isAgentChat,
-    isBotDm,
-    roster,
-    sessions,
-    actions,
-    feed,
-    externalControls,
-    onExternalControlsChange,
-    field,
-    fileInput,
-    mountedRef: rt.mountedRef,
-    chatKeyRef: rt.chatKeyRef,
-    sessionIdRef: rt.sessionIdRef,
-    drafts,
-    setError,
-    onExecuteNewPart: line => rt.executeNewPartRef.current?.(line),
-  })
-  rt.onSwitchChatRef.current = classic.resetMenuState
-
-  const { text, setText, textRef, setCaret, quotes, quotesRef, noteTextEdit, removeQuote, updateQuoteNote, inputActions } = drafts
-  const {
-    attachments,
-    attachmentsRef,
-    zoomedAttachment,
-    setZoomedAttachment,
-    removeAttachment,
-    retryAttachment,
-    putBackPaste,
-    onFilePick,
-    onPaste,
-  } = attachmentsState
-  const { failedSends, retryFailedSend, restoreFailedSend, removeFailedSend } = failedSendsState
-  const {
+  const [text, setText, textRef, setCaret, quotes, quotesRef, noteTextEdit, removeQuote, updateQuoteNote, inputActions] = dr
+  const [attachments, attachmentsRef, zoomedAttachment, setZoomedAttachment, removeAttachment, retryAttachment, putBackPaste, onFilePick, onPaste] = att
+  const [failedSends, retryFailedSend, restoreFailedSend, removeFailedSend] = fs
+  const [
     classicControls,
     setClassicControls,
     runClassicCommand,
@@ -270,45 +194,12 @@ export const Composer = memo(function Composer({
     closeMenu,
     resetMenuState,
     selectMenuItem,
-  } = classic
+  ] = cl
 
-  const submitCtx = {
-    sessionId,
-    chatId,
-    draftScopeId,
-    chatKey,
-    disabled,
-    isAgentChat,
-    actions,
-    onSend,
-    setError,
-    mountedRef: rt.mountedRef,
-    chatKeyRef: rt.chatKeyRef,
-    draftScopeIdRef: rt.draftScopeIdRef,
-    sessionIdRef: rt.sessionIdRef,
-    rosterRef: rt.rosterRef,
-    lastSubmitAtRef: rt.lastSubmitAtRef,
-    submittingSideRef: rt.submittingSideRef,
-    submittingNewPartRef: rt.submittingNewPartRef,
-    drafts,
-    attachmentsState,
-    failedSendsState,
-    classic,
-  }
-  rt.executeNewPartRef.current = line => executeNewPartStage(submitCtx, line)
+  const submitCtx = [rt, sessionId, chatId, draftScopeId, chatKey, disabled, isAgentChat, actions, onSend, setError, dr, att, fs, cl]
+  rt.execNewPart = line => executeNewPartStage(submitCtx, line)
 
   const submit = (options = {}) => runComposerSubmit(submitCtx, options)
-
-  useLayoutEffect(() => {
-    const node = field.current
-    if (!node) return
-    if (!text) {
-      if (node.style.height !== '') node.style.height = ''
-      return
-    }
-    node.style.height = 'auto'
-    node.style.height = `${node.scrollHeight}px`
-  }, [text])
 
   useEffect(() => {
     const isMount = !rt.mountedFocus
@@ -532,7 +423,7 @@ export const Composer = memo(function Composer({
             : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
           if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
             event.preventDefault()
-            if (event.repeat || rt.steering || Date.now() - rt.lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
+            if (event.repeat || rt.steering || Date.now() - rt.lastSubmitAt < SUBMIT_STEER_GUARD_MS) return
             rt.steering = true
             const req = running
               ? actions.steerSessionQueue(sessionId, userQueuedIds)
@@ -575,9 +466,9 @@ export const Composer = memo(function Composer({
     try {
       await onContinueFailure(retryableFailure)
     } catch (failure) {
-      if (rt.mountedRef.current) setError(hostText(failure?.message ?? String(failure)))
+      if (rt.mounted) setError(hostText(failure?.message ?? String(failure)))
     } finally {
-      if (rt.mountedRef.current) setContinuingFailure(false)
+      if (rt.mounted) setContinuingFailure(false)
     }
   }
 

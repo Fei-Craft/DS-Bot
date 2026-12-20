@@ -6,7 +6,8 @@ import { stageAttachmentItems } from './composer-attachments.js'
 
 const EMPTY_LIST = Object.freeze([])
 
-export function useComposerClassicControls({
+export function useComposerClassicControls(
+  rt,
   sessionId,
   chatKey,
   disabled,
@@ -20,14 +21,10 @@ export function useComposerClassicControls({
   onExternalControlsChange,
   field,
   fileInput,
-  mountedRef,
-  chatKeyRef,
-  sessionIdRef,
-  drafts,
+  dr,
   setError,
-  onExecuteNewPart,
-}) {
-  const { text, caret, textRef, setText, setCaret, noteTextEdit, inputActions } = drafts
+) {
+  const [text, setText, textRef, setCaret, , , noteTextEdit, , , inputActions, caret] = dr
 
   const [localControls, setLocalControls] = useState(null)
   const hasExternalControls = typeof onExternalControlsChange === 'function'
@@ -80,10 +77,10 @@ export function useComposerClassicControls({
     if (!needsControls || !sessionId || typeof actions?.sessionControls !== 'function') return
     void Promise.resolve(actions.sessionControls(sessionId))
       .then((value) => {
-        if (mountedRef.current && chatKeyRef.current === chatKey && value) setClassicControls(value)
+        if (rt.mounted && rt.chatKey === chatKey && value) setClassicControls(value)
       })
       .catch(() => {})
-  }, [needsControls, sessionId, chatKey, actions, setClassicControls, mountedRef, chatKeyRef])
+  }, [needsControls, sessionId, chatKey, actions, setClassicControls, rt])
 
   const ensureClassicCommands = useCallback(async () => {
     if (!isAgentChat || !sessionId || typeof actions?.sessionCommands !== 'function') return EMPTY_LIST
@@ -93,7 +90,7 @@ export function useComposerClassicControls({
     const promise = Promise.resolve(actions.sessionCommands(targetSession, { wake: true }))
       .then((value) => {
         const list = Array.isArray(value?.commands) ? value.commands : EMPTY_LIST
-        if (mountedRef.current && sessionIdRef.current === targetSession) {
+        if (rt.mounted && rt.sessionId === targetSession) {
           classicCommandsRef.current = list
           commandsLoadedForRef.current = targetSession
           setClassicCommands(list)
@@ -106,7 +103,7 @@ export function useComposerClassicControls({
       })
     commandsPromiseRef.current = { sessionId: targetSession, promise }
     return promise
-  }, [isAgentChat, sessionId, actions, mountedRef, sessionIdRef])
+  }, [isAgentChat, sessionId, actions, rt])
 
   const ensureClassicSkills = useCallback(async () => {
     if (!sessionId || typeof actions?.sessionSkills !== 'function') return EMPTY_LIST
@@ -116,7 +113,7 @@ export function useComposerClassicControls({
     const promise = Promise.resolve(actions.sessionSkills(targetSession))
       .then((value) => {
         const list = Array.isArray(value?.skills) ? value.skills : EMPTY_LIST
-        if (mountedRef.current && sessionIdRef.current === targetSession) {
+        if (rt.mounted && rt.sessionId === targetSession) {
           skillsLoadedForRef.current = targetSession
           setClassicSkills(list)
         }
@@ -128,7 +125,7 @@ export function useComposerClassicControls({
       })
     skillsPromiseRef.current = { sessionId: targetSession, promise }
     return promise
-  }, [sessionId, actions, mountedRef, sessionIdRef])
+  }, [sessionId, actions, rt])
 
   const refreshClassicControlsRef = useRef(refreshClassicControls)
   refreshClassicControlsRef.current = refreshClassicControls
@@ -182,9 +179,9 @@ export function useComposerClassicControls({
     if (!isAgentChat || disabled || typeof actions?.runSessionCommand !== 'function') return false
     const originSessionId = sessionId
     const originChatKey = chatKey
-    const isStillActive = () => mountedRef.current
-      && sessionIdRef.current === originSessionId
-      && chatKeyRef.current === originChatKey
+    const isStillActive = () => rt.mounted
+      && rt.sessionId === originSessionId
+      && rt.chatKey === originChatKey
     setError(null)
     setCommandNotice(null)
     const prevPlanActive = Boolean(classicControlsRef.current?.plan?.active)
@@ -216,7 +213,7 @@ export function useComposerClassicControls({
       if (isStillActive()) setError(failure?.message ?? t('Couldn’t run command'))
       return false
     }
-  }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls, mountedRef, sessionIdRef, chatKeyRef, setError])
+  }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls, rt, setError])
 
   const openModelPicker = useCallback(() => {
     if (disabled) return
@@ -264,18 +261,18 @@ export function useComposerClassicControls({
         const ok = await runClassicCommand(`/feedback ${payload}`)
         if (!ok) throw new Error(t('Could not submit feedback'))
       }
-      if (mountedRef.current && sessionIdRef.current === originSessionId) {
+      if (rt.mounted && rt.sessionId === originSessionId) {
         setSessionFeedbackOpen(false)
         setCommandNotice(t('Feedback recorded'))
       }
     } catch (failure) {
-      if (mountedRef.current && sessionIdRef.current === originSessionId) {
+      if (rt.mounted && rt.sessionId === originSessionId) {
         setSessionFeedbackError(hostText(failure?.message ?? t('Could not submit feedback')))
       }
     } finally {
-      if (mountedRef.current) setSessionFeedbackBusy(false)
+      if (rt.mounted) setSessionFeedbackBusy(false)
     }
-  }, [disabled, sessionFeedbackBusy, sessionId, actions, runClassicCommand, mountedRef, sessionIdRef])
+  }, [disabled, sessionFeedbackBusy, sessionId, actions, runClassicCommand, rt])
 
   // Composer trigger menus: "+ → Reference a chat", "@mention" / "@file", and "/command" (+ skills/files).
   const rawTrigger = disabled ? null : (referenceTrigger
@@ -297,13 +294,13 @@ export function useComposerClassicControls({
     const seq = ++fileQuerySeq.current
     void Promise.resolve(actions.sessionFiles(targetSessionId, trigger.query ?? ''))
       .then((res) => {
-        if (mountedRef.current && fileQuerySeq.current === seq && sessionIdRef.current === targetSessionId && Array.isArray(res?.files)) {
+        if (rt.mounted && fileQuerySeq.current === seq && rt.sessionId === targetSessionId && Array.isArray(res?.files)) {
           setClassicFiles(res.files)
         }
       })
       .catch(() => {})
     return () => { fileQuerySeq.current += 1 }
-  }, [isAgentChat, sessionId, trigger?.kind, trigger?.query, actions, mountedRef, sessionIdRef])
+  }, [isAgentChat, sessionId, trigger?.kind, trigger?.query, actions, rt])
 
   const planActive = Boolean(classicControls?.plan && (classicControls.plan.pending ? !classicControls.plan.active : classicControls.plan.active))
   const classicCatalog = useMemo(() => ({
@@ -358,7 +355,7 @@ export function useComposerClassicControls({
       const { text: effectiveText } = applyTriggerText(text, trigger, '/new-part')
       setReferenceTrigger(null)
       if (triggerKey) setDismissedKey(triggerKey)
-      void onExecuteNewPart?.(effectiveText)
+      void rt.execNewPart?.(effectiveText)
       return
     }
     noteTextEdit()
@@ -388,12 +385,12 @@ export function useComposerClassicControls({
     const originChatKey = chatKey
     try {
       void Promise.resolve(item.run?.()).catch((failure) => {
-        if (mountedRef.current && chatKeyRef.current === originChatKey) {
+        if (rt.mounted && rt.chatKey === originChatKey) {
           setError(hostText(failure?.message ?? String(failure)))
         }
       })
     } catch (failure) {
-      if (mountedRef.current && chatKeyRef.current === originChatKey) {
+      if (rt.mounted && rt.chatKey === originChatKey) {
         setError(hostText(failure?.message ?? String(failure)))
       }
     }
@@ -403,20 +400,12 @@ export function useComposerClassicControls({
     : trigger?.kind === 'reference' ? t('Reference a chat')
       : isAgentChat ? t('Workspace files') : t('Mention a Bot')
 
-  return {
+  return [
     classicControls,
     setClassicControls,
-    classicCommandsRef,
-    commandsLoadedForRef,
-    runningCommandForRef,
-    ensureClassicCommands,
     runClassicCommand,
     openModelRef,
     openPermissionRef,
-    openModelPicker,
-    openPermissionPicker,
-    openFilePicker,
-    openSessionFeedback,
     sessionFeedbackOpen,
     setSessionFeedbackOpen,
     sessionFeedbackBusy,
@@ -434,5 +423,13 @@ export function useComposerClassicControls({
     closeMenu,
     resetMenuState,
     selectMenuItem,
-  }
+    classicCommandsRef,
+    commandsLoadedForRef,
+    runningCommandForRef,
+    ensureClassicCommands,
+    openModelPicker,
+    openPermissionPicker,
+    openFilePicker,
+    openSessionFeedback,
+  ]
 }

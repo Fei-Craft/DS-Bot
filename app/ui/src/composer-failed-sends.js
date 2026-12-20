@@ -69,41 +69,58 @@ function validateRestoreLimits(currentItems, incomingItems, limits) {
   return null
 }
 
-export function useComposerFailedSends({
+export function useComposerFailedSends(
+  rt,
   chatKey,
   disabled,
   onSend,
   field,
-  mountedRef,
-  chatKeyRef,
-  draftScopeIdRef,
-  sessionIdRef,
-  rosterRef,
-  drafts,
-  attachmentsState,
+  dr,
+  att,
   setError,
-}) {
-  const {
-    textRef,
+) {
+  const [
+    ,
     setText,
+    textRef,
     setCaret,
+    ,
     quotesRef,
+    noteTextEdit,
+    ,
+    ,
+    ,
+    ,
     setQuotes,
     draftEditSeqRef,
     textEditSeqRef,
+    ,
     draftViewRef,
     skipNextSaveRef,
-    noteTextEdit,
+    ,
     persistCurrentQuotes,
-  } = drafts
+  ] = dr
 
-  const {
+  const [
+    ,
     attachmentsRef,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
     setAttachments,
     seqRef,
     ownedUrlsRef,
+    ,
+    ,
+    ,
+    ,
+    ,
     startAttachmentUpload,
-  } = attachmentsState
+  ] = att
 
   const [failedSends, setFailedSends] = useState(() => getFailedSends(chatKey))
   const restoredFailedSnapshotsRef = useRef(undefined)
@@ -115,27 +132,27 @@ export function useComposerFailedSends({
   }, [chatKey])
 
   useEffect(() => subscribeFailedSends((changedKey) => {
-    if (!mountedRef.current) return
-    if (changedKey === null || changedKey === chatKeyRef.current) {
-      setFailedSends(getFailedSends(chatKeyRef.current))
+    if (!rt.mounted) return
+    if (changedKey === null || changedKey === rt.chatKey) {
+      setFailedSends(getFailedSends(rt.chatKey))
     }
-  }), [mountedRef, chatKeyRef])
+  }), [rt])
 
   const syncFailedForCurrentChat = useCallback(() => {
-    setFailedSends(getFailedSends(chatKeyRef.current))
-  }, [chatKeyRef])
+    setFailedSends(getFailedSends(rt.chatKey))
+  }, [rt])
 
   const pushFailedSend = useCallback((targetKey, entry) => {
     trackFailedUrls(entry.items, true)
     const persisted = upsertFailedSend(targetKey, entry, { create: true })
     const next = getFailedSends(targetKey)
-    if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+    if (rt.mounted && rt.chatKey === targetKey) setFailedSends(next)
     else liveDraftsByChat.get(targetKey)?.syncFailed?.()
     notifyFailedSends(targetKey)
     return persisted
-  }, [mountedRef, chatKeyRef])
+  }, [rt])
 
-  const removeFailedSend = useCallback((entryId, { revoke = false, keepOwned = false, targetKey = chatKeyRef.current } = {}) => {
+  const removeFailedSend = useCallback((entryId, { revoke = false, keepOwned = false, targetKey = rt.chatKey } = {}) => {
     const current = getFailedSends(targetKey)
     const removed = current.find(item => item.id === entryId)
     restoredFailedSnapshotsRef.current.delete(entryId)
@@ -153,15 +170,15 @@ export function useComposerFailedSends({
         }
       }
     }
-    if (mountedRef.current && chatKeyRef.current === targetKey) {
+    if (rt.mounted && rt.chatKey === targetKey) {
       setFailedSends(next)
       if (!persistedDelete && revoke) setError(t('Could not save. Try again.'))
     }
     notifyFailedSends(targetKey)
-  }, [mountedRef, chatKeyRef, ownedUrlsRef, setError])
+  }, [rt, ownedUrlsRef, setError])
 
   const retryFailedSend = useCallback(async (entry) => {
-    const targetKey = chatKeyRef.current
+    const targetKey = rt.chatKey
     const missingAtt = (entry?.items?.length ?? 0) === 0 && Number.isInteger(entry?.missingAttachments) && entry.missingAttachments > 0
       ? entry.missingAttachments
       : 0
@@ -187,7 +204,7 @@ export function useComposerFailedSends({
         request: retryRequest,
         requestId: retryRequest.requestId,
         ...(entry.mode ? { mode: entry.mode } : {}),
-        limits: attachmentLimitsOf(rosterRef.current),
+        limits: attachmentLimitsOf(rt.roster),
       }
       await onSend(entry.text, entry.items, retryOptions)
       finishInFlightSend(targetKey, retryRequest.requestId, { succeeded: true })
@@ -234,16 +251,16 @@ export function useComposerFailedSends({
         transport: isTransport,
       }
       upsertFailedSend(targetKey, updated, { create: false })
-      if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(getFailedSends(targetKey))
+      if (rt.mounted && rt.chatKey === targetKey) setFailedSends(getFailedSends(targetKey))
       notifyFailedSends(targetKey)
     } finally {
       endFailedSendRetry(targetKey, entry)
     }
-  }, [disabled, onSend, removeFailedSend, chatKeyRef, mountedRef, ownedUrlsRef, rosterRef, setError])
+  }, [disabled, onSend, removeFailedSend, rt, ownedUrlsRef, setError])
 
   const restoreFailedSend = useCallback((entry) => {
-    const targetKey = chatKeyRef.current
-    const scopeId = draftScopeIdRef.current
+    const targetKey = rt.chatKey
+    const scopeId = rt.scopeId
     const currentItems = attachmentsRef.current ?? []
     const incomingItems = entry.items ?? []
     const missingAtt = incomingItems.length === 0 && Number.isInteger(entry.missingAttachments) && entry.missingAttachments > 0
@@ -268,7 +285,7 @@ export function useComposerFailedSends({
           const pendingMeta = resolvePendingMeta(entry, prevSnap.canKeepIdentity, incomingItems.length)
           writeDraft({
             chatId: scopeId,
-            part: sessionIdRef.current,
+            part: rt.sessionId,
             text: textRef.current ?? '',
             quotes: currentQuotes,
             files: draftFilesOf(currentItems),
@@ -291,7 +308,7 @@ export function useComposerFailedSends({
       restoredFailedSnapshotsRef.current.delete(entry.id)
     }
 
-    const limitError = validateRestoreLimits(currentItems, incomingItems, attachmentLimitsOf(rosterRef.current))
+    const limitError = validateRestoreLimits(currentItems, incomingItems, attachmentLimitsOf(rt.roster))
     if (limitError) {
       setError(limitError)
       return
@@ -318,7 +335,7 @@ export function useComposerFailedSends({
       const provisionalFiles = draftFilesOf(incomingItems.length > 0 ? [...currentItems, ...incomingItems] : currentItems)
       writeDraft({
         chatId: scopeId,
-        part: sessionIdRef.current,
+        part: rt.sessionId,
         text: nextText,
         quotes: nextQuotes,
         files: provisionalFiles,
@@ -342,7 +359,7 @@ export function useComposerFailedSends({
             lruSet(draftSends, targetKey, {
               chatKey: targetKey,
               draftScopeId: scopeId,
-              part: sessionIdRef.current,
+              part: rt.sessionId,
               view: draftViewRef.current,
               editSeq: textEditSeqRef.current,
               localEditId: scopeId ? readDraftLocalEditId(scopeId) : null,
@@ -410,7 +427,7 @@ export function useComposerFailedSends({
       skipNextSaveRef.current = true
       writeDraft({
         chatId: scopeId,
-        part: sessionIdRef.current,
+        part: rt.sessionId,
         text: nextText,
         quotes: nextQuotes,
         files: nextFiles,
@@ -422,7 +439,7 @@ export function useComposerFailedSends({
       lruSet(draftSends, targetKey, {
         chatKey: targetKey,
         draftScopeId: scopeId,
-        part: sessionIdRef.current,
+        part: rt.sessionId,
         view: draftViewRef.current,
         editSeq: textEditSeqRef.current,
         localEditId: scopeId ? readDraftLocalEditId(scopeId) : null,
@@ -448,13 +465,10 @@ export function useComposerFailedSends({
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd)
     else focusEnd()
   }, [
-    chatKeyRef,
-    draftScopeIdRef,
+    rt,
     attachmentsRef,
     quotesRef,
     textRef,
-    sessionIdRef,
-    rosterRef,
     draftViewRef,
     draftEditSeqRef,
     textEditSeqRef,
@@ -472,12 +486,12 @@ export function useComposerFailedSends({
     noteTextEdit,
   ])
 
-  return {
+  return [
     failedSends,
-    syncFailedForCurrentChat,
-    pushFailedSend,
-    removeFailedSend,
     retryFailedSend,
     restoreFailedSend,
-  }
+    removeFailedSend,
+    syncFailedForCurrentChat,
+    pushFailedSend,
+  ]
 }

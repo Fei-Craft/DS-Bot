@@ -367,7 +367,8 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
   }), [field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft])
 }
 
-export function useComposerDrafts({
+export function useComposerDrafts(
+  rt,
   sessionId,
   chatId,
   draftScopeId,
@@ -379,26 +380,31 @@ export function useComposerDrafts({
   insertQuoteRef,
   insertTextRef,
   withdrawRef,
-  draftScopeIdRef,
-  chatKeyRef,
-  sessionIdRef,
-  attachmentsState,
+  att,
   setError,
-  onSwitchChatRef,
-  onSyncFailedRef,
-}) {
-  const {
+) {
+  const [
     attachments,
     attachmentsRef,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
     setAttachments,
     seqRef,
     ownedUrlsRef,
+    ,
+    ,
+    ,
     abortAllUploads,
     abortUpload,
-    buildAttachmentEntries,
     startAttachmentUpload,
     startAttachmentUploadRef,
-  } = attachmentsState
+    buildAttachmentEntries,
+  ] = att
 
   const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
   const [caret, setCaret] = useState(0)
@@ -420,13 +426,13 @@ export function useComposerDrafts({
   const noteTextEdit = useCallback(() => {
     draftEditSeqRef.current += 1
     textEditSeqRef.current += 1
-    const pending = draftSends.get(chatKeyRef.current)
+    const pending = draftSends.get(rt.chatKey)
     if (pending) pending.textEdited = true
-  }, [chatKeyRef])
+  }, [rt])
 
   const syncSavedQuotes = useCallback((targetKey, list, { forceMemory = false } = {}) => {
     if (!targetKey) return
-    const scopeId = draftScopeIdRef.current
+    const scopeId = rt.scopeId
     if (!forceMemory && scopeId && hasLocalDraftStorage()) {
       draftQuotesByChat.delete(targetKey)
       return
@@ -440,23 +446,23 @@ export function useComposerDrafts({
     } else {
       draftQuotesByChat.delete(targetKey)
     }
-  }, [draftScopeIdRef])
+  }, [rt])
 
   const persistCurrentQuotes = useCallback((nextQuotes) => {
-    const scopeId = draftScopeIdRef.current
+    const scopeId = rt.scopeId
     if (scopeId && hydratedChatRef.current === scopeId) {
       writeDraft({
         chatId: scopeId,
-        part: sessionIdRef.current,
+        part: rt.sessionId,
         text: textRef.current ?? '',
         quotes: nextQuotes,
         files: draftFilesOf(attachmentsRef.current ?? []),
       })
-      syncSavedQuotes(chatKeyRef.current, nextQuotes, { forceMemory: !lastDraftPersisted })
+      syncSavedQuotes(rt.chatKey, nextQuotes, { forceMemory: !lastDraftPersisted })
       return
     }
-    syncSavedQuotes(chatKeyRef.current, nextQuotes, { forceMemory: true })
-  }, [draftScopeIdRef, sessionIdRef, attachmentsRef, chatKeyRef, syncSavedQuotes])
+    syncSavedQuotes(rt.chatKey, nextQuotes, { forceMemory: true })
+  }, [rt, attachmentsRef, syncSavedQuotes])
 
   const removeQuote = useCallback((id) => {
     draftEditSeqRef.current += 1
@@ -500,16 +506,16 @@ export function useComposerDrafts({
   }, [field, persistCurrentQuotes])
 
   const persistCurrentDraft = useCallback(() => {
-    const scopeId = draftScopeIdRef.current
+    const scopeId = rt.scopeId
     if (!scopeId || hydratedChatRef.current !== scopeId) return
     writeDraft({
       chatId: scopeId,
-      part: sessionIdRef.current,
+      part: rt.sessionId,
       text: textRef.current ?? '',
       quotes: quotesRef.current ?? [],
       files: draftFilesOf(attachmentsRef.current ?? []),
     })
-  }, [draftScopeIdRef, sessionIdRef, attachmentsRef])
+  }, [rt, attachmentsRef])
 
   const inputActions = useInput(field, textRef, setText, setCaret, noteTextEdit, insertQuote, persistCurrentDraft)
   useEffect(() => { setDeepViewInputActions(inputActions); return () => setDeepViewInputActions(undefined) }, [inputActions])
@@ -558,7 +564,7 @@ export function useComposerDrafts({
     hydratedChatRef.current = draftScopeId
     hydratedTextEditSeqRef.current = textEditSeqRef.current
     const savedText = (switching || textRef.current === '') ? readSavedDraftText(draftScopeId) : ''
-    const savedQuotes = (switching || (quotesRef.current ?? []).length === 0) ? readSavedDraftQuotes(draftScopeId, chatKeyRef.current) : []
+    const savedQuotes = (switching || (quotesRef.current ?? []).length === 0) ? readSavedDraftQuotes(draftScopeId, rt.chatKey) : []
     if (switching) {
       draftViewRef.current = {}
       abortAllUploads()
@@ -572,7 +578,7 @@ export function useComposerDrafts({
       textRef.current = savedText
       quotesRef.current = savedQuotes
       skipNextSaveRef.current = true
-      onSwitchChatRef?.current?.()
+      rt.onSwitch?.()
       setError(null)
       setText(savedText)
       setCaret(savedText.length)
@@ -605,7 +611,7 @@ export function useComposerDrafts({
         for (const item of next) startAttachmentUpload(item)
       }
     }
-  }, [draftScopeId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload, attachmentsRef, chatKeyRef, ownedUrlsRef, setAttachments, setError, onSwitchChatRef])
+  }, [draftScopeId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload, attachmentsRef, rt, ownedUrlsRef, setAttachments, setError])
 
   // Land rescued unsubmitted text from an externally cancelled/superseded question card into
   // the composer draft and persist it before clearing the rescue queue.
@@ -646,8 +652,8 @@ export function useComposerDrafts({
     }
     lastSavedTextKeyRef.current = textKey
     writeDraft({ chatId: draftScopeId, part: sessionId, text, quotes, files })
-    syncSavedQuotes(chatKeyRef.current, quotes, { forceMemory: !lastDraftPersisted })
-  }, [draftScopeId, sessionId, text, quotes, attachments, syncSavedQuotes, chatKeyRef])
+    syncSavedQuotes(rt.chatKey, quotes, { forceMemory: !lastDraftPersisted })
+  }, [draftScopeId, sessionId, text, quotes, attachments, syncSavedQuotes, rt])
 
   const withdrawIntoComposer = useCallback((withdrawnText) => {
     const incoming = String(withdrawnText ?? '').trim()
@@ -679,7 +685,7 @@ export function useComposerDrafts({
 
   useEffect(() => {
     const live = {
-      scopeId: () => draftScopeIdRef.current,
+      scopeId: () => rt.scopeId,
       isEmpty: () => (textRef.current ?? '') === ''
         && (quotesRef.current ?? []).length === 0
         && (attachmentsRef.current ?? []).length === 0,
@@ -709,14 +715,14 @@ export function useComposerDrafts({
             startAttachmentUploadRef.current?.(item)
           }
         }
-        const scopeId = draftScopeIdRef.current
+        const scopeId = rt.scopeId
         const restoredFiles = draftFilesOf(rekeyedItems)
         let restoredRev = null
         if (scopeId) {
           if (hydratedChatRef.current === scopeId) skipNextSaveRef.current = true
           restoredRev = persistRestoredDraftWithPending({
             scopeId,
-            part: sessionIdRef.current,
+            part: rt.sessionId,
             text: restoreText,
             quotes: restoreQuotes,
             files: restoredFiles,
@@ -728,7 +734,7 @@ export function useComposerDrafts({
           ...failedDraft,
           chatKey,
           draftScopeId: scopeId,
-          part: sessionIdRef.current,
+          part: rt.sessionId,
           view: draftViewRef.current,
           editSeq: textEditSeqRef.current,
           textEdited: false,
@@ -741,7 +747,7 @@ export function useComposerDrafts({
       },
       acknowledge(draft, { skipStorageWrite = false, byContentQuotes = false } = {}) {
         const sameView = draft.view === draftViewRef.current
-        const prevPart = sessionIdRef.current
+        const prevPart = rt.sessionId
         const prevText = textRef.current
         const prevQuotes = quotesRef.current ?? []
         const current = attachmentsRef.current
@@ -769,7 +775,7 @@ export function useComposerDrafts({
         if (quotesChanged) setQuotes(nextQuotes)
         if (attachmentsChanged) setAttachments(next)
         const stateChanged = textChanged || quotesChanged || attachmentsChanged
-        const scopeId = draftScopeIdRef.current
+        const scopeId = rt.scopeId
         if (stateChanged && scopeId && hydratedChatRef.current === scopeId) skipNextSaveRef.current = true
         if (skipStorageWrite) {
           if (scopeId) keepDraftFiles({ chatId: scopeId, part: prevPart, files: draftFilesOf(next) })
@@ -806,35 +812,33 @@ export function useComposerDrafts({
         )
       },
       noteError: message => setError(message),
-      syncFailed: () => onSyncFailedRef?.current?.(),
+      syncFailed: () => rt.onSyncFailed?.(),
     }
     liveDraftsByChat.set(chatKey, live)
     return () => {
       if (liveDraftsByChat.get(chatKey) === live) liveDraftsByChat.delete(chatKey)
     }
-  }, [chatKey, abortUpload, syncSavedQuotes, attachmentsRef, draftScopeIdRef, ownedUrlsRef, seqRef, sessionIdRef, setAttachments, setError, startAttachmentUploadRef, onSyncFailedRef])
+  }, [chatKey, abortUpload, syncSavedQuotes, attachmentsRef, rt, ownedUrlsRef, seqRef, setAttachments, setError, startAttachmentUploadRef])
 
-  return {
+  return [
     text,
     setText,
     textRef,
-    caret,
     setCaret,
     quotes,
-    setQuotes,
     quotesRef,
+    noteTextEdit,
+    removeQuote,
+    updateQuoteNote,
+    inputActions,
+    caret,
+    setQuotes,
     draftEditSeqRef,
     textEditSeqRef,
     hydratedChatRef,
     draftViewRef,
     skipNextSaveRef,
-    noteTextEdit,
     syncSavedQuotes,
     persistCurrentQuotes,
-    removeQuote,
-    updateQuoteNote,
-    insertQuote,
-    persistCurrentDraft,
-    inputActions,
-  }
+  ]
 }

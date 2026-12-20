@@ -271,7 +271,8 @@ export function filesFromClipboard(clipboardData) {
   return extractDroppedFiles(clipboardData)
 }
 
-export function useComposerAttachments({
+export function useComposerAttachments(
+  rt,
   sessionId,
   chatId,
   chatKey,
@@ -279,12 +280,8 @@ export function useComposerAttachments({
   actions,
   field,
   addFilesRef,
-  rosterRef,
-  sessionIdRef,
-  mountedRef,
   setError,
-  draftsRef,
-}) {
+) {
   const [attachments, setAttachments] = useState([])
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
 
@@ -350,7 +347,7 @@ export function useComposerAttachments({
   }, [])
 
   const patchAttachment = useCallback((id, patch) => {
-    if (!mountedRef.current) return
+    if (!rt.mounted) return
     setAttachments((current) => {
       let changed = false
       const next = current.map((item) => {
@@ -361,11 +358,11 @@ export function useComposerAttachments({
       if (changed) attachmentsRef.current = next
       return changed ? next : current
     })
-  }, [mountedRef])
+  }, [rt])
 
   const startAttachmentUpload = useCallback((item) => {
     if (!item || !item.file) return undefined
-    const uploadView = draftsRef.current?.draftViewRef?.current
+    const uploadView = rt.drafts?.[15]?.current
     const canStage = typeof actions?.uploadAttachment === 'function'
       || (item.isImage
         ? (typeof actions?.stageImage === 'function' || typeof fetch === 'function')
@@ -381,12 +378,12 @@ export function useComposerAttachments({
     const isCurrentAttempt = () => (
       !controller?.signal?.aborted
       && uploadTokensRef.current.get(item.id) === attemptToken
-      && draftsRef.current?.draftViewRef?.current === uploadView
+      && rt.drafts?.[15]?.current === uploadView
     )
     const idempotencyKey = newSendRequestId()
     const runAttempt = async () => {
       const stageOnce = () => stageSingleAttachment(item, actions, {
-        sessionId: sessionIdRef.current ?? '',
+        sessionId: rt.sessionId ?? '',
         idempotencyKey,
         signal: controller?.signal,
         onProgress: (progress) => {
@@ -442,7 +439,7 @@ export function useComposerAttachments({
     // Swallow unhandled rejection from eager background staging; error state renders per-item Retry.
     promise.catch(() => {})
     return promise
-  }, [actions, abortUpload, patchAttachment, sessionIdRef, draftsRef])
+  }, [actions, abortUpload, patchAttachment, rt])
 
   const startAttachmentUploadRef = useRef(startAttachmentUpload)
   startAttachmentUploadRef.current = startAttachmentUpload
@@ -455,7 +452,7 @@ export function useComposerAttachments({
   }, [setError, startAttachmentUpload])
 
   const buildAttachmentEntries = useCallback((rawList, extraMeta = null) => {
-    const limits = attachmentLimitsOf(rosterRef.current)
+    const limits = attachmentLimitsOf(rt.roster)
     const next = []
     const existing = attachmentsRef.current ?? []
     let usedCost = existing.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
@@ -516,7 +513,7 @@ export function useComposerAttachments({
       })
     }
     return { next, oversizedBytes, overBudgetBytes, overImageCount, overImageBytes }
-  }, [rosterRef])
+  }, [rt])
 
   const addFiles = useCallback((fileList, extraMeta = null) => {
     if (disabled) return
@@ -534,18 +531,18 @@ export function useComposerAttachments({
     else if (skippedDirs > 0) setError(t('Folders cannot be attached as files'))
     else if (next.length > 0) setError(null)
     if (next.length > 0) {
-      if (draftsRef.current?.draftEditSeqRef) draftsRef.current.draftEditSeqRef.current += 1
+      if (rt.drafts?.[12]) rt.drafts[12].current += 1
       const merged = [...(attachmentsRef.current ?? []), ...next]
       attachmentsRef.current = merged
       setAttachments(merged)
       for (const item of next) startAttachmentUpload(item)
     }
-  }, [disabled, buildAttachmentEntries, startAttachmentUpload, setError, draftsRef])
+  }, [disabled, buildAttachmentEntries, startAttachmentUpload, setError, rt])
 
   if (addFilesRef) addFilesRef.current = addFiles
 
   const removeAttachment = useCallback((id) => {
-    if (draftsRef.current?.draftEditSeqRef) draftsRef.current.draftEditSeqRef.current += 1
+    if (rt.drafts?.[12]) rt.drafts[12].current += 1
     abortUpload(id)
     setZoomedAttachment(cur => (cur?.id === id ? null : cur))
     const current = attachmentsRef.current ?? []
@@ -556,24 +553,24 @@ export function useComposerAttachments({
     }
     const next = current.filter(item => item.id !== id)
     attachmentsRef.current = next
-    if (chatId && draftsRef.current?.hydratedChatRef?.current === chatId) {
+    if (chatId && rt.drafts?.[14]?.current === chatId) {
       writeDraft({
         chatId,
         part: sessionId,
-        text: draftsRef.current.textRef.current,
-        quotes: draftsRef.current.quotesRef.current ?? [],
+        text: rt.drafts[2].current,
+        quotes: rt.drafts[5].current ?? [],
         files: draftFilesOf(next),
       })
     }
     setAttachments(next)
-  }, [chatId, sessionId, abortUpload, draftsRef])
+  }, [chatId, sessionId, abortUpload, rt])
 
   const putBackPaste = useCallback((item) => {
     if (!item?.pastedText) return
-    const inputActions = draftsRef.current?.inputActions
+    const inputActions = rt.drafts?.[9]
     inputActions?.insertText(item.pastedText, inputActions.captureInsertion())
     removeAttachment(item.id)
-  }, [draftsRef, removeAttachment])
+  }, [rt, removeAttachment])
 
   const onFilePick = (event) => {
     addFiles(event.target?.files)
@@ -625,12 +622,17 @@ export function useComposerAttachments({
     return () => document.removeEventListener('paste', onDocPaste)
   }, [disabled, field])
 
-  return {
+  return [
     attachments,
-    setAttachments,
     attachmentsRef,
     zoomedAttachment,
     setZoomedAttachment,
+    removeAttachment,
+    retryAttachment,
+    putBackPaste,
+    onFilePick,
+    onPaste,
+    setAttachments,
     seqRef,
     ownedUrlsRef,
     uploadPromisesRef,
@@ -640,12 +642,6 @@ export function useComposerAttachments({
     abortUpload,
     startAttachmentUpload,
     startAttachmentUploadRef,
-    retryAttachment,
     buildAttachmentEntries,
-    addFiles,
-    removeAttachment,
-    putBackPaste,
-    onFilePick,
-    onPaste,
-  }
+  ]
 }
