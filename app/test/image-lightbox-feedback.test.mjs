@@ -12,7 +12,6 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export { ImageLightbox, ImageContextMenu } from './app/ui/src/image-lightbox.js'",
-      "export { clearActionFeedback, getActionFeedbackSnapshot } from './ds-bot/src/client/action-feedback.js'",
       "export { ErrorToast } from './ds-bot/src/client/error-toast.js'",
     ].join('\n'),
     resolveDir: repoDir,
@@ -35,16 +34,37 @@ fn((id) => {
   throw new Error(`unexpected require: ${id}`)
 }, mod, mod.exports)
 
-const { ImageLightbox, ImageContextMenu, clearActionFeedback, getActionFeedbackSnapshot, ErrorToast } = mod.exports
+const { ImageLightbox, ImageContextMenu, ErrorToast } = mod.exports
 
 const clickEl = (el) => {
   el.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }))
 }
 
-test('ImageLightbox handleSave reports error alert when saveImageSource returns false', async () => {
+function ToastHarness({ children }) {
+  const [toast, setToast] = React.useState(null)
+  const tokenRef = React.useRef(0)
+  const actions = React.useMemo(() => ({
+    reportError(err, _where, opts) {
+      tokenRef.current = Math.max(Date.now(), tokenRef.current + 1)
+      setToast({
+        text: err?.message ?? String(err),
+        token: tokenRef.current,
+        ...(opts?.persistent ? { persistent: true } : {}),
+        ...(opts?.action ? { action: opts.action } : {}),
+      })
+    },
+    dismissToast(token) {
+      setToast(curr => (curr && (token === undefined || curr.token === token) ? null : curr))
+    },
+    openSettings() {},
+  }), [])
+  const useUi = pick => pick({ toast })
+  return React.createElement(React.Fragment, null, children, React.createElement(ErrorToast, { useUi, actions }))
+}
+
+test('ImageLightbox handleSave reports error alert via single ErrorToast channel when saveImageSource returns false', async () => {
   installMiniDom()
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  clearActionFeedback()
 
   const prevBridge = window.dsBotApp
   window.dsBotApp = {
@@ -56,16 +76,12 @@ test('ImageLightbox handleSave reports error alert when saveImageSource returns 
   const root = createRoot(container)
   try {
     await React.act(async () => {
-      root.render(React.createElement(React.Fragment, null,
+      root.render(React.createElement(ToastHarness, null,
         React.createElement(ImageLightbox, {
           open: true,
           src: 'data:image/png;base64,iVBORw0KGgo=',
           alt: 'sample.png',
           onClose: () => {},
-        }),
-        React.createElement(ErrorToast, {
-          useUi: pick => pick({ toast: null }),
-          actions: { dismissToast() {}, openSettings() {} },
         }),
       ))
     })
@@ -78,7 +94,6 @@ test('ImageLightbox handleSave reports error alert when saveImageSource returns 
       await new Promise(resolve => setImmediate(resolve))
     })
 
-    assert.equal(getActionFeedbackSnapshot()?.text, 'Could not save this file')
     const alert = container.querySelector('[role="alert"]')
     assert.ok(alert, 'ErrorToast should render role="alert" when save fails')
     assert.match(alert.textContent, /Could not save this file/)
@@ -86,14 +101,12 @@ test('ImageLightbox handleSave reports error alert when saveImageSource returns 
     await React.act(async () => { root.unmount() })
     container.remove()
     window.dsBotApp = prevBridge
-    clearActionFeedback()
   }
 })
 
-test('ImageContextMenu runCopy reports error toast when copyImageSource returns false', async () => {
+test('ImageContextMenu runCopy reports error toast via single ErrorToast channel when copyImageSource returns false', async () => {
   installMiniDom()
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  clearActionFeedback()
 
   const prevBridge = window.dsBotApp
   const prevFetch = globalThis.fetch
@@ -105,16 +118,12 @@ test('ImageContextMenu runCopy reports error toast when copyImageSource returns 
   const root = createRoot(container)
   try {
     await React.act(async () => {
-      root.render(React.createElement(React.Fragment, null,
+      root.render(React.createElement(ToastHarness, null,
         React.createElement(ImageContextMenu, {
           menu: { x: 20, y: 20 },
           src: 'https://example.invalid/missing.png',
           filename: 'missing.png',
           onClose: () => {},
-        }),
-        React.createElement(ErrorToast, {
-          useUi: pick => pick({ toast: null }),
-          actions: { dismissToast() {}, openSettings() {} },
         }),
       ))
     })
@@ -126,7 +135,6 @@ test('ImageContextMenu runCopy reports error toast when copyImageSource returns 
       await new Promise(resolve => setImmediate(resolve))
     })
 
-    assert.equal(getActionFeedbackSnapshot()?.text, 'Copy failed')
     const alert = container.querySelector('[role="alert"]')
     assert.ok(alert, 'ErrorToast should render role="alert" for copy failure')
     assert.match(alert.textContent, /Copy failed/)
@@ -135,6 +143,5 @@ test('ImageContextMenu runCopy reports error toast when copyImageSource returns 
     container.remove()
     window.dsBotApp = prevBridge
     globalThis.fetch = prevFetch
-    clearActionFeedback()
   }
 })

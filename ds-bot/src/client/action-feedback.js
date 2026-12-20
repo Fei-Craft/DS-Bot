@@ -1,23 +1,10 @@
 // Shared desktop action-feedback helper.
 // Normalizes host/client errors through `hostText`, treats boolean `false`
-// results as failures when requested, and feeds `ErrorToast` even from
-// components that do not receive `actions`.
-import {
-  clearActionFeedback,
-  dismissActionFeedback,
-  getActionFeedbackSnapshot,
-  publishActionFeedback,
-  subscribeActionFeedback,
-} from './error-toast.js'
+// results as failures when requested, and routes global toasts through the
+// single `team-core` `ui.toast` channel (or skips global toasts via `silentToast`
+// when the caller renders an inline error).
+import { reportGlobalToastError } from './error-toast.js'
 import { hostText, t } from './i18n.js'
-
-export {
-  clearActionFeedback,
-  dismissActionFeedback,
-  getActionFeedbackSnapshot,
-  publishActionFeedback,
-  subscribeActionFeedback,
-}
 
 export function normalizeDesktopError(failure, fallback = '') {
   const raw = (typeof failure === 'string'
@@ -31,10 +18,17 @@ export function normalizeDesktopError(failure, fallback = '') {
     || t('Something went wrong. Please check your network connection and try again.')
 }
 
-export function reportDesktopActionError(failure, { actions, where = 'action', fallback, action = null } = {}) {
+export function reportDesktopActionError(failure, { actions, where = 'action', fallback, action = null, persistent = false, silentToast = false } = {}) {
   const text = normalizeDesktopError(failure, fallback)
-  if (action === null && typeof actions?.reportError === 'function') actions.reportError(new Error(text), where)
-  else publishActionFeedback({ text, tone: 'error', action })
+  if (!silentToast) {
+    const opts = {
+      ...(persistent ? { persistent: true } : {}),
+      ...(typeof action?.run === 'function' ? { action } : {}),
+    }
+    const hasOpts = Object.keys(opts).length > 0
+    if (typeof actions?.reportError === 'function') actions.reportError(new Error(text), where, hasOpts ? opts : undefined)
+    else reportGlobalToastError(new Error(text), where, hasOpts ? opts : undefined)
+  }
   return text
 }
 

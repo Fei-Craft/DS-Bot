@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
@@ -10,6 +11,12 @@ import {
   normalizeActionError,
 } from './async-action-core.ts'
 
+const require = createRequire(import.meta.url)
+const React = require('react')
+const ReactJsxRuntime = require('react/jsx-runtime')
+const { createRoot } = require('react-dom/client')
+const { installMiniDom } = await import('../../../app/test/mini-dom.mjs')
+
 test('normalizeActionError extracts messages, falls back, and ignores unlock/canceled', () => {
   assert.equal(isUnlockCanceledError({ code: 'unlock/canceled' }), true)
   assert.equal(normalizeActionError({ code: 'unlock/canceled', message: 'Canceled' }), null)
@@ -19,15 +26,13 @@ test('normalizeActionError extracts messages, falls back, and ignores unlock/can
   assert.equal(normalizeActionError(null, 'Fallback'), 'Fallback')
 })
 
-test('createAsyncActionController holds busy lock, deduplicates concurrent taps, and reports retryable errors', async () => {
+test('createAsyncActionController holds busy lock, deduplicates concurrent taps, and invalidates stale onRetry after clearError', async () => {
   const feedback = createFeedbackStore()
   const ctrl = createAsyncActionController({ ownerId: 'memory-save', feedback })
 
   let resolveFirst!: (value: string) => void
   let rejectFirst!: (reason: unknown) => void
   let attempts = 0
-  let modalOpen = true
-  const draft = 'Run contract tests before tagging a release.'
 
   const saveTask = () => {
     attempts += 1
@@ -45,33 +50,46 @@ test('createAsyncActionController holds busy lock, deduplicates concurrent taps,
   assert.deepEqual(second, { ok: false, skipped: true })
   assert.equal(attempts, 1)
 
-  // Reject first attempt: modal stays open, draft preserved, feedback banner shown with Retry.
+  // Reject first attempt: feedback banner shown with Retry.
   rejectFirst(new Error('Host unreachable'))
   const firstResult = await first
   assert.deepEqual(firstResult, { ok: false, error: 'Host unreachable' })
   assert.equal(ctrl.getState().busy, false)
   assert.equal(ctrl.getState().error, 'Host unreachable')
   assert.equal(ctrl.getState().canRetry, true)
-  assert.equal(modalOpen, true)
-  assert.equal(draft, 'Run contract tests before tagging a release.')
 
-  const notice = feedback.getSnapshot()
-  assert.ok(notice !== null)
-  assert.equal(notice.tone, 'error')
-  assert.equal(notice.message, 'Host unreachable')
-  assert.equal(typeof notice.onRetry, 'function')
+  const staleNotice = feedback.getSnapshot()
+  assert.ok(staleNotice !== null)
+  assert.equal(staleNotice.tone, 'error')
+  assert.equal(staleNotice.message, 'Host unreachable')
+  assert.equal(typeof staleNotice.onRetry, 'function')
 
-  // Retry succeeds: clears error and dismisses feedback.
-  notice.onRetry?.()
+  // clearError dismisses banner and invalidates even a previously captured onRetry callback.
+  ctrl.clearError()
+  assert.equal(ctrl.getState().error, null)
+  assert.equal(ctrl.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot(), null)
+  staleNotice.onRetry?.()
+  assert.equal(attempts, 1, 'invoking a stale onRetry callback after clearError must be a no-op')
+
+  // retryable: false omits onRetry and leaves canRetry false.
+  const nonRetry = await ctrl.execute(async () => { throw new Error('One-shot error') }, { retryable: false })
+  assert.deepEqual(nonRetry, { ok: false, error: 'One-shot error' })
+  assert.equal(ctrl.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot()?.onRetry, undefined)
+
+  // Retry succeeds when not cleared.
+  const third = ctrl.execute(saveTask)
+  rejectFirst(new Error('Temporary outage'))
+  await third
+  feedback.getSnapshot()?.onRetry?.()
   assert.equal(ctrl.getState().busy, true)
-  assert.equal(attempts, 2)
+  assert.equal(attempts, 3)
   resolveFirst('saved')
   await new Promise(resolve => setImmediate(resolve))
-  modalOpen = false
   assert.equal(ctrl.getState().busy, false)
   assert.equal(ctrl.getState().error, null)
   assert.equal(feedback.getSnapshot(), null)
-  assert.equal(modalOpen, false)
 })
 
 test('createAsyncActionController suppresses unlock/canceled without error or feedback', async () => {
@@ -106,115 +124,203 @@ test('feedback store dismisses only matching id or owner', () => {
   assert.equal(feedback.getSnapshot(), null)
 })
 
-test('modal toast mount/unmount keeps FeedbackContext stable and preserves unrelated error banners', async () => {
-  type Elem = { type: unknown; props: Record<string, any> }
-  const contexts = new Map<symbol, unknown>()
-  const slots = new Map<string, any[]>()
-  const effects: (() => void)[] = []
-  let scope = ''
-  let cursor = 0
-
-  const hook = <T,>(make: () => T): T => {
-    if (!slots.has(scope)) slots.set(scope, [])
-    const list = slots.get(scope)!
-    const i = cursor++
-    if (list[i] === undefined) list[i] = make()
-    return list[i] as T
+function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unknown>) => Promise<unknown>) {
+  // Real React DOM primitives mimicking React Native host components.
+  // Crucially, Modal keeps children mounted even when visible={false} to catch any
+  // assumption that RN Modal unmounts its subtree on close.
+  const rnMock = {
+    AccessibilityInfo: { announceForAccessibility() {} },
+    Alert: { alert() {} },
+    Image: (props: any) => React.createElement('img', { src: props.source?.uri }),
+    KeyboardAvoidingView: (props: any) => React.createElement('div', { 'data-rn': 'KeyboardAvoidingView' }, props.children),
+    Modal: (props: any) => React.createElement('div', {
+      'data-rn': 'Modal',
+      'data-visible': props.visible ? 'true' : 'false',
+    }, props.children),
+    Platform: { OS: 'ios' },
+    Pressable: (props: any) => React.createElement('button', {
+      type: 'button',
+      disabled: Boolean(props.disabled),
+      'aria-label': props.accessibilityLabel,
+      onClick: () => { if (!props.disabled) props.onPress?.() },
+    }, props.children),
+    ScrollView: (props: any) => React.createElement('div', { 'data-rn': 'ScrollView' }, props.children),
+    StyleSheet: { create: (s: unknown) => s },
+    Switch: (props: any) => React.createElement('input', { type: 'checkbox', checked: Boolean(props.value), onChange: () => props.onValueChange?.(!props.value) }),
+    Text: (props: any) => React.createElement('span', {
+      'data-rn': 'Text',
+      'data-number-of-lines': props.numberOfLines !== undefined ? String(props.numberOfLines) : undefined,
+    }, props.children),
+    TextInput: (props: any) => React.createElement('input', {
+      type: 'text',
+      placeholder: props.placeholder,
+      value: props.value ?? '',
+      disabled: props.editable === false,
+      onInput: (e: any) => props.onChangeText?.(e.target.value),
+      onChange: (e: any) => props.onChangeText?.(e.target.value),
+    }),
+    View: (props: any) => React.createElement('div', {
+      'data-rn': 'View',
+      role: props.accessibilityRole === 'alert' ? 'alert' : undefined,
+    }, props.children),
   }
 
-  const react = {
-    createContext<T>(initial: T) {
-      const id = Symbol('context')
-      contexts.set(id, initial)
-      const Provider = ({ value, children }: { value: T; children?: unknown }) => {
-        contexts.set(id, value)
-        return children
-      }
-      return { id, Provider }
-    },
-    useContext<T>(ctx: { id: symbol }): T {
-      return contexts.get(ctx.id) as T
-    },
-    useRef<T>(initial: T) {
-      return hook(() => ({ current: initial }))
-    },
-    useState<T>(initial: T | (() => T)) {
-      const cell = hook(() => ({ v: typeof initial === 'function' ? (initial as () => T)() : initial }))
-      return [
-        cell.v,
-        (next: T | ((prev: T) => T)) => {
-          cell.v = typeof next === 'function' ? (next as (prev: T) => T)(cell.v) : next
-        },
-      ] as const
-    },
-    useMemo<T>(make: () => T, deps?: unknown[]) {
-      const cell = hook(() => ({ deps: null as unknown[] | null, v: undefined as T }))
-      if (deps === undefined || cell.deps === null || deps.some((d, i) => !Object.is(d, cell.deps![i]))) {
-        cell.deps = deps ?? null
-        cell.v = make()
-      }
-      return cell.v
-    },
-    useCallback<T>(fn: T) { return fn },
-    useEffect(fn: () => void | (() => void), deps?: unknown[]) {
-      const cell = hook(() => ({ deps: null as unknown[] | null, stop: null as (() => void) | null }))
-      if (deps === undefined || cell.deps === null || deps.some((d, i) => !Object.is(d, cell.deps![i]))) {
-        cell.deps = deps ?? null
-        effects.push(() => {
-          cell.stop?.()
-          cell.stop = fn() ?? null
-        })
-      }
-    },
-    useSyncExternalStore<T>(_sub: (cb: () => void) => () => void, get: () => T) {
-      return get()
-    },
-    useId() {
-      return hook(() => `owner-${scope}`)
-    },
-  }
+  const transpile = (rel: string) => ts.transpileModule(
+    readFileSync(new URL(rel, import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText
 
-  const jsx = (type: unknown, props: Record<string, any>): Elem => ({ type, props })
-
-  const loadModule = (rel: string, extra: Record<string, unknown> = {}) => {
-    const code = ts.transpileModule(readFileSync(new URL(rel, import.meta.url), 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-    }).outputText
+  const loadMod = (rel: string, extra: Record<string, unknown>) => {
     const mod = { exports: {} as Record<string, any> }
-    const modules: Record<string, unknown> = {
-      react,
-      'react/jsx-runtime': { jsx, jsxs: jsx },
-      'react-native': {
-        AccessibilityInfo: { announceForAccessibility() {} },
-        Pressable: 'Pressable',
-        StyleSheet: { create: (s: unknown) => s },
-        Text: 'Text',
-        View: 'View',
-      },
+    const base: Record<string, unknown> = {
+      react: React,
+      'react/jsx-runtime': ReactJsxRuntime,
+      'react-native': rnMock,
       'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
+      '@react-navigation/native': { useIsFocused: () => true },
       './async-action-core.ts': { createAsyncActionController, createFeedbackStore, isUnlockCanceledError, normalizeActionError },
-      './i18n.ts': { t: (s: string) => s },
-      './tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', ink: '#111', ink2: '#666' } }) },
-      '../team/context.tsx': { useTeam: () => ({ call: async () => { throw new Error('Network failed') } }) },
+      './i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
+      '../ui/i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
+      './tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5' }, dark: false }) },
+      '../ui/tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {} }, inkColor: () => '#111', useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5', bg: '#fff' }, dark: false }) },
+      '../team/context.tsx': { useTeam: () => ({ team: { bots: [], rooms: [] }, call: callImpl }) },
+      '../nav/sheet.tsx': { confirmDanger: (_t: string, _b: string, fn: () => void) => fn(), Sheet: (p: any) => React.createElement('div', null, p.children), SheetHeader: () => null, useInSheet: () => false },
+      '../team/memory.ts': { memorySummaryText: () => null },
+      '../ui/icons.tsx': { CheckIcon: () => null, ChevronLeftIcon: () => null, ChevronRightIcon: () => null, GearIcon: () => null },
+      '../ui/phrases.ts': { roomTitle: () => '' },
+      '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({}), PICKER_SHAPES: [] },
       ...extra,
     }
-    runInNewContext(code, {
+    runInNewContext(transpile(rel), {
       module: mod,
       exports: mod.exports,
-      require: (name: string) => {
-        if (!(name in modules)) throw new Error(`unexpected require: ${name}`)
-        return modules[name]
-      },
+      require: (name: string) => (name in base ? base[name] : {}),
       setTimeout,
       clearTimeout,
     })
     return mod.exports
   }
 
-  const feedbackMod = loadModule('./action-feedback.tsx')
-  const asyncActionMod = loadModule('./async-action.ts', { './action-feedback.tsx': feedbackMod })
-  const { ActionFeedbackProvider, ActionFeedbackToast, useActionFeedback } = feedbackMod
-  const { useAsyncAction } = asyncActionMod
+  const feedbackMod = loadMod('./action-feedback.tsx', {})
+  const asyncActionMod = loadMod('./async-action.ts', { './action-feedback.tsx': feedbackMod })
+  const manageMod = loadMod('../screens/manage.tsx', {
+    '../ui/action-feedback.tsx': feedbackMod,
+    '../ui/async-action.ts': asyncActionMod,
+  })
+  return { ...feedbackMod, ...asyncActionMod, ...manageMod }
+}
+
+const clickBtn = (el: any) => {
+  el.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }))
+}
+
+const setInputValue = (el: any, value: string) => {
+  el.value = value
+  el.dispatchEvent(new window.Event('input', { bubbles: true }))
+  el.dispatchEvent(new window.Event('change', { bubbles: true }))
+}
+
+test('Memory component preserves draft on save failure, clears stale error on edit, saves latest draft, and never locks modalHostCount', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const calls: { name: string; body?: Record<string, unknown> }[] = []
+  let failAdd = true
+  const longError = 'Disk full on remote host: unable to flush memory journal after 3 retries — please free space and try again.'
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name, body) => {
+    calls.push({ name, body })
+    if (name === 'memory-view') return { entries: [] }
+    if (name === 'memory-add' && failAdd) throw new Error(longError)
+    if (name === 'memory-ask') throw new Error('Ask failed outside modal')
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // 1. Open Add modal
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn, 'Add button should render')
+    await React.act(async () => { clickBtn(addBtn) })
+
+    const modal = container.querySelector('[data-rn="Modal"]')
+    assert.equal(modal?.getAttribute('data-visible'), 'true')
+
+    // 2. Type initial draft and tap Save -> fails
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput, 'Memory Text input should render')
+    await React.act(async () => { setInputValue(textInput, 'Initial draft v1') })
+
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn, 'Save button should render')
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Modal stays open, draft is preserved, and full error message renders inside modal without numberOfLines truncation.
+    assert.equal(modal?.getAttribute('data-visible'), 'true', 'Modal must remain open on save failure')
+    assert.equal(textInput.value, 'Initial draft v1', 'Draft must be preserved on save failure')
+    const alert = modal?.querySelector('[role="alert"]')
+    assert.ok(alert, 'Modal ActionFeedbackToast should display the save error')
+    assert.ok(alert.textContent.includes(longError), 'Full long error text should be rendered')
+    const msgSpan = alert.querySelector('[data-rn="Text"]')
+    assert.equal(msgSpan?.getAttribute('data-number-of-lines'), null, 'Toast message must not truncate with numberOfLines')
+
+    // 3. Edit the draft after failure -> stale error banner must clear immediately so stale Retry cannot overwrite edits.
+    await React.act(async () => { setInputValue(textInput, 'Updated draft v2') })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'Editing draft must dismiss stale error banner')
+
+    // 4. Save updated draft -> succeeds with v2, closes modal, and releases modalHostCount.
+    failAdd = false
+    const saveBtn2 = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    await React.act(async () => {
+      clickBtn(saveBtn2)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(modal?.getAttribute('data-visible'), 'false', 'Modal should close after successful save')
+    const addCalls = calls.filter(c => c.name === 'memory-add')
+    assert.equal(addCalls.length, 2)
+    assert.equal(addCalls[0].body?.text, 'Initial draft v1')
+    assert.equal(addCalls[1].body?.text, 'Updated draft v2')
+
+    // 5. Verify root ActionFeedbackToast is NOT locked out after modal closes (even though Modal stayed mounted with visible="false").
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'What do you remember?') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    const rootAlert = container.querySelector('[role="alert"]')
+    assert.ok(rootAlert, 'Root ActionFeedbackToast must render after modal closes')
+    assert.ok(rootAlert.textContent.includes('Ask failed outside modal'))
+    assert.equal(modal?.querySelector('[role="alert"]'), null, 'Closed modal must not render a duplicate alert')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('modal toast mount/unmount keeps FeedbackContext stable and preserves unrelated error banners', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, useActionFeedback, useAsyncAction } = loadMobileUiHarness(
+    async () => { throw new Error('Network failed') },
+  )
 
   const seenContexts: unknown[] = []
   let latestAction: any = null
@@ -225,60 +331,48 @@ test('modal toast mount/unmount keeps FeedbackContext stable and preserves unrel
     return null
   }
 
-  const renderTree = (node: any): void => {
-    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return
-    if (Array.isArray(node)) { node.forEach(renderTree); return }
-    if (typeof node.type === 'function') {
-      const prev = [scope, cursor] as const
-      scope = `${scope}/${node.type.name || 'anon'}`
-      cursor = 0
-      try {
-        renderTree(node.type(node.props ?? {}))
-      } finally {
-        scope = prev[0]
-        cursor = prev[1]
-      }
-      return
-    }
-    if (node.props?.children !== undefined) renderTree(node.props.children)
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ScreenConsumer),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+
+    await React.act(async () => {
+      await latestAction.once('memory-forget')
+    })
+    const store = (seenContexts[0] as any).store
+    assert.equal(store.getSnapshot()?.message, 'Network failed')
+    assert.ok(container.querySelector('[role="alert"]'), 'Root toast should render error banner')
+
+    // Mount modal toast (increments modalHostCount) -> FeedbackContext identity stays stable & banner persists.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ScreenConsumer),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+        React.createElement(ActionFeedbackToast, { inModal: true }),
+      ))
+    })
+
+    assert.equal(seenContexts[0], seenContexts[seenContexts.length - 1], 'FeedbackContext identity must remain stable when modalHostCount changes')
+    assert.equal(store.getSnapshot()?.message, 'Network failed', 'mounting a modal toast must not clear unrelated error banners')
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'root toast yields to modal toast so no duplicate renders')
+
+    // Toggle modal toast inactive (active=false) -> releases modalHostCount and restores root toast.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ScreenConsumer),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+        React.createElement(ActionFeedbackToast, { inModal: true, active: false }),
+      ))
+    })
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'root toast resumes when modal host becomes inactive')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
   }
-
-  const flush = () => { for (const run of effects.splice(0)) run() }
-
-  // 1. Initial mount without modal toast.
-  renderTree(jsx(ActionFeedbackProvider, {
-    children: [
-      jsx(ScreenConsumer, {}),
-      jsx(ActionFeedbackToast, { inModal: false }),
-    ],
-  }))
-  flush()
-
-  // 2. Trigger an error banner owned by ScreenConsumer's useAsyncAction.
-  await latestAction.once('memory-forget')
-  const store = (seenContexts[0] as any).store
-  assert.equal(store.getSnapshot()?.message, 'Network failed')
-
-  // 3. Mount a modal toast (<ActionFeedbackToast inModal />) — increments modalHostCount.
-  renderTree(jsx(ActionFeedbackProvider, {
-    children: [
-      jsx(ScreenConsumer, {}),
-      jsx(ActionFeedbackToast, { inModal: false }),
-      jsx(ActionFeedbackToast, { inModal: true }),
-    ],
-  }))
-  flush()
-
-  // Re-render after modalHostCount state update (0 -> 1).
-  renderTree(jsx(ActionFeedbackProvider, {
-    children: [
-      jsx(ScreenConsumer, {}),
-      jsx(ActionFeedbackToast, { inModal: false }),
-      jsx(ActionFeedbackToast, { inModal: true }),
-    ],
-  }))
-  flush()
-
-  assert.equal(seenContexts[0], seenContexts[seenContexts.length - 1], 'FeedbackContext identity must remain stable when modalHostCount changes')
-  assert.equal(store.getSnapshot()?.message, 'Network failed', 'mounting a modal toast must not clear unrelated error banners')
 })

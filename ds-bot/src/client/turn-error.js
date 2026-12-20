@@ -10,7 +10,7 @@ import { StatusAlert } from './ui/controls.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 
-export { isConsecutiveRecoverableCode, runDesktopAction }
+export { isConsecutiveRecoverableCode }
 
 // -------------------------------------------------------------------------
 // A failed turn in a Bot's chat: what went wrong and what the user can do about it,
@@ -220,7 +220,7 @@ export function TechnicalDetails({ facts }) {
     setCopyError('')
     const result = await runDesktopAction(
       () => copyFactsText(facts),
-      { where: 'copy', fallback: t('Copy failed'), onError: text => setCopyError(text) },
+      { where: 'copy', fallback: t('Copy failed'), silentToast: true, onError: text => setCopyError(text) },
     )
     if (result.ok) {
       setCopied(true)
@@ -469,7 +469,7 @@ export function GroupFailureEvent({ reply, bot }) {
     setCopyError('')
     const result = await runDesktopAction(
       () => copyFactsText(facts),
-      { where: 'copy', fallback: t('Copy failed'), onError: text => setCopyError(text) },
+      { where: 'copy', fallback: t('Copy failed'), silentToast: true, onError: text => setCopyError(text) },
     )
     if (result.ok) {
       setCopied(true)

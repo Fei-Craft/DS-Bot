@@ -29743,35 +29743,23 @@ var init_icons = __esm({
 });
 
 // src/client/error-toast.js
-function publishActionFeedback({ text, tone = "error", action = null }) {
-  const msg = typeof text === "string" ? text.trim() : "";
-  if (!msg) return 0;
-  currentFeedback = {
-    token: lastFeedbackToken = Math.max(Date.now(), lastFeedbackToken + 1),
-    text: msg,
-    ...tone && { tone },
-    ...typeof action?.run === "function" && { action }
-  };
-  emitFeedback();
-  return currentFeedback.token;
-}
-function dismissActionFeedback(token) {
-  if (currentFeedback && (token === void 0 || currentFeedback.token === token)) {
-    currentFeedback = null;
-    emitFeedback();
+function reportGlobalToastError(error, where = "action", options) {
+  if (typeof activeToastActions?.reportError === "function") {
+    activeToastActions.reportError(error, where, options);
+    return true;
   }
+  return false;
 }
 function ErrorToast({ useUi, actions }) {
-  const uiToast = useUi((state) => state.toast);
-  const [localToast, setLocalToast] = (0, import_react17.useState)(getActionFeedbackSnapshot);
+  const toast = useUi((state) => state.toast);
   (0, import_react17.useEffect)(() => {
-    const sync2 = () => setLocalToast(currentFeedback);
-    sync2();
-    return subscribeActionFeedback(sync2);
-  }, []);
-  const isLocal = Boolean(localToast) && (!uiToast || (localToast.token ?? 0) > (uiToast.token ?? 0));
-  const toast = isLocal ? localToast : uiToast;
-  const dismissNow = (token) => isLocal ? dismissActionFeedback(token) : actions?.dismissToast?.(token);
+    if (typeof actions?.reportError !== "function") return void 0;
+    const prev = activeToastActions;
+    activeToastActions = actions;
+    return () => {
+      if (activeToastActions === actions) activeToastActions = prev;
+    };
+  }, [actions]);
   const [leaving, setLeaving] = (0, import_react17.useState)(false);
   const [paused, setPaused] = (0, import_react17.useState)(false);
   (0, import_react17.useEffect)(() => {
@@ -29782,14 +29770,15 @@ function ErrorToast({ useUi, actions }) {
   }, [toast?.token]);
   const tone = toast?.tone ?? "error";
   const isError = tone === "error";
+  const persistent = toast?.persistent === true || typeof toast?.action?.run === "function";
   (0, import_react17.useEffect)(() => {
-    if (!toast || !leaving && (isError || paused)) return void 0;
+    if (!toast || !leaving && (persistent || paused)) return void 0;
     const timer3 = setTimeout(
-      leaving ? () => dismissNow(toast.token) : () => setLeaving(true),
+      leaving ? () => actions?.dismissToast?.(toast.token) : () => setLeaving(true),
       leaving ? 190 : TOAST_MS
     );
     return () => clearTimeout(timer3);
-  }, [toast?.token, isError, paused, leaving, isLocal]);
+  }, [toast?.token, persistent, paused, leaving, actions]);
   if (!toast) return null;
   const pause = () => setPaused(true);
   const resume = () => setPaused(false);
@@ -29810,54 +29799,46 @@ function ErrorToast({ useUi, actions }) {
     },
     (0, import_react17.createElement)("span", { className: "bt-toast-text" }, toast.text),
     cta ? (0, import_react17.createElement)("button", { type: "button", className: "bt-toast-link", onClick: () => {
-      dismissNow(toast.token);
+      actions?.dismissToast?.(toast.token);
       cta[1]();
     } }, cta[0]) : null,
     (0, import_react17.createElement)("button", { type: "button", className: "bt-icon-btn bt-toast-close", "aria-label": t("Dismiss"), onClick: () => setLeaving(true) }, (0, import_react17.createElement)(CloseIcon))
   );
 }
-var import_react17, TOAST_MS, currentFeedback, lastFeedbackToken, feedbackListeners, emitFeedback, getActionFeedbackSnapshot, subscribeActionFeedback, clearActionFeedback;
+var import_react17, TOAST_MS, activeToastActions;
 var init_error_toast = __esm({
   "src/client/error-toast.js"() {
     import_react17 = require("react");
     init_i18n();
     init_icons();
     TOAST_MS = 6e3;
-    currentFeedback = null;
-    lastFeedbackToken = 0;
-    feedbackListeners = /* @__PURE__ */ new Set();
-    emitFeedback = () => {
-      for (const fn2 of feedbackListeners) fn2();
-    };
-    getActionFeedbackSnapshot = () => currentFeedback;
-    subscribeActionFeedback = (fn2) => (feedbackListeners.add(fn2), () => {
-      feedbackListeners.delete(fn2);
-    });
-    clearActionFeedback = () => dismissActionFeedback();
+    activeToastActions = null;
   }
 });
 
 // src/client/action-feedback.js
 var action_feedback_exports = {};
 __export(action_feedback_exports, {
-  clearActionFeedback: () => clearActionFeedback,
-  dismissActionFeedback: () => dismissActionFeedback,
-  getActionFeedbackSnapshot: () => getActionFeedbackSnapshot,
   normalizeDesktopError: () => normalizeDesktopError,
-  publishActionFeedback: () => publishActionFeedback,
   reportDesktopActionError: () => reportDesktopActionError,
-  runDesktopAction: () => runDesktopAction,
-  subscribeActionFeedback: () => subscribeActionFeedback
+  runDesktopAction: () => runDesktopAction
 });
 function normalizeDesktopError(failure, fallback = "") {
   const raw = (typeof failure === "string" ? failure : typeof failure?.message === "string" ? failure.message : failure == null ? "" : String(failure)).trim();
   const out = raw && raw !== "[object Object]" ? hostText(raw) : "";
   return typeof out === "string" && out.trim() || typeof fallback === "string" && fallback.trim() || t("Something went wrong. Please check your network connection and try again.");
 }
-function reportDesktopActionError(failure, { actions, where = "action", fallback, action = null } = {}) {
+function reportDesktopActionError(failure, { actions, where = "action", fallback, action = null, persistent = false, silentToast = false } = {}) {
   const text = normalizeDesktopError(failure, fallback);
-  if (action === null && typeof actions?.reportError === "function") actions.reportError(new Error(text), where);
-  else publishActionFeedback({ text, tone: "error", action });
+  if (!silentToast) {
+    const opts = {
+      ...persistent ? { persistent: true } : {},
+      ...typeof action?.run === "function" ? { action } : {}
+    };
+    const hasOpts = Object.keys(opts).length > 0;
+    if (typeof actions?.reportError === "function") actions.reportError(new Error(text), where, hasOpts ? opts : void 0);
+    else reportGlobalToastError(new Error(text), where, hasOpts ? opts : void 0);
+  }
   return text;
 }
 async function runDesktopAction(fn2, opts = {}) {
@@ -40852,6 +40833,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
+  let lastToastToken = 0;
+  const nextToastToken = () => lastToastToken = Math.max(Date.now(), lastToastToken + 1);
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
   const openSideChat = (sessionId, chatId) => {
@@ -41526,9 +41509,17 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     }),
     repoStars: () => call2("repo-stars"),
     // A failed action away from any form (a menu, the palette) shows as a toast.
-    reportError: (error, where = "action") => {
+    reportError: (error, where = "action", options) => {
       noteClientError(where, error);
-      ui.set((state) => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }));
+      ui.set((state) => ({
+        ...state,
+        toast: {
+          text: error?.message ?? String(error),
+          ...options?.persistent === true ? { persistent: true } : {},
+          ...options?.action && typeof options.action.run === "function" ? { action: options.action } : {},
+          token: nextToastToken()
+        }
+      }));
     },
     // A message with no failure behind it (a review that expired, a window without the
     // column, dictation notices, or `/new-part` feedback): a toast, not in the error log.
@@ -41537,8 +41528,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       toast: {
         text,
         ...options?.tone ? { tone: options.tone } : {},
+        ...options?.persistent === true ? { persistent: true } : {},
         ...options?.action && typeof options.action.run === "function" ? { action: options.action } : {},
-        token: Date.now()
+        token: nextToastToken()
       }
     })),
     // #3091: the earlier-parts surface reports how a steered jump walk ended ('done' |
@@ -80008,7 +80000,7 @@ function TechnicalDetails({ facts: facts2 }) {
     setCopyError("");
     const result = await runDesktopAction(
       () => copyFactsText(facts2),
-      { where: "copy", fallback: t("Copy failed"), onError: (text) => setCopyError(text) }
+      { where: "copy", fallback: t("Copy failed"), silentToast: true, onError: (text) => setCopyError(text) }
     );
     if (result.ok) {
       setCopied(true);
@@ -80273,7 +80265,7 @@ function GroupFailureEvent({ reply, bot }) {
     setCopyError("");
     const result = await runDesktopAction(
       () => copyFactsText(facts2),
-      { where: "copy", fallback: t("Copy failed"), onError: (text) => setCopyError(text) }
+      { where: "copy", fallback: t("Copy failed"), silentToast: true, onError: (text) => setCopyError(text) }
     );
     if (result.ok) {
       setCopied(true);
@@ -86126,6 +86118,7 @@ function UpdateButton({ useUpdate, actions }) {
     void Promise.resolve().then(() => (init_action_feedback(), action_feedback_exports)).then(({ runDesktopAction: runDesktopAction2 }) => runDesktopAction2(() => actions.openAppUpdates(dsh.verified), {
       actions,
       where: "open-app-updates",
+      silentToast: true,
       onError: setDshError
     })).finally(() => setOpeningUpdates(false));
   };
@@ -116827,6 +116820,7 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
           actions,
           where: "side-cancel",
           falseAsError: false,
+          silentToast: true,
           onError: setCancelError
         }
       );

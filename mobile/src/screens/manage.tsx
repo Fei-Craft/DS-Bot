@@ -852,10 +852,15 @@ export function Memory({ route, navigation }: any) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<string | null>(null)
   const [editor, setEditor] = useState<{ index: number | null; scope: string; topic: string; text: string } | null>(null)
+  const editorRef = useRef(editor)
+  editorRef.current = editor
+  const viewRef = useRef(view)
+  viewRef.current = view
   const loadAction = useAsyncAction()
   const forgetAction = useAsyncAction()
   const saveAction = useAsyncAction()
   const askAction = useAsyncAction()
+  const { call } = useTeam()
   const owner = isGroup ? { roomId: id } : { botId: id }
   const load = useCallback(() => {
     void loadAction.once('memory-view', isGroup ? { roomId: id } : { botId: id }, v => setView(v as typeof view))
@@ -870,13 +875,21 @@ export function Memory({ route, navigation }: any) {
     saveAction.clearError()
     setEditor(null)
   }
+  const updateEditorField = (patch: Partial<{ topic: string; text: string }>) => {
+    saveAction.clearError()
+    setEditor(prev => (prev === null ? null : { ...prev, ...patch }))
+  }
   const saveEditor = () => {
-    if (editor === null || !editor.text.trim() || saveAction.busy) return
-    const existing = editor.index !== null ? view?.entries?.[editor.index] : undefined
-    const body = { ...owner, scope: editor.scope, topic: editor.topic.trim() || null, text: existing?.text ?? '', next: editor.text.trim() }
-    const endpoint = existing === undefined ? 'memory-add' : 'memory-edit'
-    const payload = existing === undefined ? { ...owner, scope: editor.scope, topic: editor.topic.trim() || null, text: editor.text.trim() } : body
-    void saveAction.once(endpoint, payload, () => {
+    if (editorRef.current === null || !editorRef.current.text.trim() || saveAction.busy) return
+    void saveAction.execute(async () => {
+      const current = editorRef.current
+      if (current === null || !current.text.trim()) return
+      const existing = current.index !== null ? viewRef.current?.entries?.[current.index] : undefined
+      const endpoint = existing === undefined ? 'memory-add' : 'memory-edit'
+      const payload = existing === undefined
+        ? { ...owner, scope: current.scope, topic: current.topic.trim() || null, text: current.text.trim() }
+        : { ...owner, scope: current.scope, topic: current.topic.trim() || null, text: existing.text, next: current.text.trim() }
+      await call(endpoint, payload)
       setEditor(null)
       load()
     })
@@ -931,16 +944,16 @@ export function Memory({ route, navigation }: any) {
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalWrap}>
           <Pressable style={styles.scrim} onPress={closeEditor} disabled={saveAction.busy} />
           <View style={[styles.sheet, { backgroundColor: p.card, borderColor: p.line }]}>
-            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={editor?.topic ?? ''} editable={!saveAction.busy} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} placeholder={t('Topic')} placeholderTextColor={p.ink3} /></View>
+            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={editor?.topic ?? ''} editable={!saveAction.busy} onChangeText={topic => updateEditorField({ topic })} placeholder={t('Topic')} placeholderTextColor={p.ink3} /></View>
             <View style={[styles.divider, { backgroundColor: p.line }]} />
-            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1, minHeight: 80, maxHeight: 180, textAlignVertical: 'top' }]} value={editor?.text ?? ''} editable={!saveAction.busy} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} placeholder={t('Text')} placeholderTextColor={p.ink3} multiline autoFocus /></View>
+            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1, minHeight: 80, maxHeight: 180, textAlignVertical: 'top' }]} value={editor?.text ?? ''} editable={!saveAction.busy} onChangeText={text => updateEditorField({ text })} placeholder={t('Text')} placeholderTextColor={p.ink3} multiline autoFocus /></View>
             <View style={[styles.divider, { backgroundColor: p.line }]} />
             <View style={styles.row}>
               <Pressable accessibilityRole="button" disabled={saveAction.busy} accessibilityState={{ disabled: saveAction.busy }} onPress={closeEditor} style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: saveAction.busy ? 0.45 : 1 }}><Text style={[typeScale.settingsRow, { color: p.ink2 }]}>{t('Cancel')}</Text></Pressable>
               <Pressable accessibilityRole="button" disabled={saveAction.busy || !editor?.text.trim()} accessibilityState={{ disabled: saveAction.busy || !editor?.text.trim() }} onPress={saveEditor} style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: saveAction.busy || !editor?.text.trim() ? 0.45 : 1 }}><Text style={[typeScale.settingsRow, { color: p.accent, fontWeight: '600' }]}>{saveAction.busy ? t('Saving…') : t('Save')}</Text></Pressable>
             </View>
           </View>
-          <ActionFeedbackToast inModal />
+          {editor !== null ? <ActionFeedbackToast inModal /> : null}
         </KeyboardAvoidingView>
       </Modal>
     </Screen>

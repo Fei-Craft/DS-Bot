@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { createFeedbackStore, type FeedbackNotice, type FeedbackStore, type FeedbackTone } from './async-action-core.ts'
 import { t } from './i18n.ts'
@@ -64,7 +64,7 @@ function useActiveNotice(store: FeedbackStore | null): FeedbackNotice | null {
 
 // Floating dismissible feedback toast layered above active screens and modal sheets.
 // Non-blocking notices auto-dismiss; errors stay visible until dismissed or retried.
-export function ActionFeedbackToast({ inModal = false }: { inModal?: boolean }) {
+export function ActionFeedbackToast({ inModal = false, active: hostActive = true }: { inModal?: boolean; active?: boolean }) {
   const ctx = useActionFeedback()
   const modalHostCount = useContext(ModalHostCountContext)
   const { p } = useTheme()
@@ -72,13 +72,13 @@ export function ActionFeedbackToast({ inModal = false }: { inModal?: boolean }) 
   const notice = useActiveNotice(ctx?.store ?? null)
 
   useEffect(() => {
-    if (!inModal || ctx === null) return undefined
+    if (!inModal || !hostActive || ctx === null) return undefined
     return ctx.registerModalHost()
-  }, [inModal, ctx])
+  }, [inModal, hostActive, ctx])
 
   // Yield root toast to an active modal-hosted toast so native Modal windows show
   // the error above the modal scrim without rendering a duplicate on web.
-  const suppressed = !inModal && modalHostCount > 0
+  const suppressed = (!inModal && modalHostCount > 0) || (inModal && !hostActive)
   const active = suppressed ? null : notice
 
   useEffect(() => {
@@ -111,9 +111,11 @@ export function ActionFeedbackToast({ inModal = false }: { inModal?: boolean }) 
           },
         ]}
       >
-        <Text style={[typeScale.small, styles.message, { color: p.ink }]} numberOfLines={2}>
-          {active.message}
-        </Text>
+        <ScrollView style={styles.messageScroll} nestedScrollEnabled bounces={false}>
+          <Text style={[typeScale.small, styles.message, { color: p.ink }]}>
+            {active.message}
+          </Text>
+        </ScrollView>
         {active.onRetry !== undefined ? (
           <Pressable
             accessibilityRole="button"
@@ -160,8 +162,11 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     minHeight: 48,
   },
-  message: {
+  messageScroll: {
     flex: 1,
+    maxHeight: 120,
+  },
+  message: {
     paddingVertical: 4,
   },
   retryBtn: {

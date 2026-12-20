@@ -82,6 +82,7 @@ export interface AsyncActionRunOptions {
   fallback?: string
   dedupe?: boolean
   showFeedback?: boolean
+  retryable?: boolean
 }
 
 export interface AsyncActionControllerState {
@@ -144,14 +145,15 @@ export function createAsyncActionController(options: {
         return { ok: false, canceled: true }
       }
       error = normalized
-      lastTask = task
-      lastOptions = runOptions
+      const allowRetry = runOptions.retryable !== false
+      lastTask = allowRetry ? task : null
+      lastOptions = allowRetry ? runOptions : undefined
       if (runOptions.showFeedback !== false) {
         feedback?.show({
           tone: 'error',
           message: normalized,
           ownerId,
-          onRetry: () => { void execute(task, runOptions) },
+          ...(allowRetry ? { onRetry: () => { void retry() } } : {}),
         })
       }
       return { ok: false, error: normalized }

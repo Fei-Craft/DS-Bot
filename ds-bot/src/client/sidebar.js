@@ -1760,6 +1760,7 @@ function UpdateButton({ useUpdate, actions }) {
       .then(({ runDesktopAction }) => runDesktopAction(() => actions.openAppUpdates(dsh.verified), {
         actions,
         where: 'open-app-updates',
+        silentToast: true,
         onError: setDshError,
       }))
       .finally(() => setOpeningUpdates(false))

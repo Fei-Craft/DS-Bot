@@ -8,9 +8,10 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export * from './src/client/action-feedback.js'",
-      "export { ErrorToast } from './src/client/error-toast.js'",
+      "export { ErrorToast, reportGlobalToastError } from './src/client/error-toast.js'",
       "export { SideChatView } from './src/client/side-chat.js'",
       "export { TechnicalDetails, GroupFailureEvent } from './src/client/turn-error.js'",
+      "export { createSource, teamActions } from './src/client/team-core/index.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
@@ -93,15 +94,14 @@ runInNewContext(outputFiles[0].text, {
 })
 
 const {
-  clearActionFeedback,
-  getActionFeedbackSnapshot,
   normalizeDesktopError,
-  publishActionFeedback,
   runDesktopAction,
   ErrorToast,
   SideChatView,
   TechnicalDetails,
   GroupFailureEvent,
+  createSource,
+  teamActions,
 } = mod.exports
 
 const flushEffects = () => { for (const run of effects.splice(0)) run() }
@@ -110,7 +110,6 @@ const resetRender = () => {
   slots.clear()
   effects.length = 0
   timers.length = 0
-  clearActionFeedback()
 }
 
 const expand = (node) => {
@@ -144,37 +143,72 @@ const textOf = (node) => {
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
-test('runDesktopAction normalizes rejections and treats boolean false as failure', async () => {
+function makeTeamToastHarness() {
+  const ui = createSource({ toast: null })
+  const roster = createSource({ byId: {}, roomsById: {} })
+  const actions = teamActions({
+    call: async () => ({}),
+    after: p => p,
+    partFor: () => null,
+    roster,
+    ui,
+    live: createSource({}),
+    cards: createSource({}),
+    heldCards: createSource({}),
+    turnClock: createSource({}),
+  })
+  const useUi = pick => pick(ui.getSnapshot())
+  return { ui, actions, useUi }
+}
+
+test('single team-core toast channel issues strictly monotonic tokens and receives global action errors', async () => {
   resetRender()
+  const { ui, actions, useUi } = makeTeamToastHarness()
   assert.equal(normalizeDesktopError(new Error('Network down')), 'Network down')
 
+  // Mount ErrorToast so it registers the single team-core actions sink.
+  expand(react.createElement(ErrorToast, { useUi, actions }))
+  flushEffects()
+
+  // Calling runDesktopAction without an actions prop routes into team-core ui.toast.
   const rejected = await runDesktopAction(
     async () => { throw new Error('Host disconnected') },
     { fallback: 'Action failed' },
   )
   assert.deepEqual(JSON.parse(JSON.stringify(rejected)), { ok: false, error: 'Host disconnected' })
-  assert.equal(getActionFeedbackSnapshot()?.text, 'Host disconnected')
+  const firstToast = ui.getSnapshot().toast
+  assert.equal(firstToast?.text, 'Host disconnected')
 
-  clearActionFeedback()
+  // Subsequent toast in the same millisecond gets a strictly larger token and wins cleanly.
   const falsy = await runDesktopAction(async () => false, { fallback: 'Copy failed' })
   assert.deepEqual(JSON.parse(JSON.stringify(falsy)), { ok: false, error: 'Copy failed' })
-  assert.equal(getActionFeedbackSnapshot()?.text, 'Copy failed')
+  const secondToast = ui.getSnapshot().toast
+  assert.equal(secondToast?.text, 'Copy failed')
+  assert.ok(secondToast.token > firstToast.token, 'tokens must be strictly monotonic even within the same millisecond')
 
-  const reported = []
-  const viaActions = await runDesktopAction(
-    async () => { throw new Error('RPC failed') },
-    { actions: { reportError: (err, where) => reported.push([err.message, where]) }, where: 'test' },
+  // Direct actions.notice also shares the same monotonic token generator.
+  actions.notice('Saved', { tone: 'info' })
+  const thirdToast = ui.getSnapshot().toast
+  assert.equal(thirdToast?.text, 'Saved')
+  assert.ok(thirdToast.token > secondToast.token)
+
+  // silentToast: true normalizes and invokes onError without touching ui.toast.
+  const errors = []
+  const silent = await runDesktopAction(
+    async () => { throw new Error('Inline only') },
+    { actions, silentToast: true, onError: msg => errors.push(msg) },
   )
-  assert.equal(viaActions.ok, false)
-  assert.deepEqual(reported, [['RPC failed', 'test']])
+  assert.deepEqual(JSON.parse(JSON.stringify(silent)), { ok: false, error: 'Inline only' })
+  assert.deepEqual(errors, ['Inline only'])
+  assert.equal(ui.getSnapshot().toast?.text, 'Saved', 'silentToast must not overwrite global ui.toast')
 })
 
-test('ErrorToast keeps error alerts visible without auto-dismissing and auto-dismisses non-blocking notices', () => {
+test('ErrorToast auto-dismisses transient errors after 6s and keeps persistent/actionable toasts pinned', () => {
   resetRender()
   const dismissed = []
-  const actions = { dismissToast: token => dismissed.push(token), openSettings() {} }
+  const actions = { reportError() {}, dismissToast: token => dismissed.push(token), openSettings() {} }
 
-  // Error toast: role="alert", no auto-dismiss timer scheduled.
+  // 1. Standard transient error toast: role="alert", preserves original 6s auto-dismiss.
   let tree = expand(react.createElement(ErrorToast, {
     useUi: pick => pick({ toast: { token: 10, text: 'Save failed' } }),
     actions,
@@ -183,54 +217,39 @@ test('ErrorToast keeps error alerts visible without auto-dismissing and auto-dis
   const alert = walk(tree, n => n.props?.role === 'alert')[0]
   assert.ok(alert)
   assert.match(textOf(alert), /Save failed/)
-  assert.equal(timers.filter(t => !t.cleared).length, 0, 'error toast must not schedule an auto-dismiss timer')
+  assert.equal(timers.filter(t => !t.cleared && t.ms === 6000).length, 1, 'transient error toast should auto-dismiss after 6s')
 
-  // Non-blocking notice: role="status", schedules auto-dismiss timer.
+  // 2. Persistent error toast: role="alert", no auto-dismiss timer scheduled.
   resetRender()
   tree = expand(react.createElement(ErrorToast, {
-    useUi: pick => pick({ toast: { token: 11, text: 'Copied', tone: 'info' } }),
+    useUi: pick => pick({ toast: { token: 11, text: 'Needs retry', persistent: true } }),
+    actions,
+  }))
+  flushEffects()
+  assert.equal(timers.filter(t => !t.cleared).length, 0, 'persistent toast must not auto-dismiss')
+
+  // 3. Error toast with explicit interactive action: stays visible until acted on or dismissed.
+  resetRender()
+  tree = expand(react.createElement(ErrorToast, {
+    useUi: pick => pick({ toast: { token: 12, text: 'Sync failed', action: { label: 'Retry', run() {} } } }),
+    actions,
+  }))
+  flushEffects()
+  assert.equal(timers.filter(t => !t.cleared).length, 0, 'actionable toast must not auto-dismiss')
+
+  // 4. Non-blocking notice: role="status", schedules 6s auto-dismiss timer.
+  resetRender()
+  tree = expand(react.createElement(ErrorToast, {
+    useUi: pick => pick({ toast: { token: 13, text: 'Copied', tone: 'info' } }),
     actions,
   }))
   flushEffects()
   const status = walk(tree, n => n.props?.role === 'status')[0]
   assert.ok(status)
   assert.equal(timers.filter(t => !t.cleared && t.ms === 6000).length, 1, 'info notice should auto-dismiss')
-
-  // Shared action-feedback store toast renders even when useUi toast is null.
-  resetRender()
-  publishActionFeedback({ text: 'Copy failed', tone: 'error' })
-  tree = expand(react.createElement(ErrorToast, {
-    useUi: pick => pick({ toast: null }),
-    actions,
-  }))
-  flushEffects()
-  const sharedAlert = walk(tree, n => n.props?.role === 'alert')[0]
-  assert.ok(sharedAlert)
-  assert.match(textOf(sharedAlert), /Copy failed/)
-
-  // Newer uiToast (epoch-ms token > localToast.token) wins over older localToast.
-  const localToken = getActionFeedbackSnapshot().token
-  tree = expand(react.createElement(ErrorToast, {
-    useUi: pick => pick({ toast: { token: localToken + 10, text: 'Newer UI error' } }),
-    actions,
-  }))
-  flushEffects()
-  const newerUiAlert = walk(tree, n => n.props?.role === 'alert')[0]
-  assert.ok(newerUiAlert)
-  assert.match(textOf(newerUiAlert), /Newer UI error/)
-
-  // Older uiToast (epoch-ms token < localToast.token) yields to newer localToast.
-  tree = expand(react.createElement(ErrorToast, {
-    useUi: pick => pick({ toast: { token: localToken - 10, text: 'Older UI error' } }),
-    actions,
-  }))
-  flushEffects()
-  const newerLocalAlert = walk(tree, n => n.props?.role === 'alert')[0]
-  assert.ok(newerLocalAlert)
-  assert.match(textOf(newerLocalAlert), /Copy failed/)
 })
 
-test('SideEntry cancel surfaces rejection instead of swallowing it', async () => {
+test('SideEntry cancel renders inline alert without firing a duplicate global toast', async () => {
   resetRender()
   const reported = []
   const props = {
@@ -250,14 +269,18 @@ test('SideEntry cancel surfaces rejection instead of swallowing it', async () =>
   await tick()
   tree = expand(react.createElement(SideChatView, props))
   const alert = walk(tree, n => n.props?.role === 'alert')[0]
-  assert.ok(alert, 'SideEntry should render an error alert when cancelSide rejects')
+  assert.ok(alert, 'SideEntry should render an inline error alert when cancelSide rejects')
   assert.match(textOf(alert), /Cancel RPC failed/)
-  assert.deepEqual(reported, [['Cancel RPC failed', 'side-cancel']])
+  assert.deepEqual(reported, [], 'SideEntry must not fire a duplicate global toast when inline alert is shown')
 })
 
-test('TechnicalDetails and GroupFailureEvent report copy failures when clipboard is missing or rejects', async () => {
-  // 1. TechnicalDetails with missing clipboard API
+test('TechnicalDetails and GroupFailureEvent report copy failures inline without firing a duplicate global toast', async () => {
   resetRender()
+  const { ui, actions, useUi } = makeTeamToastHarness()
+  expand(react.createElement(ErrorToast, { useUi, actions }))
+  flushEffects()
+
+  // 1. TechnicalDetails with missing clipboard API
   clipboardImpl = undefined
   const facts = [['Code', 'Code', 'RATE_LIMIT']]
   let tree = expand(react.createElement(TechnicalDetails, { facts }))
@@ -267,10 +290,9 @@ test('TechnicalDetails and GroupFailureEvent report copy failures when clipboard
   await tick()
   tree = expand(react.createElement(TechnicalDetails, { facts }))
   assert.ok(walk(tree, n => n.props?.role === 'alert').some(n => /Copy failed/.test(textOf(n))))
-  assert.equal(getActionFeedbackSnapshot()?.text, 'Copy failed')
+  assert.equal(ui.getSnapshot().toast, null, 'TechnicalDetails must not emit a duplicate global toast')
 
   // 2. GroupFailureEvent with rejecting clipboard writeText
-  resetRender()
   clipboardImpl = { writeText: async () => { throw new Error('Permission denied') } }
   const reply = { code: 'TIMEOUT', status: 504, text: 'Gateway timeout' }
   const bot = { id: 'b1', name: 'Chief' }
@@ -285,5 +307,5 @@ test('TechnicalDetails and GroupFailureEvent report copy failures when clipboard
   await tick()
   tree = expand(react.createElement(GroupFailureEvent, { reply, bot }))
   assert.ok(walk(tree, n => n.props?.role === 'alert').some(n => /Permission denied/.test(textOf(n))))
-  assert.equal(getActionFeedbackSnapshot()?.text, 'Permission denied')
+  assert.equal(ui.getSnapshot().toast, null, 'GroupFailureEvent must not emit a duplicate global toast')
 })

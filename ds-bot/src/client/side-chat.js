@@ -30,6 +30,7 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
           actions,
           where: 'side-cancel',
           falseAsError: false,
+          silentToast: true,
           onError: setCancelError,
         },
       )
