@@ -39,6 +39,8 @@ const DISCLOSURE_TARGET_SELECTOR = [
 const INTERACTIVE_FLOW_SELECTOR = `${DISCLOSURE_TARGET_SELECTOR},button,a,input,select,textarea,label,[role="button"],[role="tab"],[role="switch"],[role="checkbox"],[role="radio"]`
 const MAX_JUMP_PAGES = 20
 export const MAX_AUTO_FILL_PAGES = 8
+const MAX_RESTORE_PAGES = 20
+const MAX_ANCHOR_POSITION_ATTEMPTS = 20
 const MAX_SCROLL_CACHE = 100
 const scrollPositionCache = new Map()
 
@@ -61,6 +63,60 @@ export function clearScrollPositionCache() {
 }
 
 const scrollEnd = node => Math.max(0, node.scrollHeight - node.clientHeight)
+
+function normalizeScrollAnchor(value) {
+  if (!value || typeof value !== 'object') return null
+  if (value.kind !== 'vrow' && value.kind !== 'msg') return null
+  if (typeof value.key !== 'string' || value.key === '') return null
+  if (!Number.isFinite(value.offset)) return null
+  return { kind: value.kind, key: value.key, offset: value.offset }
+}
+
+// Capture the first readable row/element at the viewport top as a compact, pageable
+// anchor. Virtual rows use their stable row key; non-virtual rows fall back to the
+// message anchor when no virtual wrapper is present.
+function captureScrollAnchor(node) {
+  if (!node || typeof node.getBoundingClientRect !== 'function') return null
+  const flow = node.querySelector?.('[data-bt-flow]')
+  if (!flow || typeof flow.querySelectorAll !== 'function') return null
+  const scrollerRect = node.getBoundingClientRect()
+  const top = scrollerRect.top
+  const bottom = scrollerRect.bottom
+  let firstVisible = null
+  let firstBelow = null
+  let last = null
+  for (const el of flow.querySelectorAll('[data-bt-vrow], [data-bt-message-id]')) {
+    if (el.getAttribute('data-bt-vrow') === null && el.closest?.('[data-bt-vrow]') !== null) continue
+    const rect = el.getBoundingClientRect()
+    if (!(rect.height > 0)) continue
+    const entry = { el, rect }
+    last = entry
+    if (rect.bottom > top && rect.top < bottom) {
+      firstVisible = entry
+      break
+    }
+    if (firstBelow === null && rect.top >= top) firstBelow = entry
+  }
+  const picked = firstVisible ?? firstBelow ?? last
+  if (!picked) return null
+  const virtual = picked.el.hasAttribute('data-bt-vrow')
+  const key = virtual ? picked.el.getAttribute('data-bt-vrow') : picked.el.getAttribute('data-bt-message-id')
+  if (!key) return null
+  return { kind: virtual ? 'vrow' : 'msg', key, offset: picked.rect.top - top }
+}
+
+function findAnchorElement(root, anchor) {
+  if (!root || !anchor || typeof root.querySelectorAll !== 'function') return null
+  const attr = anchor.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
+  const elements = root.querySelectorAll(`[${attr}]`)
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i]
+    if (el.getAttribute(attr) !== anchor.key) continue
+    if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+  }
+  return null
+}
+
 const EMPTY_OBJ = {}
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const EMPTY_SESSIONS = { ids: [], byId: {} }
@@ -843,11 +899,16 @@ export const Transcript = memo(function Transcript({
     localDisclosureUntilRef.current = 0
     suppressColumnPinRef.current = false
     const cached = !messageJumpRef.current && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
+    const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
       follow.current = false
       userBrokeFollowRef.current = true
       lastScrollTopRef.current = cached.scrollTop
-      pendingRestoreRef.current = { sessionId: activeSessionId, scrollTop: cached.scrollTop }
+      pendingRestoreRef.current = {
+        sessionId: activeSessionId,
+        scrollTop: cached.scrollTop,
+        ...(cachedAnchor ? { anchor: cachedAnchor } : {}),
+      }
       setFollowing(false)
     } else {
       follow.current = true
@@ -861,9 +922,12 @@ export const Transcript = memo(function Transcript({
       if (!activeSessionId || !node) return
       // Don't overwrite a pending restore that never got a chance to apply (e.g. switched away while still loading).
       if (pendingRestoreRef.current?.sessionId === activeSessionId) return
+      const atBottom = follow.current
+      const anchor = atBottom ? null : captureScrollAnchor(node)
       rememberScrollPosition(activeSessionId, {
-        atBottom: follow.current,
+        atBottom,
         scrollTop: node.scrollTop ?? lastScrollTopRef.current ?? 0,
+        ...(anchor ? { anchor } : {}),
       })
     }
   }, [activeSessionId, scrollerRef])
@@ -978,6 +1042,16 @@ export const Transcript = memo(function Transcript({
     : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent)
   const contentLoadingRef = useRef(contentLoading)
   contentLoadingRef.current = contentLoading
+  const resolveAnchorRef = useRef(null)
+  const locateAnchorInLoaded = useCallback((anchor) => {
+    const node = scrollerRef.current
+    if (!node || !anchor) return { found: false }
+    const el = findAnchorElement(node, anchor)
+    if (el) return { found: true, el }
+    const resolved = resolveAnchorRef.current?.(anchor)
+    if (resolved?.found) return { found: true, top: resolved.top, virtual: true }
+    return { found: false }
+  }, [scrollerRef])
   const restorePosition = useCallback(node => {
     const target = pendingRestoreRef.current
     if (!target || target.sessionId !== activeSessionId) return false
@@ -985,6 +1059,50 @@ export const Transcript = memo(function Transcript({
     // head deferral before applying or clearing `pendingRestoreRef`.
     if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return true
     const end = scrollEnd(node)
+    if (target.anchor) {
+      const found = locateAnchorInLoaded(target.anchor)
+      if (found.found) {
+        let nextTop
+        if (found.el) {
+          const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
+          nextTop = (node.scrollTop ?? 0) + currentOffset - target.anchor.offset
+        } else if (Number.isFinite(found.top)) {
+          nextTop = found.top
+        }
+        if (Number.isFinite(nextTop)) {
+          const clamped = Math.max(0, Math.min(nextTop, end))
+          if (Math.abs(clamped - (node.scrollTop ?? 0)) > 0.5) {
+            node.scrollTop = clamped
+            noteScrollTop(node)
+          }
+          keep.current = null
+          lastScrollEndRef.current = end
+          lastScrollTopRef.current = node.scrollTop
+          if (found.el) {
+            pendingRestoreRef.current = null
+          } else {
+            target.positionAttempts = (target.positionAttempts ?? 0) + 1
+            if (target.positionAttempts >= MAX_ANCHOR_POSITION_ATTEMPTS) pendingRestoreRef.current = null
+          }
+          return true
+        }
+      }
+      // The anchor has not entered the loaded window yet, or the page source is exhausted.
+      // A finite fallback keeps the old clamped-scroll behavior for changed/deleted anchors.
+      if (target.exhausted) {
+        const fallback = Math.max(0, Math.min(target.scrollTop, end))
+        if (Math.abs(fallback - (node.scrollTop ?? 0)) > 0.5) {
+          node.scrollTop = fallback
+          noteScrollTop(node)
+        }
+        keep.current = null
+        lastScrollEndRef.current = end
+        lastScrollTopRef.current = node.scrollTop
+        pendingRestoreRef.current = null
+        return true
+      }
+      return true
+    }
     if (!contentLoading || end >= target.scrollTop) {
       node.scrollTop = Math.max(0, Math.min(target.scrollTop, end))
       noteScrollTop(node)
@@ -993,7 +1111,7 @@ export const Transcript = memo(function Transcript({
       pendingRestoreRef.current = null
     }
     return true
-  }, [activeSessionId, contentLoading, contentMatches])
+  }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded])
   const restorePositionRef = useRef(restorePosition)
   restorePositionRef.current = restorePosition
   useLayoutEffect(() => {
@@ -1003,6 +1121,7 @@ export const Transcript = memo(function Transcript({
       || prev.viewedSessionId !== viewedSessionId
       || (prev.pending !== pending && (pending?.length ?? 0) > 0)
     )
+    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) pendingRestoreRef.current = null
     const disclosureActive = Date.now() < localDisclosureUntilRef.current
     const tailActivityChanged = sessionOrSendChanged || (prev !== null && !disclosureActive && (
       prev.contentRevision !== contentRevision
@@ -1145,7 +1264,8 @@ export const Transcript = memo(function Transcript({
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
-      rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top })
+      const anchor = atBottom ? null : captureScrollAnchor(node)
+      rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
     }
   }
 
@@ -1405,7 +1525,7 @@ export const Transcript = memo(function Transcript({
     const rootNode = scrollerRef.current
     if (!topNode || !rootNode) return undefined
     const observer = new IntersectionObserver((entries) => {
-      if (follow.current) return
+      if (follow.current || pendingRestoreRef.current !== null) return
       const currentTracker = autoLoadRef.current
       if (currentTracker.emptyScrollCount >= MAX_AUTO_FILL_PAGES || currentTracker.tried.has(earlierCursorKey)) return
       if (entries.some(entry => entry.isIntersecting)) {
@@ -1417,6 +1537,29 @@ export const Transcript = memo(function Transcript({
     observer.observe(topNode)
     return () => observer.disconnect()
   }, [messageJump, busy, canAutoLoadEarlier, following, isRoom, earlierCursorKey, contentRevision, roomChat.view.failed, dmChat.pageFailed, scrollerRef])
+
+  // A bounded session log is restored from the tail after the 250-event cache eviction.
+  // Page earlier records until the persisted anchor enters the loaded window, then let
+  // `restorePosition` place it exactly. Stop on exhaustion/error/user action/switch.
+  useEffect(() => {
+    const target = pendingRestoreRef.current
+    if (!target || target.sessionId !== activeSessionId || !target.anchor || messageJump) return
+    if (contentLoading || !contentMatches) return
+    if (!isRoom && dmVisibleRef.current.preparing) return
+    if (locateAnchorInLoaded(target.anchor).found) return
+    if (target.exhausted) {
+      restorePositionRef.current?.(scrollerRef.current)
+      return
+    }
+    if (busy) return
+    if (!canAutoLoadEarlier || target.attempts >= MAX_RESTORE_PAGES) {
+      target.exhausted = true
+      restorePositionRef.current?.(scrollerRef.current)
+      return
+    }
+    target.attempts = (target.attempts ?? 0) + 1
+    loadEarlierRef.current(false)
+  }, [activeSessionId, viewedSessionId, isRoom, contentRevision, contentLoading, contentMatches, dmMatches, roomMatches, dmChat.hasMore, dmChat.paging, dmChat.pageFailed, dmChat.loading, roomChat.view.cursor, roomChat.view.loading, roomChat.view.failed, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
 
   const syncScrollAfterHydration = useCallback((virtualActive = false) => {
     const node = scrollerRef.current
@@ -1717,6 +1860,7 @@ export const Transcript = memo(function Transcript({
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
               onProgrammaticScroll,
+              resolveAnchorRef,
               registry,
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,

@@ -1116,6 +1116,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   row.text !== '' ? (control ? h('div', { className: 'bt-fold-body' }, body) : body) : null,
   row.text !== '' ? control : null,
   restBlocks) : null
+  const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   if (classic) {
     return h('div', {
       ref: container,
@@ -1123,6 +1124,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       'data-bt-flow-kind': 'user',
       'data-open': toolsOpen || undefined,
       ...pendingAttrs,
+      ...anchor,
     },
     h('div', { className: 'dsb-dsh-user-stack' },
       attachNode,
@@ -1137,7 +1139,6 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       sentAt ? h('span', { className: 'dsb-dsh-msg-time', title: timeTitle }, sentAt) : null,
       row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
   }
-  const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   return h('div', {
     ref: container,
     className: 'bt-umsg',
@@ -2031,7 +2032,7 @@ export function SessionTranscript({
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
   scrollerRef, following = true, initialScrollTop, followRef, beforeBreakFollowRef, reconcileAnchorRef,
-  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots,
+  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
@@ -2389,8 +2390,23 @@ export function SessionTranscript({
       bottomPx: Math.max(0, acc - offsets[end]),
       totalPx: acc,
       livePrependDelta,
+      offsets,
     }
   }, [sessionId, virtualActive, displayCommitted, classic, showThinking, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
+  // Resolve a persisted scroll anchor to a scrollTop inside the current virtual row
+  // list. The anchor row may be in `displayCommitted` while far outside the mounted
+  // window, so callers cannot rely on finding it in the DOM until we position there.
+  const resolveRestoreAnchor = useCallback((anchor) => {
+    if (!anchor || anchor.kind !== 'vrow' || !virtualActive || !virtualLayout?.offsets) return null
+    const index = displayCommitted.findIndex(row => row.key === anchor.key)
+    if (index < 0) return null
+    const scroller = scrollerRef?.current
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    if (!scroller || !flow) return null
+    const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
+    return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - offset }
+  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef])
+  if (resolveAnchorRef) resolveAnchorRef.current = resolveRestoreAnchor
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })

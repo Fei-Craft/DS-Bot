@@ -26,6 +26,19 @@ const entry = `
   let roster
   let hidden = false
   let currentProps = null
+  let paged = null
+  let holdPages = false
+  const heldPages = []
+  const jsonReply = value => new Response(JSON.stringify({ ok: true, value }), { headers: { 'Content-Type': 'application/json' } })
+  // Mirrors chat-transcript.js MAX_RESTORE_PAGES; local so the test also compiles on the
+  // pre-fix baseline and fails for behavior rather than a missing export.
+  window.MAX_RESTORE_PAGES = 20
+  window.pageCalls = []
+  window.setHoldPages = value => {
+    holdPages = Boolean(value)
+    if (!holdPages) for (const release of heldPages.splice(0)) release()
+  }
+  window.heldPageCount = () => heldPages.length
   const hooks = {
     useRoster: pick => pick(roster),
     useUi: pick => pick({ messageJump: jump }),
@@ -36,18 +49,38 @@ const entry = `
     const parsed = new URL(url, location.href)
     if (parsed.pathname.endsWith('/api/bot')) {
       const req = JSON.parse(init?.body ?? '{}')
+      if (req.endpoint === 'session-page') {
+        window.pageCalls.push(req.payload ?? {})
+        const source = paged
+        if (!source) return jsonReply({ records: [], hasMore: false })
+        const beforeSeq = req.payload?.beforeSeq
+        const limit = Math.max(1, Math.min(req.payload?.maxMessages ?? source.pageSize, source.pageSize))
+        let stop = source.records.length
+        if (Number.isInteger(beforeSeq)) {
+          const found = source.records.findIndex(record => record.event.seq >= beforeSeq)
+          if (found >= 0) stop = found
+        }
+        const start = Math.max(0, stop - limit)
+        const payload = { records: source.records.slice(start, stop), hasMore: start > 0 }
+        const respond = () => jsonReply(payload)
+        if (holdPages) {
+          return new Promise(resolve => {
+            heldPages.push(() => resolve(respond()))
+            window.onPageHeld?.()
+            window.onPageHeld = null
+          })
+        }
+        return respond()
+      }
       if (req.endpoint === 'room-chat') {
         return new Promise(resolve => {
           window.deliverRoom = items => {
             window.deliverRoom = null
-            resolve(new Response(JSON.stringify({
-              ok: true,
-              value: { items, tip: { sessionId: req.payload?.roomId } },
-            }), { headers: { 'Content-Type': 'application/json' } }))
+            resolve(jsonReply({ items, tip: { sessionId: req.payload?.roomId } }))
           }
         })
       }
-      return new Response(JSON.stringify({ ok: true, value: { items: [] } }), { headers: { 'Content-Type': 'application/json' } })
+      return jsonReply({ items: [] })
     }
     const id = parsed.searchParams.get('id')
     return new Response(new ReadableStream({
@@ -79,11 +112,21 @@ const entry = `
     const main = document.querySelector('.dsb-main')
     if (main) main.style.display = hidden ? 'none' : ''
   }
+  window.deliverPaged = (records, options = {}) => {
+    const pageSize = Math.max(1, options.pageSize ?? 40)
+    const tail = Math.max(1, Math.min(options.tail ?? pageSize, records.length))
+    paged = { records, pageSize }
+    window.pageCalls = []
+    const tailRecords = records.slice(-tail)
+    const lastSeq = tailRecords.at(-1)?.event?.seq ?? tailRecords.length
+    window.deliver(tailRecords, { cursor: lastSeq, hasMore: records.length > tail, ...(options.extra ?? {}) })
+  }
   window.openChat = (id, cold, opts = {}) => {
     if (cold) feed = makeFeed()
     if (typeof opts.hidden === 'boolean') hidden = opts.hidden
     window.deliver = null
     window.deliverRoom = null
+    paged = null
     const isRoom = opts.isRoom === true
     const isClassic = opts.isClassic === true
     const bot = isRoom ? null : { id, sessionId: id, name: 'Bot', parts: [] }
@@ -180,7 +223,7 @@ async function fixture(t) {
   return page
 }
 
-function historyOf(count, kind) {
+function historyOf(count, kind, kindForTurn = null) {
   const records = []
   const push = (type, data) => {
     const seq = records.length + 1
@@ -189,13 +232,14 @@ function historyOf(count, kind) {
   for (let turn = 1; turn <= count; turn++) {
     const prompt = 'Sample prompt ' + turn + '.'
     push('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: prompt }] })
-    if (!kind) continue
+    const turnKind = typeof kindForTurn === 'function' ? kindForTurn(turn) : kind
+    if (!turnKind) continue
     push('turn/start', { turn })
-    const text = kind === 'tall-code'
+    const text = turnKind === 'tall-code'
       ? '**Answer ' + turn + '**\n\n'
         + Array.from({ length: 18 }, (_, p) => `Paragraph ${p + 1}: ` + 'Detailed explanation with inline `code` and **bold text** spanning multiple wrapped lines. '.repeat(3)).join('\n\n')
         + '\n\n```text\n' + 'const sampleLineWithLongContent = 1234567890;\n'.repeat(24) + '```'
-      : kind === 'code'
+      : turnKind === 'code'
         ? '**Answer ' + turn + '**\n\n' + 'A long Markdown paragraph with inline `code` and **emphasis**. '.repeat(5)
           + '\n\n```text\n' + 'const sample = 123;\n'.repeat(18 + (turn - 1) % 8) + '```'
         : 'Reply number ' + turn
@@ -651,4 +695,130 @@ test('PR #3859 R1: wheel up before overflow cancels pending restore in both Room
   const roomAfter = await position(page)
   assert.ok(!roomAfter.following && roomAfter.top === roomBefore.top,
     `room wheel-up before overflow must cancel pending restore, got ${JSON.stringify({ roomBefore, roomAfter })}`)
+})
+
+async function deliverPaged(page, records, options = {}) {
+  await page.evaluate(([data, opts]) => window.deliverPaged(data, opts), [records, options])
+  await page.waitForFunction(() => document.querySelector('.dsb-flow .bt-umsg, .dsb-flow .dsb-dsh-user'))
+}
+
+test('PR #3859 R3: >250 event session restores a deep anchor after log-cache eviction by paging from the bounded tail window', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  // The long tail (10 tall turns) makes the tail window taller than the saved deep offset,
+  // so the old numeric clamp would "succeed" at the wrong place and clear the restore.
+  const mixed = historyOf(70, 'text', turn => turn > 60 ? 'tall-code' : 'text')
+  assert.ok(mixed.length > 250)
+  const saved = await leaveChat(page, mixed, end => Math.round(end * 0.1), 'event:197', 'A', { sweep: true })
+  assert.ok(saved.messageId && saved.messageId.startsWith('event:'))
+  assert.ok(Number(saved.messageId.slice('event:'.length)) < 241, `deep anchor ${saved.messageId} must be outside the last 40 events`)
+
+  await openChat(page, 'A')
+  await page.evaluate(() => window.setHoldPages(true))
+  await deliverPaged(page, mixed, { tail: 40, pageSize: 40 })
+  await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
+  const cached = await page.evaluate(() => window.cached('A'))
+  assert.ok(cached.anchor && cached.anchor.key, JSON.stringify(cached))
+  const tailEnd = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    return node.scrollHeight - node.clientHeight
+  })
+  assert.ok(saved.top < tailEnd, `saved offset ${saved.top} must fall inside the tail window end ${tailEnd}`)
+  await page.evaluate(() => window.setHoldPages(false))
+  await page.waitForSelector('[data-bt-message-id="' + saved.messageId + '"]', { timeout: 15000 })
+  await page.waitForSelector('[data-bt-virtual]')
+  const restored = await position(page, saved.messageId)
+  assert.ok(!restored.following
+    && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+    `expected deep anchor viewport y ${saved.y}, got ${JSON.stringify(restored)}`)
+  const pages = await page.evaluate(() => window.pageCalls.length)
+  assert.ok(pages >= 1, 'deep restore must page earlier session records instead of clamping the tail window')
+})
+
+test('PR #3859 R3: a missing anchor pages to exhaustion, then falls back and stops without looping', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const full = historyOf(70, 'text')
+  const saved = await leaveChat(page, full, 0, 'event:1', 'A')
+  assert.equal(saved.messageId, 'event:1')
+  const trimmed = full.slice(40)
+
+  await openChat(page, 'A')
+  await deliverPaged(page, trimmed, { tail: 40, pageSize: 40 })
+  await page.waitForFunction(() => window.pageCalls.length >= 5, null, { timeout: 15000 })
+  await page.waitForTimeout(300)
+  const calls = await page.evaluate(() => window.pageCalls.length)
+  const maxPages = await page.evaluate(() => window.MAX_RESTORE_PAGES)
+  assert.ok(calls <= maxPages, `expected bounded paging, got ${calls} calls (max ${maxPages})`)
+  const settled = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    return { top: node.scrollTop, following: node.dataset.btFollowingTail }
+  })
+  assert.ok(Number.isFinite(settled.top) && settled.following === 'false')
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.pageCalls.length), calls)
+})
+
+test('PR #3859 R3: anchor paging stops at MAX_RESTORE_PAGES when the anchor never enters the loaded window', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const full = historyOf(70, 'tall-code')
+  await leaveChat(page, full, 2000, 'event:1', 'A')
+  // Keep the saved numeric target deep, but return a shifted sequence range so the saved
+  // anchor can never appear; the fallback must stop at the restore page limit, not loop.
+  const shifted = full.map(record => ({ ...record, event: { ...record.event, seq: record.event.seq + 1000 } }))
+
+  await openChat(page, 'A')
+  await page.evaluate(data => window.deliverPaged(data, { tail: 1, pageSize: 1 }), shifted)
+  await page.waitForFunction(() => window.pageCalls.length >= window.MAX_RESTORE_PAGES, null, { timeout: 15000 })
+  await page.waitForTimeout(300)
+  const calls = await page.evaluate(() => window.pageCalls.length)
+  const maxPages = await page.evaluate(() => window.MAX_RESTORE_PAGES)
+  assert.equal(calls, maxPages, `expected exactly ${maxPages} bounded paging requests, got ${calls}`)
+  const state = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    return { top: node.scrollTop, following: node.dataset.btFollowingTail }
+  })
+  assert.ok(Number.isFinite(state.top) && state.following === 'false')
+})
+
+test('PR #3859 R3: wheel-up during anchor paging cancels the restore and stops issuing pages', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const mixed = historyOf(70, 'text', turn => turn > 60 ? 'tall-code' : 'text')
+  await leaveChat(page, mixed, end => Math.round(end * 0.1), 'event:197', 'A', { sweep: true })
+
+  await openChat(page, 'A')
+  await page.evaluate(() => window.setHoldPages(true))
+  await page.evaluate(data => window.deliverPaged(data, { tail: 40, pageSize: 40 }), mixed)
+  await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.heldPageCount()), 1)
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.min(1200, node.scrollHeight - node.clientHeight)
+  })
+  await page.waitForTimeout(100)
+  await page.locator('.dsb-scroll').dispatchEvent('wheel', { deltaY: -120 })
+  await page.evaluate(() => window.setHoldPages(false))
+  await page.waitForTimeout(400)
+  const calls = await page.evaluate(() => window.pageCalls.length)
+  assert.equal(calls, 1, `wheel-up must stop further anchor paging, got ${calls} requests`)
+})
+
+test('PR #3859 R3: switching session during anchor paging stops further pages for the old session', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const mixed = historyOf(70, 'text', turn => turn > 60 ? 'tall-code' : 'text')
+  await leaveChat(page, mixed, end => Math.round(end * 0.1), 'event:197', 'A', { sweep: true })
+
+  await openChat(page, 'A')
+  await page.evaluate(() => window.setHoldPages(true))
+  await page.evaluate(data => window.deliverPaged(data, { tail: 40, pageSize: 40 }), mixed)
+  await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  await page.evaluate(() => window.setHoldPages(false))
+  await page.waitForTimeout(400)
+  const calls = await page.evaluate(() => window.pageCalls.length)
+  assert.equal(calls, 1, `switch must stop further anchor paging for the old session, got ${calls} requests`)
 })
