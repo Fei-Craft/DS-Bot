@@ -72,9 +72,9 @@ function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit =
     writeFileSync(join(repo, name), name === '.gitignore' ? '.scan-extra\n' : `# ${name}\n`)
   }
 
-  writeFileSync(join(repo, 'ds-bot', 'scripts', 'lint.mjs'), `process.exit(${lintExit})\n`)
-  writeFileSync(join(repo, 'ds-bot', 'scripts', 'build-client.mjs'), `process.exit(${buildClientExit})\n`)
-  writeFileSync(join(repo, 'ds-bot', 'scripts', 'build-link.mjs'), `process.exit(${buildLinkExit})\n`)
+  writeFileSync(join(repo, 'ds-bot', 'scripts', 'lint.mjs'), `${lintExit ? "console.error('mock-lint-failed')\n" : ''}process.exit(${lintExit})\n`)
+  writeFileSync(join(repo, 'ds-bot', 'scripts', 'build-client.mjs'), `${buildClientExit ? "console.error('mock-build-client-failed')\n" : ''}process.exit(${buildClientExit})\n`)
+  writeFileSync(join(repo, 'ds-bot', 'scripts', 'build-link.mjs'), `${buildLinkExit ? "console.error('mock-build-link-failed')\n" : ''}process.exit(${buildLinkExit})\n`)
   writeFileSync(join(repo, 'link', 'src', 'index.ts'), 'export const ok = true\n')
 
   gitOk(repo, ['add', '.'])
@@ -182,6 +182,7 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   gitOk(lintFailRepo, ['add', 'ds-bot/change.js'])
   const lintCommit = runGit(lintFailRepo, ['commit', '-m', 'lint fail'])
   assert.notEqual(lintCommit.status, 0, 'ds-bot commit with lint failure must fail')
+  assert.match(`${lintCommit.stdout}\n${lintCommit.stderr}`, /mock-lint-failed/)
 
   // 7. Stale client bundle blocks ds-bot/ commit.
   const clientFailRepo = createHookTestRepo({ buildClientExit: 1 })
@@ -189,6 +190,7 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   gitOk(clientFailRepo, ['add', 'ds-bot/change.js'])
   const clientCommit = runGit(clientFailRepo, ['commit', '-m', 'stale client'])
   assert.notEqual(clientCommit.status, 0, 'ds-bot commit with stale client bundle must fail')
+  assert.match(`${clientCommit.stdout}\n${clientCommit.stderr}`, /mock-build-client-failed/)
 
   // 8. Stale link bundle blocks link/ commit.
   const linkFailRepo = createHookTestRepo({ buildLinkExit: 1 })
@@ -196,6 +198,7 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   gitOk(linkFailRepo, ['add', 'link/src/index.ts'])
   const linkCommit = runGit(linkFailRepo, ['commit', '-m', 'stale link'])
   assert.notEqual(linkCommit.status, 0, 'link commit with stale link.js must fail')
+  assert.match(`${linkCommit.stdout}\n${linkCommit.stderr}`, /mock-build-link-failed/)
 
   // 9. Non-ASCII path under ds-bot/ still triggers ds-bot/ gate even with core.quotepath=true.
   const nonAsciiRepo = createHookTestRepo({ lintExit: 1 })
@@ -204,6 +207,7 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   gitOk(nonAsciiRepo, ['add', 'ds-bot/中文文件.js'])
   const nonAsciiCommit = runGit(nonAsciiRepo, ['commit', '-m', 'non-ascii path'])
   assert.notEqual(nonAsciiCommit.status, 0, 'non-ASCII ds-bot/ path must not bypass ds-bot/ lint gate')
+  assert.match(`${nonAsciiCommit.stdout}\n${nonAsciiCommit.stderr}`, /mock-lint-failed/)
 
   // 10. Paths with spaces are checked by --staged and allowed when clean.
   writeFileSync(join(repo, 'space file.js'), 'export const sp = 1   \n')
