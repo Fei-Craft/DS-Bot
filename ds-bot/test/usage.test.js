@@ -1754,6 +1754,7 @@ test('bot rename, segment rotation, room session addition, agent changes, and ex
     whaleStored: true,
   }))
   const ctx = fakeContext()
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
   ctx.sessionController = {
     list: async () => ({ items: [] }),
     projections: async () => ({ asOfSeq: -1, values: {} }),
@@ -1822,20 +1823,34 @@ test('bot rename, segment rotation, room session addition, agent changes, and ex
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.deepEqual((await readLedger('s-a2')).owner, { owner: 'agent:a1', name: 'Renamed Agent' })
 
-  // 5. External state adoption updates ownershipRevision immediately
+  // 5. dropGroupSession / retireGroupSession bump ownershipRevision immediately without double-bumping on save
+  rt.state.rooms.r1.segments.b1 = [{ sessionId: 's-r1-b1-old', endedAt: LONG_AGO }]
+  await rt.save()
+  rev = rt.ownershipRevision()
+  await rt.dropGroupSession(rt.state.rooms.r1, 'b1')
+  const afterDropRev = rt.ownershipRevision()
+  assert.equal(afterDropRev, rev + 1, 'dropGroupSession must advance ownershipRevision once immediately')
+  await rt.save()
+  assert.equal(rt.ownershipRevision(), afterDropRev, 'subsequent save after dropGroupSession must not double-bump ownershipRevision')
+
+  rt.state.rooms.r1.sessions.b1 = 's-r1-b1-retire'
+  await rt.save()
+  rev = rt.ownershipRevision()
+  rt.retireGroupSession(rt.state.rooms.r1, 'b1')
+  const afterRetireRev = rt.ownershipRevision()
+  assert.equal(afterRetireRev, rev + 1, 'retireGroupSession must advance ownershipRevision once immediately')
+  await rt.save()
+  assert.equal(rt.ownershipRevision(), afterRetireRev, 'subsequent save after retireGroupSession must not double-bump ownershipRevision')
+
+  // 6. External state adoption updates ownershipRevision deterministically on refresh after lock release
   rev = rt.ownershipRevision()
   const external = JSON.parse(readFileSync(statePath, 'utf8'))
   external.revision += 10
   external.bots.b1.name = 'AdoptedChief'
   external.rooms.r1.sessions.b1 = 's-r1-adopted'
   writeFileSync(statePath, JSON.stringify(external))
-  // Simulate losing and reclaiming lock / external change detection on refresh.
+  rmSync(join(home, 'state.lock'), { force: true })
   await rt.refresh()
-  // If this host held the lock, force adoption via a save that sees the changed file stamp.
-  if (rt.ownershipRevision() === rev) {
-    await rt.save().catch(() => {})
-    await new Promise(resolve => setTimeout(resolve, 30))
-  }
   assert.ok(rt.ownershipRevision() > rev, 'adopting external ownership change must advance ownershipRevision')
   triggerStream('s-r1-adopted')
   await new Promise(resolve => setTimeout(resolve, 30))
@@ -1875,11 +1890,39 @@ test('deleted-parent child session resolves inherited owner via single-row looku
   })
 
   await rt.load()
-  // Prime `listed` with the child chain while `s-deleted-root` is not yet in SQLite owners.
-  await rt.usageView({ timeZone: 'UTC' })
+
+  // Instrument the ledger's prepared statements for book.owners() and book.owner() while openLedger() runs.
+  const { DatabaseSync } = await import('node:sqlite')
+  const originalPrepare = DatabaseSync.prototype.prepare
+  let allOwnersCalls = 0
+  let getOwnerCalls = 0
+  DatabaseSync.prototype.prepare = function (sql, ...rest) {
+    const stmt = originalPrepare.call(this, sql, ...rest)
+    if (sql === 'SELECT session, owner, name FROM owners') {
+      const origAll = stmt.all.bind(stmt)
+      stmt.all = (...args) => {
+        allOwnersCalls += 1
+        return origAll(...args)
+      }
+    } else if (sql === 'SELECT owner, name FROM owners WHERE session = ?') {
+      const origGet = stmt.get.bind(stmt)
+      stmt.get = (...args) => {
+        getOwnerCalls += 1
+        return origGet(...args)
+      }
+    }
+    return stmt
+  }
+  try {
+    // Prime `listed` with the child chain and open usage.sqlite while `s-deleted-root` is not yet in SQLite owners.
+    await rt.usageView({ timeZone: 'UTC' })
+  } finally {
+    DatabaseSync.prototype.prepare = originalPrepare
+  }
+  allOwnersCalls = 0
+  getOwnerCalls = 0
 
   // Seed `s-deleted-root` in SQLite owners (simulating a previously journaled deleted bot).
-  const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(join(home, 'usage.sqlite'))
   db.prepare("INSERT OR REPLACE INTO owners (session, owner, name) VALUES ('s-deleted-root', 'b-gone', 'GoneBot')").run()
   db.close()
@@ -1889,6 +1932,9 @@ test('deleted-parent child session resolves inherited owner via single-row looku
   const meter = ctx.listeners.get('llm/stream').at(-1)
   meter({ sessionId: 's-leaf', messages: [] }, () => 'ok')
   await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.equal(allOwnersCalls, 0, 'journal must not call book.owners() on deleted-parent child lookup')
+  assert.equal(getOwnerCalls, 1, 'journal must resolve deleted-parent root via single-row book.owner()')
 
   const verifyDb = new DatabaseSync(join(home, 'usage.sqlite'))
   try {

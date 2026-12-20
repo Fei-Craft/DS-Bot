@@ -1814,7 +1814,11 @@ export function install(rt) {
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
-    if (sessionId !== undefined || segIds.length > 0) bumpOwnershipRevision()
+    if (sessionId !== undefined || segIds.length > 0) {
+      if (sessionId !== undefined) prevGroupOwners.delete(sessionId)
+      for (const segId of segIds) prevPastOwners.delete(segId)
+      bumpOwnershipRevision()
+    }
     const cleanup = () => {
       void rt.purgeGroupTombstones?.(botId)?.catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
       return notesDeleted
@@ -1849,6 +1853,7 @@ export function install(rt) {
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
+    prevGroupOwners.delete(sessionId)
     bumpOwnershipRevision()
     rt.cancelApprovals?.(sessionId)
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
