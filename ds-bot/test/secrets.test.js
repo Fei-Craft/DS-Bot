@@ -13,7 +13,7 @@ import { createRuntime } from '../index.js'
 import { install as installDiagnostics } from '../src/host/diagnostics.js'
 import { inject as hostInject, name as hostName } from '../src/host/entry.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
-import { canUse, encodeUrlComponent, install as installSecrets, normalizeName, redactDeep, redactor, SECRET_NAME, secretKeyReferenced } from '../src/host/secrets.js'
+import { canUse, encodeUrlComponent, ENV_FILE_PREFIX, ENV_PREFIX, install as installSecrets, normalizeName, redactDeep, redactor, SECRET_NAME, secretKeyReferenced } from '../src/host/secrets.js'
 import { install as installStore } from '../src/host/store.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -1651,7 +1651,7 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
     resolve: req => req,
     execute: async spec => {
       captured.push(spec)
-      const refVal = Object.entries(spec.dshEnv ?? {}).find(([k]) => k.startsWith('DSH_SECRET_REF_'))?.[1] ?? 'MISSING'
+      const refVal = Object.entries(spec.dshEnv ?? {}).find(([k]) => k.startsWith('DSH_SECRET_0REF_'))?.[1] ?? 'MISSING'
       return {
         result: async () => ({
           stdout: { text: `val=${refVal} raw=${name} env=DSH_SECRET_${name} purpose=${purpose}` },
@@ -1688,9 +1688,10 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   for (const forbidden of [name, purpose, value, `DSH_SECRET_${name}`, adminName, adminPurpose, adminValue]) {
     assert.equal(listText.includes(forbidden), false, `group list_secrets leaked ${forbidden}`)
   }
-  const refMatches = [...listText.matchAll(/\$(DSH_SECRET_REF_[0-9A-F]{16})/g)]
+  const refMatches = [...listText.matchAll(/\$(DSH_SECRET_0REF_[0-9A-F]{16})/g)]
   assert.equal(refMatches.length, 1, `expected 1 opaque ref for b2, got: ${listText}`)
   const refKey = refMatches[0][1]
+  assert.equal(SECRET_NAME.test(refKey.slice(ENV_PREFIX.length)), false)
   assert.match(listText, /you may not use it; ask with request_secret/)
 
   // 2) Calling vault_shell with the opaque ref injects the secret value and masks all sensitive text in output.
@@ -1705,6 +1706,17 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   assert.match(shellRes.value, /val=\[secret\] raw=\[secret\] env=\[secret\] purpose=\[secret\]/)
   const afterUse = (await bench.view()).secrets.find(s => s.name === name)
   assert.equal(typeof afterUse.lastUsedAt, 'number')
+
+  const shellEnv = bench.ctx.get('shellEnv')
+  const collect = shellEnv.collect
+  shellEnv.collect = execution => ({ ...collect(execution), [refKey]: 'base-value' })
+  try {
+    await runViaPipeline(vaultShellTool, { command: cmd, description: 'Prefer the group binding' }, 'g-b2')
+    assert.equal(captured.at(-1).dshEnv[refKey], value)
+    assert.equal(captured.at(-1).dshEnv.DSH_SHELL, '1')
+  } finally {
+    shellEnv.collect = collect
+  }
 
   // 3) Non-vault_shell group tools refuse the opaque ref, and background vault_shell is refused.
   assert.throws(() => bench.env('g-b2', `echo $${refKey}`, 'bash'), /vault_shell/)
@@ -1728,11 +1740,26 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   assert.equal(rotRes.value.includes(rotated), false)
   assert.equal(rotRes.value.includes(value), false)
 
-  // 6) Revoking b2's scope immediately invalidates the opaque ref.
+  // 6) Narrowing scope in Settings invalidates the ref even if access is later restored.
+  assert.equal((await bench.call('secret-set', { name, value: rotated, scope: ['m1'] })).ok, true)
+  await runViaPipeline(vaultShellTool, { command: cmd, description: 'After settings revoke' }, 'g-b2')
+  assert.equal(captured.at(-1).dshEnv[refKey], undefined)
+  assert.equal((await bench.call('secret-update', { name, scope: 'all' })).ok, true)
+  await runViaPipeline(vaultShellTool, { command: cmd, description: 'After scope is restored' }, 'g-b2')
+  assert.equal(captured.at(-1).dshEnv[refKey], undefined)
+  const reissued = await runViaPipeline(listTool, {}, 'g-b2')
+  const newRef = reissued.value.match(/\$(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
+  assert.ok(newRef)
+  assert.notEqual(newRef, refKey)
+  const newCmd = `echo "$${newRef}"`
+  await runViaPipeline(vaultShellTool, { command: newCmd, description: 'Use the new reference' }, 'g-b2')
+  assert.equal(captured.at(-1).dshEnv[newRef], rotated)
+
+  // 7) Revoking b2's scope via secret-update immediately invalidates the reissued ref.
   assert.equal((await bench.call('secret-update', { name, scope: ['m1'] })).ok, true)
   captured.length = 0
-  await runViaPipeline(vaultShellTool, { command: cmd, description: 'After revoke' }, 'g-b2')
-  assert.equal(captured[0].dshEnv[refKey], undefined)
+  await runViaPipeline(vaultShellTool, { command: newCmd, description: 'After revoke' }, 'g-b2')
+  assert.equal(captured[0].dshEnv[newRef], undefined)
 })
 
 test('group opaque refs support file mode, groupPrivate request_secret, and short PIN values', async (t) => {
@@ -1780,7 +1807,7 @@ test('group opaque refs support file mode, groupPrivate request_secret, and shor
 
   // Short PIN value: opaque ref survives groupVaultMask and injects cleanly while stdout is masked.
   const pinListed = await runViaPipeline(listTool, {}, 'g-b2')
-  const pinRef = pinListed.value.match(/\$(DSH_SECRET_REF_[0-9A-F]{16})/)?.[1]
+  const pinRef = pinListed.value.match(/\$(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
   assert.ok(pinRef, `expected opaque ref in: ${pinListed.value}`)
   assert.equal(pinRef.includes(pinValue), false)
   const pinOut = await runViaPipeline(vaultShellTool, { command: `echo $${pinRef}`, description: 'pin' }, 'g-b2')
@@ -1798,17 +1825,19 @@ test('group opaque refs support file mode, groupPrivate request_secret, and shor
   const alreadyRes = await runViaPipeline(reqTool, { name: privName, purpose: 'Private group upload' }, 'g-b2')
   assert.equal(alreadyRes.value.includes(privName), false)
   assert.equal(alreadyRes.value.includes(privValue), false)
-  const privRef = alreadyRes.value.match(/\$(DSH_SECRET_REF_[0-9A-F]{16})/)?.[1]
+  const privRef = alreadyRes.value.match(/\$(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
   assert.ok(privRef, `expected opaque ref from already-available group request_secret: ${alreadyRes.value}`)
   await runViaPipeline(vaultShellTool, { command: `echo $${privRef}`, description: 'priv' }, 'g-b2')
   assert.equal(captured.at(-1).dshEnv[privRef], privValue)
 
-  // File mode: list_secrets issues $DSH_SECRET_FILE_REF_<HEX>, vault_shell injects a 0600 file path without raw key name.
+  // File mode: vault_shell injects a 0600 file path without the raw key name.
   rt.state.prefs = { ...rt.state.prefs, secretShellMode: 'file' }
   rt.onSecretPrefsChanged({ shellModeChanged: true })
   const fileListed = await runViaPipeline(listTool, {}, 'g-b2')
-  const fileRef = fileListed.value.match(/\$(DSH_SECRET_FILE_REF_[0-9A-F]{16})/)?.[1]
+  const fileRef = fileListed.value.match(/\$(DSH_SECRET_0REF_FILE_[0-9A-F]{16})/)?.[1]
   assert.ok(fileRef, `expected file-mode opaque ref in: ${fileListed.value}`)
+  assert.equal(SECRET_NAME.test(fileRef.slice(ENV_PREFIX.length)), false)
+  assert.equal(fileRef.startsWith(ENV_FILE_PREFIX), false)
   await runViaPipeline(vaultShellTool, { command: `cat "$${fileRef}"`, description: 'file mode' }, 'g-b2')
   const injectedPath = captured.at(-1).dshEnv[fileRef]
   assert.equal(typeof injectedPath, 'string')

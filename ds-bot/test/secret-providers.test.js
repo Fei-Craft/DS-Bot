@@ -1082,7 +1082,7 @@ test('group vault_shell resolves uncached external secrets referenced via opaque
     resolve: req => req,
     execute: async spec => {
       captured.push(spec)
-      const val = Object.entries(spec.dshEnv ?? {}).find(([k]) => k.startsWith('DSH_SECRET_REF_'))?.[1] ?? 'MISSING'
+      const val = Object.entries(spec.dshEnv ?? {}).find(([k]) => k.startsWith('DSH_SECRET_0REF_'))?.[1] ?? 'MISSING'
       return { result: async () => ({ stdout: { text: `got=${val}` }, stderr: { text: '' }, timedOut: false, exitCode: 0 }) }
     },
   }
@@ -1119,8 +1119,15 @@ test('group vault_shell resolves uncached external secrets referenced via opaque
 
   const listed = await runViaPipeline(listTool, {})
   assert.equal(fakeOp.readCalls().length, 0, 'listing secrets must not resolve external secrets')
-  const refKey = listed.value.match(/\$(DSH_SECRET_REF_[0-9A-F]{16})/)?.[1]
+  const refKey = listed.value.match(/\$(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
   assert.ok(refKey, `expected opaque ref for external secret in: ${listed.value}`)
+
+  const bash = {
+    name: 'bash',
+    execute: (_args, exec) => ctx.get('shellEnv').collect(exec),
+  }
+  await assert.rejects(() => runViaPipeline(bash, { command: `: "$${refKey}"` }), /Use vault_shell to run this vault command in the foreground/)
+  assert.equal(fakeOp.readCalls().length, 0, 'refusing bash must not resolve external secrets')
 
   const res = await runViaPipeline(vaultShellTool, { command: `echo "$${refKey}"`, description: 'use external ref' })
   assert.equal(fakeOp.readCalls().length, 1, 'vault_shell resolves referenced external secret once')

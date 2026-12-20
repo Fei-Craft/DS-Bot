@@ -25,8 +25,9 @@ export const GROUP_SCHEDULE_LOCKED = 'The vault is locked or unavailable. Open S
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 export const ENV_PREFIX = 'DSH_SECRET_'
 export const ENV_FILE_PREFIX = 'DSH_SECRET_FILE_'
-export const ENV_REF_PREFIX = 'DSH_SECRET_REF_'
-export const ENV_FILE_REF_PREFIX = 'DSH_SECRET_FILE_REF_'
+// Canonical names must start with a letter immediately after their prefix.
+export const ENV_REF_PREFIX = 'DSH_SECRET_0REF_'
+export const ENV_FILE_REF_PREFIX = 'DSH_SECRET_0REF_FILE_'
 // A short value (a PIN, a short password) would also hit ordinary words if it were
 // replaced wherever it appears, so below WHOLE_VALUE it is replaced only where it
 // stands alone: no letter or digit right before or after it.
@@ -1975,6 +1976,7 @@ export function install(rt) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
       }
+      pruneGroupSecretRefs(entry => entry.secretName === name && !canUse(secrets.get(name), entry.botId))
       await commit(name, existing, undefined, undefined, { durable: body.durable === true })
       return secretView(secrets.get(name))
     },
@@ -2270,7 +2272,7 @@ export function install(rt) {
     return hasSensitiveKey(value) ? '[secret]' : redactGroupVault(sessionId, value)
   }
 
-  // Opaque per-process group references (`DSH_SECRET_REF_<HEX>` / `DSH_SECRET_FILE_REF_<HEX>`)
+  // Opaque per-process group references
   // bound to `(botId, roomId, secretName, mode)` so model-backed Bots can invoke their
   // authorized secrets in `vault_shell` while `groupVaultMask` keeps raw names, purposes,
   // and values masked throughout group transcripts and tool outputs.
@@ -2305,7 +2307,6 @@ export function install(rt) {
     for (let attempt = 0; attempt < 32; attempt += 1) {
       const candidate = `${prefix}${randomBytes(8).toString('hex').toUpperCase()}`
       if (groupSecretRefsByKey.has(candidate)) continue
-      if (secrets.has(candidate.slice(ENV_PREFIX.length)) || secrets.has(candidate.slice(ENV_FILE_PREFIX.length))) continue
       if (typeof mask === 'function' && mask(candidate) !== candidate) continue
       if (groupSecretRefsByKey.size >= MAX_GROUP_SECRET_REFS) {
         const oldestKey = groupSecretRefsByKey.keys().next().value
@@ -2333,7 +2334,7 @@ export function install(rt) {
       if (entry.botId !== botId || entry.roomId !== roomId || entry.mode !== mode) continue
       const secret = secrets.get(entry.secretName)
       if (!canUse(secret, botId)) continue
-      if (typeof resolvedValueOf(secret) !== 'string') continue
+      if (secret.kind !== 'external' && typeof resolvedValueOf(secret) !== 'string') continue
       if (secretKeyReferenced(command, refKey, { caseInsensitive })) return true
     }
     return false
@@ -2424,7 +2425,7 @@ export function install(rt) {
       const workdir = args.workdir === undefined ? cwd : isAbsolute(args.workdir) ? args.workdir : join(cwd, args.workdir)
       const baseDshEnv = shellEnv.collect(exec)
       const groupRefEnv = resolveGroupRefEnv(exec, args.command, { caseInsensitive: nativeTool === 'pwsh' })
-      const dshEnv = Object.keys(groupRefEnv).length === 0 ? baseDshEnv : Object.freeze({ ...groupRefEnv, ...baseDshEnv })
+      const dshEnv = Object.keys(groupRefEnv).length === 0 ? baseDshEnv : Object.freeze({ ...baseDshEnv, ...groupRefEnv })
       const spec = shell.resolve({
         command: args.command,
         workdir,
