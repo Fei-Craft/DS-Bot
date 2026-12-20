@@ -1,4 +1,4 @@
-// Workspace actions ("Open in app", FileTree drag-out) and media export (copy / save image) IPC channels.
+// Workspace actions ("Open in app", FileTree drag-out) and clipboard / media export (copy text, copy / save image) IPC channels.
 import { realpathSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
@@ -176,6 +176,16 @@ export function registerWorkspaceMediaIpc({
       const icon = nativeImage.createFromPath(iconFile).resize({ width: 24, height: 24 })
       event.sender.startDrag({ file: resolved.target, icon })
     }).catch(() => {})
+  })
+
+  ipcMain.handle(IPC.copyText, async (event, text) => {
+    assertWindow(event)
+    if (typeof text !== 'string' || text.length === 0 || text.length > 65536) return { ok: false, error: 'invalid-text' }
+    if (typeof clipboard.writeText === 'function') {
+      clipboard.writeText(text)
+      return { ok: true }
+    }
+    return { ok: false, error: 'unsupported-clipboard' }
   })
 
   ipcMain.handle(IPC.copyImage, async (event, base64) => {
