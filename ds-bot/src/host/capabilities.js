@@ -724,7 +724,8 @@ export function install(rt) {
   }
   const capabilitySave = async (body, options = {}) => serializeMutation(async () => {
     await rt.load()
-    await rt.plugins?.managed?.ready?.()
+    const readiness = rt.plugins?.managed?.ready?.()
+    if (readiness) await readiness
     writeCheck()
     const input = body ?? {}
     // Validate the full capability payload BEFORE consuming any one-time secret-ref handles.
@@ -1521,7 +1522,8 @@ export function install(rt) {
     await rt.load()
     if (stopped) return
     observeManaged()
-    await rt.plugins?.managed?.ready?.()
+    const readiness = rt.plugins?.managed?.ready?.()
+    if (readiness) await readiness
     let pending
     syncLoadingSecrets += 1
     try {
@@ -2211,7 +2213,8 @@ export function install(rt) {
     await rt.load()
     if (stopped) return
     observeManaged()
-    await rt.plugins?.managed?.ready?.()
+    const readiness = rt.plugins?.managed?.ready?.()
+    if (readiness) await readiness
     const loadMs = Math.max(0, Math.round(performance.now() - loadStartedAt))
     if (stopped) return
     const allBots = Object.values(state.bots ?? {})
@@ -2428,7 +2431,8 @@ export function install(rt) {
     if (bot.capabilities?.includes(name)) return `${name} is already always on.`
     if (!bot.packs?.includes(name)) throw new Error(`${name} is not in your feature pack catalog.`)
     observeManaged()
-    await rt.plugins?.managed?.ready?.()
+    const readiness = rt.plugins?.managed?.ready?.()
+    if (readiness) await readiness
     const lib = library()
     const leaves = expandCapabilityNames([name], lib)
     checkManagedSelection(leaves, bot.id)

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, realpath, rmdir } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
@@ -24,7 +25,8 @@ export function createManagedGrants(rt, managedStore, kills) {
   const pending = new Map()
   const granting = new Map()
   let records = []
-  let initialized = false
+  // Teams without managed installs need no extra disk wait during Agent startup.
+  let initialized = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
   let loading
   let epoch = 0
   let stopped = false
@@ -133,9 +135,13 @@ export function createManagedGrants(rt, managedStore, kills) {
       next = await managedStore(lease).setGrants(input)
     } catch (error) {
       if (!denial) throw error
-      // Retry only the original compare-and-swap, never overwrite a later decision.
+      // Keep blocking while waiting for a new lease. Only one caller can claim
+      // the failed write, and it must still match the original disk generation.
+      denial.retry = input
       if (!stopped && pending.get(sourceId) === denial && error.code !== 'ELOCKLOST') {
         denial.timer = setTimeout(() => {
+          if (stopped || pending.get(sourceId) !== denial || denial.retry !== input) return
+          denial.retry = undefined
           void commit(input, lease, denial).catch(() => {})
         }, 1000)
         denial.timer.unref?.()
@@ -175,7 +181,12 @@ export function createManagedGrants(rt, managedStore, kills) {
       await refresh()
     }
     const record = records.find(r => r.sourceId === sourceId)
-    if (!record || record.generation !== expectedGeneration || pending.has(sourceId)) refuse('Stale or pending managed plugin change')
+    const failed = pending.get(sourceId)
+    const retryable = failed?.retry && failed.retry.expectedGeneration === expectedGeneration &&
+      failed.revision === record?.fingerprint && (disable || (revoke && !failed.disable && failed.blocks(component, botId)))
+    if (stopped || !record || record.generation !== expectedGeneration || (failed && !retryable)) {
+      refuse('Stale or pending managed plugin change')
+    }
     const item = record.components.find(c => c.key === component)
     if (!disable && !item) refuse()
     const lease = rt.teamWriteLease()
@@ -184,9 +195,17 @@ export function createManagedGrants(rt, managedStore, kills) {
     const retained = current => disable ? [] : current.grants.filter(g => !matches(g, component, botId))
       .map(g => ({ ...g, generation: nextPluginGeneration(current.generation) }))
     if (disable || revoke) {
-      const denial = { blocks: (key, id) => disable || (key === component && id === botId) }
+      if (failed) {
+        clearTimeout(failed.timer)
+        const input = failed.retry
+        failed.retry = undefined
+        if (failed.disable === disable) return commit(input, lease, failed)
+      }
+      // A package disable may widen a failed single-Bot denial, never narrow it.
+      const denial = { disable, revision: record.fingerprint, blocks: (key, id) => disable || (key === component && id === botId) }
       pending.set(sourceId, denial)
-      denial.cleanup = notify(sourceId).then(() => null, error => error)
+      const cleanup = notify(sourceId).then(() => null, error => error)
+      denial.cleanup = failed ? Promise.all([failed.cleanup, cleanup]).then(([prior, next]) => prior ?? next) : cleanup
       const writing = granting.get(sourceId)
       const current = writing ? await writing.promise : record
       denial.directories = new Set(current.grants.filter(g => g.operation === 'connect' &&
@@ -219,15 +238,15 @@ export function createManagedGrants(rt, managedStore, kills) {
     }
   }
 
-  rt.ctx.effect(() => () => {
+  function dispose() {
     stopped = true
     for (const denial of pending.values()) clearTimeout(denial.timer)
     listeners.clear()
-  }, 'ds-bot: managed grants')
+  }
 
   const managed = { store, records: () => records, refresh, terminated, enabled, dataDirectory,
     ready: () => initialized ? undefined : refresh().catch(() => {}),
     pending: sourceId => pending.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
-  return { managed, endpoint, view, notify }
+  return { managed, endpoint, view, notify, dispose }
 }

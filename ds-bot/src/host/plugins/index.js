@@ -4927,6 +4927,7 @@ function oversizedConsentMessage(hashError) {
 
   ctx.effect(() => async () => {
     stopped = true
+    grants.dispose()
     pmChangedDirty = false
     if (pmChangedTimer !== null) {
       clearTimeout(pmChangedTimer)

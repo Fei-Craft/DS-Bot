@@ -121,3 +121,120 @@ test('failed persistence keeps the Bot blocked until the original denial is retr
   await done.promise
   assert.deepEqual(managed.records()[0].grants, [])
 })
+
+for (const action of ['revoke-managed', 'disable-managed']) {
+  test('createRuntime retries ' + action + ' after ELOCKLOST with a fresh lease', async t => {
+    const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-retry-'))
+    const ctx = fakeContext()
+    t.after(async () => {
+      await ctx.dispose()
+      await rm(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+    const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+    await rt.load()
+    rt.state.bots.reader = { id: 'reader' }
+    const path = join(home, 'source')
+    await mkdir(join(path, 'skills', 'notes'), { recursive: true })
+    await writeFile(join(path, 'plugin.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit', version: '1',
+    }))
+    await writeFile(join(path, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nRead')
+    const { preview } = await rt.pluginEndpoint('preview', { path })
+    const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+    const component = record.components[0].key
+    const scope = { sourceId: record.sourceId, component, botId: 'reader' }
+    await rt.pluginEndpoint('grant-managed', { ...scope, expectedGeneration: 1, target: component })
+    const managed = rt.plugins.managed
+    const check = rt.assertTeamWriteLease
+    let lost
+    rt.assertTeamWriteLease = (lease, context) => {
+      if (context === 'managed plugin installation') {
+        lost ??= lease
+        if (lease === lost) throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+      }
+      return check(lease, context)
+    }
+    const body = { ...(action === 'revoke-managed' ? scope : { sourceId: scope.sourceId }), expectedGeneration: 2 }
+    const disk = async () => (await managed.store.list()).map(r => [r.grants.length, r.generation])
+    await assert.rejects(rt.pluginEndpoint(action, body), /has not been saved/)
+    await managed.refresh()
+    assert.deepEqual(await disk(), [[1, 2]])
+    assert.equal(managed.enabled(managed.records()[0], component, 'reader'), false)
+    await rt.pluginEndpoint(action, body)
+    assert.deepEqual(await disk(), [[0, 3]])
+    assert.equal(managed.pending(scope.sourceId), false)
+    await assert.rejects(rt.pluginEndpoint(action, body), /Stale/)
+  })
+}
+
+for (const action of ['revoke-managed', 'disable-managed']) {
+  test(action + ' holds the denial through repeated lease loss and concurrent retries', async t => {
+    const key = 'notes'
+    const record = { sourceId: 'kit', generation: 2, fingerprint: 'v1', components: [{ key }],
+      grants: ['reader', 'other'].map(id => ({ subject: { kind: 'bot', id }, component: key, generation: 2 })) }
+    const rt = { ctx: { effect: setup => t.after(setup()) }, readOnly() {}, botOf: id => ({ id }),
+      teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+    const leases = new Set()
+    const gate = Promise.withResolvers()
+    const factory = lease => ({ list: async () => [record], async setGrants(input) {
+      assert.equal(input.expectedGeneration, 2)
+      assert.ok(!leases.has(lease))
+      leases.add(lease)
+      if (leases.size < 3) throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+      await gate.promise
+      return { ...record, grants: input.grants, generation: 3 }
+    } })
+    const { endpoint, managed } = createManagedGrants(rt, factory, { load() {}, evaluate() {} })
+    await managed.refresh()
+    const body = { sourceId: 'kit', expectedGeneration: 2, component: key, botId: 'reader' }
+    const allowed = id => managed.enabled(record, key, id)
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(endpoint(action, body), /has not been saved/)
+      await managed.refresh()
+      assert.equal(allowed('reader'), false)
+      assert.equal(allowed('other'), action === 'revoke-managed')
+      await assert.rejects(endpoint('grant-managed', body), /Stale/)
+      await assert.rejects(endpoint('revoke-managed', { ...body, botId: 'other' }), /Stale/)
+      await assert.rejects(endpoint(action, { ...body, expectedGeneration: 1 }), /Stale/)
+    }
+    const retry = endpoint(action, body)
+    await assert.rejects(endpoint(action, body), /Stale/)
+    assert.equal(allowed('reader'), false)
+    gate.resolve()
+    await retry
+    assert.equal(leases.size, 3)
+    assert.equal(managed.pending('kit'), false)
+    assert.deepEqual(managed.records()[0].grants.map(g => [g.subject.id, g.generation]),
+      action === 'disable-managed' ? [] : [['other', 3]])
+  })
+}
+
+test('package disable supersedes a failed revoke without reopening either Bot or losing cleanup', async () => {
+  const record = { sourceId: 'kit', generation: 2, fingerprint: 'rev', components: [{ key: 'notes' }],
+    grants: ['reader', 'other'].map(id => ({ component: 'notes', subject: { kind: 'bot', id } })) }
+  const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  let attempts = 0
+  const store = { list: async () => [record], async setGrants({ grants }) {
+    if (++attempts === 1) throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+    assert.deepEqual(grants, [])
+    return { ...record, grants, generation: 3 }
+  } }
+  const { endpoint, managed } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  await managed.refresh()
+  const cleanup = Promise.withResolvers()
+  const events = []
+  managed.subscribe(() => {
+    events.push(['reader', 'other'].map(id => managed.enabled(record, 'notes', id)))
+    if (events.length === 1) return cleanup.promise
+  })
+  const body = { sourceId: 'kit', expectedGeneration: 2 }
+  await assert.rejects(endpoint('revoke-managed', { ...body, component: 'notes', botId: 'reader' }), /has not been saved/)
+  const retry = endpoint('disable-managed', body)
+  await assert.rejects(endpoint('disable-managed', body), /Stale/)
+  assert.deepEqual(events, [[false, true], [false, false]])
+  assert.equal(managed.pending('kit'), true)
+  cleanup.resolve()
+  await retry
+  assert.deepEqual(events.at(-1), [false, false])
+  assert.equal(managed.pending('kit'), false)
+})

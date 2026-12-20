@@ -239,7 +239,19 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
   assert.equal(await lookup('reader'), undefined)
   await rt.usePack('next', name)
   assert.match((await lookup('next')).content, /Scoped only/)
-  await rt.pluginEndpoint('disable-managed', { sourceId: live.sourceId, expectedGeneration: live.generation })
+  const disable = () => rt.pluginEndpoint('disable-managed', { sourceId: live.sourceId, expectedGeneration: live.generation })
+  const check = rt.assertTeamWriteLease
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'managed plugin installation') throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+    return check(lease, context)
+  }
+  await assert.rejects(disable(), /has not been saved/)
+  rt.assertTeamWriteLease = check
+  await rt.plugins.managed.refresh()
+  assert.equal(await lookup('next'), undefined)
+  assert.equal(await lookup('delegated'), undefined)
+  await assert.rejects(rt.usePack('next', name), /grant/)
+  await disable()
   assert.equal(await lookup('next'), undefined)
   assert.equal(await lookup('delegated'), undefined)
 })
