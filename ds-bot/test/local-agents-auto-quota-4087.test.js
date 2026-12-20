@@ -175,7 +175,7 @@ const settingsActions = (extra = {}) => ({
 })
 
 async function loadSettingsSandbox(requests, respond, timers) {
-  const code = await loadClientBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadClientBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   const { window, document, fetch } = browserGlobals(requests, respond)
@@ -206,7 +206,7 @@ test('opening a non local-agent settings page does not probe local agent quotas'
   const { harness, SettingsDialog } = await loadSettingsSandbox(requests, defaultQuotaResponse, timers)
   const actions = settingsActions()
   const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
-    page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({ available: true }),
+    frameRef: { current: null }, page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({ available: true }),
   }))
   try {
     draw()
@@ -240,7 +240,7 @@ test('Settings → Local agents shows the quota opt-in switch and saves it throu
   })
   const roster = { ...baseRoster, prefs: {} }
   const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
-    page: 'local-agents', id: null, roster, actions, useUpdate: sel => sel({ available: true }),
+    frameRef: { current: null }, page: 'local-agents', id: null, roster, actions, useUpdate: sel => sel({ available: true }),
   }))
   const switchOf = tree => findAll(tree, node => node.type === 'button' && node.props?.role === 'switch' && node.props?.['aria-label'] === 'Check quotas automatically')[0]
   try {
