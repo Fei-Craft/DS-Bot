@@ -69,7 +69,10 @@ function normalizeScrollAnchor(value) {
   if (value.kind !== 'vrow' && value.kind !== 'msg') return null
   if (typeof value.key !== 'string' || value.key === '') return null
   if (!Number.isFinite(value.offset)) return null
-  return { kind: value.kind, key: value.key, offset: value.offset }
+  const msgKey = value.kind === 'vrow' && typeof value.msgKey === 'string' && value.msgKey !== '' ? value.msgKey : undefined
+  return msgKey
+    ? { kind: value.kind, key: value.key, msgKey, offset: value.offset }
+    : { kind: value.kind, key: value.key, offset: value.offset }
 }
 
 // Capture the first readable row/element at the viewport top as a compact, pageable
@@ -102,7 +105,16 @@ function captureScrollAnchor(node) {
   const virtual = picked.el.hasAttribute('data-bt-vrow')
   const key = virtual ? picked.el.getAttribute('data-bt-vrow') : picked.el.getAttribute('data-bt-message-id')
   if (!key) return null
-  return { kind: virtual ? 'vrow' : 'msg', key, offset: picked.rect.top - top }
+  if (virtual) {
+    const msgEl = picked.el.hasAttribute('data-bt-message-id')
+      ? picked.el
+      : picked.el.querySelector?.('[data-bt-message-id]')
+    const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
+    return msgKey
+      ? { kind: 'vrow', key, msgKey, offset: picked.rect.top - top }
+      : { kind: 'vrow', key, offset: picked.rect.top - top }
+  }
+  return { kind: 'msg', key, offset: picked.rect.top - top }
 }
 
 function findAnchorElement(root, anchor) {
@@ -113,6 +125,16 @@ function findAnchorElement(root, anchor) {
     const el = elements[i]
     if (el.getAttribute(attr) !== anchor.key) continue
     if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+  }
+  // When an evicted >250-event DM reloads a <=48-row opening tail, data-bt-vrow wrappers
+  // are omitted; fall back to the captured message id so already-loaded rows match directly.
+  if (anchor.kind === 'vrow' && anchor.msgKey && elements.length === 0) {
+    const msgElements = root.querySelectorAll('[data-bt-message-id]')
+    for (let i = 0; i < msgElements.length; i += 1) {
+      const el = msgElements[i]
+      if (el.getAttribute('data-bt-message-id') !== anchor.msgKey) continue
+      if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+    }
   }
   return null
 }
@@ -1162,8 +1184,17 @@ export const Transcript = memo(function Transcript({
     if (!node || messageJump || typeof ResizeObserver !== 'function') return undefined
     const column = node.querySelector?.(':scope > .dsb-column')
     if (!column) return undefined
+    let wasHidden = node.clientHeight === 0 || node.clientWidth === 0
     const observer = new ResizeObserver((entries) => {
       if (keep.current !== null || stopJumpCentering.current) return
+      // A hidden conversation seat (`display: none`) collapses scrollHeight/clientHeight/scrollTop
+      // to 0; never treat that transient zero box as reaching the tail or overwriting last offsets.
+      if (node.clientHeight === 0 || node.clientWidth === 0) {
+        wasHidden = true
+        return
+      }
+      const revealed = wasHidden
+      wasHidden = false
       const prevEnd = lastScrollEndRef.current
       const end = scrollEnd(node)
       let top = node.scrollTop ?? 0
@@ -1206,7 +1237,10 @@ export const Transcript = memo(function Transcript({
         lastScrollEndRef.current = end
         lastScrollTopRef.current = top
         if (pendingRestoreRef.current !== null) {
-          if (node.clientHeight > 0 && !dmVisibleRef.current.preparing) restorePositionRef.current?.(node)
+          if (node.clientHeight > 0 && !dmVisibleRef.current.preparing) {
+            restorePositionRef.current?.(node)
+            if (revealed) maybeAdvanceAnchorRestoreRef.current?.()
+          }
           return
         }
         if ((end === 0 && !contentLoadingRef.current && !userBrokeFollowRef.current) || (!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
@@ -1562,6 +1596,8 @@ export const Transcript = memo(function Transcript({
   const maybeAdvanceAnchorRestore = useCallback(() => {
     const target = pendingRestoreRef.current
     if (!target || target.sessionId !== activeSessionId || !target.anchor || messageJump) return
+    const node = scrollerRef.current
+    if (!node || !(node.clientHeight > 0)) return
     if (contentLoading || !contentMatches) return
     if (!isRoom && dmVisibleRef.current.preparing) return
     const located = locateAnchorInLoaded(target.anchor)

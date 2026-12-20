@@ -877,3 +877,95 @@ test('PR #3859 R4: a non-wheel upward scroll during anchor paging cancels the re
   const calls = await page.evaluate(() => window.pageCalls.length)
   assert.equal(calls, 1, `scrollbar drag must stop further anchor paging, got ${calls} requests`)
 })
+
+test('PR #3859 R5: hiding then revealing the same virtualized session preserves scroll position and anchor', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  await openChat(page, 'A')
+  await deliver(page, prompts)
+  await page.waitForSelector('[data-bt-virtual]')
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = 3000
+    node.dispatchEvent(new Event('scroll'))
+  })
+  await page.waitForTimeout(200)
+  const before = await position(page, 'event:45')
+  assert.ok(!before.following && before.top > 100 && before.y !== null, JSON.stringify(before))
+
+  await page.evaluate(() => window.setHidden(true))
+  await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight === 0)
+  await page.waitForTimeout(150)
+  await page.evaluate(() => window.setHidden(false))
+  await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight > 0)
+  await page.waitForTimeout(250)
+  const after = await position(page, 'event:45')
+  assert.ok(!after.following && Math.abs(after.top - before.top) <= 2
+    && after.y !== null && Math.abs(after.y - before.y) <= 2,
+    `same-session hide/reveal must preserve position, before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
+test('PR #3859 R5: restoring top anchor (scrollTop=0) on evicted tall DM clears livePrependDelta spacer', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const tall = historyOf(70, 'tall-code')
+  assert.ok(tall.length > 250)
+  const saved = await leaveChat(page, tall, 0, 'event:1', 'A')
+  assert.equal(saved.top, 0)
+  assert.equal(saved.messageId, 'event:1')
+
+  await openChat(page, 'A')
+  await deliverPaged(page, tall, { tail: 40, pageSize: 40 })
+  await page.waitForSelector('[data-bt-message-id="event:1"]', { timeout: 15000 })
+  await page.waitForTimeout(250)
+  const topState = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const spacer = document.querySelector('[data-bt-vspacer="top"]')
+    const row = document.querySelector('[data-bt-message-id="event:1"]')
+    return {
+      top: node.scrollTop,
+      spacerHeight: spacer ? parseFloat(spacer.style.height || '0') : 0,
+      rowTop: row ? row.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+    }
+  })
+  assert.ok(topState.top <= 1 && topState.spacerHeight <= 1 && topState.rowTop !== null && topState.rowTop >= -2 && topState.rowTop < 200,
+    `top anchor must mount without stale top spacer: ${JSON.stringify(topState)}`)
+})
+
+test('PR #3859 R5: opening a cached paginated DM while hidden issues 0 paging RPCs until revealed', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const mixed = historyOf(70, 'text')
+  const saved = await leaveChat(page, mixed, 0, 'event:1', 'A')
+  assert.equal(saved.messageId, 'event:1')
+
+  await openChat(page, 'A', false, { hidden: true })
+  await deliverPaged(page, mixed, { tail: 40, pageSize: 40 })
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'hidden seat must not issue anchor paging RPCs')
+
+  await page.evaluate(() => window.setHidden(false))
+  await page.waitForSelector('[data-bt-message-id="event:1"]', { timeout: 15000 })
+  const restored = await position(page, 'event:1')
+  assert.ok(!restored.following && restored.top <= 2, JSON.stringify(restored))
+})
+
+test('PR #3859 R5: returning to recent tail of evicted >250-event DM matches vrow anchor via msgKey without paging', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const full = historyOf(70, 'text')
+  assert.ok(full.length > 250)
+  const lastUser = [...full].reverse().find(r => r.event?.type === 'user/message')
+  const lastMsgId = `event:${lastUser.event.seq}`
+  const saved = await leaveChat(page, full, end => Math.max(0, end - 300), lastMsgId, 'A')
+  const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
+  assert.ok(savedAnchor && savedAnchor.kind === 'vrow' && savedAnchor.msgKey, JSON.stringify({ saved, savedAnchor }))
+
+  await openChat(page, 'A')
+  await deliverPaged(page, full, { tail: 40, pageSize: 40, extra: { hasMore: false } })
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.pageCalls.length), 0, 'recent tail anchor must match via msgKey with 0 paging RPCs')
+  const restored = await position(page, savedAnchor.msgKey)
+  assert.ok(!restored.following && restored.top < restored.end - 100 && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+    `expected msgKey fallback restore y=${saved.y} (unclamped), got ${JSON.stringify(restored)}`)
+})

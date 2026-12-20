@@ -2089,6 +2089,8 @@ export function SessionTranscript({
   const anchorRef = useRef(null)
   const prevHeadRef = useRef({ sessionId: null, firstKey: null, len: 0 })
   const lastObservedWidthRef = useRef(0)
+  const hiddenWhileMountedRef = useRef(false)
+  const lastVisibleTopRef = useRef({ sessionId: null, top: 0 })
   const mountedSessionRef = useRef(null)
   const sessionVisitRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
@@ -2098,6 +2100,8 @@ export function SessionTranscript({
     anchorRef.current = null
     prevHeadRef.current = { sessionId, firstKey: null, len: 0 }
     lastObservedWidthRef.current = 0
+    hiddenWhileMountedRef.current = false
+    lastVisibleTopRef.current = { sessionId, top: 0 }
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   }
@@ -2178,8 +2182,17 @@ export function SessionTranscript({
     if (!scroller) return undefined
     const flow = scroller.querySelector('[data-bt-flow]')
     let rafId = 0
+    const isHidden = () => scroller.clientHeight === 0 || scroller.clientWidth === 0
+    if (lastVisibleTopRef.current.sessionId !== sessionId) {
+      lastVisibleTopRef.current = {
+        sessionId,
+        top: activeMetrics.height > 0 ? activeMetrics.scrollTop : (isHidden() ? 0 : (scroller.scrollTop || 0)),
+      }
+    }
+    if (isHidden()) hiddenWhileMountedRef.current = true
     const anchorAlive = (a) => Boolean(a && (a.el?.isConnected || a.rowEl?.isConnected))
     const reconcileAnchorDrift = () => {
+      if (isHidden()) return false
       const atEnd = Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
       if (!isFollowingTail(scroller) && anchorAlive(anchorRef.current)) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
@@ -2196,12 +2209,25 @@ export function SessionTranscript({
       return false
     }
     const sync = () => {
+      if (isHidden()) {
+        hiddenWhileMountedRef.current = true
+        rafId = 0
+        return
+      }
       if (preparing) {
         rafId = 0
         initVirtualWindow(scroller)
         return
       }
-      reconcileAnchorDrift()
+      const wasHidden = hiddenWhileMountedRef.current
+      hiddenWhileMountedRef.current = false
+      const reconciled = reconcileAnchorDrift()
+      const savedTop = lastVisibleTopRef.current.sessionId === sessionId ? lastVisibleTopRef.current.top : 0
+      if (wasHidden && !reconciled && !isFollowingTail(scroller) && (scroller.scrollTop || 0) === 0 && savedTop > 0) {
+        const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0))
+        const target = Math.min(savedTop, maxScroll)
+        if (target > 0.5) applyScrollDrift(scroller, target)
+      }
       // Re-measure rows whose shrink was deferred while `[data-bt-img-pending]` was mounted
       // before clearing `rafId`, so `measureMountedSlice()` does not enqueue a redundant rAF.
       if (pendingShrinkKeysRef.current.size > 0) measureFlowRowsRef.current?.()
@@ -2212,6 +2238,7 @@ export function SessionTranscript({
       const bumpHeights = heightsDirtyRef.current
       heightsDirtyRef.current = false
       const followingNow = isFollowingTail(scroller)
+      lastVisibleTopRef.current = { sessionId, top: nextTop }
       if (!followingNow) anchorRef.current = captureViewportAnchor(scroller, flow)
       setViewportMetrics((prev) => (
         prev.visit === sessionVisitRef.current
@@ -2229,10 +2256,14 @@ export function SessionTranscript({
     }
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
+      if (isHidden()) {
+        hiddenWhileMountedRef.current = true
+        return
+      }
       const nextWidth = scroller.clientWidth || 0
       const widthChanged = nextWidth > 0 && lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
       if (nextWidth > 0) lastObservedWidthRef.current = nextWidth
-      reconcileAnchorDrift()
+      if (!hiddenWhileMountedRef.current) reconcileAnchorDrift()
       if (!isLiveFollowingRef.current || widthChanged) measureFlowRowsRef.current?.()
       schedule()
     }
@@ -2243,6 +2274,11 @@ export function SessionTranscript({
       }
     }
     const onScrollerScroll = () => {
+      if (isHidden()) {
+        hiddenWhileMountedRef.current = true
+        return
+      }
+      lastVisibleTopRef.current = { sessionId, top: scroller.scrollTop || 0 }
       // Only read layout when an anchor is active; refreshing immediately (before rAF) ensures
       // a pre-rAF ResizeObserver expansion on a newly revealed row anchors to that row instead of
       // compensating it offscreen.
@@ -2508,29 +2544,31 @@ export function SessionTranscript({
       const followingNow = isFollowingTail(scroller)
       const atEnd = !topChanged && scroller
         && Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
+      const hidden = Boolean(scroller && (scroller.clientHeight === 0 || scroller.clientWidth === 0))
       const hasAnchor = anchorRef.current && (anchorRef.current.el?.isConnected || anchorRef.current.rowEl?.isConnected)
-      if (!keepRestored && !followingNow && scroller && hasAnchor) {
+      if (!hidden && !keepRestored && !followingNow && scroller && hasAnchor) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
         if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
           applyScrollDrift(scroller, drift)
         }
       }
       if (virtualLayout.livePrependDelta > 0 && scroller) {
-        const curTop = scroller.scrollTop || 0
-        const curH = scroller.clientHeight || 0
-        const curFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
-        setViewportMetrics(prev => (
-          prev.visit === sessionVisitRef.current
-            && Math.abs(prev.scrollTop - curTop) < 1
-            && Math.abs(prev.height - curH) < 1
-            && Math.abs(prev.flowTop - curFlowTop) < 1
-            ? prev
-            : { sessionId, visit: sessionVisitRef.current, scrollTop: curTop, height: curH, flowTop: curFlowTop }
-        ))
+        if (hidden) {
+          setHeightTick(tick => tick + 1)
+        } else {
+          const curTop = scroller.scrollTop || 0
+          const curH = scroller.clientHeight || 0
+          const curFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
+          // Always re-render once after prevHeadRef updates so livePrependDelta clears back to 0
+          // even when anchor restore keeps scrollTop within 1px of viewportMetrics.scrollTop.
+          setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop: curTop, height: curH, flowTop: curFlowTop })
+        }
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx }
       measureMountedSlice()
-      anchorRef.current = !followingNow && scroller && flow ? captureViewportAnchor(scroller, flow) : null
+      if (!hidden) {
+        anchorRef.current = !followingNow && scroller && flow ? captureViewportAnchor(scroller, flow) : null
+      }
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
   }, [mountedCount, deferHead, onTailHydrated, preparing, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.livePrependDelta, measureMountedSlice, applyScrollDrift])
