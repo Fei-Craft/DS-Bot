@@ -3995,6 +3995,7 @@ export const ES = {
   "Title": "Título",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
   "Items": "Elementos",
   "Previous": "Anterior",
   "The interface could not be shown": "No se pudo mostrar la interfaz",
