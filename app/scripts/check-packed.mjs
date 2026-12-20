@@ -289,6 +289,23 @@ function checkPlaywright(app) {
   `, 30_000)
 }
 
+// browser_exec runs untrusted scripts in a QuickJS WASM child process under Node --permission;
+// verify the packaged Host can spawn the worker and load QuickJS WASM (including from asar).
+function checkBrowserScript(app) {
+  runInHost(app, 'browser script sandbox', `
+    const { dirname, join } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    ;(async () => {
+      const dsBotDir = dirname(appRequire.resolve('ds-bot/package.json'))
+      const runnerPath = join(dsBotDir, 'src', 'host', 'browser', 'script-runner.js')
+      const { runIsolatedScript } = await import(pathToFileURL(runnerPath).href)
+      const answer = await runIsolatedScript('return 2 + 2', {})
+      assert.equal(answer, '4')
+      console.log('check-packed: browser script QuickJS sandbox passed')
+    })().catch(error => { console.error(error); process.exitCode = 1 })
+  `, 30_000)
+}
+
 // Computer use on Windows loads the Cua Driver SDK's DLL by a path that the SDK derives from its
 // own module; a module inside the asar gives a path that Windows' loader cannot open (#1025).
 // The SDK is found the way the provider's import finds it, then asked for its tools.
@@ -665,6 +682,7 @@ try {
   checkSharp(packedApp)
   checkOffice(packedApp)
   checkPlaywright(packedApp)
+  checkBrowserScript(packedApp)
   if (process.platform === 'win32') checkComputerUse(packedApp)
   const modelUrl = await startMock()
   const port = await freePort()

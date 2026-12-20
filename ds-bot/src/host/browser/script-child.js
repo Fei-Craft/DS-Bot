@@ -8,11 +8,10 @@
 // host can kill a non-yielding script and an OOM only ends this worker.
 import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
+import { MEM_CHECK_INTERVAL_MS, readMemoryUsedBytes } from '../sandbox-permission.js'
 
 const HEAP_LIMIT_BYTES = 128 * 1024 * 1024
 const STACK_LIMIT_BYTES = 1024 * 1024
-const MEM_CHECK_INTERVAL_MS = 10
-const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 
 const quickjsPromise = newQuickJSWASMModuleFromVariant(variant)
 
@@ -34,7 +33,8 @@ const PRELUDE = `'use strict';
   const SetAdd = SetOf.prototype.add
   const SetDelete = SetOf.prototype.delete
   const names = parse(namesJson)
-  // Lock stack hooks so user scripts cannot install custom stack formatters.
+  // QuickJS has no V8 Error.prepareStackTrace hook, but locking both properties
+  // defensively keeps user scripts from attaching custom stack-hook fields.
   Object.defineProperty(ErrorOf, 'prepareStackTrace', { value: undefined, writable: false, configurable: false })
   Object.defineProperty(ErrorOf, 'stackTraceLimit', { value: 0, writable: false, configurable: false })
   const describe = error => {
@@ -137,16 +137,6 @@ let oomTriggered = false
 
 const send = message => {
   try { process.send(message) } catch {}
-}
-
-function readMemoryUsedBytes(runtime) {
-  try {
-    const dump = runtime.dumpMemoryUsage()
-    const match = MEM_USED_RE.exec(dump)
-    return match ? Number(match[1]) : 0
-  } catch {
-    return 0
-  }
 }
 
 function clearAllTimers() {
@@ -284,169 +274,184 @@ function invokeGuestCallback(fnHandle, value) {
 
 const start = async ({ body, names, wait }) => {
   waitLimit = wait
-  let quickjs
-  try {
-    quickjs = await quickjsPromise
-  } catch (error) {
-    sendDone(null, String(error?.message ?? error ?? 'Failed to load script runtime.'))
-    return
+  let bridgeObj = null
+  let installFn = null
+  let namesH = null
+  let bodyH = null
+  const disposeLocalHandles = () => {
+    if (bodyH?.alive) bodyH.dispose()
+    if (namesH?.alive) namesH.dispose()
+    if (installFn?.alive) installFn.dispose()
+    if (bridgeObj?.alive) bridgeObj.dispose()
+    bodyH = null
+    namesH = null
+    installFn = null
+    bridgeObj = null
   }
+  try {
+    const quickjs = await quickjsPromise
+    if (ended || disposed) return
 
-  qjsRuntime = quickjs.newRuntime()
-  qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
-  qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
-  ctx = qjsRuntime.newContext()
+    qjsRuntime = quickjs.newRuntime()
+    qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
+    qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
+    ctx = qjsRuntime.newContext()
 
-  let nextMemCheckAt = Date.now() + MEM_CHECK_INTERVAL_MS
-  // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
-  // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
-  qjsRuntime.setInterruptHandler(() => {
-    if (ended) return true
-    const now = Date.now()
-    if (now >= nextMemCheckAt) {
-      nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
-      if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
-        oomTriggered = true
-        return true
-      }
-    }
-    return false
-  })
-
-  const bridgeObj = ctx.newObject()
-
-  const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH) => {
-    if (ended) return ctx.undefined
-    if (
-      !nameH || ctx.typeof(nameH) !== 'string' ||
-      !argsH || ctx.typeof(argsH) !== 'string'
-    ) {
-      if (rejectH && ctx.typeof(rejectH) === 'function') {
-        const errH = ctx.newString('Helper arguments must be plain JSON values.')
-        try {
-          const res = ctx.callFunction(rejectH, ctx.undefined, errH)
-          if (res.error) res.error.dispose()
-          else res.value.dispose()
-        } finally {
-          errH.dispose()
+    let nextMemCheckAt = Date.now() + MEM_CHECK_INTERVAL_MS
+    // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
+    // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
+    qjsRuntime.setInterruptHandler(() => {
+      if (ended) return true
+      const now = Date.now()
+      if (now >= nextMemCheckAt) {
+        nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
+        if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
+          oomTriggered = true
+          return true
         }
+      }
+      return false
+    })
+
+    bridgeObj = ctx.newObject()
+
+    const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH) => {
+      if (ended) return ctx.undefined
+      if (
+        !nameH || ctx.typeof(nameH) !== 'string' ||
+        !argsH || ctx.typeof(argsH) !== 'string'
+      ) {
+        if (rejectH && ctx.typeof(rejectH) === 'function') {
+          const errH = ctx.newString('Helper arguments must be plain JSON values.')
+          try {
+            const res = ctx.callFunction(rejectH, ctx.undefined, errH)
+            if (res.error) res.error.dispose()
+            else res.value.dispose()
+          } finally {
+            errH.dispose()
+          }
+        }
+        return ctx.undefined
+      }
+      const name = ctx.getString(nameH)
+      const args = ctx.getString(argsH)
+      const id = ++lastCall
+      waiting.set(id, {
+        resolve: resolveH && ctx.typeof(resolveH) === 'function' ? resolveH.dup() : null,
+        reject: rejectH && ctx.typeof(rejectH) === 'function' ? rejectH.dup() : null,
+      })
+      send({ type: 'call', id, name, args })
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'call', callFn)
+    callFn.dispose()
+
+    const finishFn = ctx.newFunction('finish', (answerH, errorH) => {
+      const answer = readStringOrNull(answerH)
+      const error = readStringOrNull(errorH)
+      sendDone(answer, error)
+      // Defer disposal until QuickJS returns from the current host callback frame.
+      scheduleDispose()
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'finish', finishFn)
+    finishFn.dispose()
+
+    const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH) => {
+      if (ended || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
+      let ms = 0
+      let timerId
+      if (argsH && ctx.typeof(argsH) === 'string') {
+        try {
+          const parsed = JSON.parse(ctx.getString(argsH))
+          ms = Number(parsed?.[0])
+          if (Number.isInteger(parsed?.[1])) timerId = parsed[1]
+        } catch {}
+      }
+      const delay = Number.isFinite(ms) ? Math.min(Math.max(ms, 0), waitLimit) : 0
+      const dupCb = cbH.dup()
+      const handle = setTimeout(() => {
+        if (timerId !== undefined) activeTimers.delete(timerId)
+        try {
+          invokeGuestCallback(dupCb, null)
+        } finally {
+          if (dupCb.alive) dupCb.dispose()
+        }
+        pumpJobs()
+      }, delay)
+      if (timerId !== undefined) {
+        const prev = activeTimers.get(timerId)
+        if (prev !== undefined) {
+          clearTimeout(prev.handle)
+          if (prev.cb?.alive) prev.cb.dispose()
+        }
+        activeTimers.set(timerId, { handle, cb: dupCb })
+      } else {
+        activeTimers.set(Symbol(), { handle, cb: dupCb })
       }
       return ctx.undefined
-    }
-    const name = ctx.getString(nameH)
-    const args = ctx.getString(argsH)
-    const id = ++lastCall
-    waiting.set(id, {
-      resolve: resolveH && ctx.typeof(resolveH) === 'function' ? resolveH.dup() : null,
-      reject: rejectH && ctx.typeof(rejectH) === 'function' ? rejectH.dup() : null,
     })
-    send({ type: 'call', id, name, args })
-    return ctx.undefined
-  })
-  ctx.setProp(bridgeObj, 'call', callFn)
-  callFn.dispose()
+    ctx.setProp(bridgeObj, 'scheduleTimer', scheduleTimerFn)
+    scheduleTimerFn.dispose()
 
-  const finishFn = ctx.newFunction('finish', (answerH, errorH) => {
-    const answer = readStringOrNull(answerH)
-    const error = readStringOrNull(errorH)
-    sendDone(answer, error)
-    // Defer disposal until QuickJS returns from the current host callback frame.
-    scheduleDispose()
-    return ctx.undefined
-  })
-  ctx.setProp(bridgeObj, 'finish', finishFn)
-  finishFn.dispose()
-
-  const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH) => {
-    if (ended || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
-    let ms = 0
-    let timerId
-    if (argsH && ctx.typeof(argsH) === 'string') {
+    const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH) => {
+      if (ended || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
       try {
-        const parsed = JSON.parse(ctx.getString(argsH))
-        ms = Number(parsed?.[0])
-        if (Number.isInteger(parsed?.[1])) timerId = parsed[1]
-      } catch {}
-    }
-    const delay = Number.isFinite(ms) ? Math.min(Math.max(ms, 0), waitLimit) : 0
-    const dupCb = cbH.dup()
-    const handle = setTimeout(() => {
-      if (timerId !== undefined) activeTimers.delete(timerId)
-      try {
-        invokeGuestCallback(dupCb, null)
-      } finally {
-        if (dupCb.alive) dupCb.dispose()
-      }
-      pumpJobs()
-    }, delay)
-    if (timerId !== undefined) {
-      const prev = activeTimers.get(timerId)
-      if (prev !== undefined) {
-        clearTimeout(prev.handle)
-        if (prev.cb?.alive) prev.cb.dispose()
-      }
-      activeTimers.set(timerId, { handle, cb: dupCb })
-    } else {
-      activeTimers.set(Symbol(), { handle, cb: dupCb })
-    }
-    return ctx.undefined
-  })
-  ctx.setProp(bridgeObj, 'scheduleTimer', scheduleTimerFn)
-  scheduleTimerFn.dispose()
-
-  const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH) => {
-    if (ended || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
-    try {
-      const timerId = JSON.parse(ctx.getString(argsH))?.[0]
-      if (Number.isInteger(timerId)) {
-        const entry = activeTimers.get(timerId)
-        if (entry !== undefined) {
-          clearTimeout(entry.handle)
-          if (entry.cb?.alive) entry.cb.dispose()
-          activeTimers.delete(timerId)
+        const timerId = JSON.parse(ctx.getString(argsH))?.[0]
+        if (Number.isInteger(timerId)) {
+          const entry = activeTimers.get(timerId)
+          if (entry !== undefined) {
+            clearTimeout(entry.handle)
+            if (entry.cb?.alive) entry.cb.dispose()
+            activeTimers.delete(timerId)
+          }
         }
-      }
-    } catch {}
-    return ctx.undefined
-  })
-  ctx.setProp(bridgeObj, 'cancelTimer', cancelTimerFn)
-  cancelTimerFn.dispose()
+      } catch {}
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'cancelTimer', cancelTimerFn)
+    cancelTimerFn.dispose()
 
-  const evalRes = ctx.evalCode(PRELUDE, 'browser_exec')
-  if (evalRes.error) {
-    bridgeObj.dispose()
-    const errH = evalRes.error
-    const msg = readGuestError(errH)
-    if (errH.alive) errH.dispose()
+    const evalRes = ctx.evalCode(PRELUDE, 'browser_exec')
+    if (evalRes.error) {
+      const errH = evalRes.error
+      const msg = readGuestError(errH)
+      if (errH.alive) errH.dispose()
+      disposeLocalHandles()
+      sendDone(null, msg)
+      disposeRuntime()
+      return
+    }
+
+    installFn = evalRes.value
+    namesH = ctx.newString(JSON.stringify(names))
+    bodyH = ctx.newString(body)
+    let callRes
+    try {
+      callRes = ctx.callFunction(installFn, ctx.undefined, bridgeObj, namesH, bodyH)
+    } finally {
+      disposeLocalHandles()
+    }
+
+    if (callRes.error) {
+      const errH = callRes.error
+      const msg = readGuestError(errH)
+      if (errH.alive) errH.dispose()
+      sendDone(null, msg)
+      disposeRuntime()
+      return
+    }
+    if (callRes.value?.alive) callRes.value.dispose()
+
+    pumpJobs()
+  } catch (error) {
+    disposeLocalHandles()
+    const msg = oomTriggered
+      ? 'out of memory'
+      : String(error?.message ?? error ?? 'Failed to start script runtime.')
     sendDone(null, msg)
     disposeRuntime()
-    return
   }
-
-  const installFn = evalRes.value
-  const namesH = ctx.newString(JSON.stringify(names))
-  const bodyH = ctx.newString(body)
-  let callRes
-  try {
-    callRes = ctx.callFunction(installFn, ctx.undefined, bridgeObj, namesH, bodyH)
-  } finally {
-    installFn.dispose()
-    bridgeObj.dispose()
-    namesH.dispose()
-    bodyH.dispose()
-  }
-
-  if (callRes.error) {
-    const errH = callRes.error
-    const msg = readGuestError(errH)
-    if (errH.alive) errH.dispose()
-    sendDone(null, msg)
-    disposeRuntime()
-    return
-  }
-  if (callRes.value?.alive) callRes.value.dispose()
-
-  pumpJobs()
 }
 
 let started = false
@@ -454,7 +459,10 @@ process.on('message', message => {
   if (message?.type === 'start') {
     if (started || typeof message.body !== 'string' || !Array.isArray(message.names)) return
     started = true
-    start(message)
+    start(message).catch(error => {
+      sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
+      disposeRuntime()
+    })
     return
   }
   if (ended) return

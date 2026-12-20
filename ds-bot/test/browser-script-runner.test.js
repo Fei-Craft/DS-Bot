@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runIsolatedScript } from '../src/host/browser/script-runner.js'
+import { fork, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { childExecArgv, runIsolatedScript } from '../src/host/browser/script-runner.js'
+import { probePermissionFlag, readMemoryUsedBytes } from '../src/host/sandbox-permission.js'
 
 const helpers = () => {
   const calls = []
@@ -153,3 +159,89 @@ test('error stacks carry no frames, so no host paths', async () => {
   const answer = await runIsolatedScript('try { null.x } catch (error) { return error.stack + " | " + new Error("m").stack }', {})
   assert.doesNotMatch(answer, /script-child|node:internal|[A-Za-z]:[\\/]/)
 })
+
+test('multi-chunk cumulative allocations trip the interrupt-handler OOM limit cleanly', async () => {
+  const started = Date.now()
+  await assert.rejects(
+    runIsolatedScript(
+      'const bufs = []; for (let i = 0; i < 200; i++) { bufs.push(new Uint8Array(1024 * 1024)); for (let j = 0; j < 2000; j++) {} }',
+      {},
+      { timeout: 15_000 },
+    ),
+    /out of memory/i,
+  )
+  assert.ok(Date.now() - started < 10_000, 'cumulative OOM should reject well before the 15s timeout')
+  assert.equal(await runIsolatedScript('done("alive")', {}), 'alive')
+})
+
+test('start() errors in script-child fail fast with a done message instead of hanging', async () => {
+  const childPath = fileURLToPath(new URL('../src/host/browser/script-child.js', import.meta.url))
+  const child = fork(childPath, [], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    serialization: 'json',
+    windowsHide: true,
+  })
+  try {
+    const started = Date.now()
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('script-child hung instead of failing fast')), 15_000)
+      child.once('message', msg => {
+        clearTimeout(timer)
+        resolve(msg)
+      })
+      child.once('exit', (code, signal) => {
+        clearTimeout(timer)
+        reject(new Error(`script-child exited without done (${signal ?? `code ${code}`})`))
+      })
+      // Exceeds QuickJS HEAP_LIMIT_BYTES (128 MB) so ctx.newString(body) throws inside start().
+      child.send({ type: 'start', body: 'A'.repeat(130 * 1024 * 1024), names: [], wait: 45_000 })
+    })
+    assert.equal(reply.type, 'done')
+    assert.equal(reply.answer, null)
+    assert.equal(typeof reply.error, 'string')
+    assert.ok(reply.error.length > 0)
+    assert.ok(Date.now() - started < 15_000)
+  } finally {
+    try { child.kill('SIGKILL') } catch {}
+  }
+})
+
+test('worker execArgv enforces Node --permission denying unauthorized fs, child_process, and worker_threads', () => {
+  if (!probePermissionFlag()) return
+  const execArgv = childExecArgv()
+  assert.ok(execArgv.includes('--permission'), 'expected --permission flag')
+  assert.ok(execArgv.some(arg => arg.startsWith('--allow-fs-read=')), 'expected scoped --allow-fs-read')
+  assert.equal(execArgv.some(arg => arg.startsWith('--allow-fs-write')), false)
+  assert.equal(execArgv.includes('--allow-child-process'), false)
+  assert.equal(execArgv.includes('--allow-worker'), false)
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-browser-perm-'))
+  const outsideFile = join(outsideDir, 'secret.txt')
+  writeFileSync(outsideFile, 'top-secret')
+  try {
+    const probes = [
+      ['fs.read', `import('node:fs').then(fs => fs.readFileSync(${JSON.stringify(outsideFile)}, 'utf8'))`],
+      ['fs.write', `import('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(join(outsideDir, 'out.txt'))}, 'nope'))`],
+      ['child_process', `import('node:child_process').then(cp => cp.spawnSync(process.execPath, ['-e', '']))`],
+      ['worker_threads', `import('node:worker_threads').then(({ Worker }) => new Worker('1', { eval: true }))`],
+    ]
+    for (const [label, script] of probes) {
+      const res = spawnSync(
+        process.execPath,
+        [...execArgv, '--input-type=module', '-e', script],
+        { encoding: 'utf8', timeout: 10_000, windowsHide: true },
+      )
+      assert.notEqual(res.status, 0, `${label} should be blocked under --permission`)
+      assert.match(res.stderr, /ERR_ACCESS_DENIED/, `${label} should fail with ERR_ACCESS_DENIED, got: ${res.stderr}`)
+    }
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true })
+  }
+})
+
+test('readMemoryUsedBytes parses QuickJS dumpMemoryUsage output safely', () => {
+  assert.equal(readMemoryUsedBytes({ dumpMemoryUsage: () => 'memory used               993   158056  (8 overhead)' }), 158056)
+  assert.equal(readMemoryUsedBytes({ dumpMemoryUsage: () => 'no match' }), 0)
+  assert.equal(readMemoryUsedBytes({ dumpMemoryUsage: () => { throw new Error('boom') } }), 0)
+})
+

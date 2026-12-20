@@ -20,6 +20,13 @@ asarUnpack:
   - node_modules/ds-bot/office.js
   # Bots and local agent CLIs read bundled skill files and references from disk on demand.
   - node_modules/ds-bot/src/host/skills/**
+  # QuickJS WASM sandbox workers run as child processes under Node --permission;
+  # keeping the worker entrypoints and WASM runtime unpacked ensures --allow-fs-read works on macOS/Windows.
+  - node_modules/ds-bot/src/host/sandbox-permission.js
+  - node_modules/ds-bot/src/host/browser/**
+  - node_modules/ds-bot/src/host/code-mode/**
+  - node_modules/quickjs-emscripten-core/**
+  - node_modules/@jitl/quickjs-ng-wasmfile-release-sync/**
   # Automatic unpacking misses versioned Linux libraries such as libvips-cpp.so.8.18.7.
   - node_modules/@img/sharp*/**
   # The signed "DSH Computer Use" helper and the Cua Driver binaries are programs;

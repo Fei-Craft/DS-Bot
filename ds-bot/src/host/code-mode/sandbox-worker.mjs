@@ -1,5 +1,6 @@
 import { GetOwnPropertyNamesFlags, newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
+import { MEM_CHECK_INTERVAL_MS, readMemoryUsedBytes } from '../sandbox-permission.js'
 import {
   DEFAULT_HEAP_BYTES,
   DEFAULT_STACK_BYTES,
@@ -22,18 +23,6 @@ const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
-const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
-const MEM_CHECK_INTERVAL_MS = 10
-
-function readMemoryUsedBytes(rt) {
-  try {
-    const dump = rt.dumpMemoryUsage()
-    const m = MEM_USED_RE.exec(dump)
-    return m ? Number(m[1]) : 0
-  } catch {
-    return 0
-  }
-}
 
 function writeFrame(header, buffers = []) {
   const parts = encodeFrame(header, buffers)

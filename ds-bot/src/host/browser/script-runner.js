@@ -2,13 +2,11 @@
 // and a page can talk the model into writing anything, so it must not run with the
 // host's Node: it would reach secrets.json, the network and every Bot's files with no
 // approval card. See script-child.js for what the body can and cannot reach.
-import { fork, spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
-import { dirname, resolve, sep } from 'node:path'
+import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { probePermissionFlag, workerReadAllowArgs } from '../sandbox-permission.js'
 
 export const SCRIPT_TIMEOUT = 45_000
-const DS_BOT_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const CHILD = fileURLToPath(new URL('./script-child.js', import.meta.url))
 
 // The child sees none of the host's environment (keys, tokens, DSH_HOME). Windows needs
@@ -21,56 +19,11 @@ function childEnv() {
   return env
 }
 
-function enclosingNodeModules(filePath) {
-  let dir = dirname(filePath)
-  const marker = `${sep}node_modules`
-  const idx = dir.lastIndexOf(marker)
-  if (idx !== -1) return dir.slice(0, idx + marker.length)
-  return dir
-}
-
-function workerReadAllowArgs() {
-  const dirs = new Set([DS_BOT_ROOT])
-  try {
-    dirs.add(realpathSync(DS_BOT_ROOT))
-  } catch {}
-  for (const specifier of ['quickjs-emscripten-core', '@jitl/quickjs-ng-wasmfile-release-sync']) {
-    try {
-      const resolved = fileURLToPath(import.meta.resolve(specifier))
-      dirs.add(enclosingNodeModules(resolved))
-      dirs.add(enclosingNodeModules(realpathSync(resolved)))
-    } catch {}
-  }
-  return [...dirs].map(dir => `--allow-fs-read=${dir}`)
-}
-
-let cachedPermissionSupport = null
-
-function probePermissionFlag() {
-  if (cachedPermissionSupport !== null) return cachedPermissionSupport
-  try {
-    const res = spawnSync(
-      process.execPath,
-      ['--permission', ...workerReadAllowArgs(), '-e', ''],
-      {
-        env: childEnv(),
-        stdio: 'ignore',
-        timeout: 5000,
-        windowsHide: true,
-      },
-    )
-    cachedPermissionSupport = res.status === 0 && !res.error
-  } catch {
-    cachedPermissionSupport = false
-  }
-  return cachedPermissionSupport
-}
-
-function childExecArgv() {
+export function childExecArgv() {
   // The host's flags (loaders, --expose-internals) are not the child's.
   // Omit --allow-fs-write, --allow-child-process, and --allow-worker for defense in depth.
   const args = ['--max-old-space-size=128']
-  if (probePermissionFlag()) {
+  if (probePermissionFlag(childEnv())) {
     args.push('--permission', ...workerReadAllowArgs())
   }
   return args
