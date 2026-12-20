@@ -447,16 +447,19 @@ const DNS_TIMEOUT_FALLBACK_CODES = new Set(['ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'
 // Validate target host before opening any connection to an upstream proxy:
 // - Rejects literal or locally DNS-resolved metadata targets (and loopback targets when
 //   `blockLoopback` is set) with 403 before dialing the proxy.
-// - Returns verified pinned IP(s) when local DNS succeeds so strict non-remote-DNS proxy hops
-//   (guest HTTP/HTTPS CONNECT, `socks5:`, `socks4:`) pin the IP and eliminate rebinding TOCTOU.
-// - Remote-DNS-capable hops (trusted desktop HTTP/HTTPS forward proxies per RFC 9110 §9.3.6,
-//   plus explicit `socks5h:`/`socks4a:`/`socks:` and PAC SOCKS) cap the local pre-check at
-//   `PROXY_LOCAL_DNS_TIMEOUT_MS` and fall back to remote resolution only on explicit DNS
-//   timeout/transient (`ETIMEDOUT`/`EAI_AGAIN`/`EAI_FAIL`) or not-found
-//   (`ENOTFOUND`/`EAI_NONAME`/`ENODATA`) errors (after still blocking any local
-//   metadata/loopback hit). Strict fail-closed hops (untrusted Bot Browser guest HTTP/HTTPS,
-//   `socks5:`, `socks4:`) use the full `timeoutMs` budget and fail closed on DNS errors
-//   (including empty/NXDOMAIN/ENODATA/timeout) so attacker-controlled DNS cannot force
+// - Returns verified pinned IP(s) when local DNS succeeds so HTTP/HTTPS CONNECT (on both
+//   trusted and guest listeners), `socks5:`, `socks4:`, and all guest SOCKS hops pin the
+//   verified IP(s) and eliminate DNS-rebinding TOCTOU while keeping Host/SNI intact inside
+//   the tunnel.
+// - Remote-DNS-capable trusted hops (trusted desktop HTTP/HTTPS forward proxies when local
+//   DNS genuinely fails, plus explicit trusted `socks5h:`/`socks4a:`/`socks:` and PAC SOCKS)
+//   cap the local pre-check at `PROXY_LOCAL_DNS_TIMEOUT_MS` and fall back to remote resolution
+//   only on explicit DNS timeout/transient (`ETIMEDOUT`/`EAI_AGAIN`/`EAI_FAIL`) or not-found
+//   (`ENOTFOUND`/`EAI_NONAME`/`ENODATA`) errors (after still blocking any local metadata or
+//   loopback hit).
+// - Strict fail-closed hops (untrusted Bot Browser guest HTTP/HTTPS and ALL guest SOCKS
+//   schemes, plus `socks5:`/`socks4:`) use the full `timeoutMs` budget and fail closed on DNS
+//   errors (including empty/NXDOMAIN/ENODATA/timeout) so attacker-controlled DNS cannot force
 //   unpinned hostname forwarding to an upstream proxy and slow (>1s) legitimate DNS does not
 //   spuriously 502 (matches `ds-bot/src/host/browser/proxy.js`).
 async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
@@ -580,28 +583,51 @@ function readExact(socket, count, timeoutMs, cancelToken = null) {
       reject(requestCanceledError())
       return
     }
+    let settled = false
     let buffered = Buffer.alloc(0)
     const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
       cleanup()
       reject(new Error('Proxy handshake timed out'))
     }, timeoutMs)
+    timer.unref?.()
     const offCancel = cancelToken?.onCancel(() => {
+      if (settled) return
+      settled = true
       cleanup()
       reject(requestCanceledError())
     })
     const drain = () => {
+      if (settled) return
       let chunk
       while (buffered.length < count && (chunk = socket.read(count - buffered.length)) !== null) {
         buffered = Buffer.concat([buffered, chunk])
       }
       if (buffered.length >= count) {
+        settled = true
         cleanup()
         resolve(buffered)
       }
     }
-    const onError = (error) => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : error) }
-    const onClose = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake')) }
-    const onEnd = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake')) }
+    const onError = (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : error)
+    }
+    const onClose = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake'))
+    }
+    const onEnd = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake'))
+    }
     function cleanup() {
       clearTimeout(timer)
       offCancel?.()
@@ -615,6 +641,11 @@ function readExact(socket, count, timeoutMs, cancelToken = null) {
     socket.on('close', onClose)
     socket.on('end', onEnd)
     drain()
+    if (!settled && (socket.destroyed || socket.readableEnded)) {
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake'))
+    }
   })
 }
 
@@ -627,17 +658,24 @@ function readHeaderBlock(socket, timeoutMs, cancelToken = null) {
       reject(requestCanceledError())
       return
     }
+    let settled = false
     let buf = Buffer.allocUnsafe(2048)
     let len = 0
     const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
       cleanup()
       reject(new Error('Upstream proxy CONNECT timed out'))
     }, timeoutMs)
+    timer.unref?.()
     const offCancel = cancelToken?.onCancel(() => {
+      if (settled) return
+      settled = true
       cleanup()
       reject(requestCanceledError())
     })
     const drain = () => {
+      if (settled) return
       let chunk
       while ((chunk = socket.read(1)) !== null) {
         if (len === buf.length) {
@@ -650,20 +688,37 @@ function readHeaderBlock(socket, timeoutMs, cancelToken = null) {
         if (len >= 4
           && buf[len - 4] === 0x0d && buf[len - 3] === 0x0a
           && buf[len - 2] === 0x0d && buf[len - 1] === 0x0a) {
+          settled = true
           cleanup()
           resolve({ headerText: buf.subarray(0, len - 4).toString('latin1') })
           return
         }
         if (len > MAX_UPSTREAM_HEADER_BYTES) {
+          settled = true
           cleanup()
           reject(new Error('Upstream proxy response headers too large'))
           return
         }
       }
     }
-    const onError = (error) => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : error) }
-    const onClose = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed')) }
-    const onEnd = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed')) }
+    const onError = (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : error)
+    }
+    const onClose = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed'))
+    }
+    const onEnd = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed'))
+    }
     function cleanup() {
       clearTimeout(timer)
       offCancel?.()
@@ -677,6 +732,11 @@ function readHeaderBlock(socket, timeoutMs, cancelToken = null) {
     socket.on('close', onClose)
     socket.on('end', onEnd)
     drain()
+    if (!settled && (socket.destroyed || socket.readableEnded)) {
+      settled = true
+      cleanup()
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed'))
+    }
   })
 }
 
@@ -700,6 +760,7 @@ function connectSocket(options, timeoutMs, useTls = false, cancelToken = null) {
       socket.destroy()
       reject(new Error('Connection timed out'))
     }, timeoutMs)
+    timer.unref?.()
     const offCancel = cancelToken?.onCancel(() => {
       cleanup()
       socket.on('error', () => {})
@@ -758,12 +819,16 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
-  // Trusted desktop/Host/updater HTTP/HTTPS proxies preserve the target hostname (RFC 9110 §9.3.6)
-  // so rule-based local proxies (Clash/Mihomo/Surge/V2Ray), Squid domain allowlists, and
-  // proxy-only-DNS corporate networks (#3548) keep working after the bounded local metadata/loopback
-  // check passes. Untrusted Bot Browser guest traffic sets strictHttpProxy: true to enforce
-  // single-lookup IP-pinned CONNECT matching `ds-bot/src/host/browser/proxy.js`.
-  const targetHosts = (strictHttpProxy && targetInfo.pinnedAddresses?.length)
+  if (strictHttpProxy && !targetInfo.pinnedAddresses?.length) {
+    throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(targetHost)}`), { code: 'ENOTFOUND' })
+  }
+  // Always pin locally-resolved IP addresses on CONNECT (for both trusted and guest listeners)
+  // so an upstream HTTP/HTTPS proxy cannot perform a second DNS lookup and rebind into cloud
+  // metadata or loopback targets while Host headers and TLS SNI stay intact inside the tunnel.
+  // Only when local DNS genuinely fails with an explicit not-found/timeout code on the trusted
+  // listener (`!strictHttpProxy`, e.g. corporate proxy-only-DNS / split-horizon #3548) does
+  // `targetInfo.pinnedAddresses` stay null and fall back to forwarding `[targetHost]`.
+  const targetHosts = targetInfo.pinnedAddresses?.length
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
@@ -824,10 +889,16 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
   throw lastError ?? new Error('Connection timed out')
 }
 
-async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLookup, { blockLoopback = false, bridgePort = 0, bridgePorts = null, cancelToken = null } = {}) {
+async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
+  blockLoopback = false,
+  bridgePort = 0,
+  bridgePorts = null,
+  strictHttpProxy = false,
+  cancelToken = null,
+} = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const preferRemoteDns = candidate.protocol === 'socks5h:' || candidate.protocol === 'socks:' || !candidate.protocol
+  const preferRemoteDns = !strictHttpProxy && (candidate.protocol === 'socks5h:' || candidate.protocol === 'socks:' || !candidate.protocol)
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     allowTimeoutFallback: preferRemoteDns,
@@ -835,6 +906,9 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
+  if (strictHttpProxy && !targetInfo.pinnedAddresses?.length) {
+    throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(targetHost)}`), { code: 'ENOTFOUND' })
+  }
   const targetHosts = (!preferRemoteDns && targetInfo.pinnedAddresses?.length)
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
@@ -938,10 +1012,16 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   throw lastError ?? new Error('Connection timed out')
 }
 
-async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLookup, { blockLoopback = false, bridgePort = 0, bridgePorts = null, cancelToken = null } = {}) {
+async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
+  blockLoopback = false,
+  bridgePort = 0,
+  bridgePorts = null,
+  strictHttpProxy = false,
+  cancelToken = null,
+} = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const allowRemoteDns = candidate.protocol === 'socks4a:' || !candidate.protocol
+  const allowRemoteDns = !strictHttpProxy && (candidate.protocol === 'socks4a:' || !candidate.protocol)
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     allowTimeoutFallback: allowRemoteDns,
@@ -1709,9 +1789,9 @@ export async function createProxyBridge({
               if (remainingProxyMs <= 0) throw new Error('Connection timed out')
               const proxyAddresses = await resolveProxyAddresses(candidate, remainingProxyMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
               if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
-              if (strictHttpProxy && !resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
-                // For untrusted Bot Browser guests, pin locally-resolved hostnames via IP-pinned
-                // CONNECT so the upstream HTTP/HTTPS proxy cannot re-resolve DNS into a cloud
+              if (!resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
+                // Pin locally-resolved hostnames via IP-pinned CONNECT on both trusted and guest
+                // listeners so the upstream HTTP/HTTPS proxy cannot re-resolve DNS into a cloud
                 // metadata or blocked loopback address while preserving the original Host header.
                 // Intentionally do NOT fall back to absolute-form HTTP for hostnames when CONNECT
                 // is refused: RFC 9112 §3.2.2 requires forward proxies to overwrite Host from the
@@ -1738,6 +1818,9 @@ export async function createProxyBridge({
                   createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
                 })
                 break
+              }
+              if (strictHttpProxy && !resolvedTarget.isLiteralIp) {
+                throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(rawTargetHost)}`), { code: 'ENOTFOUND' })
               }
               const forwardBudgetMs = candidateDeadline - Date.now()
               if (forwardBudgetMs <= 0) throw new Error('Connection timed out')
@@ -2256,10 +2339,10 @@ export async function createProxyBridge({
         proxyRules: `http=127.0.0.1:${String(bridgePort)};https=127.0.0.1:${String(bridgePort)}`,
       })
   // Guest Bot Browser partitions route through the dedicated strict listener so both direct
-  // connections and upstream HTTP/HTTPS/`socks5:`/`socks4:` proxy hops are DNS-pinned and fail
-  // closed against cloud-metadata/loopback rebinding while still honoring DS Bot's live proxy
-  // settings (system, PAC, HTTP/HTTPS, SOCKS4/5). `<-loopback>` prevents Chromium's implicit
-  // link-local bypass so literal 169.254.0.0/16 stays guarded while local previews bypass directly.
+  // connections and all upstream proxy hops (HTTP/HTTPS, SOCKS4/4a, SOCKS5/5h, and OS/PAC SOCKS)
+  // are DNS-pinned and fail closed against cloud-metadata/loopback rebinding while still honoring
+  // DS Bot's live proxy settings. `<-loopback>` prevents Chromium's implicit link-local bypass so
+  // literal 169.254.0.0/16 stays guarded while local previews bypass directly.
   const guestSessionProxy = () => (closed
     ? null
     : {
