@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useFocusEffect } from '@react-navigation/native'
+import { useCallback, useRef, useState } from 'react'
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native'
 import { runDictation, type DictationError } from './dictation.ts'
 
@@ -16,21 +17,16 @@ export function useDictation(onTranscript: (text: string) => void) {
   const [state, setState] = useState<DictationState>('idle')
   const active = useRef<AbortController | null>(null)
 
-  useEffect(() => () => {
-    if (active.current === null) return
-    active.current.abort()
-    speech?.cancel()
-    active.current = null
-  }, [speech])
-
-  const cancel = () => {
+  const cancel = useCallback(() => {
     if (active.current !== null) {
       active.current.abort()
       speech?.cancel()
       active.current = null
     }
     setState('idle')
-  }
+  }, [speech])
+
+  useFocusEffect(useCallback(() => cancel, [cancel]))
 
   const toggle = async () => {
     if (active.current !== null) {

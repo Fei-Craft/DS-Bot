@@ -12,6 +12,12 @@ test('the composer guards all send paths during dictation, including keyboard su
   assert.match(composer, /onSubmitEditing=\{sends \? send : undefined\}/)
 })
 
+test('leaving the chat aborts recognition without changing draft text', () => {
+  const hook = read('./use-dictation.ts')
+  assert.match(hook, /useFocusEffect\(useCallback\(\(\) => cancel, \[cancel\]\)\)/)
+  assert.match(hook, /active\.current\.abort\(\)\s*speech\?\.cancel\(\)/)
+})
+
 test('dictation appends to the current draft without trimming any typed text', () => {
   assert.equal(appendTranscript('  Draft edited while listening', '  hello world  '), '  Draft edited while listening hello world')
   assert.equal(appendTranscript('Draft\n', 'hello'), 'Draft\nhello')
