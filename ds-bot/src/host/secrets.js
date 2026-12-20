@@ -1628,7 +1628,7 @@ export function install(rt) {
     return found
   }
 
-  const referenceHintOf = kind => providerRegistry.list().find(entry => entry.kind === kind)?.referenceHint ?? ''
+  const referenceHintOf = kind => providerRegistry.metadataOf(kind)?.referenceHint ?? ''
   const invalidReferenceError = hint => new Error(hint ? `Enter a valid secret reference like ${hint}` : 'Enter a valid secret reference')
   // The card sends the provider the user picked, so a provider without a prefix cannot be
   // captured by another driver that happens to be registered first. Without a providerId
@@ -1637,8 +1637,9 @@ export function install(rt) {
     const reference = String(raw ?? '').trim()
     if (typeof providerId === 'string' && providerId !== '') {
       const driver = providerRegistry.get(providerId)
+      const prefix = providerRegistry.metadataOf(providerId)?.referencePrefix ?? ''
       let matches = false
-      if (driver !== undefined) {
+      if (driver !== undefined && (prefix === '' || reference.startsWith(prefix))) {
         try { matches = driver.isReference(reference) === true } catch { matches = false }
       }
       if (!matches) throw invalidReferenceError(referenceHintOf(providerId))
@@ -1793,14 +1794,17 @@ export function install(rt) {
     if (rt.botOf(botId) !== undefined) await resolveUncachedExternalForBot(botId, signal)
   }
   let externalGlobalRefresh = 0
+  let unlockSequence = 0
   const externalProviderRefresh = new Map()
   const providerSessionEpochs = new Map()
+  const activeUnlockGen = new Map()
   const externalRefreshVersion = (providerId) => [
     externalGlobalRefresh,
     typeof providerId === 'string' && providerId !== '' ? (externalProviderRefresh.get(providerId) ?? 0) : 0,
   ]
   const sessionEpochOf = providerId => providerSessionEpochs.get(providerId) ?? 0
   const bumpSessionEpoch = (providerId) => {
+    activeUnlockGen.delete(providerId)
     providerSessionEpochs.set(providerId, sessionEpochOf(providerId) + 1)
   }
   const invalidateExternal = (providerId) => {
@@ -1931,7 +1935,7 @@ export function install(rt) {
     }
     const { providerId, driver } = requireProviderDriver(body, 'status')
     return await withDriverTimeout(
-      () => driver.status(providerConfigOf(providerId), { signal: options.signal }),
+      driverSignal => driver.status(providerConfigOf(providerId), { signal: driverSignal }),
       { providerId, signal: options.signal },
     )
   }
@@ -1944,23 +1948,41 @@ export function install(rt) {
       ? body.secret
       : typeof body.masterPassword === 'string' ? body.masterPassword : ''
     const epoch = sessionEpochOf(providerId)
+    const unlockGen = ++unlockSequence
+    activeUnlockGen.set(providerId, unlockGen)
+    const isSupersededOnSameDriver = () => (
+      providerRegistry.get(providerId) === driver
+      && activeUnlockGen.get(providerId) !== undefined
+      && activeUnlockGen.get(providerId) !== unlockGen
+    )
     const cleanupAbandonedUnlock = () => {
+      if (isSupersededOnSameDriver()) return
       try { driver.clearSession?.() } catch { /* ignore */ }
       if (providerRegistry.get(providerId) === driver) {
         bumpSessionEpoch(providerId)
         try { invalidateExternal(providerId) } catch { /* ignore */ }
       }
     }
-    const view = await withDriverTimeout(
-      () => driver.unlock(providerConfigOf(providerId), secret, { signal: options.signal }),
-      { providerId, signal: options.signal, onLateResolve: cleanupAbandonedUnlock },
-    )
-    // A lock, config switch or uninstall while the CLI call was in flight wins: the late
-    // session must not survive or be reported as ready.
-    if (providerRegistry.get(providerId) !== driver || sessionEpochOf(providerId) !== epoch) {
-      try { driver.clearSession?.() } catch { /* ignore */ }
-      if (providerRegistry.get(providerId) === driver) {
-        invalidateExternal(providerId)
+    let view
+    try {
+      view = await withDriverTimeout(
+        driverSignal => driver.unlock(providerConfigOf(providerId), secret, { signal: driverSignal }),
+        { providerId, signal: options.signal, onLateResolve: cleanupAbandonedUnlock },
+      )
+    } catch (error) {
+      if (activeUnlockGen.get(providerId) === unlockGen) activeUnlockGen.delete(providerId)
+      throw error
+    }
+    // A lock, config switch, uninstall or newer unlock while the CLI call was in flight
+    // wins: a superseded unlock must neither claim readiness nor wipe a newer session.
+    const superseded = isSupersededOnSameDriver()
+    if (providerRegistry.get(providerId) !== driver || sessionEpochOf(providerId) !== epoch || superseded) {
+      if (!superseded) {
+        try { driver.clearSession?.() } catch { /* ignore */ }
+        if (providerRegistry.get(providerId) === driver) {
+          if (activeUnlockGen.get(providerId) === unlockGen) activeUnlockGen.delete(providerId)
+          invalidateExternal(providerId)
+        }
       }
       throw refusedProviderError('Secret provider session changed during unlock.')
     }
@@ -1980,7 +2002,7 @@ export function install(rt) {
     invalidateExternal(providerId)
     try {
       return await withDriverTimeout(
-        () => driver.lock(config, { signal: options.signal }),
+        driverSignal => driver.lock(config, { signal: driverSignal }),
         { providerId, signal: options.signal },
       )
     } finally {

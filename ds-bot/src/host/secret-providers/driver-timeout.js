@@ -11,12 +11,15 @@ export function secretProviderTimeoutError(providerId, timeoutMs = SECRET_PROVID
   return Object.assign(new Error(`Secret provider "${providerId}" did not answer within ${timeoutMs}ms.`), { code: 'SECRET_PROVIDER_TIMEOUT' })
 }
 
-// Races one driver call against the host timeout and an optional AbortSignal. The driver
-// promise always keeps a handler, so a late answer neither writes back nor escapes as an
-// unhandled rejection; callers with side effects (such as unlock) can pass onLateResolve
-// to undo a session that finished after abort or timeout.
+// Races one driver call against the host timeout and an optional AbortSignal. Creates a
+// per-call AbortController passed to `start(driverSignal)` so both caller aborts and host
+// timeouts immediately abort the driver's AbortSignal. The driver promise always keeps a
+// handler, so a late answer neither writes back nor escapes as an unhandled rejection;
+// callers with side effects (such as unlock) can pass onLateResolve to undo a session
+// that finished after abort or timeout.
 export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS, onLateResolve } = {}) {
   return new Promise((resolve, reject) => {
+    const controller = new AbortController()
     let timer
     let settled = false
     const finish = (settle, value) => {
@@ -27,17 +30,30 @@ export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRE
       settle(value)
       return true
     }
-    const onAbort = () => finish(reject, secretResolutionAbortError())
-    timer = setTimeout(() => finish(reject, secretProviderTimeoutError(providerId, timeoutMs)), timeoutMs)
-    if (typeof timer.unref === 'function') timer.unref()
+    const abortDriver = (reason) => {
+      if (!controller.signal.aborted) {
+        try { controller.abort(reason) } catch { /* ignore driver abort listener errors */ }
+      }
+    }
+    const onAbort = () => {
+      const error = secretResolutionAbortError()
+      finish(reject, error)
+      abortDriver(error)
+    }
     if (signal?.aborted) {
       onAbort()
       return
     }
     signal?.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => {
+      const error = secretProviderTimeoutError(providerId, timeoutMs)
+      finish(reject, error)
+      abortDriver(error)
+    }, timeoutMs)
+    if (typeof timer.unref === 'function') timer.unref()
     let call
     try {
-      call = Promise.resolve(start())
+      call = Promise.resolve(start(controller.signal))
     } catch (error) {
       call = Promise.reject(error)
     }

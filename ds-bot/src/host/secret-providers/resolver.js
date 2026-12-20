@@ -268,7 +268,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
 
         try {
           const resolvedMap = await withDriverTimeout(
-            () => driver.readBatch(group.config, pending.map(item => item.reference), batch.controller.signal),
+            driverSignal => driver.readBatch(group.config, pending.map(item => item.reference), driverSignal),
             { providerId: group.providerId, signal: batch.controller.signal, timeoutMs: driverTimeoutMs },
           )
           batch.settled = true
@@ -298,9 +298,13 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
         } catch (error) {
           batch.settled = true
           const err = error instanceof Error ? error : new Error(String(error))
-          const batchAborted = err.code === 'ABORT_ERR' && batch.controller.signal.aborted
-          // A host timeout is not the provider's answer: retrying must be able to try again.
+          // A host timeout is not the provider's answer: abort the batch controller too so
+          // any driver listeners cancel, and never cache a timeout so retries can run.
           const timedOut = err.code === 'SECRET_PROVIDER_TIMEOUT'
+          if (timedOut && !batch.controller.signal.aborted) {
+            try { batch.controller.abort(err) } catch { /* ignore */ }
+          }
+          const batchAborted = err.code === 'ABORT_ERR' && batch.controller.signal.aborted
           for (const item of pending) {
             const outcome = { ok: false, error: err }
             // Cache provider errors so subsequent tool calls don't repeatedly pop OS prompts;

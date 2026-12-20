@@ -6,9 +6,15 @@
 // requires `trusted === true`, so `rt.secretEndpoint` cannot reach them.
 
 function isLoopbackHost(raw) {
-  if (typeof raw !== 'string' || raw.trim() === '') return false
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed !== raw || /[\s@/\\?#]/.test(trimmed)) return false
   try {
-    const host = new URL(`http://${raw.trim()}`).hostname.toLowerCase()
+    const url = new URL(`http://${trimmed}`)
+    if (url.username !== '' || url.password !== '' || url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+      return false
+    }
+    const host = url.hostname.toLowerCase()
     return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
   } catch {
     return false
@@ -18,7 +24,11 @@ function isLoopbackHost(raw) {
 function isLoopbackOrigin(raw) {
   if (typeof raw !== 'string' || raw === '') return false
   try {
-    const host = new URL(raw).hostname.toLowerCase()
+    const url = new URL(raw)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') {
+      return false
+    }
+    const host = url.hostname.toLowerCase()
     return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
   } catch {
     return false

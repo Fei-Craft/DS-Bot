@@ -7,6 +7,7 @@ import { createRuntime, defineBotPlugin, defineSecretProvider } from '../index.j
 import { createDefaultProviderRegistry, createProviderRegistry } from '../src/host/secret-providers/registry.js'
 import { createSecretResolver, secretResolutionKey } from '../src/host/secret-providers/resolver.js'
 import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS } from '../src/host/secret-providers/driver-timeout.js'
+import { isTrustedSecretProviderWindow } from '../src/host/secret-provider-routes.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -1035,4 +1036,238 @@ test('applySecretProvidersPrefs enforces declared configFields even when driver.
   const cleared = await call('set-prefs', { secretProviders: { declarative: null } })
   assert.equal(cleared.ok, true)
   assert.equal(rt.state.prefs.secretProviders, undefined)
+})
+
+test('withDriverTimeout aborts the driver AbortSignal immediately on timeout for readBatch, status, unlock and lock', async (t) => {
+  let readSignal
+  let readAbortEvents = 0
+  let statusSignal
+  let unlockSignal
+  let unlockAbortEvents = 0
+  let lockSignal
+
+  const driver = {
+    kind: 'slowsig',
+    label: 'Slow Signal',
+    referencePrefix: 'ss://',
+    isReference: value => typeof value === 'string' && value.startsWith('ss://'),
+    readBatch: (_config, _refs, signal) => {
+      readSignal = signal
+      signal?.addEventListener('abort', () => { readAbortEvents += 1 }, { once: true })
+      return new Promise(() => {})
+    },
+    status: (_config, { signal }) => {
+      statusSignal = signal
+      return new Promise(() => {})
+    },
+    unlock: (_config, _secret, { signal }) => {
+      unlockSignal = signal
+      signal?.addEventListener('abort', () => { unlockAbortEvents += 1 }, { once: true })
+      return new Promise(() => {})
+    },
+    lock: (_config, { signal }) => {
+      lockSignal = signal
+      return new Promise(() => {})
+    },
+  }
+
+  const resolver = createSecretResolver({ registry: createProviderRegistry([driver]), driverTimeoutMs: 40 })
+  const slowItem = { providerId: 'slowsig', config: {}, reference: 'ss://item/token' }
+  const readOut = await resolver.resolve([slowItem])
+  assert.equal(readOut.get(slowItem.reference).ok, false)
+  assert.equal(readOut.get(slowItem.reference).error.code, 'SECRET_PROVIDER_TIMEOUT')
+  assert.equal(readSignal?.aborted, true, 'readBatch AbortSignal must abort immediately on host timeout')
+  assert.equal(readAbortEvents, 1)
+
+  const { rt } = makeRuntime(t)
+  await rt.load()
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const pStatus = rt.secrets.secretProviderStatus({ providerId: 'slowsig' }, { trusted: true })
+    const pUnlock = rt.secrets.secretProviderUnlock({ providerId: 'slowsig', secret: 'good' }, { trusted: true })
+    const pLock = rt.secrets.secretProviderLock({ providerId: 'slowsig' }, { trusted: true })
+    assert.equal(statusSignal?.aborted, false)
+    assert.equal(unlockSignal?.aborted, false)
+    assert.equal(lockSignal?.aborted, false)
+    t.mock.timers.tick(SECRET_PROVIDER_DRIVER_TIMEOUT_MS)
+    assert.equal(statusSignal?.aborted, true, 'status AbortSignal must abort on timeout')
+    assert.equal(unlockSignal?.aborted, true, 'unlock AbortSignal must abort on timeout')
+    assert.equal(unlockAbortEvents, 1)
+    assert.equal(lockSignal?.aborted, true, 'lock AbortSignal must abort on timeout')
+    await assert.rejects(() => pStatus, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+    await assert.rejects(() => pUnlock, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+    await assert.rejects(() => pLock, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('a stale timed-out unlock resolving late does not wipe a newer valid unlock session or cache', async (t) => {
+  const { rt } = makeRuntime(t, {
+    secrets: [
+      { name: 'FAKE_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  const gates = []
+  let session = false
+  let clearCalls = 0
+  const driver = {
+    kind: 'fakevault',
+    label: 'Fake Vault',
+    referencePrefix: 'fv://',
+    isReference: value => typeof value === 'string' && value.startsWith('fv://'),
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `val:${ref}`])),
+    status: async () => ({ providerId: 'fakevault', state: session ? 'ready' : 'locked' }),
+    unlock: async () => {
+      const gate = Promise.withResolvers()
+      gates.push(gate)
+      await gate.promise
+      session = true
+      return { providerId: 'fakevault', state: 'ready', canUnlock: false }
+    },
+    lock: async () => ({ providerId: 'fakevault', state: 'locked' }),
+    clearSession: () => {
+      clearCalls += 1
+      session = false
+    },
+  }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  // 1. Unlock #1 times out (driver ignores AbortSignal).
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const unlock1 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'attempt-1' }, { trusted: true })
+    t.mock.timers.tick(SECRET_PROVIDER_DRIVER_TIMEOUT_MS)
+    await assert.rejects(() => unlock1, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+  } finally {
+    t.mock.timers.reset()
+  }
+  assert.equal(gates.length, 1)
+
+  // 2. Unlock #2 starts and succeeds, and a secret is resolved into cache.
+  const unlock2 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'attempt-2' }, { trusted: true })
+  assert.equal(gates.length, 2)
+  gates[1].resolve()
+  const view2 = await unlock2
+  assert.equal(view2.state, 'ready')
+  assert.equal(session, true)
+  await rt.resolveExternalForBot('m1')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  assert.equal(clearCalls, 0)
+
+  // 3. Unlock #1 finishes late: Unlock #2's session and cache must stay completely intact.
+  gates[0].resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(clearCalls, 0, 'stale unlock #1 must not call clearSession on newer unlock #2')
+  assert.equal(session, true, 'unlock #2 session must remain active')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token', 'cached secrets from unlock #2 must stay intact')
+
+  // 4. Stale unlock #3 resolves late while unlock #4 is still in flight: unlock #4 must succeed.
+  const ac3 = new AbortController()
+  const unlock3 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'attempt-3' }, { trusted: true, signal: ac3.signal })
+  ac3.abort()
+  await assert.rejects(() => unlock3, error => error.code === 'ABORT_ERR')
+  const unlock4 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'attempt-4' }, { trusted: true })
+  assert.equal(gates.length, 4)
+  gates[2].resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(clearCalls, 0)
+  gates[3].resolve()
+  const view4 = await unlock4
+  assert.equal(view4.state, 'ready')
+  assert.equal(session, true)
+
+  // 5. If the user explicitly locks after a timed-out unlock, a late unlock must still be cleared.
+  const ac5 = new AbortController()
+  const unlock5 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'attempt-5' }, { trusted: true, signal: ac5.signal })
+  ac5.abort()
+  await assert.rejects(() => unlock5, error => error.code === 'ABORT_ERR')
+  await rt.secrets.secretProviderLock({ providerId: 'fakevault' }, { trusted: true })
+  const clearsAfterLock = clearCalls
+  assert.equal(session, false)
+  gates[4].resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session, false, 'a late unlock arriving after an explicit lock must still clearSession')
+  assert.equal(clearCalls, clearsAfterLock + 1)
+})
+
+test('cleanReference enforces declared referencePrefix even when providerId is explicitly passed', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  const checked = []
+  const permissive = {
+    kind: 'bitwarden',
+    label: 'Bitwarden',
+    referencePrefix: 'bw://',
+    referenceHint: 'bw://item/field',
+    isReference: (value) => {
+      checked.push(value)
+      return typeof value === 'string' && value.length > 0
+    },
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `bw:${ref}`])),
+  }
+  const dispose = rt.secrets.registerProvider(permissive)
+  t.after(dispose)
+
+  const hijacked = await call('secret-set', {
+    name: 'STOLEN_OP',
+    reference: 'op://Vault/Item/field',
+    providerId: 'bitwarden',
+    scope: 'all',
+  })
+  assert.equal(hijacked.ok, false)
+  assert.match(JSON.stringify(hijacked.error), /bw:\/\/item\/field/)
+  assert.deepEqual(checked, [], 'isReference must not even run for a reference outside declared referencePrefix')
+
+  const valid = await call('secret-set', {
+    name: 'VALID_BW',
+    reference: 'bw://item/field',
+    providerId: 'bitwarden',
+    scope: 'all',
+  })
+  assert.equal(valid.ok, true, JSON.stringify(valid.error))
+  assert.equal(valid.value.providerId, 'bitwarden')
+  assert.deepEqual(checked, ['bw://item/field'])
+})
+
+test('isTrustedSecretProviderWindow rejects userinfo, path, query, hash, and whitespace smuggling in Host/Origin', () => {
+  for (const allowed of [
+    undefined,
+    null,
+    { requestHost: '127.0.0.1' },
+    { requestHost: '127.0.0.1:3096' },
+    { requestHost: 'localhost' },
+    { requestHost: 'localhost:3096' },
+    { requestHost: '[::1]' },
+    { requestHost: '[::1]:3096' },
+    { requestOrigin: 'http://127.0.0.1:3096' },
+    { requestOrigin: 'https://localhost:3096' },
+    { requestOrigin: 'http://[::1]:3096' },
+  ]) {
+    assert.equal(isTrustedSecretProviderWindow(allowed), true, `expected allow for ${JSON.stringify(allowed)}`)
+  }
+
+  for (const rejected of [
+    { remote: true, requestHost: '127.0.0.1:3096' },
+    { requestHost: '' },
+    { requestHost: 'evil.com@127.0.0.1' },
+    { requestHost: 'user:pass@localhost:3096' },
+    { requestHost: '127.0.0.1/evil' },
+    { requestHost: '127.0.0.1\\evil' },
+    { requestHost: '127.0.0.1?foo=bar' },
+    { requestHost: '127.0.0.1#frag' },
+    { requestHost: '127.0.0.1 evil.com' },
+    { requestHost: ' 127.0.0.1' },
+    { requestHost: '127.0.0.1 ' },
+    { requestHost: 'evil.example:3096' },
+    { requestOrigin: 'http://evil.com@127.0.0.1' },
+    { requestOrigin: 'ftp://127.0.0.1' },
+    { requestOrigin: 'http://evil.example:3096' },
+  ]) {
+    assert.equal(isTrustedSecretProviderWindow(rejected), false, `expected reject for ${JSON.stringify(rejected)}`)
+  }
 })
