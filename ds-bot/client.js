@@ -50,6 +50,7 @@ var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。",
       "Worker routing": "Worker 路由配置",
       "DS Bot models": "DS Bot 模型",
       "Default worker executor": "默认 Worker 执行器",
@@ -4354,6 +4355,7 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
       "Worker routing": "Worker ルーティング",
       "DS Bot models": "DS Bot モデル",
       "Default worker executor": "デフォルト Worker 実行先",
@@ -9058,6 +9060,7 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
       "Worker routing": "Worker 라우팅",
       "DS Bot models": "DS Bot 모델",
       "Default worker executor": "기본 Worker 실행기",
@@ -13807,6 +13810,7 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} bytes, {lines} líneas no vacías, {distinct} distintas.",
       "Worker routing": "Enrutamiento de Workers",
       "DS Bot models": "Modelos de DS Bot",
       "Default worker executor": "Ejecutor predeterminado de Worker",
@@ -18556,6 +18560,7 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
       "Worker routing": "Routage des Workers",
       "DS Bot models": "Modèles DS Bot",
       "Default worker executor": "Exécuteur Worker par défaut",
@@ -23260,6 +23265,7 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} Byte, {lines} nicht leere Zeilen, davon {distinct} verschieden.",
       "Worker routing": "Worker-Routing",
       "DS Bot models": "DS Bot-Modelle",
       "Default worker executor": "Standard-Worker-Ausführer",
@@ -31670,9 +31676,9 @@ function DiffFileBox({ name, path: path2, state, blocks: blocks2, why, collapseR
       (0, import_react9.createElement)(
         "div",
         { className: shut ? "bt-learning-code bt-learning-shut" : "bt-learning-code" },
-        list.map((rows3, blockIndex) => [
+        list.map((rows2, blockIndex) => [
           blockIndex > 0 ? (0, import_react9.createElement)("div", { className: "bt-learning-gap", key: `gap-${blockIndex}` }) : null,
-          ...rows3.map((row, rowIndex) => (0, import_react9.createElement)(
+          ...rows2.map((row, rowIndex) => (0, import_react9.createElement)(
             "div",
             { className: `bt-learning-row bt-learning-${row.kind}`, key: `${blockIndex}-${rowIndex}` },
             (0, import_react9.createElement)("span", { className: "bt-learning-num", "aria-hidden": true }, row.number ?? ""),
@@ -31694,8 +31700,8 @@ function DiffFileBox({ name, path: path2, state, blocks: blocks2, why, collapseR
     reasons.map((note, idx) => (0, import_react9.createElement)("p", { className: "bt-learning-why", key: `why-${idx}` }, note))
   );
 }
-function DeepViewDiff({ files = null, rows: rows3 = null, name = "", path: path2 = "", state = "", why = null, collapseRows = 8 }) {
-  const entries3 = Array.isArray(files) ? files : Array.isArray(rows3) ? [{ name, path: path2, state, blocks: [rows3], why }] : [];
+function DeepViewDiff({ files = null, rows: rows2 = null, name = "", path: path2 = "", state = "", why = null, collapseRows = 8 }) {
+  const entries3 = Array.isArray(files) ? files : Array.isArray(rows2) ? [{ name, path: path2, state, blocks: [rows2], why }] : [];
   if (entries3.length === 0) return null;
   return (0, import_react9.createElement)(import_react9.Fragment, null, entries3.map((file, idx) => (0, import_react9.createElement)(DiffFileBox, {
     key: file.key ?? `${file.name ?? ""}:${file.path ?? ""}:${idx}`,
@@ -32014,7 +32020,7 @@ function IslandPod({
   const panelSlot = useIslandExit(open, panel);
   return (0, import_react10.createElement)(import_react10.Fragment, null, bar, panelSlot);
 }
-function IslandPanel({ label, className = "", footer = null, children }) {
+function IslandPanel({ label, className = "", footer = null, children, bodyRef }) {
   return (0, import_react10.createElement)(
     "div",
     {
@@ -32022,7 +32028,7 @@ function IslandPanel({ label, className = "", footer = null, children }) {
       role: "region",
       "aria-label": label
     },
-    (0, import_react10.createElement)("div", { className: "bt-island-panel-body" }, children),
+    (0, import_react10.createElement)("div", { className: "bt-island-panel-body", ref: bodyRef }, children),
     footer ? (0, import_react10.createElement)("div", { className: "bt-island-panel-foot" }, footer) : null
   );
 }
@@ -32240,12 +32246,18 @@ var init_island = __esm({
 });
 
 // src/client/worker-island.js
+function reportDetails({ measured, reported, artifacts, verification }) {
+  const evidence = measured && reported ? t("{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.", measured) : null;
+  return [artifacts === measured?.file ? null : artifacts, verification, evidence].filter(Boolean);
+}
 function WorkerHistory({ botId, workerId, roomId, actions }) {
-  const [rows3, setRows] = (0, import_react11.useState)();
+  const [rows2, setRows] = (0, import_react11.useState)();
+  const scroll = (0, import_react11.useRef)(null);
+  useScrollFade(scroll, { active: !!rows2 });
   const [error, setError] = (0, import_react11.useState)("");
   const [busy, setBusy] = (0, import_react11.useState)(false);
   async function toggle() {
-    if (rows3) {
+    if (rows2) {
       setRows(void 0);
       return;
     }
@@ -32264,11 +32276,11 @@ function WorkerHistory({ botId, workerId, roomId, actions }) {
     { className: "bt-worker-history" },
     (0, import_react11.createElement)(
       "button",
-      { type: "button", className: "bt-soft bt-soft-sm", "aria-expanded": !!rows3, disabled: busy, onClick: toggle },
-      rows3 ? t("Hide details") : t("Execution history")
+      { type: "button", className: "bt-soft bt-soft-sm", "aria-expanded": !!rows2, disabled: busy, onClick: toggle },
+      rows2 ? t("Hide details") : t("Execution history")
     ),
     error ? (0, import_react11.createElement)("div", { role: "alert", className: "bt-error" }, error) : null,
-    rows3 ? (0, import_react11.createElement)("ol", null, rows3.map((row, index) => (0, import_react11.createElement)(
+    rows2 ? (0, import_react11.createElement)("ol", { ref: scroll }, rows2.map((row, index) => (0, import_react11.createElement)(
       "li",
       { key: index },
       row.role === "tool" ? (0, import_react11.createElement)("code", null, row.text) : row.text
@@ -32305,7 +32317,7 @@ function WorkerRow({ w, botId, actions, disabled, details }) {
       (0, import_react11.createElement)("div", { className: "bt-muted" }, `${workerLabel(w)} · `, (0, import_react11.createElement)(MiddleEllipsis, { text: w.profile ?? w.model })),
       w.pending ? (0, import_react11.createElement)("div", null, `${t("Queued")} · ${w.pending}`) : null,
       w.report ? (0, import_react11.createElement)("div", null, [w.report.summary, w.report.gap].filter(Boolean).join(" ")) : null,
-      details && w.report ? [w.report.artifacts, w.report.verification].filter(Boolean).map((text, i) => (0, import_react11.createElement)("div", { key: i }, text)) : null,
+      details && w.report ? reportDetails(w.report).map((text, i) => (0, import_react11.createElement)("div", { key: i }, text)) : null,
       (0, import_react11.createElement)(
         "div",
         { className: "bt-worker-actions" },
@@ -32340,7 +32352,7 @@ function WorkerRow({ w, botId, actions, disabled, details }) {
       ) : null,
       error ? (0, import_react11.createElement)("div", { role: "alert", className: "bt-error" }, error) : null
     ),
-    active(w) || w.status === "needs_input" ? (0, import_react11.createElement)("button", {
+    active(w) || waiting(w) ? (0, import_react11.createElement)("button", {
       type: "button",
       className: "bt-soft bt-soft-sm",
       disabled: disabled || busy || w.status === "stopping",
@@ -32349,35 +32361,75 @@ function WorkerRow({ w, botId, actions, disabled, details }) {
     }, t("Stop")) : null
   );
 }
-function rows(list, bot, actions, disabled, details = false) {
-  return list.map((w) => (0, import_react11.createElement)(WorkerRow, { key: w.id, w, botId: w.botId ?? bot.id, actions, disabled, details }));
+function WorkerList({ bot, actions, disabled, details = false }) {
+  const [history, setHistory] = (0, import_react11.useState)();
+  const [busy, setBusy] = (0, import_react11.useState)(false);
+  const [error, setError] = (0, import_react11.useState)("");
+  const latest = bot.workers;
+  const boundary = latest.find((w) => w.hasOlder);
+  const roomId = latest[0]?.roomId;
+  const byId = new Map(history?.rows.map((w) => [w.id, w]));
+  for (const w of latest) byId.set(w.id, w);
+  const list = [...byId.values()].filter((w) => !roomId || bot.members.includes(w.botId)).sort(order);
+  const [limit, setLimit] = (0, import_react11.useState)(8);
+  const moreLocal = !details && limit < list.length;
+  const cursor = history ? history.next : boundary;
+  const load = async () => {
+    if (moreLocal) {
+      setLimit(limit + 8);
+      return;
+    }
+    if (!cursor || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const page = await actions.workerPage(roomId ? void 0 : bot.id, roomId, { finishedAt: cursor.finishedAt, id: cursor.id });
+      const settled = list.filter((w) => !rank(w));
+      setHistory({ rows: [...settled, ...page], next: page.find((w) => w.hasOlder) });
+      setLimit(limit + 8);
+    } catch (err) {
+      setError(hostText(err.message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (0, import_react11.createElement)(
+    "ul",
+    { className: details ? "bt-worker-inspector" : "bt-todo-island-list" },
+    (details ? list : list.slice(0, limit)).map((w) => (0, import_react11.createElement)(WorkerRow, { key: w.id, w, botId: w.botId ?? bot.id, actions, disabled, details })),
+    moreLocal || cursor ? (0, import_react11.createElement)(
+      "li",
+      null,
+      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: load }, t("Load more")),
+      error ? (0, import_react11.createElement)("div", { role: "alert", className: "bt-error" }, error) : null
+    ) : null
+  );
 }
 function WorkerInspectorView({ bot, roster, actions }) {
   if (!bot.workers?.length) return (0, import_react11.createElement)("div", { className: "bt-empty" }, t("No Worker Sessions yet."));
-  return (0, import_react11.createElement)("ul", { className: "bt-worker-inspector" }, rows(sorted(bot), bot, actions, roster.readOnly, true));
+  return (0, import_react11.createElement)(WorkerList, { key: bot.id, bot, actions, disabled: roster.readOnly, details: true });
 }
 function WorkerIslandPod({ bot, actions, disabled, open, onToggle }) {
-  const list = sorted(bot);
-  const running = list.filter(active).length;
+  const scroll = (0, import_react11.useRef)(null);
+  useScrollFade(scroll, { active: open });
+  const list = bot.workers;
+  const top = list.reduce((a, b2) => order(a, b2) <= 0 ? a : b2);
+  const running = list.filter(rank).length;
   return (0, import_react11.createElement)(IslandPod, {
     icon: (0, import_react11.createElement)(LayersIcon),
-    label: rank(list[0]) ? list[0].title : t("Workers"),
-    count: running || list.length,
+    label: rank(top) ? top.title : t("Workers"),
+    count: running || (list.some((w) => w.hasOlder) ? `${list.length}+` : list.length),
     open,
     onClick: onToggle,
     barAttrs: { "data-worker-island": "", "aria-label": t("Workers") },
     panel: (0, import_react11.createElement)(
       IslandPanel,
-      { label: t("Workers"), className: "bt-todo-island-panel" },
-      (0, import_react11.createElement)(
-        "ul",
-        { className: "bt-todo-island-list" },
-        rows(list, bot, actions, disabled)
-      )
+      { label: t("Workers"), className: "bt-todo-island-panel", bodyRef: scroll },
+      (0, import_react11.createElement)(WorkerList, { key: bot.id, bot, actions, disabled })
     )
   });
 }
-var import_react11, labels2, workerLabel, active, rank, sorted;
+var import_react11, labels2, workerLabel, active, waiting, rank, order;
 var init_worker_island = __esm({
   "src/client/worker-island.js"() {
     import_react11 = require("react");
@@ -32385,12 +32437,14 @@ var init_worker_island = __esm({
     init_icons();
     init_controls();
     init_island();
+    init_scroll_fade();
     labels2 = {
       queued: "Queued",
       starting: "Working",
       running: "Working",
       stopping: "Stopping...",
       needs_input: "Waiting for input",
+      blocked: "Blocked",
       needs_verification: "Check required",
       partial: "Partial result",
       completed: "Completed",
@@ -32400,8 +32454,9 @@ var init_worker_island = __esm({
     };
     workerLabel = (w) => w.status === "reported" ? `${t("Completed")} · ${t("Worker reported")}` : t(labels2[w.status] ?? "Worker");
     active = (w) => ["queued", "starting", "running", "stopping"].includes(w.status);
-    rank = (w) => w.status === "needs_input" ? 2 : active(w) ? 1 : 0;
-    sorted = (bot) => [...bot.workers].sort((a, b2) => rank(b2) - rank(a) || b2.updatedAt - a.updatedAt);
+    waiting = (w) => w.status === "needs_input" || w.status === "blocked";
+    rank = (w) => waiting(w) ? 2 : active(w) ? 1 : 0;
+    order = (a, b2) => rank(b2) - rank(a) || b2.updatedAt - a.updatedAt;
   }
 });
 
@@ -32445,7 +32500,7 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
 function WorkerQuestionTail({ ctx }) {
   const workers = ctx.use.roster((r) => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers);
   if (ctx.isClassic || !workers) return null;
-  return workers.filter((w) => w.status === "needs_input").map((worker) => (0, import_react12.createElement)(WorkerReply, {
+  return workers.filter((w) => waiting(w) && !w.report?.askRouter).map((worker) => (0, import_react12.createElement)(WorkerReply, {
     key: worker.id,
     botId: worker.botId ?? ctx.botId,
     worker,
@@ -32454,8 +32509,8 @@ function WorkerQuestionTail({ ctx }) {
   }));
 }
 function WorkerResult({ botId, worker, actions }) {
-  const [open, setOpen] = (0, import_react12.useState)(false);
-  const { summary, gap, verification, artifacts } = worker.report;
+  const [open, setOpen] = (0, import_react12.useState)(worker.resultTurn !== void 0);
+  const { summary, gap } = worker.report;
   return (0, import_react12.createElement)(
     "div",
     { className: "bt-q-inline" },
@@ -32473,7 +32528,7 @@ function WorkerResult({ botId, worker, actions }) {
     }, (0, import_react12.createElement)(
       "div",
       { className: "bt-q-detail" },
-      [summary, gap, artifacts, verification].filter(Boolean).map((text, i) => (0, import_react12.createElement)("p", { key: i }, text)),
+      [summary, gap, ...reportDetails(worker.report)].filter(Boolean).map((text, i) => (0, import_react12.createElement)("p", { key: i }, text)),
       (0, import_react12.createElement)(WorkerHistory, { botId, workerId: worker.id, actions })
     ))
   );
@@ -32481,7 +32536,7 @@ function WorkerResult({ botId, worker, actions }) {
 function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
   const bot = useRoster((r) => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null);
   if (!bot) return null;
-  return bot.workers.filter((w) => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report && w.status !== "needs_input" && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status))).map((worker) => (0, import_react12.createElement)(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }));
+  return bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && (w.resultTurn ?? w.parentTurn) === turn?.turn && w.report && !waiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status))).map((worker) => (0, import_react12.createElement)(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }));
 }
 var import_react12;
 var init_worker_result = __esm({
@@ -33309,9 +33364,9 @@ function relaysBefore(contexts, steps, step) {
   }
   return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
+function commRunOf(order2, peers, turn, hiddenTurns = []) {
   const turns2 = [];
-  for (const entry of order) {
+  for (const entry of order2) {
     const peer = peers[entry];
     const hidden = hiddenTurns.includes(entry);
     if (hidden && peer === void 0) continue;
@@ -33551,17 +33606,17 @@ ${fence}`;
     return keep(lines.join("\n"));
   };
   const cellText3 = (cell, ctx) => block(children(cell, ctx)).replace(/\n+/g, " <br> ").replace(/\|/g, "\\|");
-  const layoutTable = (table, rows3) => {
+  const layoutTable = (table, rows2) => {
     const role = table.getAttribute("role");
     if (role === "presentation" || role === "none") return true;
     if (table.querySelector("table")) return true;
-    return !rows3.some((row) => row.cells.length > 1);
+    return !rows2.some((row) => row.cells.length > 1);
   };
   const tableMarkdown2 = (table, ctx) => {
-    const rows3 = [...table.rows].filter((row) => styleOf(row).display !== "none");
+    const rows2 = [...table.rows].filter((row) => styleOf(row).display !== "none");
     const caption = table.caption ? oneLine(children(table.caption, ctx)) : "";
-    if (layoutTable(table, rows3)) {
-      return rows3.map((row) => [...row.cells].map((cell) => `
+    if (layoutTable(table, rows2)) {
+      return rows2.map((row) => [...row.cells].map((cell) => `
 
 ${children(cell, ctx)}
 
@@ -33570,7 +33625,7 @@ ${children(cell, ctx)}
     const grid = [];
     const carry = [];
     let width = 0;
-    for (const row of rows3.slice(0, limits.tableRows + 1)) {
+    for (const row of rows2.slice(0, limits.tableRows + 1)) {
       if (over2()) break;
       const line = [];
       let column = 0;
@@ -33605,7 +33660,7 @@ ${caption}
 ` : "";
     const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
     const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
-    if (rows3.length > limits.tableRows + 1) out.push(`… (table cut: ${rows3.length - limits.tableRows - 1} more rows)`);
+    if (rows2.length > limits.tableRows + 1) out.push(`… (table cut: ${rows2.length - limits.tableRows - 1} more rows)`);
     return `${caption ? `
 
 Table: ${caption}` : ""}${keep(out.join("\n"))}`;
@@ -35140,7 +35195,7 @@ function migrateStorage(storage = globalThis.localStorage) {
 var SIDE_MIN_CHAT = 420;
 var FILE_TABS_MAX = 8;
 var SOURCE_SHOW_MAX = 512 * 1024;
-var builtin = (id, order, min, initial, max, extra) => [id, { id, order, width: { min, initial, max }, files: false, source: "builtin", ...extra }];
+var builtin = (id, order2, min, initial, max, extra) => [id, { id, order: order2, width: { min, initial, max }, files: false, source: "builtin", ...extra }];
 var registry = new Map([
   builtin("details", 0, 320, 320, 520),
   builtin("browser", 1, 360, 520, null),
@@ -38241,7 +38296,7 @@ function createTeamPull({
   let liveKey;
   let appliedRosterLiveKey;
   const pull = async () => {
-    const order = ++pulls;
+    const order2 = ++pulls;
     const known = roster.getSnapshot();
     const since = avatarIncomplete ? -1 : known.revision;
     const value = await call2("state", {
@@ -38251,8 +38306,8 @@ function createTeamPull({
       locale: language(),
       avatars: "ref"
     });
-    if (order < applied) return false;
-    applied = order;
+    if (order2 < applied) return false;
+    applied = order2;
     const prevLiveKey = appliedRosterLiveKey;
     const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
     if (value.liveKey !== void 0) liveKey = value.liveKey;
@@ -38281,7 +38336,7 @@ function createTeamPull({
       return liveChanged;
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
-    if (order < applied) return false;
+    if (order2 < applied) return false;
     avatarIncomplete = incomplete;
     const latest = roster.getSnapshot();
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
@@ -39780,7 +39835,7 @@ function polygonDistance(loops, x, y) {
 function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
   const R = 1.6;
   let grid = null;
-  function* rows3() {
+  function* rows2() {
     if (grid !== null) return;
     const shapes = paths.map(flatten);
     const baking = new Float64Array((G + 1) * (G + 1));
@@ -39798,7 +39853,7 @@ function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
     grid = baking;
   }
   const bake = () => {
-    const steps = rows3();
+    const steps = rows2();
     while (!steps.next().done) ;
   };
   const profile = (x, y) => {
@@ -39811,7 +39866,7 @@ function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
     const inner = (at3(i, j) * (1 - tj) + at3(i, j + 1) * tj) * (1 - ti) + (at3(i + 1, j) * (1 - tj) + at3(i + 1, j + 1) * tj) * ti;
     return inner + Math.max(0, Math.abs(x) - R, Math.abs(y) - R);
   };
-  profile.rows = rows3;
+  profile.rows = rows2;
   return profile;
 }
 var box512 = (cx, cy, per = 190) => ({ map: (x, y) => [cx + x * per, cy - y * per], unit: per });
@@ -40495,15 +40550,15 @@ function* freeSteps(outline2, decals) {
         }
       }
       if (hits.length === 0) continue;
-      const order = [...Array(hits.length / 2).keys()].sort((p, q2) => hits[p * 2] - hits[q2 * 2]);
+      const order2 = [...Array(hits.length / 2).keys()].sort((p, q2) => hits[p * 2] - hits[q2 * 2]);
       let winding = 0;
-      for (let k = 0; k < order.length; k += 1) {
+      for (let k = 0; k < order2.length; k += 1) {
         const before = winding;
-        winding += nonzero ? hits[order[k] * 2 + 1] : 1;
+        winding += nonzero ? hits[order2[k] * 2 + 1] : 1;
         const inside = nonzero ? before !== 0 : before % 2 === 1;
         if (!inside || k === 0) continue;
-        const from = Math.max(0, Math.ceil(hits[order[k - 1] * 2] / FREE_CELL - 0.5));
-        const to = Math.min(FREE_SIZE - 1, Math.floor(hits[order[k] * 2] / FREE_CELL - 0.5));
+        const from = Math.max(0, Math.ceil(hits[order2[k - 1] * 2] / FREE_CELL - 0.5));
+        const to = Math.min(FREE_SIZE - 1, Math.floor(hits[order2[k] * 2] / FREE_CELL - 0.5));
         for (let col = from; col <= to; col += 1) cells[row * FREE_SIZE + col] = value;
       }
     }
@@ -41417,9 +41472,9 @@ function buildSoon(mark2) {
       if (!job) jobs.set(shape, job = rigJob(shape, mark3.def));
       if (!job()) continue;
       jobs.delete(shape);
-      for (const waiting of queue.filter((other) => rigReady(other.look.shape, other.def))) {
-        queue.splice(queue.indexOf(waiting), 1);
-        if (marks.has(waiting)) waiting.attachRig();
+      for (const waiting2 of queue.filter((other) => rigReady(other.look.shape, other.def))) {
+        queue.splice(queue.indexOf(waiting2), 1);
+        if (marks.has(waiting2)) waiting2.attachRig();
       }
     }
     if (queue.length === 0) {
@@ -45054,15 +45109,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     reopenPastes: (from, to) => ui.set((state) => {
       const blocks2 = state.paste?.[from] ?? [];
       if (blocks2.length === 0) return state;
-      const waiting = blocks2.map((block) => ({ ...block, attachmentId: null }));
-      if (from === to) return pasteState(state, to, waiting);
+      const waiting2 = blocks2.map((block) => ({ ...block, attachmentId: null }));
+      if (from === to) return pasteState(state, to, waiting2);
       const { [from]: _left, ...rest } = state.paste;
-      return { ...state, paste: { ...rest, [to]: [...rest[to] ?? [], ...waiting] } };
+      return { ...state, paste: { ...rest, [to]: [...rest[to] ?? [], ...waiting2] } };
     }),
     unlinkPastes: (sessionId, blockIds) => ui.set((state) => {
       const blocks2 = state.paste?.[sessionId] ?? [];
-      const waiting = blocks2.map((block) => blockIds.includes(block.id) && block.attachmentId !== null ? { ...block, attachmentId: null } : block);
-      return waiting.every((block, index) => block === blocks2[index]) ? state : pasteState(state, sessionId, waiting);
+      const waiting2 = blocks2.map((block) => blockIds.includes(block.id) && block.attachmentId !== null ? { ...block, attachmentId: null } : block);
+      return waiting2.every((block, index) => block === blocks2[index]) ? state : pasteState(state, sessionId, waiting2);
     }),
     removePaste: (sessionId, blockIds) => ui.set((state) => {
       const blocks2 = state.paste?.[sessionId] ?? [];
@@ -45115,6 +45170,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     sendWorker: (botId, workerId, message, revision, roomId) => after(call2("worker-send", { botId, workerId, roomId, message, revision, requestId: crypto.randomUUID() })),
     stopWorker: (botId, workerId, revision, roomId) => after(call2("worker-stop", { botId, workerId, revision, roomId })),
     inspectWorker: (botId, workerId, roomId) => call2("worker-inspect", { botId, workerId, roomId }),
+    workerPage: (botId, roomId, before) => call2("worker-page", { botId, roomId, before }),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: (id) => after(call2("abandon-work", { id })),
     resumeWork: (id) => after(call2("resume-work", { id })),
@@ -46119,7 +46175,7 @@ function startComputerBridge({
       if (stopped) return;
       const live2 = computer.getSnapshot();
       const look = (id) => lookOf(roster.getSnapshot().byId[id]);
-      const rows3 = (live2.leases ?? []).map((entry) => ({
+      const rows2 = (live2.leases ?? []).map((entry) => ({
         botId: entry.botId,
         name: nameOf2(entry.botId),
         app: entry.kind === "foreground" ? t("In the foreground") : entry.appName,
@@ -46129,7 +46185,7 @@ function startComputerBridge({
       }));
       for (const [botId, entry] of Object.entries(live2.bots ?? {})) {
         if (entry.waitingFor === "user-idle") {
-          rows3.push({
+          rows2.push({
             botId,
             waiting: true,
             name: nameOf2(botId),
@@ -46141,7 +46197,7 @@ function startComputerBridge({
         }
       }
       appComputer.computer({
-        rows: rows3,
+        rows: rows2,
         labels: { stop: t("Stop"), stopAll: t("Stop all"), letGo: t("Let it continue") }
       });
     };
@@ -47800,17 +47856,17 @@ var rowMatchesMessageId = (row, messageId) => row.getAttribute("data-bt-message-
 function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic, role, group, messageId }, allowFallback = true) {
   const selector = messageId ? "[data-bt-message-id]" : synthetic ? "[data-bt-message-session]" : `[data-bt-message-turn="${turn}"]`;
   const allowedSessions = Array.isArray(sessionIds) && sessionIds.length > 0 ? /* @__PURE__ */ new Set([sessionId, ...sessionIds]) : null;
-  const rows3 = [...root?.querySelectorAll(selector) ?? []].filter((row) => {
+  const rows2 = [...root?.querySelectorAll(selector) ?? []].filter((row) => {
     const rowSession = row.getAttribute("data-bt-message-session");
     return allowedSessions ? allowedSessions.has(rowSession) : rowSession === sessionId;
   });
-  const preferred = role === void 0 ? rows3 : rows3.filter((row) => row.getAttribute("data-bt-message-role") === role);
+  const preferred = role === void 0 ? rows2 : rows2.filter((row) => row.getAttribute("data-bt-message-role") === role);
   if (messageId) return preferred.find((row) => rowMatchesMessageId(row, messageId));
   if (group) return synthetic ? void 0 : preferred[0];
   const match = normalized(snippet).replace(/^…/, "");
   const matches = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
   if (synthetic) return matches.length === 1 ? matches[0] : void 0;
-  return matches[0] ?? (allowFallback ? preferred[0] ?? rows3[0] : void 0);
+  return matches[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
 }
 var highlights = /* @__PURE__ */ new WeakMap();
 function highlightMessage(row, onClear) {
@@ -48063,9 +48119,9 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
   timer3 = setTimeout(tick, 0);
   return cancel;
 }
-function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
+function messageJumpStep({ row, waiting: waiting2, failed, cursor }, triedCursors) {
   if (row) return "found";
-  if (waiting) return "wait";
+  if (waiting2) return "wait";
   if (failed || cursor == null || triedCursors.has(cursor)) return "stop";
   return "load";
 }
@@ -48237,8 +48293,9 @@ var SHELL_CSS = `
 .bt-wk-profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px}
 .bt-wk-profile-row,.bt-worker-actions,.bt-worker-send{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
 .bt-wk-profile-row .bt-set-copy,.bt-worker-inspector .bt-todo-island-text,[data-worker-row] .bt-todo-island-text{min-width:0;overflow-wrap:anywhere}
-.bt-worker-inspector .bt-todo-island-item{padding:10px 0;border-bottom:1px solid var(--bt-line)}
+.bt-worker-inspector .bt-todo-island-item{padding:10px 0}
 .bt-worker-actions,.bt-worker-send{margin-top:6px}
+.bt-worker-actions .bt-worker-history{margin-block:0}
 .bt-worker-send .bt-input{flex:1 1 120px;min-width:0}
 .bt-worker-actions:has(.bt-worker-history ol) .bt-worker-history{width:100%}
 .bt-worker-history ol{padding-inline-start:20px;text-wrap:pretty;overflow-wrap:anywhere}
@@ -49973,9 +50030,9 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
 /* Scroll-edge fade masks for overflowed inner scroll layers. */
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-settings-anchors[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
@@ -54584,14 +54641,14 @@ function SettledComputerHandoff({ handoff }) {
 }
 function computerLeasesOf(live2) {
   const leases = Array.isArray(live2?.leases) ? live2.leases : [];
-  const waiting = Object.entries(live2?.bots ?? {}).filter(([, entry]) => entry?.waitingFor === "user-idle");
-  return { leases, waiting, total: leases.length + waiting.length };
+  const waiting2 = Object.entries(live2?.bots ?? {}).filter(([, entry]) => entry?.waitingFor === "user-idle");
+  return { leases, waiting: waiting2, total: leases.length + waiting2.length };
 }
 function ComputerIslandPod({ useComputer, useRoster, actions, open = false, onToggle }) {
   const live2 = useComputer?.((map) => map) ?? {};
   const roster = useRoster((value) => value);
-  const { leases, waiting } = computerLeasesOf(live2);
-  if (leases.length === 0 && waiting.length === 0) return null;
+  const { leases, waiting: waiting2 } = computerLeasesOf(live2);
+  if (leases.length === 0 && waiting2.length === 0) return null;
   const botOf = (id) => roster.byId?.[id];
   const nameOf2 = (id) => botOf(id)?.name ?? t("a Bot");
   const avatarOf = (id) => {
@@ -54601,7 +54658,7 @@ function ComputerIslandPod({ useComputer, useRoster, actions, open = false, onTo
   };
   const entries3 = [
     ...leases.map((entry) => ({ key: `l:${entry.botId}`, botId: entry.botId, waiting: false, app: entry.kind === "foreground" ? t("In the foreground") : entry.appName })),
-    ...waiting.map(([botId]) => ({ key: `w:${botId}`, botId, waiting: true, app: t("waits for the computer") }))
+    ...waiting2.map(([botId]) => ({ key: `w:${botId}`, botId, waiting: true, app: t("waits for the computer") }))
   ];
   const [first] = entries3;
   const label = `${nameOf2(first.botId)} · ${first.app}`;
@@ -60939,10 +60996,10 @@ function lowerNodeId(ctx, expr, line) {
 function lowerRows(ctx, expr, line) {
   const source = arraySource(ctx, expr, line);
   if (!source.ok) return SKIP;
-  const rows3 = [];
+  const rows2 = [];
   for (const row of source.els) {
     if (row.k === "Arr") {
-      rows3.push(cellsOf(ctx, row.els, line));
+      rows2.push(cellsOf(ctx, row.els, line));
       continue;
     }
     if (row.k === "Ref") {
@@ -60955,20 +61012,20 @@ function lowerRows(ctx, expr, line) {
       if (kind === "literal") {
         if (!checkLiteralKeys(ctx, terminal.expr, line)) continue;
         const value = literalValue(terminal.expr).v;
-        if (Array.isArray(value)) rows3.push(value);
+        if (Array.isArray(value)) rows2.push(value);
         else problem(ctx, line, `"${row.n}" is not a row`);
         continue;
       }
       if (kind === "collection" && terminal.expr.k === "Arr") {
         if (!enter(ctx, terminal.id, line)) continue;
-        rows3.push(cellsOf(ctx, terminal.expr.els, terminal.line));
+        rows2.push(cellsOf(ctx, terminal.expr.els, terminal.line));
         release(ctx, terminal.id);
         continue;
       }
     }
     problem(ctx, line, "expected a row of cells");
   }
-  return OK(rows3);
+  return OK(rows2);
 }
 function cellsOf(ctx, cells, line) {
   const out = [];
@@ -62186,7 +62243,7 @@ function collectRefs(node, out) {
     }
   });
 }
-function gcUnreachable(order, merged, asts, roots) {
+function gcUnreachable(order2, merged, asts, roots) {
   const reachable = /* @__PURE__ */ new Set();
   const queue2 = [];
   for (const root of roots) {
@@ -62208,10 +62265,10 @@ function gcUnreachable(order, merged, asts, roots) {
       }
     }
   }
-  for (const id of [...order]) {
+  for (const id of [...order2]) {
     if (reachable.has(id)) continue;
     merged.delete(id);
-    order.splice(order.indexOf(id), 1);
+    order2.splice(order2.indexOf(id), 1);
   }
 }
 function mergeStatements(existing, patch, rootId = "root") {
@@ -62223,9 +62280,9 @@ function mergeStatements(existing, patch, rootId = "root") {
   if (!patchStmts.length) return existing;
   const merged = /* @__PURE__ */ new Map();
   const asts = /* @__PURE__ */ new Map();
-  const order = [];
+  const order2 = [];
   for (const stmt of existingStmts) {
-    if (!merged.has(stmt.id)) order.push(stmt.id);
+    if (!merged.has(stmt.id)) order2.push(stmt.id);
     merged.set(stmt.id, stmt.raw);
     asts.set(stmt.id, stmt.ast);
   }
@@ -62233,18 +62290,18 @@ function mergeStatements(existing, patch, rootId = "root") {
     if (stmt.deletes) {
       merged.delete(stmt.id);
       asts.delete(stmt.id);
-      const index = order.indexOf(stmt.id);
-      if (index !== -1) order.splice(index, 1);
+      const index = order2.indexOf(stmt.id);
+      if (index !== -1) order2.splice(index, 1);
       continue;
     }
     if (!merged.has(stmt.id)) {
-      order.push(stmt.id);
+      order2.push(stmt.id);
     }
     merged.set(stmt.id, stmt.raw);
     asts.set(stmt.id, stmt.ast);
   }
-  gcUnreachable(order, merged, asts, [rootId, TITLE_ID]);
-  return order.filter((id) => merged.has(id)).map((id) => merged.get(id)).join("\n");
+  gcUnreachable(order2, merged, asts, [rootId, TITLE_ID]);
+  return order2.filter((id) => merged.has(id)).map((id) => merged.get(id)).join("\n");
 }
 function lineAt(input, offset) {
   if (offset === void 0) return 1;
@@ -62280,8 +62337,8 @@ function patchRewritesTitle(patch) {
 function withTitleStatement(source, title) {
   const statement = `${TITLE_ID} = ${JSON.stringify(title)}`;
   const parsed = parseStatements(source);
-  const rows3 = parsed.map((stmt) => stmt.id === TITLE_ID ? statement : stmt.raw);
-  return parsed.some((stmt) => stmt.id === TITLE_ID) ? rows3.join("\n") : [statement, ...rows3].join("\n");
+  const rows2 = parsed.map((stmt) => stmt.id === TITLE_ID ? statement : stmt.raw);
+  return parsed.some((stmt) => stmt.id === TITLE_ID) ? rows2.join("\n") : [statement, ...rows2].join("\n");
 }
 
 // src/deep-view/lang/skeleton.js
@@ -63385,17 +63442,17 @@ function chartCells({ kind, categories, series, unit, scatter }, t2) {
     return [scatter.columns, ...scatter.points.map((point) => scatter.columns.map((col) => asText(point.row[col])))];
   }
   const head = ["", ...series.map((item, index) => item.name || (series.length === 1 ? unit || t2("Value") : `${t2("Series")} ${index + 1}`))];
-  const rows22 = categories.map((label, at3) => [label, ...series.map((item) => String(item.values[at3]))]);
-  return [head, ...rows22];
+  const rows2 = categories.map((label, at3) => [label, ...series.map((item) => String(item.values[at3]))]);
+  return [head, ...rows2];
 }
 function chartCsv(data, t2 = english) {
   return chartCells(data, t2).map((row) => row.map((cell) => csvCell(String(cell))).join(",")).join("\n");
 }
 var mdCell = (value) => value.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
 function chartMarkdown(data, t2 = english) {
-  const [head, ...rows22] = chartCells(data, t2);
+  const [head, ...rows2] = chartCells(data, t2);
   const line = (cells) => "| " + cells.map((cell) => mdCell(String(cell))).join(" | ") + " |";
-  return [line(head), line(head.map(() => "---")), ...rows22.map(line)].join("\n");
+  return [line(head), line(head.map(() => "---")), ...rows2.map(line)].join("\n");
 }
 function valueAxis(values, zero) {
   const finite = values.length > 0 ? values : [0];
@@ -63595,7 +63652,7 @@ function columns(data, width, active2, shown, gradientId = "dvui-area") {
   });
   return { parts, height, points, hits: categories.map((_, at3) => ({ x: plot.x + band * at3, y: plot.y, w: band, h: plot.h })) };
 }
-function rows2(data, width, active2, shown) {
+function rows(data, width, active2, shown) {
   const { categories, series, unit, stacked, target, annotations } = data;
   const visible = series.filter((_, index) => shown[index]);
   const barSeries = visible.filter((item) => item.type !== "line");
@@ -63911,7 +63968,7 @@ function WidgetChart({ node, lookup, selected: selectedProp, setInput, editable 
   const legendBeside = isDonut && width >= 360;
   const count = isScatter ? scatter.points.length : categories.length;
   const safeActive = active2 !== null && active2 >= 0 && active2 < count ? active2 : null;
-  const drawn = isScatter ? scatterPlot(scatter, width, safeActive, selectedList, editable, setActive, toggleCategory) : isDonut ? donut(data, legendBeside ? width - 200 : width, safeActive, setActive) : kind === "sparkline" ? sparkline(data, width) : kind === "hbar" ? rows2(data, width, safeActive, shown) : kind === "waterfall" ? waterfall(data, width, safeActive) : columns(data, width, safeActive, shown, gradientId);
+  const drawn = isScatter ? scatterPlot(scatter, width, safeActive, selectedList, editable, setActive, toggleCategory) : isDonut ? donut(data, legendBeside ? width - 200 : width, safeActive, setActive) : kind === "sparkline" ? sparkline(data, width) : kind === "hbar" ? rows(data, width, safeActive, shown) : kind === "waterfall" ? waterfall(data, width, safeActive) : columns(data, width, safeActive, shown, gradientId);
   const svgWidth = isDonut ? drawn.size : width;
   const move = (event) => {
     const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
@@ -66123,14 +66180,14 @@ function cellMarkdownValue(cell, lookup) {
 }
 function tableMarkdown(node, lookup) {
   const columns2 = Array.isArray(node.columns) ? node.columns : [];
-  const rows3 = (Array.isArray(node.rows) ? node.rows : []).map((row) => (Array.isArray(row) ? row : []).map((cell) => cellMarkdownValue(cell, lookup)));
-  if (columns2.length === 0 && rows3.length === 0) return void 0;
-  const width = Math.max(columns2.length, ...rows3.map((row) => row.length), 1);
+  const rows2 = (Array.isArray(node.rows) ? node.rows : []).map((row) => (Array.isArray(row) ? row : []).map((cell) => cellMarkdownValue(cell, lookup)));
+  if (columns2.length === 0 && rows2.length === 0) return void 0;
+  const width = Math.max(columns2.length, ...rows2.map((row) => row.length), 1);
   const line = (cells) => "| " + Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ") + " |";
   return [
     line(columns2.map((column) => mdCell2(column.label ?? column.key))),
     line(Array.from({ length: width }, () => "---")),
-    ...rows3.map((row) => line(row.map(mdCell2)))
+    ...rows2.map((row) => line(row.map(mdCell2)))
   ].join("\n");
 }
 function cardMarkdown(view, t2 = english, lookup = viewScope(view)) {
@@ -66598,10 +66655,10 @@ function WidgetTable({ node, lookup, Markdown, labels: labels3, ask, t: t2 }) {
     const value = Number(row[index]);
     return Number.isFinite(value) ? Math.abs(value) : 0;
   })));
-  const order = rawRows.map((_, index) => index);
+  const order2 = rawRows.map((_, index) => index);
   if (sortable && sort !== null && sort.index < columns2.length) {
     const direction = sort.desc ? -1 : 1;
-    order.sort((left, right) => {
+    order2.sort((left, right) => {
       const a = rawRows[left][sort.index];
       const b2 = rawRows[right][sort.index];
       if (numeric2[sort.index]) {
@@ -66659,9 +66716,9 @@ function WidgetTable({ node, lookup, Markdown, labels: labels3, ask, t: t2 }) {
   });
   const cellClass = (index) => `${numeric2[index] ? "dvui-num" : ""}${frozen && index === 0 ? " dvui-table-sticky" : ""}`.trim() || void 0;
   return /* @__PURE__ */ import_react38.default.createElement("div", { className: `dvui-table-wrap${frozen ? " dvui-table-frozen" : ""}` }, /* @__PURE__ */ import_react38.default.createElement("div", { className: "dvui-table" }, /* @__PURE__ */ import_react38.default.createElement("table", null, /* @__PURE__ */ import_react38.default.createElement("thead", null, /* @__PURE__ */ import_react38.default.createElement("tr", null, columns2.map((column, index) => {
-    const sorted2 = sort?.index === index ? sort.desc ? "descending" : "ascending" : "none";
-    return /* @__PURE__ */ import_react38.default.createElement("th", { key: column.key ?? index, scope: "col", "aria-sort": sortable ? sorted2 : void 0, className: cellClass(index) }, sortable ? /* @__PURE__ */ import_react38.default.createElement("button", { type: "button", className: "dvui-table-sort", onClick: () => sortBy(index) }, column.label, /* @__PURE__ */ import_react38.default.createElement("span", { "aria-hidden": "true" }, sort?.index === index ? sort.desc ? "↓" : "↑" : "↕")) : column.label);
-  }), ask ? /* @__PURE__ */ import_react38.default.createElement("th", { scope: "col", className: "dvui-ask-cell" }) : null)), /* @__PURE__ */ import_react38.default.createElement("tbody", null, order.map((rowIndex) => /* @__PURE__ */ import_react38.default.createElement("tr", { key: rowIndex, "data-highlight": highlight.has(rowIndex) ? "" : void 0 }, columns2.map((column, index) => /* @__PURE__ */ import_react38.default.createElement("td", { key: column.key ?? index, className: cellClass(index) }, renderCell(rawRows[rowIndex][index], column, index))), ask ? /* @__PURE__ */ import_react38.default.createElement("td", { className: "dvui-ask-cell" }, /* @__PURE__ */ import_react38.default.createElement(AskButton, { ask, element: rowElement(rawRows[rowIndex]), t: t2 })) : null))))), caption !== "" ? /* @__PURE__ */ import_react38.default.createElement("div", { className: "dvui-caption" }, caption) : null);
+    const sorted = sort?.index === index ? sort.desc ? "descending" : "ascending" : "none";
+    return /* @__PURE__ */ import_react38.default.createElement("th", { key: column.key ?? index, scope: "col", "aria-sort": sortable ? sorted : void 0, className: cellClass(index) }, sortable ? /* @__PURE__ */ import_react38.default.createElement("button", { type: "button", className: "dvui-table-sort", onClick: () => sortBy(index) }, column.label, /* @__PURE__ */ import_react38.default.createElement("span", { "aria-hidden": "true" }, sort?.index === index ? sort.desc ? "↓" : "↑" : "↕")) : column.label);
+  }), ask ? /* @__PURE__ */ import_react38.default.createElement("th", { scope: "col", className: "dvui-ask-cell" }) : null)), /* @__PURE__ */ import_react38.default.createElement("tbody", null, order2.map((rowIndex) => /* @__PURE__ */ import_react38.default.createElement("tr", { key: rowIndex, "data-highlight": highlight.has(rowIndex) ? "" : void 0 }, columns2.map((column, index) => /* @__PURE__ */ import_react38.default.createElement("td", { key: column.key ?? index, className: cellClass(index) }, renderCell(rawRows[rowIndex][index], column, index))), ask ? /* @__PURE__ */ import_react38.default.createElement("td", { className: "dvui-ask-cell" }, /* @__PURE__ */ import_react38.default.createElement(AskButton, { ask, element: rowElement(rawRows[rowIndex]), t: t2 })) : null))))), caption !== "" ? /* @__PURE__ */ import_react38.default.createElement("div", { className: "dvui-caption" }, caption) : null);
 }
 function WidgetProgress({ node, lookup, t: t2 }) {
   const tone = resolve(node.tone, lookup);
@@ -69923,9 +69980,9 @@ function SecretTail({ ctx }) {
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn = (entry) => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
-  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => entry.roomId === void 0 && entry.status === "pending" && !drawn(entry));
-  if (waiting.length === 0) return null;
-  return waiting.map((request2) => (0, import_react45.createElement)(
+  const waiting2 = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => entry.roomId === void 0 && entry.status === "pending" && !drawn(entry));
+  if (waiting2.length === 0) return null;
+  return waiting2.map((request2) => (0, import_react45.createElement)(
     "div",
     { key: JSON.stringify([sessionId, request2.id, request2.kind]), className: "bt-q-inline" },
     (0, import_react45.createElement)(SecretCard, { sessionId, bot, request: request2, roster, actions })
@@ -72051,11 +72108,11 @@ function presetRows(saved, presets, dsBotDefault) {
   const list = normalizePresets(presets);
   const state = presetState(saved, presets === null || presets === void 0 ? null : list, dsBotDefault);
   const fallback = defaultPreset(presets, dsBotDefault);
-  const rows3 = [{ id: null, name: fallback.name, description: fallback.description, broken: void 0, disabled: false, missing: false, error: fallback.error }];
+  const rows2 = [{ id: null, name: fallback.name, description: fallback.description, broken: void 0, disabled: false, missing: false, error: fallback.error }];
   for (const entry of list) {
     const broken = entry.broken !== void 0;
     const display = displayOf(entry);
-    rows3.push({
+    rows2.push({
       ...entry,
       ...display,
       description: broken ? entry.broken !== "" ? hostText(entry.broken) : t("This preset cannot start.") : display.description,
@@ -72064,8 +72121,8 @@ function presetRows(saved, presets, dsBotDefault) {
       error: false
     });
   }
-  if (state.missing) rows3.push({ id: state.id, name: t("Missing preset"), description: state.id, broken: void 0, disabled: true, missing: true, error: false });
-  return rows3;
+  if (state.missing) rows2.push({ id: state.id, name: t("Missing preset"), description: state.id, broken: void 0, disabled: true, missing: true, error: false });
+  return rows2;
 }
 function presetUpdate(id, saved) {
   const next = typeof id === "string" && id !== "" ? id : DEFAULT_PRESET;
@@ -72152,7 +72209,7 @@ function presetRow(row, current2, pick2) {
 function AgentPresetMenu({ value, presets = null, dsBotDefault, error = "", onRefresh, onPick, allowReselect = false, wide = false, disabled = false, portalRef }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu();
   const state = presetState(value, presets, dsBotDefault);
-  const rows3 = presetRows(value, presets, dsBotDefault);
+  const rows2 = presetRows(value, presets, dsBotDefault);
   const current2 = state.id;
   const toggle = () => {
     if (isOpen) {
@@ -72169,7 +72226,7 @@ function AgentPresetMenu({ value, presets = null, dsBotDefault, error = "", onRe
   };
   const children = [
     error ? (0, import_react48.createElement)("div", { className: "bt-preset-error", role: "alert" }, t("The preset list could not be loaded.")) : null,
-    (0, import_react48.createElement)("div", { className: "bt-model-scroll" }, rows3.map((row) => presetRow(row, current2, pick2))),
+    (0, import_react48.createElement)("div", { className: "bt-model-scroll" }, rows2.map((row) => presetRow(row, current2, pick2))),
     error ? (0, import_react48.createElement)(
       "div",
       { className: "bt-model-foot" },
@@ -74723,7 +74780,7 @@ function HistoryRow({ row, undo, now: now3 }) {
   );
 }
 function History({ owner, actions, undo, now: now3 }) {
-  const [rows3, setRows] = (0, import_react54.useState)(null);
+  const [rows2, setRows] = (0, import_react54.useState)(null);
   const [more, setMore] = (0, import_react54.useState)(null);
   const [paging, setPaging] = (0, import_react54.useState)(false);
   const [loadError, setLoadError] = (0, import_react54.useState)("");
@@ -74755,13 +74812,13 @@ function History({ owner, actions, undo, now: now3 }) {
       setPaging(false);
     }
   };
-  if (rows3 === null) return (0, import_react54.createElement)(Skeleton);
+  if (rows2 === null) return (0, import_react54.createElement)(Skeleton);
   if (loadError) return (0, import_react54.createElement)("div", { className: "bt-error", role: "alert" }, hostText(loadError));
-  if (rows3.length === 0) return (0, import_react54.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
+  if (rows2.length === 0) return (0, import_react54.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
   return (0, import_react54.createElement)(
     "div",
     { className: "bt-mem-entries" },
-    (0, import_react54.createElement)("ul", { className: "bt-mem-list" }, rows3.map((row) => (0, import_react54.createElement)(HistoryRow, { key: row.id, row, undo: undoRow, now: now3 }))),
+    (0, import_react54.createElement)("ul", { className: "bt-mem-list" }, rows2.map((row) => (0, import_react54.createElement)(HistoryRow, { key: row.id, row, undo: undoRow, now: now3 }))),
     more ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: paging, onClick: () => void moreClick() }, t("Load more")) : null
   );
 }
@@ -78350,9 +78407,9 @@ function ConnectorTail({ ctx }) {
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn = (entry) => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey("connector", entry.id)] > 0);
-  const waiting = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
-  if (waiting.length === 0) return null;
-  return waiting.map((request2) => (0, import_react62.createElement)(
+  const waiting2 = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
+  if (waiting2.length === 0) return null;
+  return waiting2.map((request2) => (0, import_react62.createElement)(
     "div",
     { key: request2.id, className: "bt-q-inline" },
     (0, import_react62.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions })
@@ -78527,9 +78584,9 @@ function MailTail({ ctx }) {
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn = (entry) => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey("mail", entry.id)] > 0);
-  const waiting = (roster.mailRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
-  if (waiting.length === 0) return null;
-  return waiting.map((request2) => (0, import_react62.createElement)(
+  const waiting2 = (roster.mailRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
+  if (waiting2.length === 0) return null;
+  return waiting2.map((request2) => (0, import_react62.createElement)(
     "div",
     { key: request2.id, className: "bt-q-inline" },
     (0, import_react62.createElement)(MailSendCard, { sessionId, bot, request: request2, roster, actions })
@@ -79879,22 +79936,22 @@ function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
   }
   return { run: run2, bridged, lastTs, end: cur - 1 };
 }
-function compactSessionRows(rows3, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
-  if (!Array.isArray(rows3) || rows3.length === 0) return rows3;
+function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
+  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
   const inv = (r) => isInvisible(r, classic, showThinking);
   const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
   const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
   const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
   const afterErr = [];
   let changed = false;
-  for (let i = 0; i < rows3.length; i += 1) {
-    const row = rows3[i];
+  for (let i = 0; i < rows2.length; i += 1) {
+    const row = rows2[i];
     if (row?.kind !== "turn-error") {
       afterErr.push(row);
       continue;
     }
     const sig = turnErrorSignature(errOf(row));
-    const { run: run2, bridged, end } = collectRun(rows3, i, {
+    const { run: run2, bridged, end } = collectRun(rows2, i, {
       gap: separatorGapMs,
       skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
       keep: (r) => r?.kind !== "event",
@@ -79907,7 +79964,7 @@ function compactSessionRows(rows3, { classic = false, roster = null, sessionId =
       i = end;
     } else afterErr.push(row);
   }
-  if (classic) return changed ? afterErr : rows3;
+  if (classic) return changed ? afterErr : rows2;
   const afterEv = [];
   for (let i = 0; i < afterErr.length; i += 1) {
     const row = afterErr[i];
@@ -79940,7 +79997,7 @@ function compactSessionRows(rows3, { classic = false, roster = null, sessionId =
       out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
     }
   }
-  return changed ? out : rows3;
+  return changed ? out : rows2;
 }
 function compactRelayList(list, o) {
   if (!Array.isArray(list) || list.length === 0) return list;
@@ -79986,7 +80043,7 @@ function compactRelayList(list, o) {
   }
   return changed ? out : list;
 }
-var compactChatRows = (rows3, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows3, {
+var compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
   visit,
   gap: separatorGapMs,
   isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
@@ -83511,7 +83568,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   const visit = useUi((state) => state?.visits?.[sessionId]);
   const locale = localeKey();
   const botRunCacheRef = (0, import_react70.useRef)(/* @__PURE__ */ new Map());
-  const rows3 = (0, import_react70.useMemo)(() => {
+  const rows2 = (0, import_react70.useMemo)(() => {
     const safeItems = Array.isArray(items) ? items : [];
     const prevCache = botRunCacheRef.current;
     const nextCache = /* @__PURE__ */ new Map();
@@ -83591,7 +83648,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   }, [items, clock6, visit?.seen, visit?.entered]);
   const claimedPostKeys = (0, import_react70.useMemo)(() => {
     const claimed = /* @__PURE__ */ new Set();
-    for (const row of rows3) {
+    for (const row of rows2) {
       if (row.kind !== "post") continue;
       const owner = row.sessionId ?? sessionId;
       if (!owner) continue;
@@ -83599,20 +83656,20 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       if (Number.isFinite(row.time)) claimed.add(`${owner}:post:${row.time}`);
     }
     return claimed;
-  }, [rows3, sessionId]);
+  }, [rows2, sessionId]);
   (0, import_react70.useEffect)(() => {
     if (!clock6 || typeof actions?.noteTurnTime !== "function") return;
-    rows3.forEach((row, index) => {
+    rows2.forEach((row, index) => {
       if (row.kind !== "divider" && Number.isFinite(row.time)) {
         actions.noteTurnTime(sessionId, row.seq ?? `row:${index}`, "first", row.time);
       }
     });
-  }, [clock6, sessionId, rows3, actions]);
+  }, [clock6, sessionId, rows2, actions]);
   let before;
   let newShown = false;
   let prevBotRun = null;
   const seenKeys = /* @__PURE__ */ new Map();
-  return rows3.flatMap((row) => {
+  return rows2.flatMap((row) => {
     const baseKey = stableChatRowBaseKey(row);
     const count = seenKeys.get(baseKey) ?? 0;
     seenKeys.set(baseKey, count + 1);
@@ -83653,7 +83710,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   (0, import_react70.useLayoutEffect)(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId);
   }, [relayed, sessionId, turn, source.senderSessionId]);
-  const order = useSessions((list) => {
+  const order2 = useSessions((list) => {
     const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
     return Array.isArray(outline2) ? outline2.map((entry) => entry.turn).join(",") : "";
   });
@@ -83665,7 +83722,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   const visit = useUi((state) => state.visits?.[sessionId]);
   const hiddenTurns = roster.exchangeTurns[sessionId];
   const unreadOpening = useTurnClock((state) => {
-    const first = openingTurn(state[sessionId], order, hiddenTurns);
+    const first = openingTurn(state[sessionId], order2, hiddenTurns);
     return first !== null && first.turn === turn && unseenSince(visit, first.start) ? clockLabel(first.start) : "";
   });
   const renderEarlierAttachments = (0, import_react70.useCallback)(
@@ -83731,7 +83788,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "retry" || source.retried === true) return (0, import_react70.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return (0, import_react70.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
       const run2 = relayed ? commRunOf(
-        order.split(",").filter(Boolean).map(Number),
+        order2.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
         turn,
         hiddenTurns
@@ -84358,7 +84415,7 @@ function useRowEntrances(replacing) {
     const started = Date.now();
     let column = null;
     let frame3 = 0;
-    let waiting = false;
+    let waiting2 = false;
     const settle = (event) => {
       if (event.target !== event.currentTarget || !event.animationName.startsWith("bt-row")) return;
       delete event.currentTarget.dataset.btEnter;
@@ -84371,13 +84428,13 @@ function useRowEntrances(replacing) {
         observer2.disconnect();
         column = next;
         if (column) {
-          waiting = false;
+          waiting2 = false;
           observer2.observe(column, { childList: true });
         }
       }
       if (!column) {
-        if (!waiting) {
-          waiting = true;
+        if (!waiting2) {
+          waiting2 = true;
           observer2.observe(document.querySelector("[data-bt-scroll]") ?? document.body, { childList: true, subtree: true });
         }
         return;
@@ -84715,15 +84772,15 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
   if (ask !== void 0) facts2.push({ kind: "approval", text: waitLineOf(ask), ...timeOf(ask.at) });
   const groups = running ? [] : work?.rooms ?? [];
   for (const entry of groups) facts2.push({ kind: "away", text: awayText(roster, entry), roomId: entry.roomId, ...timeOf(entry.since) });
-  const waiting = work?.waiting;
+  const waiting2 = work?.waiting;
   if (!running && groups.length === 0) {
-    for (const wait of waiting?.waits ?? []) {
+    for (const wait of waiting2?.waits ?? []) {
       const name = waitName(roster, wait);
       if (!name) continue;
       facts2.push({ kind: "wait", text: waitText([name]), name, ...wait.to !== void 0 ? { botId: wait.to } : { roomId: wait.room }, ...timeOf(wait.at) });
     }
   }
-  const forNames = joinNames((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
+  const forNames = joinNames((waiting2?.for ?? []).map((id) => roster.byId?.[id]?.name));
   if (forNames !== "") facts2.push({ kind: "for", text: t("For {names}", { names: forNames }) });
   return facts2;
 }
@@ -85559,7 +85616,7 @@ function TeamSidebar(props) {
     }
     return JSON.stringify(stamps);
   });
-  const order = (0, import_react74.useMemo)(() => {
+  const order2 = (0, import_react74.useMemo)(() => {
     const stamps = JSON.parse(updated);
     return orderedTeamEntries(roster, (id) => stamps[id]);
   }, [roster, updated]);
@@ -85572,12 +85629,12 @@ function TeamSidebar(props) {
   }, [roster.sections, sectionFolds]);
   const sectionSet = (0, import_react74.useMemo)(() => new Set(sections.map((sec) => sec.id)), [sections]);
   const ungrouped = (0, import_react74.useMemo)(
-    () => order.filter((entry) => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
-    [order, sectionSet]
+    () => order2.filter((entry) => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
+    [order2, sectionSet]
   );
   const entriesBySection = (0, import_react74.useMemo)(() => {
     const map = /* @__PURE__ */ new Map();
-    for (const entry of order) {
+    for (const entry of order2) {
       const secId = entry.item.sectionId;
       if (!secId || !sectionSet.has(secId)) continue;
       let list = map.get(secId);
@@ -85588,11 +85645,11 @@ function TeamSidebar(props) {
       list.push(entry);
     }
     return map;
-  }, [order, sectionSet]);
+  }, [order2, sectionSet]);
   const main = roster.byId[roster.mainBotId];
   const glideKey = (0, import_react74.useMemo)(
-    () => `${sections.map((s) => wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
-    [sections, order, wideContent]
+    () => `${sections.map((s) => wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order2.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
+    [sections, order2, wideContent]
   );
   useListGlide(listRef, wideContent, glideKey);
   (0, import_react74.useEffect)(() => {
@@ -85607,7 +85664,7 @@ function TeamSidebar(props) {
   const [dragItem, setDragItem] = (0, import_react74.useState)(null);
   const [dropTarget, setDropTarget] = (0, import_react74.useState)(null);
   const dragCtx = (0, import_react74.useRef)(null);
-  dragCtx.current = { order, sections, sectionSet, actions, readOnly: Boolean(roster.readOnly) };
+  dragCtx.current = { order: order2, sections, sectionSet, actions, readOnly: Boolean(roster.readOnly) };
   const clearDrag = (0, import_react74.useCallback)(() => {
     dragItemRef.current = null;
     setDragItem(null);
@@ -91866,7 +91923,7 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
     );
   }
   if (view === "connected") {
-    const rows3 = connected.filter((app) => app.id !== "mail");
+    const rows2 = connected.filter((app) => app.id !== "mail");
     return (0, import_react86.createElement)(
       Subview,
       { title: t("Connected"), onBack: back, rootRef, bare: routed },
@@ -91875,7 +91932,7 @@ function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, o
         "div",
         { className: "bt-set-card bt-connectors-card" },
         count === 0 ? (0, import_react86.createElement)("div", { className: "bt-set-row" }, (0, import_react86.createElement)("span", { className: "bt-set-hint" }, t("No connectors connected"))) : null,
-        rows3.map((app) => (0, import_react86.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
+        rows2.map((app) => (0, import_react86.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
         accounts.map((account) => (0, import_react86.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
         (mail.pending ?? []).map((p) => (0, import_react86.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
         (0, import_react86.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
@@ -94931,7 +94988,7 @@ function BotRow3({ conn, status, roster, onOpen }) {
   const shown = platformOf(conn.platform);
   const state = stateOf(conn, status);
   const bot = roster.bots.find((entry) => entry.id === conn.botId);
-  const waiting = conn.requests.length;
+  const waiting2 = conn.requests.length;
   return (0, import_react90.createElement)(
     "button",
     { type: "button", className: "bt-set-row bt-im-bot", "data-state": state, onClick: onOpen },
@@ -94942,7 +94999,7 @@ function BotRow3({ conn, status, roster, onOpen }) {
       (0, import_react90.createElement)("span", { className: "bt-im-title" }, t(conn.account?.name ?? shown.name)),
       (0, import_react90.createElement)("span", { className: "bt-im-status" }, (0, import_react90.createElement)(Dot, { state }), [t(shown.name), stateText(conn, status), bot ? t("Talks to {bot}", { bot: bot.name }) : null].filter(Boolean).join(" · "))
     ),
-    waiting > 0 ? (0, import_react90.createElement)("span", { className: "bt-im-count", "aria-label": t("{count} waiting for approval", { count: waiting }) }, waiting) : null,
+    waiting2 > 0 ? (0, import_react90.createElement)("span", { className: "bt-im-count", "aria-label": t("{count} waiting for approval", { count: waiting2 }) }, waiting2) : null,
     (0, import_react90.createElement)("span", { className: "bt-chevron" }, (0, import_react90.createElement)(ChevronRightIcon))
   );
 }
@@ -94976,16 +95033,16 @@ function ImPage({ roster, actions, only = null }) {
   if (view?.add && !readOnly) return (0, import_react90.createElement)(AddView, { key: view.add, platform: view.add, roster, actions, onBack: back });
   const open = view?.conn ? list.find((conn) => conn.id === view.conn) : void 0;
   if (open) return (0, import_react90.createElement)(DetailView, { conn: open, status: statuses[open.id], roster, actions, onBack: back });
-  const waiting = list.filter((conn) => conn.requests.length > 0);
+  const waiting2 = list.filter((conn) => conn.requests.length > 0);
   return (0, import_react90.createElement)(
     "div",
     { className: "bt-apps bt-im-page" },
     error ? (0, import_react90.createElement)("div", { className: "bt-im-banner", role: "alert" }, hostText(error)) : null,
-    waiting.length > 0 ? (0, import_react90.createElement)(
+    waiting2.length > 0 ? (0, import_react90.createElement)(
       "section",
       { className: "bt-set-section" },
       (0, import_react90.createElement)("h3", null, t("Waiting for approval")),
-      (0, import_react90.createElement)("div", { className: "bt-set-card bt-im-attn" }, waiting.map((conn) => (0, import_react90.createElement)(Requests, { key: conn.id, conn, run: run2, busy, actions, readOnly, withSource: true })))
+      (0, import_react90.createElement)("div", { className: "bt-set-card bt-im-attn" }, waiting2.map((conn) => (0, import_react90.createElement)(Requests, { key: conn.id, conn, run: run2, busy, actions, readOnly, withSource: true })))
     ) : null,
     list.length > 0 ? (0, import_react90.createElement)(
       "section",
@@ -95297,7 +95354,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const expiresAt = expiryOf(challenge);
   const timedOut = stage === "waiting" && expiresAt !== null && expiresAt <= now3;
   const shown = timedOut ? "expired" : stage;
-  const waiting = !lost && RUNNING2.has(shown);
+  const waiting2 = !lost && RUNNING2.has(shown);
   const adopt2 = (next, attempt) => {
     if (live2.current.closed || attempt !== live2.current.attempt || next === null || typeof next !== "object") return;
     const nextStage = stageOf(next);
@@ -95373,7 +95430,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     };
   }, []);
   (0, import_react92.useEffect)(() => {
-    if (!waiting) return void 0;
+    if (!waiting2) return void 0;
     const poll = setInterval(() => {
       if (live2.current.polling) return;
       const mine = live2.current.attempt;
@@ -95391,7 +95448,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       clearInterval(poll);
       clearInterval(tick);
     };
-  }, [waiting]);
+  }, [waiting2]);
   (0, import_react92.useEffect)(() => {
     if (shown === "expired") void cancelHost();
   }, [shown]);
@@ -100815,10 +100872,10 @@ function hitSwipeIndex(container, clientX, clientY) {
       return item.index;
     }
   }
-  const rows3 = [];
+  const rows2 = [];
   for (const item of rects) {
     const midY = (item.rect.top + item.rect.bottom) / 2;
-    const row = rows3.find((group) => Math.abs(group.midY - midY) < Math.min(group.height, item.rect.height) * 0.6);
+    const row = rows2.find((group) => Math.abs(group.midY - midY) < Math.min(group.height, item.rect.height) * 0.6);
     if (row) {
       row.items.push(item);
       row.top = Math.min(row.top, item.rect.top);
@@ -100826,12 +100883,12 @@ function hitSwipeIndex(container, clientX, clientY) {
       row.height = row.bottom - row.top;
       row.midY = (row.top + row.bottom) / 2;
     } else {
-      rows3.push({ top: item.rect.top, bottom: item.rect.bottom, height: item.rect.height, midY, items: [item] });
+      rows2.push({ top: item.rect.top, bottom: item.rect.bottom, height: item.rect.height, midY, items: [item] });
     }
   }
-  let bestRow = rows3[0];
+  let bestRow = rows2[0];
   let bestDy = Infinity;
-  for (const row of rows3) {
+  for (const row of rows2) {
     const dy = y < row.top ? row.top - y : y > row.bottom ? y - row.bottom : 0;
     if (dy < bestDy) {
       bestDy = dy;
@@ -101108,8 +101165,8 @@ function modelRows(detail, draft) {
     return { mode: "readonly", rows: (models2.served ?? []).map((model) => ({ id: model.id, model: { id: model.id, name: model.name, input: model.input }, info: null })) };
   }
   if (Array.isArray(draft.models)) {
-    const rows3 = draft.models.filter((model) => typeof model?.id === "string" && model.id !== "");
-    return { mode: "list", rows: rows3.map((model) => ({ id: model.id, model, info: installed.get(model.id) ?? inheritedById.get(model.id) ?? null })) };
+    const rows2 = draft.models.filter((model) => typeof model?.id === "string" && model.id !== "");
+    return { mode: "list", rows: rows2.map((model) => ({ id: model.id, model, info: installed.get(model.id) ?? inheritedById.get(model.id) ?? null })) };
   }
   if (family === "deepseek" || detail.declared && inherited.length > 0) {
     return { mode: "inherited", rows: inherited.filter((model) => typeof model?.id === "string" && model.id !== "").map((model) => ({ id: model.id, model, info: null })) };
@@ -101122,10 +101179,10 @@ function modelRows(detail, draft) {
     rows: base.map((model) => ({ id: model.id, model: { id: model.id, ...recordOf(overrides[model.id]) }, info: model }))
   };
 }
-function materialize(detail, draft, rows3) {
+function materialize(detail, draft, rows2) {
   if (Array.isArray(draft.models)) return draft.models.map((model) => ({ ...model }));
-  if (detail.family === "deepseek" || detail.declared && !Array.isArray(draft.models)) return rows3.map((row) => structuredClone(row.model));
-  return rows3.map((row) => ({ ...row.model }));
+  if (detail.family === "deepseek" || detail.declared && !Array.isArray(draft.models)) return rows2.map((row) => structuredClone(row.model));
+  return rows2.map((row) => ({ ...row.model }));
 }
 function adopt(candidate, family, defaultEfforts) {
   const input = candidate.inputModalities ?? candidate.input;
@@ -101213,8 +101270,8 @@ function ModelsEditor({
     setAskSource(null);
     setPicker(null);
   }, [draft.baseURL, draft.api, draft.key]);
-  const order = view.rows.map((row) => row.id).join("\0");
-  useFlip(list, order, "[data-flip]:not([data-dragging])");
+  const order2 = view.rows.map((row) => row.id).join("\0");
+  useFlip(list, order2, "[data-flip]:not([data-dragging])");
   useMorph(box, picker === null ? "list" : "picker");
   (0, import_react102.useEffect)(() => {
     if (expandId === void 0 || expandId === null) return;
@@ -101507,7 +101564,7 @@ function AddModel({ onAdd, onEdit, onClose, error = "" }) {
 }
 function DragList({
   listRef,
-  rows: rows3,
+  rows: rows2,
   open,
   draggable,
   detail,
@@ -101554,7 +101611,7 @@ function DragList({
       if (index < from && center < middle) to = Math.min(to, index);
       if (index > from && center > middle) to = Math.max(to, index);
     });
-    if (to !== from && from >= 0) onMove(rows3[from].index, rows3[to].index);
+    if (to !== from && from >= 0) onMove(rows2[from].index, rows2[to].index);
     else positionDragged();
   };
   const end = () => {
@@ -101572,7 +101629,7 @@ function DragList({
   return (0, import_react102.createElement)(
     "div",
     { ref: listRef, className: "bt-pv-rows", "data-dragging": dragging ? "" : void 0 },
-    rows3.map((row) => {
+    rows2.map((row) => {
       const index = row.index;
       const { context, fallbackContext, image, reasoning } = facts(row, detail);
       const shownContext = context ?? fallbackContext;
@@ -101973,15 +102030,15 @@ function ReasoningEditor({ value, inherited, isCatalog = false, savedValue, leve
     ) : null
   );
 }
-function ModelPicker({ candidates, rows: rows3, catalogMode, keepUnlisted, error = "", onClearError, onCancel, onApply }) {
-  const configured = (0, import_react102.useMemo)(() => new Set(rows3.map((row) => row.id)), [rows3]);
+function ModelPicker({ candidates, rows: rows2, catalogMode, keepUnlisted, error = "", onClearError, onCancel, onApply }) {
+  const configured = (0, import_react102.useMemo)(() => new Set(rows2.map((row) => row.id)), [rows2]);
   const [selected, setSelected] = (0, import_react102.useState)(() => new Set(candidates.filter((model) => catalogMode || configured.has(model.id) || configured.size === 0).map((model) => model.id)));
   const [query, setQuery] = (0, import_react102.useState)("");
   const needle = query.trim().toLowerCase();
   const visible = needle === "" ? candidates : candidates.filter((model) => model.id.toLowerCase().includes(needle) || (model.name ?? "").toLowerCase().includes(needle));
   const added = candidates.filter((model) => selected.has(model.id) && !configured.has(model.id)).length;
   const removed = candidates.filter((model) => !selected.has(model.id) && configured.has(model.id)).length;
-  const kept = keepUnlisted ? rows3.filter((row) => !candidates.some((model) => model.id === row.id)).length : 0;
+  const kept = keepUnlisted ? rows2.filter((row) => !candidates.some((model) => model.id === row.id)).length : 0;
   const total = candidates.filter((model) => selected.has(model.id)).length + kept;
   const allVisible = visible.length > 0 && visible.every((model) => selected.has(model.id));
   const visibleIds = visible.map((model) => model.id);
@@ -102722,11 +102779,11 @@ function ProviderRow({ provider, roster, onOpen }) {
     )
   );
 }
-function Skeleton2({ rows: rows3 = 2 }) {
+function Skeleton2({ rows: rows2 = 2 }) {
   return (0, import_react104.createElement)(
     "div",
     { className: "bt-pv-skeleton", "aria-busy": true, "aria-label": t("Loading…") },
-    Array.from({ length: rows3 }, (_, index) => (0, import_react104.createElement)("div", { key: index, className: "bt-pv-skeleton-row" }, (0, import_react104.createElement)("span"), (0, import_react104.createElement)("span")))
+    Array.from({ length: rows2 }, (_, index) => (0, import_react104.createElement)("div", { key: index, className: "bt-pv-skeleton-row" }, (0, import_react104.createElement)("span"), (0, import_react104.createElement)("span")))
   );
 }
 function ProviderPage({ route, actions, roster }) {
@@ -102904,10 +102961,10 @@ function impactOf(detail, draft, roster) {
   const served = detail.models?.served ?? [];
   if (served.length === 0) return { switching: [], failed: [], local: [] };
   const after = new Set(modelRows(detail, draft).rows.map((row) => row.id));
-  const rows3 = served.map((model) => ({ id: model.id, model: { ref: model.ref, name: model.name }, existing: true, returned: true, selected: after.has(model.id) }));
-  for (const id of after) if (!served.some((model) => model.id === id)) rows3.push({ id, model: { id }, existing: false, returned: true, selected: true });
+  const rows2 = served.map((model) => ({ id: model.id, model: { ref: model.ref, name: model.name }, existing: true, returned: true, selected: after.has(model.id) }));
+  for (const id of after) if (!served.some((model) => model.id === id)) rows2.push({ id, model: { id }, existing: false, returned: true, selected: true });
   const key = draft.key === null ? { configured: false } : typeof draft.key === "string" && draft.key.trim() !== "" ? { configured: true } : detail.key;
-  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows: rows3 }, roster);
+  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows: rows2 }, roster);
 }
 function ProviderEditor({ kind, id, actions, roster }) {
   const creating = kind !== "provider";
@@ -105143,10 +105200,10 @@ function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, secti
 function visibleClassicSessions(roster, sessionsById = {}) {
   const agent = (roster?.agents ?? [])[0];
   if (!agent) return [];
-  return (agent.sessions ?? []).map((sid, order) => ({
+  return (agent.sessions ?? []).map((sid, order2) => ({
     id: sid,
     agentId: agent.id,
-    order,
+    order: order2,
     updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
   })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
 }
@@ -107987,9 +108044,9 @@ function settingSelector(box, settingId) {
   });
 }
 var GIVE_UP_MS = 2500;
-function liveBlocks(rows3, catalog) {
+function liveBlocks(rows2, catalog) {
   const blocks2 = [];
-  for (const row of rows3) {
+  for (const row of rows2) {
     if (catalog.controls.has(row.id)) {
       blocks2.push({ key: row.id, kind: "control", row });
       continue;
@@ -109127,13 +109184,13 @@ function writeNotifyPrefs(prefs, change) {
   }
   return { enabled, muted };
 }
-function badgeOf2(rows3) {
+function badgeOf2(rows2) {
   let count = 0;
-  for (const row of rows3 ?? []) if (row.unread === true || row.pending === true) count += 1;
+  for (const row of rows2 ?? []) if (row.unread === true || row.pending === true) count += 1;
   return count;
 }
 function notificationRows({ statuses, roster }) {
-  const rows3 = [];
+  const rows2 = [];
   const own = /* @__PURE__ */ new Map();
   const groups = /* @__PURE__ */ new Map();
   for (const item of Array.isArray(roster?.inbox?.items) ? roster.inbox.items : []) {
@@ -109152,7 +109209,7 @@ function notificationRows({ statuses, roster }) {
         ...interaction !== void 0 ? [`interaction:${interaction?.id ?? interaction?.kind ?? "pending"}`] : []
       ].sort();
       if (status === void 0 && keys.length === 0) continue;
-      rows3.push({
+      rows2.push({
         id: entry.id,
         sessionId,
         name: entry.name,
@@ -109163,7 +109220,7 @@ function notificationRows({ statuses, roster }) {
       });
     }
   }
-  return rows3;
+  return rows2;
 }
 
 // src/client/tray-status.js
@@ -109228,7 +109285,7 @@ function botRecentOrderKey(roster, sessionsById) {
 }
 function workSummaryKey(work) {
   const working = /* @__PURE__ */ new Set();
-  const waiting = /* @__PURE__ */ new Set();
+  const waiting2 = /* @__PURE__ */ new Set();
   if (work && typeof work === "object") {
     for (const entries3 of Object.values(work.rooms ?? {})) {
       if (!Array.isArray(entries3)) continue;
@@ -109241,12 +109298,12 @@ function workSummaryKey(work) {
     }
     for (const entry of Array.isArray(work.approvals) ? work.approvals : []) {
       if (typeof entry?.botId === "string" && entry.botId !== "") {
-        waiting.add(entry.botId);
+        waiting2.add(entry.botId);
       }
     }
   }
   const w = working.size > 0 ? [...working].sort().join(",") : "";
-  const a = waiting.size > 0 ? [...waiting].sort().join(",") : "";
+  const a = waiting2.size > 0 ? [...waiting2].sort().join(",") : "";
   return `${w}|${a}`;
 }
 function selectTrayBots({
@@ -109527,9 +109584,9 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   (0, import_react114.useEffect)(() => {
     const prefs = current;
     const open = document.hasFocus?.() !== false && document.visibilityState !== "hidden";
-    const rows3 = notificationRows({ statuses, roster });
+    const rows2 = notificationRows({ statuses, roster });
     const next = /* @__PURE__ */ new Map();
-    for (const row of rows3) {
+    for (const row of rows2) {
       const { id, sessionId, name, group, status: after } = row;
       const before = previous.current.get(id) ?? (seeded.current ? {} : void 0);
       next.set(id, after);
@@ -109547,7 +109604,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     }
     if (roster.ready !== false) seeded.current = true;
     previous.current = next;
-    const badge = badgeOf2(rows3);
+    const badge = badgeOf2(rows2);
     if (badge !== lastBadge.current) {
       lastBadge.current = badge;
       bridge()?.setBadge?.(badge);
@@ -110137,7 +110194,7 @@ function searchHits(query, context) {
   const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
   const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
   const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const scoredSettings = settingEntries(context).map((entry, order2) => ({ entry, score: matchSetting(entry, plan), order: order2 })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
   const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
@@ -110373,23 +110430,23 @@ function impliedChange({ control, value }, catalog) {
   return other && other.value !== next.value ? { control: other, value: next.value } : void 0;
 }
 var differs = (control, value, others, controls2) => value !== control.value || control.group === "Theme colors" && others.some(({ id, value: next }) => (id === "color-mode" || id === "theme-picker") && next !== void 0 && next !== controls2.get(id)?.value);
-var proposedChanges = (rows3, { controls: controls2 }) => rows3.flatMap((row) => {
+var proposedChanges = (rows2, { controls: controls2 }) => rows2.flatMap((row) => {
   const control = controls2.get(row.id);
-  return control && "proposed" in row && differs(control, row.proposed, rows3.map(({ id, proposed }) => ({ id, value: proposed })), controls2) ? [{ control, value: row.proposed }] : [];
+  return control && "proposed" in row && differs(control, row.proposed, rows2.map(({ id, proposed }) => ({ id, value: proposed })), controls2) ? [{ control, value: row.proposed }] : [];
 });
 function planRows(items, catalog) {
-  const rows3 = [];
+  const rows2 = [];
   for (const item of items) {
     const control = catalog.controls.get(item.id);
     if (control) {
       const accepted = item.value === void 0 ? void 0 : acceptValue(control, item.value, catalog.models);
       const changes = accepted !== void 0 && differs(control, accepted.value, items, catalog.controls);
-      rows3.push(changes ? { id: item.id, proposed: accepted.value } : { id: item.id });
+      rows2.push(changes ? { id: item.id, proposed: accepted.value } : { id: item.id });
       const implied = changes ? impliedChange({ control, value: accepted.value }, catalog) : void 0;
-      if (implied && !items.some((other) => other.id === implied.control.id)) rows3.push({ id: implied.control.id, proposed: implied.value });
-    } else if (catalog.places.has(item.id)) rows3.push({ id: item.id });
+      if (implied && !items.some((other) => other.id === implied.control.id)) rows2.push({ id: implied.control.id, proposed: implied.value });
+    } else if (catalog.places.has(item.id)) rows2.push({ id: item.id });
   }
-  return rows3;
+  return rows2;
 }
 var plain = (text) => String(text ?? "").toLowerCase().trim();
 var LATIN = /^[\x00-\x7f]+$/;
@@ -110399,7 +110456,7 @@ var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "o
 var names = (clause, word) => word.length >= 2 && (LATIN.test(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, "\\$&")}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word));
 var byValue = (clause, controls2) => [...controls2.values()].filter((control) => control.kind === "choice" && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain(label)) || names(clause, plain(id))))).map((control) => control.id);
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
-  const rows3 = [];
+  const rows2 = [];
   const clauses = String(text ?? "").split(CLAUSE).map((part) => part?.trim()).filter(Boolean);
   const finds = (words) => words !== "" && searchHits(words, context).length > 0;
   const phrases = clauses.flatMap((clause) => {
@@ -110414,23 +110471,23 @@ function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
     if (model.length > 0) return model;
     return [...byValue(plain(phrase), catalog.controls).map((id) => ({ id })), ...hits];
   });
-  for (let depth = 0; rows3.length < limit && found.some((hits) => depth < hits.length); depth += 1) {
+  for (let depth = 0; rows2.length < limit && found.some((hits) => depth < hits.length); depth += 1) {
     if (depth > 0 && found.length > 1) break;
     for (const hits of found) {
       const entry = hits[depth];
-      if (entry === void 0 || rows3.length >= limit || rows3.some((row) => row.id === entry.id)) continue;
-      if (catalog.controls.has(entry.id) || catalog.places.has(entry.id)) rows3.push({ id: entry.id });
-      else if (entry.hit !== void 0) rows3.push({ id: entry.id, hit: entry.hit });
+      if (entry === void 0 || rows2.length >= limit || rows2.some((row) => row.id === entry.id)) continue;
+      if (catalog.controls.has(entry.id) || catalog.places.has(entry.id)) rows2.push({ id: entry.id });
+      else if (entry.hit !== void 0) rows2.push({ id: entry.id, hit: entry.hit });
     }
   }
-  return rows3;
+  return rows2;
 }
 var has = (text, ...names2) => names2.some((name) => plain(name) === plain(text));
-function rowsNamed(text, rows3) {
-  const named = rows3.filter(({ hit }) => has(text, hit.title, hit.label));
+function rowsNamed(text, rows2) {
+  const named = rows2.filter(({ hit }) => has(text, hit.title, hit.label));
   const page = named.find(({ hit }) => hit.isPage);
   if (page) return [page];
-  return named.length > 0 ? named : rows3.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta));
+  return named.length > 0 ? named : rows2.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta));
 }
 var namedRows = (text, { homes, places }) => plain(text) === "" ? [] : rowsNamed(text, [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
 var holdsSecret = (text) => detectSecrets(String(text ?? "")).length > 0;
@@ -110599,7 +110656,7 @@ function ThemePicker({ control, value, set, disabled }) {
     Object.entries(control.themes).map(([id, theme]) => (0, import_react115.createElement)(ThemeCard, { key: id, id, theme, current: value, dark, disabled, pick: set }))
   );
 }
-function ControlRow({ row, control, catalog, roster, actions, set, failure, disabled, order }) {
+function ControlRow({ row, control, catalog, roster, actions, set, failure, disabled, order: order2 }) {
   const proposed = "proposed" in row;
   const value = proposed ? row.proposed : control.value;
   const now3 = proposed && value !== control.value ? t("Now {value}", { value: valueText(control, control.value, catalog.models) }) : null;
@@ -110614,7 +110671,7 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
     label,
     hint: failure ? (0, import_react115.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : now3,
     className: `bt-intent-row${control.kind === "model" ? " bt-set-model" : ""}${now3 ? " bt-intent-new" : ""}`,
-    settingId: `intent:${order}`
+    settingId: `intent:${order2}`
   }, control.themes ? null : (0, import_react115.createElement)(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }));
   return control.themes ? (0, import_react115.createElement)(import_react115.Fragment, null, line, (0, import_react115.createElement)(ThemePicker, { control, value, set, disabled })) : line;
 }
@@ -110638,7 +110695,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const screen = useWindowSize();
   const [entry] = (0, import_react115.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react115.useState)("idle");
-  const [rows3, setRows] = (0, import_react115.useState)([]);
+  const [rows2, setRows] = (0, import_react115.useState)([]);
   const [note, setNote] = (0, import_react115.useState)("");
   const [failures, setFailures] = (0, import_react115.useState)({});
   const [done, setDone] = (0, import_react115.useState)(null);
@@ -110658,7 +110715,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const found = (0, import_react115.useRef)(null);
   const asked = (0, import_react115.useRef)({ text: "", at: Infinity, abort: null });
   const latest = (0, import_react115.useRef)({});
-  Object.assign(latest.current, { context, catalog, phase, rows: rows3, paged });
+  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged });
   const needsModel = catalog.models.length === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react115.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
@@ -110769,7 +110826,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "");
       return;
     }
-    show2("thinking", paged ? rows3.map(({ id, hit }) => ({ id, hit })) : []);
+    show2("thinking", paged ? rows2.map(({ id, hit }) => ({ id, hit })) : []);
     let plan;
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(catalog), models: catalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
@@ -110788,7 +110845,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     }
     show2("plan", next, plan.note || (next.length === 0 ? t("No setting matches that yet.") : ""));
   };
-  const proposals = proposedChanges(rows3, catalog);
+  const proposals = proposedChanges(rows2, catalog);
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph();
     const before = changes.map(({ control }) => ({ control, value: control.value }));
@@ -110862,7 +110919,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2("idle");
       return;
     }
-    if (text !== "" || rows3.length > 0) {
+    if (text !== "" || rows2.length > 0) {
       clear();
       toInput();
     } else onClose();
@@ -110882,7 +110939,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     }
     if (phase === "plan") {
       setDone(null);
-      show2("preview", rows3.map(({ id, hit }) => ({ id, hit })));
+      show2("preview", rows2.map(({ id, hit }) => ({ id, hit })));
     }
   };
   latest.current.leaveDone = () => {
@@ -110912,11 +110969,11 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (next < 0) toInput();
     else items[next].focus();
   };
-  const filled = rows3.length > 0 || note !== "";
+  const filled = rows2.length > 0 || note !== "";
   const ready = text.trim() !== "";
   const drop = !paged && (phase === "thinking" || phase === "done" || phase === "saving" && !filled);
   const full2 = Math.min(NARROW, screen.width - 24);
-  const blocks2 = liveBlocks(rows3, catalog);
+  const blocks2 = liveBlocks(rows2, catalog);
   const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? blocks2.length === 1);
   const roomy = blocks2.some((block) => block.kind === "page" && isOpen(block));
   const dropRef = (0, import_react115.useRef)(null);
@@ -111011,7 +111068,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       { className: "bt-intent-body", style: paged ? void 0 : { maxHeight: Math.max(160, screen.height - top - INPUT_HEIGHT - 48) } },
       note ? (0, import_react115.createElement)("p", { className: "bt-intent-note", role: "status" }, note) : null,
       blocks2.map(blockRow),
-      needsModel && !rows3.some((row) => row.id === "add-provider") && catalog.places.has("add-provider") ? blockRow({ key: "add-provider", kind: "page", hit: catalog.places.get("add-provider") }, rows3.length) : null
+      needsModel && !rows2.some((row) => row.id === "add-provider") && catalog.places.has("add-provider") ? blockRow({ key: "add-provider", kind: "page", hit: catalog.places.get("add-provider") }, rows2.length) : null
     ),
     proposals.length > 0 || undoable ? (0, import_react115.createElement)(
       "div",
@@ -112986,7 +113043,7 @@ var labelOf = (label) => (typeof label === "function" ? label() : label) ?? "";
 function ledgerSource(slots, localeOf, name, project) {
   let version2 = -1;
   let revision = -1;
-  let rows3 = [];
+  let rows2 = [];
   return {
     getSnapshot: () => {
       const nextVersion = slots.getVersion(name);
@@ -112994,9 +113051,9 @@ function ledgerSource(slots, localeOf, name, project) {
       if (nextVersion !== version2 || nextRevision !== revision) {
         version2 = nextVersion;
         revision = nextRevision;
-        rows3 = project(slots.entries(name));
+        rows2 = project(slots.entries(name));
       }
-      return rows3;
+      return rows2;
     },
     subscribe: (listener) => {
       const offs = [slots.subscribe(name, listener)];
@@ -113155,9 +113212,9 @@ function SettingsShell(props) {
   const releaseNotes = useUi((state) => state.releaseNotes);
   const roster = useRoster((value) => value);
   const updateNotesUrl = useUpdate((value) => value?.notesUrl ?? null);
-  const sections = useSections((rows3) => rows3);
-  const items = useGeneralItems((rows3) => rows3);
-  const steps = useOnboardingSteps((rows3) => rows3);
+  const sections = useSections((rows2) => rows2);
+  const items = useGeneralItems((rows2) => rows2);
+  const steps = useOnboardingSteps((rows2) => rows2);
   const requested = useOnboardingRequest((value) => value);
   const connection = useConnectionState((value) => value);
   const update = useDesktopUpdate((value) => value);
@@ -113541,7 +113598,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   const items = {
     getSnapshot() {
       const snapshots = itemSources.map((source) => source.getSnapshot());
-      if (snapshots.some((rows3, i) => rows3 !== itemSnapshots[i])) {
+      if (snapshots.some((rows2, i) => rows2 !== itemSnapshots[i])) {
         itemSnapshots = snapshots;
         const named = /* @__PURE__ */ new Map();
         for (const row of snapshots.flat()) if (row.id !== "") named.set(row.id, row);
@@ -114356,10 +114413,10 @@ function lineDiff(before, after) {
   while (tail < a.length - start && tail < b2.length - start && a[a.length - 1 - tail] === b2[b2.length - 1 - tail]) tail++;
   const midA = a.slice(start, a.length - tail);
   const midB = b2.slice(start, b2.length - tail);
-  const rows3 = b2.slice(0, start).map((line, index) => ({ kind: "same", line, number: index + 1 }));
+  const rows2 = b2.slice(0, start).map((line, index) => ({ kind: "same", line, number: index + 1 }));
   const added = (j) => ({ kind: "added", line: midB[j], number: start + j + 1 });
   if (midA.length * midB.length > DIFF_CELLS) {
-    rows3.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
+    rows2.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
   } else {
     const keep = Array.from({ length: midA.length + 1 }, () => new Array(midB.length + 1).fill(0));
     for (let i2 = midA.length - 1; i2 >= 0; i2--) {
@@ -114371,21 +114428,21 @@ function lineDiff(before, after) {
     let j = 0;
     while (i < midA.length || j < midB.length) {
       if (i < midA.length && j < midB.length && midA[i] === midB[j]) {
-        rows3.push({ kind: "same", line: midB[j], number: start + j + 1 });
+        rows2.push({ kind: "same", line: midB[j], number: start + j + 1 });
         i++;
         j++;
       } else if (i < midA.length && (j === midB.length || keep[i + 1][j] >= keep[i][j + 1])) {
-        rows3.push({ kind: "removed", line: midA[i] });
+        rows2.push({ kind: "removed", line: midA[i] });
         i++;
       } else {
-        rows3.push(added(j));
+        rows2.push(added(j));
         j++;
       }
     }
   }
   const offset = b2.length - tail;
-  rows3.push(...b2.slice(offset).map((line, index) => ({ kind: "same", line, number: offset + index + 1 })));
-  return rows3;
+  rows2.push(...b2.slice(offset).map((line, index) => ({ kind: "same", line, number: offset + index + 1 })));
+  return rows2;
 }
 var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
 var withoutEntry = (state, key) => {
@@ -114526,7 +114583,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
   );
   const update = proposal.action === "update";
   const agents = proposal.kind === "agents";
-  const rows3 = (0, import_react123.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
   const diffFiles = agents ? [{
     key: "agents",
     name: "AGENTS.md",
@@ -114539,7 +114596,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     name: "SKILL.md",
     path: `skills/${proposal.name}`,
     state: update ? "Updated" : "Added",
-    blocks: [rows3],
+    blocks: [rows2],
     why: proposal.why || null
   }];
   const change = (0, import_react123.createElement)(DeepViewDiff, { files: diffFiles });
@@ -114881,8 +114938,8 @@ function memberWork(room2, work = NO_WORK3, computer = NO_COMPUTER2) {
     const computerAsks = asks.filter((ask) => ask.botId === id && ask.roomId === room2.id);
     const local = here.find((entry) => entry.botId === id);
     const doing = local ? { ...local, roomId: room2.id } : void 0;
-    const waiting = approvals.length > 0 || computerAsks.length > 0;
-    out.push({ id, approvals, computerAsks, doing, here: local !== void 0, state: waiting ? "ask" : doing ? "work" : "idle" });
+    const waiting2 = approvals.length > 0 || computerAsks.length > 0;
+    out.push({ id, approvals, computerAsks, doing, here: local !== void 0, state: waiting2 ? "ask" : doing ? "work" : "idle" });
   }
   return out;
 }
@@ -114903,10 +114960,10 @@ function summaryText(busy) {
   const asks = busy.filter((entry) => entry.state === "ask");
   const workers = busy.filter((entry) => entry.state === "work");
   const names2 = asks.slice(0, 2).map((entry) => entry.bot.name);
-  const waiting = asks.length === 0 ? "" : asks.length === 1 ? t("{name} is waiting for your approval", { name: names2[0] }) : asks.length === 2 ? t("{first} and {second} are waiting for your approval", { first: names2[0], second: names2[1] }) : t("{first}, {second} and {count} more are waiting for your approval", { first: names2[0], second: names2[1], count: asks.length - 2, total: asks.length });
+  const waiting2 = asks.length === 0 ? "" : asks.length === 1 ? t("{name} is waiting for your approval", { name: names2[0] }) : asks.length === 2 ? t("{first} and {second} are waiting for your approval", { first: names2[0], second: names2[1] }) : t("{first}, {second} and {count} more are waiting for your approval", { first: names2[0], second: names2[1], count: asks.length - 2, total: asks.length });
   const first = workers[0];
   const doing = first ? `${first.bot.name} · ${workPhrase(first.doing)}…${workers.length > 1 ? ` +${workers.length - 1}` : ""}` : "";
-  return { waiting, doing };
+  return { waiting: waiting2, doing };
 }
 function roomIslandEntries(room2, work, roster, computer) {
   const roomOnlyWork = { ...work, approvals: (work?.approvals ?? []).filter((entry) => entry.roomId === room2.id) };
@@ -114926,13 +114983,13 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
     if (items.length === 0) return null;
     const asks = items.filter((entry) => entry.state === "ask");
     const workers = items.filter((entry) => entry.state === "work");
-    const waiting = asks.length > 0 ? summaryText(asks).waiting : "";
+    const waiting2 = asks.length > 0 ? summaryText(asks).waiting : "";
     const firstWorker = workers[0];
     const doing2 = firstWorker ? `${firstWorker.bot.name} · ${workPhrase(firstWorker.doing)}…` : "";
     const expandable2 = items.length > 1;
     const first2 = items[0];
     const ariaLabel = [
-      waiting,
+      waiting2,
       firstWorker ? `${firstWorker.bot.name} · ${workPhrase(firstWorker.doing)}…${workers.length > 1 ? ` +${workers.length - 1}` : ""}` : ""
     ].filter(Boolean).join(" · ");
     return {
@@ -114941,7 +114998,7 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
       items,
       expandable: expandable2,
       dotTone: asks.length > 0 ? "star" : "green",
-      waiting,
+      waiting: waiting2,
       doing: doing2,
       count: expandable2 ? items.length : null,
       ariaLabel,
@@ -117173,13 +117230,13 @@ function mentionRows(roster, sessionId, query = "") {
   if (here === null) return null;
   const bots = here.room ? here.room.members.map((id) => roster.byId[id]).filter(Boolean) : roster.bots.filter((bot) => bot.id !== here.self.id);
   const needle = query.trim().toLowerCase();
-  const rows3 = bots.filter((bot) => bot.name.toLowerCase().includes(needle)).map((bot) => ({ bot, text: `@${bot.name} ` }));
+  const rows2 = bots.filter((bot) => bot.name.toLowerCase().includes(needle)).map((bot) => ({ bot, text: `@${bot.name} ` }));
   const everyone = t("Everyone");
   const everyoneText = ROOM_ALL.includes(everyone.toLowerCase()) ? `@${everyone} ` : "@everyone ";
   if (here.room && bots.length > 1 && [everyone, ...ROOM_ALL].some((word) => word.toLowerCase().startsWith(needle))) {
-    rows3.push({ room: here.room, text: everyoneText });
+    rows2.push({ room: here.room, text: everyoneText });
   }
-  return rows3;
+  return rows2;
 }
 function chatRows(roster, list, sessionId) {
   const here = conversationOf(roster, sessionId);
@@ -117743,7 +117800,7 @@ function defineRequestKinds(entries3) {
     if (!entry || typeof entry !== "object") {
       throw new TypeError(`defineRequestKinds: entry[${idx}] must be an object`);
     }
-    const { kind, order, scope = "any", coldProbe, render } = entry;
+    const { kind, order: order2, scope = "any", coldProbe, render } = entry;
     if (typeof kind !== "string" || kind.trim() === "") {
       throw new TypeError(`defineRequestKinds: entry[${idx}] requires a non-empty string kind`);
     }
@@ -117751,13 +117808,13 @@ function defineRequestKinds(entries3) {
       throw new Error(`defineRequestKinds: duplicate kind "${kind}"`);
     }
     seenKinds.add(kind);
-    if (typeof order !== "number" || !Number.isFinite(order)) {
+    if (typeof order2 !== "number" || !Number.isFinite(order2)) {
       throw new TypeError(`defineRequestKinds: entry "${kind}" requires a finite numeric order`);
     }
-    if (seenOrders.has(order)) {
-      throw new Error(`defineRequestKinds: duplicate order ${order} on "${kind}"`);
+    if (seenOrders.has(order2)) {
+      throw new Error(`defineRequestKinds: duplicate order ${order2} on "${kind}"`);
     }
-    seenOrders.add(order);
+    seenOrders.add(order2);
     if (!VALID_SCOPES.has(scope)) {
       throw new TypeError(`defineRequestKinds: entry "${kind}" has invalid scope "${scope}"`);
     }
@@ -117769,7 +117826,7 @@ function defineRequestKinds(entries3) {
     }
     return Object.freeze({
       kind,
-      order,
+      order: order2,
       scope,
       ...coldProbe ? { coldProbe } : {},
       render
@@ -118735,12 +118792,12 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
     const out = [];
     for (const agent of roster.agents ?? []) {
       const sids = Array.isArray(agent.sessions) ? agent.sessions : [];
-      for (let order = 0; order < sids.length; order += 1) {
-        const sid = sids[order];
+      for (let order2 = 0; order2 < sids.length; order2 += 1) {
+        const sid = sids[order2];
         const row = list.byId?.[sid];
         const blank3 = row?.blank === true;
         const title = !blank3 && (row?.displayTitle || row?.title) ? row.displayTitle || row.title : t("New session");
-        out.push({ id: sid, agentId: agent.id, title, at: activityTime(row?.updatedAt), order });
+        out.push({ id: sid, agentId: agent.id, title, at: activityTime(row?.updatedAt), order: order2 });
       }
     }
     out.sort((a, b2) => b2.at - a.at || b2.order - a.order);
@@ -118819,9 +118876,9 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
     typeof actions.openShortcuts === "function" ? { key: "cmd:shortcuts", icon: (0, import_react134.createElement)(KeyboardIcon), title: t("Keyboard shortcuts"), shortcut: "shortcuts", run: () => actions.openShortcuts() } : null
   ].filter((command) => command && matchesName(command.title));
   if (commands.length) sections.push([t("Commands"), commands]);
-  const rows3 = sections.flatMap(([, items]) => items);
-  const active2 = Math.min(cursor, Math.max(rows3.length - 1, 0));
-  const shown = rows3.map((row) => row.key).join("\n");
+  const rows2 = sections.flatMap(([, items]) => items);
+  const active2 = Math.min(cursor, Math.max(rows2.length - 1, 0));
+  const shown = rows2.map((row) => row.key).join("\n");
   const glide2 = useGlide(`${active2}
 ${shown}`, { axis: "y", ...QUICK_EDGES });
   const listRef = glide2.box;
@@ -118864,13 +118921,13 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
           if (event.nativeEvent.isComposing) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
-            setCursor(Math.min(active2 + 1, rows3.length - 1));
+            setCursor(Math.min(active2 + 1, rows2.length - 1));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setCursor(Math.max(active2 - 1, 0));
           } else if (event.key === "Enter") {
             event.preventDefault();
-            choose(rows3[active2]);
+            choose(rows2[active2]);
           }
         }
       }),
@@ -118883,7 +118940,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
       "div",
       { ref: listRef, id: "bt-palette-list", className: "bt-palette-list", role: "listbox", "aria-label": t("Results") },
       (0, import_react134.createElement)("span", { ref: glide2.thumb, className: "bt-thumb", "aria-hidden": true }),
-      rows3.length === 0 ? (0, import_react134.createElement)(
+      rows2.length === 0 ? (0, import_react134.createElement)(
         "div",
         { className: "bt-palette-empty" },
         (0, import_react134.createElement)("span", { className: "bt-palette-empty-icon", "aria-hidden": true }, (0, import_react134.createElement)(SearchIcon)),
@@ -119210,7 +119267,7 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
     answerApproval: (id, choice) => call("session-group-activity-answer", { ...pinned, id, choice })
   };
   const approvals = canAct && snapshot?.status === "approval" && entry?.state === "ask" ? entry.approvals.filter((item) => snapshot.approvalIds.includes(item.id)).map((item) => ({ ...item, alwaysAllow: void 0 })) : [];
-  const rows3 = snapshot?.rows ?? [];
+  const rows2 = snapshot?.rows ?? [];
   const started = snapshot?.startedAt;
   const finished = snapshot?.finishedAt;
   return (0, import_react136.createElement)(
@@ -119259,7 +119316,7 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
         null,
         (0, import_react136.createElement)("h3", null, Number.isInteger(snapshot.step) ? t("Execution · Step {step}", { step: snapshot.step }) : t("Execution")),
         snapshot.truncated ? (0, import_react136.createElement)("p", null, t("Showing recent activity only.")) : null,
-        rows3.length ? (0, import_react136.createElement)("ol", { className: "bt-group-activity-log" }, rows3.map((row) => (0, import_react136.createElement)(
+        rows2.length ? (0, import_react136.createElement)("ol", { className: "bt-group-activity-log" }, rows2.map((row) => (0, import_react136.createElement)(
           "li",
           { key: row.seq },
           (0, import_react136.createElement)(
@@ -120306,8 +120363,8 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     })
   ].sort((a, b2) => b2.at - a.at);
   const sections = INBOX_SECTIONS.map(([group, title]) => {
-    const rows3 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
-    return { group, title, rows: rows3 };
+    const rows2 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
+    return { group, title, rows: rows2 };
   }).filter((section) => section.rows.length > 0);
   const orderedRows = sections.flatMap((section) => section.rows);
   const payloadById = /* @__PURE__ */ new Map();
@@ -120476,10 +120533,10 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
         (0, import_react139.createElement)(
           "div",
           { key: tab, ref: stageRef, className: "bt-ib-stage" },
-          tab === "wait" ? shown.length === 0 ? (0, import_react139.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react139.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows3 }) => {
-            const left = rows3.filter((item) => !gone.has(item.id)).length;
-            const sectionExiting = rows3.length > 0 && rows3.every((item) => gone.get(item.id)?.phase === "exiting");
-            const dismissible = group === "fix" ? rows3.filter((item) => !gone.has(item.id) && item.kind === "blocked") : NONE4;
+          tab === "wait" ? shown.length === 0 ? (0, import_react139.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react139.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows2 }) => {
+            const left = rows2.filter((item) => !gone.has(item.id)).length;
+            const sectionExiting = rows2.length > 0 && rows2.every((item) => gone.get(item.id)?.phase === "exiting");
+            const dismissible = group === "fix" ? rows2.filter((item) => !gone.has(item.id) && item.kind === "blocked") : NONE4;
             const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === "function";
             return (0, import_react139.createElement)(
               "div",
@@ -120512,7 +120569,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
                     )
                   )
                 ),
-                (0, import_react139.createElement)("div", { className: "bt-ib-list" }, rows3.map((item) => {
+                (0, import_react139.createElement)("div", { className: "bt-ib-list" }, rows2.map((item) => {
                   const bot = item.botId === void 0 ? void 0 : roster.byId?.[item.botId];
                   const room2 = item.roomId === void 0 ? void 0 : roster.roomsById?.[item.roomId];
                   return (0, import_react139.createElement)(TriageCard, {
@@ -121130,7 +121187,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const [note, setNote] = (0, import_react141.useState)("");
   const [cycle, setCycle] = (0, import_react141.useState)(0);
   const orbRef = (0, import_react141.useRef)(null);
-  const waiting = (0, import_react141.useRef)(null);
+  const waiting2 = (0, import_react141.useRef)(null);
   const reply = (0, import_react141.useRef)(lastReply);
   reply.current = lastReply;
   const prefs = (0, import_react141.useRef)(roster.prefs);
@@ -121155,7 +121212,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const submit = (text) => {
     setHeard(text);
     setPhase("thinking");
-    waiting.current = reply.current.split("|")[0];
+    waiting2.current = reply.current.split("|")[0];
     void actions.send(sessionId, text.trim()).catch((error) => {
       setNote(error?.message || t("Message could not be sent"));
       setPhase("listening");
@@ -121282,12 +121339,12 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     };
   }, [speech, catalog, listen, cycle]);
   (0, import_react141.useEffect)(() => {
-    if (phase !== "thinking" || running || waiting.current === null) return void 0;
+    if (phase !== "thinking" || running || waiting2.current === null) return void 0;
     const count = lastReply.slice(0, lastReply.indexOf("|"));
     const turn2 = Number(lastReply.slice(lastReply.indexOf("|") + 1));
-    if (count === waiting.current) return void 0;
+    if (count === waiting2.current) return void 0;
     const speak = (text) => {
-      waiting.current = null;
+      waiting2.current = null;
       const spoken = plainSpeech(text);
       setSaid(spoken);
       setHeard("");
@@ -121326,7 +121383,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       (listener) => actions.watchTurns(sessionId, listener),
       (text) => {
         if (text === null) {
-          waiting.current = null;
+          waiting2.current = null;
           setPhase("listening");
           return;
         }
@@ -122936,7 +122993,7 @@ var MERGE_MS = 400;
 function createFileSession(read) {
   const listeners6 = /* @__PURE__ */ new Set();
   let state = { status: "loading", text: null, revision: null, base: null, baseRevision: null, reviewed: false, error: null, truncated: false, updatedAt: 0 };
-  let order = 0;
+  let order2 = 0;
   let applied = 0;
   let failures = 0;
   let running = null;
@@ -122951,7 +123008,7 @@ function createFileSession(read) {
   };
   async function poll() {
     if (running !== null) return running;
-    const mine = ++order;
+    const mine = ++order2;
     running = (async () => {
       try {
         const answer = await read(state.revision ?? void 0);
@@ -123130,13 +123187,13 @@ function nextPreview(prev, answer) {
 function usePreview(tab, active2, request2 = (body) => call("side-app-preview", body)) {
   const [state, setState] = (0, import_react146.useState)({ status: "loading", frameUrl: null, previewRevision: null, error: null, unavailable: null });
   const known = (0, import_react146.useRef)(null);
-  const order = (0, import_react146.useRef)(0);
+  const order2 = (0, import_react146.useRef)(0);
   const failures = (0, import_react146.useRef)(0);
   const pull = async () => {
-    const mine = ++order.current;
+    const mine = ++order2.current;
     try {
       const answer = await request2({ sessionId: tab.sessionId, file: fileOf(tab), ...known.current ? { knownPreviewRevision: known.current } : {} });
-      if (mine < order.current) return;
+      if (mine < order2.current) return;
       failures.current = 0;
       if (answer?.kind === "preview-unavailable") {
         setState((prev) => ({ ...prev, status: "unavailable", unavailable: answer.reason ?? "" }));
@@ -123145,7 +123202,7 @@ function usePreview(tab, active2, request2 = (body) => call("side-app-preview", 
       if (answer?.previewRevision) known.current = answer.previewRevision;
       if (answer?.kind === "preview" || answer?.kind === "unchanged") setState((prev) => nextPreview(prev, answer));
     } catch (error) {
-      if (mine < order.current) return;
+      if (mine < order2.current) return;
       failures.current += 1;
       setState((prev) => ({ ...prev, status: String(error?.code) === "bot/not-found" ? "missing" : "error", error: { code: error?.code, message: String(error?.message ?? "") } }));
     }
@@ -123163,7 +123220,7 @@ function usePreview(tab, active2, request2 = (body) => call("side-app-preview", 
     });
   }, [tab.key, tab.sessionId, active2]);
   (0, import_react146.useEffect)(() => () => {
-    order.current += 1;
+    order2.current += 1;
     known.current = null;
     failures.current = 0;
   }, [tab.key, tab.sessionId]);
@@ -123180,42 +123237,42 @@ var linesOf = (text) => {
   if (list.length > 0 && list.at(-1) === "") list.pop();
   return list;
 };
-function emitSame(rows3, text, from, to) {
-  rows3.push({ kind: "same", text, from, to });
+function emitSame(rows2, text, from, to) {
+  rows2.push({ kind: "same", text, from, to });
 }
-function emitDel(rows3, text, from) {
-  rows3.push({ kind: "del", text, from, to: null });
+function emitDel(rows2, text, from) {
+  rows2.push({ kind: "del", text, from, to: null });
 }
-function emitAdd(rows3, text, to) {
-  rows3.push({ kind: "add", text, from: null, to });
+function emitAdd(rows2, text, to) {
+  rows2.push({ kind: "add", text, from: null, to });
 }
-function walkMatches(midA, midB, head, matches, rows3) {
+function walkMatches(midA, midB, head, matches, rows2) {
   let i = 0;
   let j = 0;
   let added = 0;
   let removed = 0;
   for (const match of matches) {
     while (i < match.i) {
-      emitDel(rows3, midA[i], head + i + 1);
+      emitDel(rows2, midA[i], head + i + 1);
       removed += 1;
       i += 1;
     }
     while (j < match.j) {
-      emitAdd(rows3, midB[j], head + j + 1);
+      emitAdd(rows2, midB[j], head + j + 1);
       added += 1;
       j += 1;
     }
-    emitSame(rows3, midA[i], head + i + 1, head + j + 1);
+    emitSame(rows2, midA[i], head + i + 1, head + j + 1);
     i += 1;
     j += 1;
   }
   while (i < midA.length) {
-    emitDel(rows3, midA[i], head + i + 1);
+    emitDel(rows2, midA[i], head + i + 1);
     removed += 1;
     i += 1;
   }
   while (j < midB.length) {
-    emitAdd(rows3, midB[j], head + j + 1);
+    emitAdd(rows2, midB[j], head + j + 1);
     added += 1;
     j += 1;
   }
@@ -123284,12 +123341,12 @@ function computeDiffLines(before, after) {
   const midB = b2.slice(head, b2.length - tail);
   const n = midA.length;
   const m = midB.length;
-  const rows3 = [];
-  for (let i = 0; i < head; i += 1) emitSame(rows3, a[i], i + 1, i + 1);
+  const rows2 = [];
+  for (let i = 0; i < head; i += 1) emitSame(rows2, a[i], i + 1, i + 1);
   const matches = n * m > DIFF_MATRIX_MAX ? greedyMatches(midA, midB) : lcsMatches(midA, midB);
-  const { added, removed } = walkMatches(midA, midB, head, matches, rows3);
-  for (let k = 0; k < tail; k += 1) emitSame(rows3, a[a.length - tail + k], a.length - tail + k + 1, b2.length - tail + k + 1);
-  return { rows: rows3, added, removed };
+  const { added, removed } = walkMatches(midA, midB, head, matches, rows2);
+  for (let k = 0; k < tail; k += 1) emitSame(rows2, a[a.length - tail + k], a.length - tail + k + 1, b2.length - tail + k + 1);
+  return { rows: rows2, added, removed };
 }
 var cachedBefore;
 var cachedAfter;
@@ -123302,20 +123359,20 @@ function diffLines(before, after) {
   cachedResult = result;
   return result;
 }
-function foldRows(rows3, open = /* @__PURE__ */ new Set()) {
+function foldRows(rows2, open = /* @__PURE__ */ new Set()) {
   const out = [];
   let at3 = 0;
-  while (at3 < rows3.length) {
-    if (rows3[at3].kind !== "same") {
-      out.push(rows3[at3]);
+  while (at3 < rows2.length) {
+    if (rows2[at3].kind !== "same") {
+      out.push(rows2[at3]);
       at3 += 1;
       continue;
     }
     let end = at3;
-    while (end < rows3.length && rows3[end].kind === "same") end += 1;
-    const run2 = rows3.slice(at3, end);
+    while (end < rows2.length && rows2[end].kind === "same") end += 1;
+    const run2 = rows2.slice(at3, end);
     const lead = at3 === 0 ? 0 : CONTEXT;
-    const trail = end === rows3.length ? 0 : CONTEXT;
+    const trail = end === rows2.length ? 0 : CONTEXT;
     const hidden = run2.length - lead - trail;
     const id = out.length + lead;
     if (hidden <= 1 || open.has(id)) out.push(...run2);
@@ -123328,10 +123385,10 @@ function foldRows(rows3, open = /* @__PURE__ */ new Set()) {
   }
   return out;
 }
-function changeRuns(rows3) {
+function changeRuns(rows2) {
   let runs = 0;
   let inside = false;
-  for (const row of rows3) {
+  for (const row of rows2) {
     const changed = row.kind !== "same";
     if (changed && !inside) runs += 1;
     inside = changed;
@@ -127939,9 +127996,9 @@ function sameRefs(a, b2) {
   }
   return true;
 }
-function findSpanFrom(spans, sorted2, from) {
+function findSpanFrom(spans, sorted, from) {
   if (spans.length === 0) return void 0;
-  if (!sorted2) return spans.find((item) => item.start >= from);
+  if (!sorted) return spans.find((item) => item.start >= from);
   let lo = 0;
   let hi = spans.length;
   while (lo < hi) {
@@ -127963,10 +128020,10 @@ function botMentionRule(bots, { resolve: resolve2 = resolvedMentionSpans, maxCac
     }
     const resolved = resolve2(text, named, time, { references, refs });
     const spans = [];
-    let sorted2 = true;
+    let sorted = true;
     for (const item of resolved) {
       if (item.bot === void 0) continue;
-      if (spans.length > 0 && item.start < spans[spans.length - 1].start) sorted2 = false;
+      if (spans.length > 0 && item.start < spans[spans.length - 1].start) sorted = false;
       spans.push({
         start: item.start,
         end: item.end,
@@ -127979,7 +128036,7 @@ function botMentionRule(bots, { resolve: resolve2 = resolvedMentionSpans, maxCac
       references: references.length > 0 ? [...references] : EMPTY_REFERENCES,
       refs: refs === void 0 ? void 0 : refs.map((ref) => ({ start: ref.start, end: ref.end, botId: ref.botId })),
       spans,
-      sorted: sorted2
+      sorted
     };
     if (maxCache > 0) {
       if (cache2.has(text)) cache2.delete(text);
@@ -128266,9 +128323,9 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
   const inbox = useProjection?.("inbox");
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE;
   const queue2 = (0, import_react154.useMemo)(() => {
-    const rows3 = (inbox?.["next-turn"] ?? EMPTY_QUEUE).filter((row) => OWN_QUEUE_KINDS.has(row.source?.kind));
+    const rows2 = (inbox?.["next-turn"] ?? EMPTY_QUEUE).filter((row) => OWN_QUEUE_KINDS.has(row.source?.kind));
     const inChat = new Set(pendingSubmissions.filter((item) => item.placement === "transcript").map((item) => item.requestId));
-    return inChat.size === 0 ? rows3 : rows3.filter(({ source }) => source === null || typeof source !== "object" || !("rpcId" in source) || !inChat.has(source.rpcId));
+    return inChat.size === 0 ? rows2 : rows2.filter(({ source }) => source === null || typeof source !== "object" || !("rpcId" in source) || !inChat.has(source.rpcId));
   }, [inbox, pendingSubmissions]);
   const pendingQueue = (0, import_react154.useMemo)(() => {
     const admitted = new Set(queue2.flatMap(({ source }) => source !== null && typeof source === "object" && "rpcId" in source ? [source.rpcId] : []));
@@ -128451,11 +128508,11 @@ function PasteGuard({ sessionId, inputActions, useInput, useUi, actions }) {
     if (gone.length > 0) actions.removePaste(sessionId, gone.map((block) => block.id));
   }, [idsKey]);
   (0, import_react155.useEffect)(() => {
-    const waiting = blocks2.filter((block) => block.attachmentId === null);
-    if (waiting.length === 0) return void 0;
+    const waiting2 = blocks2.filter((block) => block.attachmentId === null);
+    if (waiting2.length === 0) return void 0;
     const timer3 = setTimeout(() => {
       let currentDraft = draftRef.current;
-      for (const block of waiting) {
+      for (const block of waiting2) {
         const now3 = latest.current.blocks.find((item) => item.id === block.id);
         if (now3 === void 0 || now3.attachmentId !== null) continue;
         if (putBackText({ block: now3, inputActions, draft: currentDraft })) currentDraft = `${currentDraft}${now3.text}`;

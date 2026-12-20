@@ -19,8 +19,9 @@ export const SHELL_CSS = `
 .bt-wk-profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px}
 .bt-wk-profile-row,.bt-worker-actions,.bt-worker-send{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
 .bt-wk-profile-row .bt-set-copy,.bt-worker-inspector .bt-todo-island-text,[data-worker-row] .bt-todo-island-text{min-width:0;overflow-wrap:anywhere}
-.bt-worker-inspector .bt-todo-island-item{padding:10px 0;border-bottom:1px solid var(--bt-line)}
+.bt-worker-inspector .bt-todo-island-item{padding:10px 0}
 .bt-worker-actions,.bt-worker-send{margin-top:6px}
+.bt-worker-actions .bt-worker-history{margin-block:0}
 .bt-worker-send .bt-input{flex:1 1 120px;min-width:0}
 .bt-worker-actions:has(.bt-worker-history ol) .bt-worker-history{width:100%}
 .bt-worker-history ol{padding-inline-start:20px;text-wrap:pretty;overflow-wrap:anywhere}
@@ -1755,9 +1756,9 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
 /* Scroll-edge fade masks for overflowed inner scroll layers. */
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-island-panel-body,.bt-worker-history ol)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-settings-anchors[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}

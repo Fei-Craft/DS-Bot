@@ -6,6 +6,6 @@ const load = createChunkLoader(loadWorkerViews, 'worker-result')
 export const WorkerIslandPod = createLazyGate(load, 'WorkerIslandPod', ({ bot }) => Boolean(bot?.workers?.length))
 export const WorkerInspectorView = createLazyGate(load, 'WorkerInspectorView', () => true)
 export const WorkerQuestionTail = createLazyGate(load, 'WorkerQuestionTail', ({ ctx }) =>
-  ctx.use.roster(r => (r.byId?.[ctx.sessionId] ?? r.roomsById?.[ctx.sessionId])?.workers?.some(w => w.status === 'needs_input') === true))
+  ctx.use.roster(r => (r.byId?.[ctx.sessionId] ?? r.roomsById?.[ctx.sessionId])?.workers?.some(w => w.status === 'needs_input' || w.status === 'blocked') === true))
 export const WorkerTurnTail = createLazyGate(load, 'WorkerTurnTail', ({ useRoster, turn, sessionId }) =>
-  useRoster(r => r.byId?.[sessionId]?.workers?.some(w => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report) === true))
+  useRoster(r => r.byId?.[sessionId]?.workers?.some(w => (w.resultSessionId ?? w.parentSessionId) === sessionId && (w.resultTurn ?? w.parentTurn) === turn?.turn && w.report) === true))

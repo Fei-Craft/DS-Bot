@@ -1,6 +1,7 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} bytes, {lines} líneas no vacías, {distinct} distintas.",
   "Worker routing": "Enrutamiento de Workers",
   "DS Bot models": "Modelos de DS Bot",
   "Default worker executor": "Ejecutor predeterminado de Worker",

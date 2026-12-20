@@ -134,13 +134,13 @@ export function IslandPod({
 }
 
 // Standardized expanded panel body inside DynamicIsland.
-export function IslandPanel({ label, className = '', footer = null, children }) {
+export function IslandPanel({ label, className = '', footer = null, children, bodyRef }) {
   return h('div', {
     className: className ? `bt-island-panel ${className}` : 'bt-island-panel',
     role: 'region',
     'aria-label': label,
   },
-  h('div', { className: 'bt-island-panel-body' }, children),
+  h('div', { className: 'bt-island-panel-body', ref: bodyRef }, children),
   footer ? h('div', { className: 'bt-island-panel-foot' }, footer) : null)
 }
 

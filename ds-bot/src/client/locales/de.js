@@ -1,6 +1,7 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} Byte, {lines} nicht leere Zeilen, davon {distinct} verschieden.",
   "Worker routing": "Worker-Routing",
   "DS Bot models": "DS Bot-Modelle",
   "Default worker executor": "Standard-Worker-Ausführer",

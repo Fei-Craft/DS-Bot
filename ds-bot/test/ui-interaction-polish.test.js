@@ -595,7 +595,7 @@ test('SHELL_CSS and icons enforce PopoverMenu specificity, unmasked anchor divid
   assert.match(mod.SHELL_CSS, /\.bt-la-q-pop\[data-side=top\]::before\{top:auto;bottom:-7px\}/)
 
   // Scroll-edge fade masks apply to inner scroll containers, never outer bordered menu shell.
-  assert.match(mod.SHELL_CSS, /:is\(\.bt-menu-scroll,\.bt-sel-list,\.bt-la-q-body\)\[data-fade=bottom\]/)
+  assert.match(mod.SHELL_CSS, /:is\(\.bt-menu-scroll,\.bt-sel-list,\.bt-la-q-body,\.bt-island-panel-body,\.bt-worker-history ol\)\[data-fade=bottom\]/)
 
   // CJK typography rules + comprehensive code & secret name exemption.
   assert.match(mod.SHELL_CSS, /text-wrap:balance/)

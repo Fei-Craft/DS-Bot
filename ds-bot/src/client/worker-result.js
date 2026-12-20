@@ -2,7 +2,7 @@ import { createElement as h, useState } from 'react'
 import { t } from './i18n.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-blocks.js'
-import { WorkerHistory, workerLabel } from './worker-island.js'
+import { WorkerHistory, reportDetails, waiting, workerLabel } from './worker-island.js'
 export { WorkerIslandPod, WorkerInspectorView } from './worker-island.js'
 
 function WorkerReply({ botId, worker, actions, readOnly }) {
@@ -28,14 +28,14 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
 export function WorkerQuestionTail({ ctx }) {
   const workers = ctx.use.roster(r => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers)
   if (ctx.isClassic || !workers) return null
-  return workers.filter(w => w.status === 'needs_input').map(worker => h(WorkerReply, {
+  return workers.filter(w => waiting(w) && !w.report?.askRouter).map(worker => h(WorkerReply, {
     key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions, readOnly: ctx.readOnly,
   }))
 }
 
 function WorkerResult({ botId, worker, actions }) {
-  const [open, setOpen] = useState(false)
-  const { summary, gap, verification, artifacts } = worker.report
+  const [open, setOpen] = useState(worker.resultTurn !== undefined)
+  const { summary, gap } = worker.report
   return h('div', { className: 'bt-q-inline' },
     h(DeepView, {
       settled: true, wide: true, title: worker.title,
@@ -44,14 +44,14 @@ function WorkerResult({ botId, worker, actions }) {
       badge: h('span', { className: 'bt-q-badge' }, workerLabel(worker)),
       expandable: true, open, showBody: open, onToggle: () => setOpen(value => !value),
     }, h('div', { className: 'bt-q-detail' },
-      [summary, gap, artifacts, verification].filter(Boolean).map((text, i) => h('p', { key: i }, text)),
+      [summary, gap, ...reportDetails(worker.report)].filter(Boolean).map((text, i) => h('p', { key: i }, text)),
       h(WorkerHistory, { botId, workerId: worker.id, actions }))))
 }
 
 export function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
   const bot = useRoster(r => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null)
   if (!bot) return null
-  return bot.workers.filter(w => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report && w.status !== 'needs_input'
+  return bot.workers.filter(w => (w.resultSessionId ?? w.parentSessionId) === sessionId && (w.resultTurn ?? w.parentTurn) === turn?.turn && w.report && !waiting(w)
     && (!w.delivery || w.delivery === 'direct' || ['failed', 'needs_verification', 'partial', 'stopped'].includes(w.status)))
     .map(worker => h(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }))
 }

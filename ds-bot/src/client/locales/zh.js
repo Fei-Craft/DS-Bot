@@ -1,6 +1,7 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  '{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.': '{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。',
   'Worker routing': 'Worker 路由配置',
   'DS Bot models': 'DS Bot 模型',
   'Default worker executor': '默认 Worker 执行器',

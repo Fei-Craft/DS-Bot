@@ -1,6 +1,7 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
   "Worker routing": "Routage des Workers",
   "DS Bot models": "Modèles DS Bot",
   "Default worker executor": "Exécuteur Worker par défaut",

@@ -1,6 +1,7 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
   "Worker routing": "Worker ルーティング",
   "DS Bot models": "DS Bot モデル",
   "Default worker executor": "デフォルト Worker 実行先",

@@ -1,6 +1,7 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
   "Worker routing": "Worker 라우팅",
   "DS Bot models": "DS Bot 모델",
   "Default worker executor": "기본 Worker 실행기",
