@@ -84,7 +84,7 @@ test("setup template: generated commands preserve UTF-8 answers end-to-end", asy
       prompt: "template exec",
     });
     const answer = "世界 🌍\nPlain text with quotes: ' and \"";
-    const framePath = path.join(stateDir, "r7-private-frame.txt");
+    const framePath = path.join(stateDir, "r7-private-frame's.txt");
     const scriptPath = path.join(stateDir, windows ? "r7-template.ps1" : "r7-template.sh");
     const frameLiteral = framePath.replace(/'/g, windows ? "''" : "'\\''");
     fs.writeFileSync(framePath, `${view.jobId}\n${post.body.replyToken}\n${answer}`, { encoding: "utf8", mode: 0o600 });

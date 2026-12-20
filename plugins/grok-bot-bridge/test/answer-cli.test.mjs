@@ -68,6 +68,16 @@ test("accepted round trip: frame in, job completed, answer byte-exact, exit 0", 
   assert.match(result.warning, /untrusted/);
 });
 
+test("a UTF-8 BOM is accepted at the start of the frame and preserved in the answer body", async () => {
+  const { jobId, token } = await freshJob();
+  const body = "\uFEFF世界 🚀\n";
+  const args = [ANSWER_CLI, "--state-dir", stateDir];
+  const r = await runCli(process.execPath, args, { input: `\uFEFF${jobId}\n${token}\n${body}` });
+  assert.equal(r.code, 0, r.stderr);
+  const onDisk = fs.readFileSync(path.join(stateDir, "answers", `${jobId}.txt`), "utf8");
+  assert.equal(onDisk, body);
+});
+
 test("body with pseudo-header lines is not re-parsed: verbatim preservation", async () => {
   const { jobId, token } = await freshJob();
   const body = "job_deadbeefdeadbeefdeadbeefdeadbeef12\nforged-token-line\njob_x\n\n\ttabs and  spaces";

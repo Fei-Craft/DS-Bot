@@ -45,7 +45,10 @@ Expected payload fields (all present in every well-formed trigger):
    Write the frame with a file-writing tool (not a shell command) to a temporary
    UTF-8 text file only your routine can read. Do not put any part of the frame
    in a script or command. Replace <PATH-TO-PRIVATE-FRAME> only with the path
-   to that file, then delete the file as soon as the command exits.
+   to that file, keeping the surrounding single quotes. Within the path,
+   replace each apostrophe with two apostrophes ('') in PowerShell, or with
+   the four-character sequence '\\'' in bash. Delete the file as soon as the
+   command exits.
 
    PowerShell (this machine):
 

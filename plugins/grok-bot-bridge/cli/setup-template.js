@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Prints the reviewable routine-setup draft. Never contains real secrets:
-// the answer CLI path (and optional state dir) are the only machine-specific
+// the answer CLI path and state dir are the only machine-specific
 // values, everything else is placeholders and instructions.
 import { renderSetupTemplate } from '../lib/template.js'
 import { STATE_DIR_ENV } from '../lib/config.js'
@@ -29,12 +29,12 @@ for (let i = 0; i < argv.length; i += 1) {
   }
 }
 
-const envStateDir = typeof process.env[STATE_DIR_ENV] === 'string' && process.env[STATE_DIR_ENV].trim() !== ''
-  ? process.env[STATE_DIR_ENV].trim()
-  : null
-
-const stateDir = stateDirArg ?? envStateDir
+const stateDir = stateDirArg?.trim() ?? process.env[STATE_DIR_ENV]?.trim()
+if (!stateDir) {
+  process.stderr.write(`Set --state-dir or ${STATE_DIR_ENV} to the Bot's private state directory\n`)
+  process.exit(2)
+}
 process.stdout.write(renderSetupTemplate({
   answerCliPath: pathArg ?? defaultCli,
-  stateDir: stateDir ? resolve(stateDir) : undefined,
+  stateDir: resolve(stateDir),
 }))

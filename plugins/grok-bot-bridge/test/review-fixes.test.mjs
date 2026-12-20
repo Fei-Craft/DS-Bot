@@ -1338,6 +1338,18 @@ test("setup-template: embeds quoted --state-dir when configured via option, CLI 
   assert.ok(rFlag.stdout.includes(`--state-dir '${absoluteDir}'`), "setup-template CLI must resolve the --state-dir flag");
 });
 
+test("setup-template: rejects missing and blank state directories before printing a draft", async () => {
+  const setupCli = path.join(path.dirname(ANSWER_CLI), "setup-template.js");
+  for (const [args, envValue] of [[[], ""], [["--state-dir", ""], ""], [["--state-dir=  "], "configured-dir"], [[], "  "]]) {
+    const result = await runCli(process.execPath, [setupCli, ...args], {
+      env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: envValue },
+    });
+    assert.equal(result.code, 2, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /--state-dir.*GROKBOT_BRIDGE_STATE_DIR/);
+  }
+});
+
 test("MCP tools require a state directory explicitly assigned to the Bot", async () => {
   const bridge = createBridge({ config: loadConfig({}), ledger: {} });
   for (const name of ["delegate", "status", "wait", "result"]) {

@@ -68,7 +68,7 @@ function parseFrame(text) {
   if (firstNl === -1) return null
   const secondNl = text.indexOf('\n', firstNl + 1)
   if (secondNl === -1) return null
-  const jobId = text.slice(0, firstNl).replace(/\r$/, '')
+  const jobId = text.slice(0, firstNl).replace(/^\uFEFF/, '').replace(/\r$/, '')
   const token = text.slice(firstNl + 1, secondNl).replace(/\r$/, '')
   const body = text.slice(secondNl + 1)
   return { jobId, token, body }
