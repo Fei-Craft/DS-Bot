@@ -1774,6 +1774,7 @@ export const ES = {
   'New browser tab': 'Nueva pestaña del navegador',
   Terminal: 'Terminal',
   Files: 'Archivos',
+  'Start page': 'Página de inicio',
   'Close side chat': 'Cerrar chat lateral',
   'Delete side chat': 'Eliminar chat lateral',
   'Ask without interrupting': 'Preguntar sin interrumpir',
@@ -3947,6 +3948,13 @@ export const ES = {
   "Title": "Título",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
+  "Items": "Elementos",
+  "Previous": "Anterior",
+  "The interface could not be shown": "No se pudo mostrar la interfaz",
+  "Preparing card…": "Preparando tarjeta…",
+  "Loading card…": "Cargando tarjeta…",
+  "Search plugins": "Buscar plugins",
 }
 
 export const HOST_ERRORS_ES = [
