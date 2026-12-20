@@ -38,7 +38,7 @@ async function main() {
     notify: (message) => log(message),
   })
 
-  async function handleRequest(message, _mode, { signal } = {}) {
+  async function handleRequest(message, _mode, { signal, eofSignal } = {}) {
     const method = message.method
     if (method === 'initialize') {
       return {
@@ -66,14 +66,20 @@ async function main() {
         error.rpcCode = -32602
         throw error
       }
+      // `wait` aborts on either explicit cancellation or stdin EOF (so an
+      // orphaned server never lingers up to 15 minutes). `delegate` aborts on
+      // explicit notifications/cancelled while still draining on piped stdin EOF.
+      const toolSignal = name === 'wait' && eofSignal
+        ? (signal ? AbortSignal.any([signal, eofSignal]) : eofSignal)
+        : signal
       try {
-        const out = await bridge.callTool(name, args, { signal })
+        const out = await bridge.callTool(name, args, { signal: toolSignal })
         return {
           content: [{ type: 'text', text: JSON.stringify(out, null, 2) }],
           isError: false,
         }
       } catch (error) {
-        if (error?.code === 'cancelled' && signal?.aborted) {
+        if (error?.code === 'cancelled' && toolSignal?.aborted) {
           return undefined
         }
         if (error?.code === 'unknown_tool') {

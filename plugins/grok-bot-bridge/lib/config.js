@@ -14,6 +14,10 @@ export const TEST_KEY_ENV = 'GROKBOT_BRIDGE_TEST_KEY'
 export const STATE_DIR_ENV = 'GROKBOT_BRIDGE_STATE_DIR'
 
 export const DEFAULT_STATE_DIR = join(os.homedir(), '.grokbot-bridge-mcp')
+// Bound webhook URL and key lengths well below http.js's 16 KiB response read
+// cap so complete secrets can never straddle the preview buffer boundary.
+export const MAX_WEBHOOK_URL_LEN = 4096
+export const MAX_WEBHOOK_KEY_LEN = 4096
 
 // ---------------------------------------------------------------------------
 // IP literal parsing (string form only, no resolution)
@@ -156,6 +160,9 @@ export function ipv6TextIsPublic(text) {
 // is a multi-label public name or a public IP literal — never loopback,
 // private, link-local or otherwise non-routable.
 export function validateProductionWebhookUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > MAX_WEBHOOK_URL_LEN) {
+    return { ok: false, reason: `webhook URL exceeds maximum length of ${MAX_WEBHOOK_URL_LEN} characters` }
+  }
   let url
   try {
     url = new URL(raw)
@@ -206,6 +213,9 @@ export function validateProductionWebhookUrl(raw) {
 // variable on a production machine can only ever redirect submissions at the
 // machine itself.
 export function validateTestHarnessUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > MAX_WEBHOOK_URL_LEN) {
+    return { ok: false, reason: `webhook URL exceeds maximum length of ${MAX_WEBHOOK_URL_LEN} characters` }
+  }
   let url
   try {
     url = new URL(raw)
@@ -271,7 +281,9 @@ export function loadConfig(env = process.env) {
       }
     }
     if (rawTestKey !== '') {
-      if (/^(test|fake)[-_]/i.test(rawTestKey) && rawTestKey.length >= 12) {
+      if (rawTestKey.length > MAX_WEBHOOK_KEY_LEN) {
+        problems.push(`${TEST_KEY_ENV} exceeds maximum length of ${MAX_WEBHOOK_KEY_LEN} characters`)
+      } else if (/^(test|fake)[-_]/i.test(rawTestKey) && rawTestKey.length >= 12) {
         webhookKey = rawTestKey
       } else {
         problems.push(`${TEST_KEY_ENV} must be an explicitly fake value (start with test- or fake-, at least 12 chars)`)
@@ -287,7 +299,13 @@ export function loadConfig(env = process.env) {
         problems.push(`${SECRET_URL_ENV} rejected: ${check.reason}`)
       }
     }
-    webhookKey = rawSecretKey !== '' ? rawSecretKey : null
+    if (rawSecretKey !== '') {
+      if (rawSecretKey.length > MAX_WEBHOOK_KEY_LEN) {
+        problems.push(`${SECRET_KEY_ENV} exceeds maximum length of ${MAX_WEBHOOK_KEY_LEN} characters`)
+      } else {
+        webhookKey = rawSecretKey
+      }
+    }
     if (rawTestUrl !== '') {
       warnings.push(`${TEST_HARNESS_URL_ENV} is set but ignored: enable ${TEST_MODE_ENV}=1 for harness testing (never in production)`)
     }

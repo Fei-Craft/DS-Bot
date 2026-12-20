@@ -16,8 +16,15 @@ import {
   TEST_KEY,
 } from "./harness/bridge-env.mjs";
 import { findLeaks, noLeakIn } from "./harness/helpers.mjs";
-import { loadConfig, redact, validateProductionWebhookUrl, validateTestHarnessUrl } from "../lib/config.js";
-import { postWebhook } from "../lib/http.js";
+import {
+  loadConfig,
+  MAX_WEBHOOK_KEY_LEN,
+  MAX_WEBHOOK_URL_LEN,
+  redact,
+  validateProductionWebhookUrl,
+  validateTestHarnessUrl,
+} from "../lib/config.js";
+import { BODY_READ_CAP, postWebhook, TRUNCATED_PREVIEW_NOTICE } from "../lib/http.js";
 import { createLedger } from "../lib/ledger.js";
 import { createBridge, truncateUtf8 } from "../lib/server-core.js";
 
@@ -271,6 +278,7 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
     fetchImpl: async () => new Response(floodBody, { status: 500 }),
   });
   assert.equal(rFlood.outcome, "uncertain");
+  assert.equal(rFlood.preview, TRUNCATED_PREVIEW_NOTICE);
   assert.ok(noLeakIn(rFlood.preview, ["hooks.example.com", "SECRET_BOUNDARY", "SIG_BOUNDARY"]),
     `secret-flood body leaked fragment: ${rFlood.preview}`);
 
@@ -371,6 +379,99 @@ test("structured URL redaction: reflected path/query fragments and encoded/decod
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+});
+
+test("per-job replyToken is redacted from webhook 500/400 error previews persisted to jobs/<jobId>.json", async () => {
+  const dir = mkStateDir();
+  const cfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/automations/webhook/token-echo",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-replytoken-redact-01",
+    GROKBOT_BRIDGE_STATE_DIR: dir,
+  });
+  try {
+    const ledger = createLedger({ stateDir: dir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+
+    let capturedToken500 = null;
+    const bridge500 = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async (_url, init) => {
+        const submitted = JSON.parse(init.body);
+        capturedToken500 = submitted.replyToken;
+        return new Response(`echoed payload: ${init.body}`, { status: 500 });
+      },
+    });
+    const view500 = await bridge500.callTool("delegate", {
+      requestId: "req-replytoken-echo-500",
+      target: "research",
+      prompt: "echo my token on 500",
+    });
+    assert.equal(view500.status, "unknown");
+    assert.ok(capturedToken500 && capturedToken500.length >= 32);
+    const jobFile500 = fs.readFileSync(path.join(dir, "jobs", `${view500.jobId}.json`), "utf8");
+    assert.ok(!jobFile500.includes(capturedToken500), "jobs/<jobId>.json must never persist plaintext replyToken on 500");
+    assert.ok(jobFile500.includes("***"), "error preview must preserve redaction marker");
+
+    let capturedToken400 = null;
+    const bridge400 = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async (_url, init) => {
+        const submitted = JSON.parse(init.body);
+        capturedToken400 = submitted.replyToken;
+        return new Response(`bad payload: ${init.body} encoded=${encodeURIComponent(submitted.replyToken)}`, { status: 400 });
+      },
+    });
+    const view400 = await bridge400.callTool("delegate", {
+      requestId: "req-replytoken-echo-400",
+      target: "research",
+      prompt: "echo my token on 400",
+    });
+    assert.equal(view400.status, "failed");
+    assert.ok(capturedToken400 && capturedToken400.length >= 32);
+    const leaks = findLeaks(dir, [capturedToken500, capturedToken400, "prod-key-replytoken-redact-01"]);
+    assert.deepEqual(leaks, [], `state dir leaked replyToken or webhook key: ${JSON.stringify(leaks)}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("config caps webhook key/URL length below BODY_READ_CAP and >16KiB error bodies return fixed safe notice", async () => {
+  const hugeKey = `prod-huge-${"K".repeat(BODY_READ_CAP + 1024)}`;
+  const hugeUrl = `https://hooks.example.com/path/${"U".repeat(MAX_WEBHOOK_URL_LEN)}`;
+  const prodCfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: hugeUrl,
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: hugeKey,
+  });
+  assert.equal(prodCfg.webhookUrl, null, "oversized production webhook URL must be rejected");
+  assert.equal(prodCfg.webhookKey, null, "oversized production webhook key must be rejected");
+  assert.ok(prodCfg.problems.length >= 2);
+  assert.ok(noLeakIn(prodCfg.problems.join(" "), [hugeKey.slice(0, 64), "UUUUUUUU"]),
+    "config problems must never echo oversized secrets");
+
+  const hugeTestKey = `test-${"T".repeat(MAX_WEBHOOK_KEY_LEN)}`;
+  const testCfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: `http://127.0.0.1:8080/${"x".repeat(MAX_WEBHOOK_URL_LEN)}`,
+    GROKBOT_BRIDGE_TEST_KEY: hugeTestKey,
+  });
+  assert.equal(testCfg.webhookUrl, null, "oversized test harness URL must be rejected");
+  assert.equal(testCfg.webhookKey, null, "oversized test key must be rejected");
+  assert.ok(testCfg.problems.length >= 2);
+
+  // Even if postWebhook is called directly with a >16KiB secret echoed from byte 0,
+  // hitting BODY_READ_CAP returns the fixed safe notice instead of leaking raw bytes.
+  const res = await postWebhook({
+    url: "https://hooks.example.com/ok",
+    key: hugeKey,
+    payload: { ping: 1 },
+    fetchImpl: async () => new Response(hugeKey, { status: 500 }),
+  });
+  assert.equal(res.outcome, "uncertain");
+  assert.equal(res.preview, TRUNCATED_PREVIEW_NOTICE);
+  assert.ok(noLeakIn(res.preview, ["prod-huge-", "KKKKKK"]),
+    `oversized body preview leaked secret prefix: ${res.preview}`);
 });
 
 // ---------- result truncation ----------

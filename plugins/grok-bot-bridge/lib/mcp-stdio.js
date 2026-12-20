@@ -27,8 +27,8 @@ export function serveStdio({ handleRequest, onParseError = () => {}, input = pro
   let skipBytes = 0
   let discardLine = false
   const inFlight = new Set()
-  const inFlightEntries = new Set() // all active request entries (for EOF abort)
   const inFlightRequests = new Map() // requestId -> { controller, cancelled }
+  const eofController = new AbortController()
   let resolveDone
   const done = new Promise((resolve) => { resolveDone = resolve })
 
@@ -81,18 +81,18 @@ export function serveStdio({ handleRequest, onParseError = () => {}, input = pro
     }
     const controller = new AbortController()
     const entry = { controller, cancelled: false }
-    inFlightEntries.add(entry)
     inFlightRequests.set(message.id, entry)
-    if (stdinEnded) controller.abort(new Error('stdin closed'))
     try {
-      const result = await handleRequest(message, 'respond', { signal: controller.signal })
+      const result = await handleRequest(message, 'respond', {
+        signal: controller.signal,
+        eofSignal: eofController.signal,
+      })
       if (!entry.cancelled && result !== undefined) writeMessage(jsonRpcResult(message.id, result))
     } catch (error) {
       if (entry.cancelled) return
       const code = typeof error?.rpcCode === 'number' ? error.rpcCode : -32603
       writeMessage(jsonRpcError(message.id, code, String(error?.message ?? 'internal error').slice(0, 500)))
     } finally {
-      inFlightEntries.delete(entry)
       if (inFlightRequests.get(message.id) === entry) {
         inFlightRequests.delete(message.id)
       }
@@ -216,10 +216,8 @@ export function serveStdio({ handleRequest, onParseError = () => {}, input = pro
   function onInputClosed() {
     if (stdinEnded) return
     stdinEnded = true
-    for (const entry of inFlightEntries) {
-      if (!entry.controller.signal.aborted) {
-        entry.controller.abort(new Error('stdin closed'))
-      }
+    if (!eofController.signal.aborted) {
+      eofController.abort(new Error('stdin closed'))
     }
     maybeResolveDone()
   }

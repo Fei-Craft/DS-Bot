@@ -13,7 +13,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import os from "node:os";
 import { startFakeWebhook } from "./harness/fake-webhook.mjs";
 import {
   buildServerEnv,
@@ -234,16 +235,25 @@ test("corrupt requestId idempotency record refuses to re-POST to webhook", async
   }
 });
 
+// Obtain a real PID that has already exited so PID-liveness checks see ESRCH
+// deterministically across macOS, Linux, and Windows.
+function getDeadPid() {
+  const res = spawnSync(process.execPath, ["-e", ""]);
+  assert.ok(typeof res.pid === "number" && res.pid > 0, "expected a numeric child pid");
+  return res.pid;
+}
+
 // ---------- P1: stale lock generation race & atomic requestId arbitration ----------
 
 test("withDirLock: stale lock reclaim cannot delete a newly-acquired live lock", async () => {
   const stateDir = mkStateDir();
   const lockDir = path.join(stateDir, "race.lock");
   try {
-    // Simulate a crashed holder's stale lock dir (with an old owner file).
+    // Simulate a crashed holder's stale lock dir (with an old owner file for a dead PID).
+    const deadPid = getDeadPid();
     fs.mkdirSync(lockDir, { recursive: true });
     const staleOwner = path.join(lockDir, "owner-crashed0001");
-    fs.writeFileSync(staleOwner, '{"pid":99999}\n', "utf8");
+    fs.writeFileSync(staleOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
     const oldTime = new Date(Date.now() - 60_000);
     fs.utimesSync(staleOwner, oldTime, oldTime);
     fs.utimesSync(lockDir, oldTime, oldTime);
@@ -331,9 +341,10 @@ test("delegate: stale requestId lock reclaim race never double-reserves or doubl
     const reqId = "req-stale-race-0001";
     const reqHash = sha256hex(reqId);
     const reqLockDir = path.join(stateDir, "requests", `${reqHash}.lock`);
+    const deadPid = getDeadPid();
     fs.mkdirSync(reqLockDir, { recursive: true });
     const staleOwner = path.join(reqLockDir, "owner-deadproc01");
-    fs.writeFileSync(staleOwner, '{"pid":88888}\n', "utf8");
+    fs.writeFileSync(staleOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
     const oldTime = new Date(Date.now() - 60_000);
     fs.utimesSync(staleOwner, oldTime, oldTime);
     fs.utimesSync(reqLockDir, oldTime, oldTime);
@@ -462,11 +473,12 @@ test("stale jobs lock and orphan lock reclaim safely without deleting live locks
   const ledger = createLedger({ stateDir, lockOptions: { staleMs: 1000, retryMs: 15 } });
   await ledger.ensureDirs();
   try {
+    const deadPid = getDeadPid();
     const jobId = "job_11112222333344445555666677778888";
     const jobLockDir = path.join(stateDir, "jobs", `${jobId}.lock`);
     fs.mkdirSync(jobLockDir, { recursive: true });
     const staleJobOwner = path.join(jobLockDir, "owner-stalejob1");
-    fs.writeFileSync(staleJobOwner, '{"pid":1}\n', "utf8");
+    fs.writeFileSync(staleJobOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
     const oldTime = new Date(Date.now() - 60_000);
     fs.utimesSync(staleJobOwner, oldTime, oldTime);
 
@@ -483,7 +495,7 @@ test("stale jobs lock and orphan lock reclaim safely without deleting live locks
     const orphanLockDir = path.join(stateDir, "archive", ".orphan.lock");
     fs.mkdirSync(orphanLockDir, { recursive: true });
     const staleOrphanOwner = path.join(orphanLockDir, "owner-staleorphan1");
-    fs.writeFileSync(staleOrphanOwner, '{"pid":1}\n', "utf8");
+    fs.writeFileSync(staleOrphanOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
     fs.utimesSync(staleOrphanOwner, oldTime, oldTime);
 
     const res = await ledger.submitAnswer({
@@ -707,6 +719,274 @@ test("bridge.callTool('wait', ..., { signal }): rejects immediately with code=ca
     );
     assert.ok(Date.now() - t0 < 1000, "wait must abort promptly when signal fires");
   } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 2 P1: PID liveness + lock fencing + exclusive answers ----------
+
+test("withDirLock: never steals a stale-mtime lock owned by a still-alive PID, but reclaims a dead PID", async () => {
+  const stateDir = mkStateDir();
+  const lockDir = path.join(stateDir, "live-pid.lock");
+  try {
+    fs.mkdirSync(lockDir, { recursive: true });
+    const aliveOwner = path.join(lockDir, "owner-alive0001");
+    fs.writeFileSync(
+      aliveOwner,
+      `${JSON.stringify({ pid: process.pid, host: os.hostname(), gen: "alive0001", acquiredAt: Date.now() - 60_000 })}\n`,
+      "utf8",
+    );
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(aliveOwner, oldTime, oldTime);
+    fs.utimesSync(lockDir, oldTime, oldTime);
+
+    // Must refuse to steal the lock while process.pid is alive.
+    await assert.rejects(
+      () => withDirLock(lockDir, async () => {}, { staleMs: 100, retryMs: 15, waitMs: 220 }),
+      (err) => err?.code === "lock_timeout",
+    );
+    assert.equal(fs.existsSync(aliveOwner), true, "alive holder's owner file must remain untouched");
+
+    // Once the owner belongs to a genuinely dead PID and mtime is stale, reclaim succeeds cleanly.
+    const deadPid = getDeadPid();
+    fs.writeFileSync(
+      aliveOwner,
+      `${JSON.stringify({ pid: deadPid, host: os.hostname(), gen: "alive0001", acquiredAt: Date.now() - 60_000 })}\n`,
+      "utf8",
+    );
+    fs.utimesSync(aliveOwner, oldTime, oldTime);
+
+    let entered = false;
+    await withDirLock(lockDir, async (lock) => {
+      entered = true;
+      assert.equal(lock.isHeld(), true);
+      // Verify fencing: if our owner file is externally removed, assertHeld() fails closed.
+      fs.unlinkSync(lock.ownerPath);
+      assert.equal(lock.isHeld(), false);
+      assert.throws(() => lock.assertHeld(), (err) => err?.code === "lock_lost");
+    }, { staleMs: 100, retryMs: 15, waitMs: 2000 });
+    assert.equal(entered, true);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("answers/<jobId>.txt is first-write-wins at OS level and cannot be overwritten even if job state is rewound", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    const jobId = "job_22223333444455556666777788889999";
+    const tokenHash = sha256hex("tok-first-wins");
+    await ledger.createJob({
+      jobId,
+      target: "research",
+      prompt: "first answer wins",
+      tokenHash,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-first-wins-0001",
+    });
+    await ledger.settleSubmission(jobId, { outcome: "accepted", status: 200 });
+
+    const first = await ledger.submitAnswer({ jobId, providedTokenHash: tokenHash, body: "FIRST_ANSWER_CANONICAL", mode: "success" });
+    assert.equal(first.disposition, "accepted");
+
+    // Even if a stale snapshot somehow rewound jobs/<jobId>.json back to waiting,
+    // exclusive answer creation prevents overwriting answers/<jobId>.txt.
+    const jobFile = path.join(stateDir, "jobs", `${jobId}.json`);
+    const rewound = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+    rewound.status = "waiting";
+    delete rewound.finishedAt;
+    fs.writeFileSync(jobFile, JSON.stringify(rewound, null, 2), "utf8");
+
+    const second = await ledger.submitAnswer({ jobId, providedTokenHash: tokenHash, body: "SECOND_OVERWRITE_ATTEMPT", mode: "success" });
+    assert.equal(second.disposition, "late");
+    assert.equal(await ledger.readAnswer(jobId), "FIRST_ANSWER_CANONICAL", "existing answer file must never be overwritten");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 2 P2: settleSubmission folds already-expired jobs to timed_out ----------
+
+test("settleSubmission: folds an already-expired job directly to timed_out on accepted/uncertain, keeps rejected as failed", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    const pastDeadline = Date.now() - 1000;
+
+    const jobAccepted = "job_33334444555566667777888899990001";
+    await ledger.createJob({
+      jobId: jobAccepted,
+      target: "research",
+      prompt: "expired before 200",
+      tokenHash: sha256hex("t1"),
+      deadlineAt: pastDeadline,
+      requestId: "req-exp-settle-001",
+    });
+    const settled1 = await ledger.settleSubmission(jobAccepted, { outcome: "accepted", status: 200 });
+    assert.equal(settled1.status, "timed_out");
+    assert.equal(typeof settled1.finishedAt, "number");
+    assert.deepEqual(settled1.history.map((h) => h.event), ["created", "submit_accepted", "deadline_passed"]);
+
+    const jobUncertain = "job_33334444555566667777888899990002";
+    await ledger.createJob({
+      jobId: jobUncertain,
+      target: "research",
+      prompt: "expired before 500",
+      tokenHash: sha256hex("t2"),
+      deadlineAt: pastDeadline,
+      requestId: "req-exp-settle-002",
+    });
+    const settled2 = await ledger.settleSubmission(jobUncertain, { outcome: "uncertain", status: 500 });
+    assert.equal(settled2.status, "timed_out");
+    assert.equal(typeof settled2.finishedAt, "number");
+
+    const jobRejected = "job_33334444555566667777888899990003";
+    await ledger.createJob({
+      jobId: jobRejected,
+      target: "research",
+      prompt: "expired before 400",
+      tokenHash: sha256hex("t3"),
+      deadlineAt: pastDeadline,
+      requestId: "req-exp-settle-003",
+    });
+    const settled3 = await ledger.settleSubmission(jobRejected, { outcome: "rejected", status: 400 });
+    assert.equal(settled3.status, "failed");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 2 P2: delegate() honors MCP cancellation / AbortSignal ----------
+
+test("delegate: honors AbortSignal before POST (zero side effects) and mid-POST (settles as unknown)", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-delcancel01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  try {
+    const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+
+    let postCount = 0;
+    const bridge = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async (_url, init) => {
+        postCount += 1;
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => {
+            const e = new Error("aborted");
+            e.name = "AbortError";
+            reject(e);
+          }, { once: true });
+        });
+      },
+    });
+
+    // 1. Pre-aborted signal: must reject with code=cancelled and make zero POSTs.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      () => bridge.callTool("delegate", {
+        requestId: "req-del-preabort-01",
+        target: "research",
+        prompt: "never send",
+      }, { signal: preAborted.signal }),
+      (err) => err?.code === "cancelled",
+    );
+    assert.equal(postCount, 0, "pre-cancelled delegate must never POST");
+    assert.equal(await ledger.readRequestRaw("req-del-preabort-01"), null, "pre-cancelled delegate must leave no request record");
+
+    // 2. Mid-POST abort: fetch aborts promptly and job settles to unknown on disk.
+    const midAbort = new AbortController();
+    setTimeout(() => midAbort.abort(), 60);
+    const t0 = Date.now();
+    let caught = null;
+    try {
+      await bridge.callTool("delegate", {
+        requestId: "req-del-midabort-01",
+        target: "research",
+        prompt: "cancel mid-flight",
+      }, { signal: midAbort.signal });
+      assert.fail("expected mid-POST cancel to reject");
+    } catch (err) {
+      caught = err;
+    }
+    assert.equal(caught?.code, "cancelled");
+    assert.ok(Date.now() - t0 < 2000, "mid-POST cancellation must abort fetch promptly");
+    assert.equal(postCount, 1);
+    const rec = await ledger.readRequestRaw("req-del-midabort-01");
+    assert.ok(rec?.jobId);
+    const job = await ledger.getJob(rec.jobId);
+    assert.equal(job.status, "unknown", "mid-POST cancelled job must settle to unknown");
+    assert.match(job.submitAmbiguity ?? "", /cancelled/i);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("delegate: MCP notifications/cancelled aborts hanging POST promptly and settles job as unknown", async () => {
+  const fake = await startFakeWebhook();
+  fake.state.mode = "slow";
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const waitForLine = (pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for stdout line; got: ${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (pred(msg)) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "del-cancel", version: "1" } } })}\n`);
+    await waitForLine((m) => m.id === 1);
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 88, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-mcp-delcancel-1", target: "research", prompt: "hanging post" } } })}\n`);
+    const post = await fake.waitFor((r) => r.body?.prompt === "hanging post", 5000);
+
+    const t0 = Date.now();
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 88, reason: "user aborted" } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 89, method: "ping" })}\n`);
+    const pingRes = await waitForLine((m) => m.id === 89);
+    assert.deepEqual(pingRes.result, {});
+
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 0);
+    assert.ok(elapsed < 3000, `cancelled delegate must abort promptly instead of waiting 20s timeout (took ${elapsed}ms)`);
+    const lines = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(lines.find((m) => m.id === 88), undefined, "cancelled delegate must not emit a response");
+
+    const jobOnDisk = JSON.parse(fs.readFileSync(path.join(stateDir, "jobs", `${post.body.jobId}.json`), "utf8"));
+    assert.equal(jobOnDisk.status, "unknown");
+    assert.match(jobOnDisk.submitAmbiguity ?? "", /cancelled/i);
+  } finally {
+    await fake.close();
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

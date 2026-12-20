@@ -166,9 +166,10 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     return { requestId, target, prompt, timeoutMs }
   }
 
-  async function delegate(args) {
+  async function delegate(args, { signal } = {}) {
     assertConfigured()
     const { requestId, target, prompt, timeoutMs } = validateDelegationArgs(args)
+    if (signal?.aborted) throw toolError('cancelled', 'delegation cancelled before submission')
     const digest = contentDigestOf({ target, prompt, timeoutMs })
 
     const resolveExisting = async (record) => {
@@ -204,6 +205,7 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
 
     const reservation = await ledger.withRequestLock(requestId, async (existing, saveRecord) => {
       if (existing !== null) return resolveExisting(existing)
+      if (signal?.aborted) throw toolError('cancelled', 'delegation cancelled before submission')
 
       const jobId = `job_${randomBytes(16).toString('hex')}`
       const replyToken = randomBytes(32).toString('base64url')
@@ -219,6 +221,10 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       //   3. the filesystem mutex is never held across a 20s network call, so a
       //      crash mid-POST leaves no stale lock behind.
       await ledger.createJob({ jobId, target, prompt, tokenHash, deadlineAt, requestId })
+      if (signal?.aborted) {
+        await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
+        throw toolError('cancelled', 'delegation cancelled before submission')
+      }
       const saved = await saveRecord({ requestId, contentDigest: digest, jobId, createdAt: Date.now() })
       if (saved && saved.created === false) {
         await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
@@ -232,17 +238,42 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     if (reservation.response) return reservation.response
 
     const { jobId, replyToken, deadlineAt } = reservation
+    if (signal?.aborted) {
+      await ledger.settleSubmission(jobId, {
+        outcome: 'cancelled',
+        error: 'delegation cancelled before submission',
+      })
+      notify(`job ${jobId} cancelled before submission`)
+      throw toolError('cancelled', 'delegation cancelled before submission')
+    }
+
     const payload = buildDelegatePayload({ jobId, target, prompt, replyToken, deadlineAt })
+    const redactSubmission = (text) => {
+      let out = String(text ?? '')
+      const tokenVariants = new Set([replyToken])
+      try { tokenVariants.add(encodeURIComponent(replyToken)) } catch { /* ignore */ }
+      for (const variant of [...tokenVariants].sort((a, b) => b.length - a.length)) {
+        if (variant) out = out.split(variant).join('***')
+      }
+      return redact(out, config)
+    }
     const outcome = await postWebhook({
       url: config.webhookUrl,
       key: config.webhookKey,
       payload,
       fetchImpl,
-      redact: (text) => redact(text, config),
+      redact: redactSubmission,
+      signal,
     })
     const job = await ledger.settleSubmission(jobId, outcome)
     if (outcome.outcome === 'rejected') notify(`job ${jobId} rejected with HTTP ${outcome.status}`)
     if (outcome.outcome === 'uncertain') notify(`job ${jobId} submission outcome uncertain`)
+    if (outcome.cancelled || signal?.aborted) {
+      const err = toolError('cancelled', 'delegation cancelled after submission started')
+      err.jobId = job.jobId
+      err.status = job.status
+      throw err
+    }
 
     return {
       ...ledger.publicJob(job),
@@ -324,7 +355,7 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
 
   async function callTool(name, args, options = {}) {
     switch (name) {
-      case 'delegate': return delegate(args)
+      case 'delegate': return delegate(args, options)
       case 'status': return status(args)
       case 'wait': return wait(args, options)
       case 'result': return result(args)

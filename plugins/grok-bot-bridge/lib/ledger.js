@@ -16,8 +16,10 @@
 //     status sweep and an answer racing the same moment cannot both win.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmdirSync,
   statSync,
@@ -26,7 +28,21 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { link, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
+
+const LOCAL_HOST = hostname()
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM means the process exists (owned by another user); ESRCH means gone.
+    return error?.code === 'EPERM'
+  }
+}
 
 export const JOB_STATUSES = ['submitted', 'waiting', 'completed', 'failed', 'timed_out', 'unknown']
 export const TERMINAL_STATUSES = new Set(['completed', 'failed', 'timed_out'])
@@ -167,7 +183,11 @@ export async function withDirLock(lockDir, fn, {
   try {
     mkdirSync(stageDir, { mode: 0o700 })
     stageCreated = true
-    writeFileSync(stageOwner, `${JSON.stringify({ pid: process.pid, gen, createdAt: Date.now() })}\n`, { mode: 0o600 })
+    writeFileSync(
+      stageOwner,
+      `${JSON.stringify({ pid: process.pid, host: LOCAL_HOST, gen, acquiredAt: Date.now() })}\n`,
+      { mode: 0o600 },
+    )
 
     const started = Date.now()
     let attempts = 0
@@ -201,20 +221,34 @@ export async function withDirLock(lockDir, fn, {
           } else {
             const nowMs = Date.now()
             const staleEntries = []
-            let hasFreshEntry = false
+            let hasLiveEntry = false
             for (const entry of entries) {
+              const entryPath = join(lockDir, entry)
               try {
-                const info = statSync(join(lockDir, entry))
-                if (nowMs - info.mtimeMs > staleMs) {
-                  staleEntries.push(entry)
+                const info = statSync(entryPath)
+                if (nowMs - info.mtimeMs <= staleMs) {
+                  hasLiveEntry = true
+                  continue
+                }
+                // Even if mtime exceeds staleMs (e.g. laptop sleep or SIGSTOP),
+                // NEVER steal a lock whose owning process on this host is still alive.
+                let ownerAlive = false
+                try {
+                  const meta = JSON.parse(readFileSync(entryPath, 'utf8'))
+                  if (typeof meta?.pid === 'number' && (!meta.host || meta.host === LOCAL_HOST)) {
+                    ownerAlive = isPidAlive(meta.pid)
+                  }
+                } catch { /* corrupt/unreadable owner file: reclaimable after staleMs */ }
+                if (ownerAlive) {
+                  hasLiveEntry = true
                 } else {
-                  hasFreshEntry = true
+                  staleEntries.push(entry)
                 }
               } catch {
-                hasFreshEntry = true
+                hasLiveEntry = true
               }
             }
-            if (!hasFreshEntry && staleEntries.length > 0) {
+            if (!hasLiveEntry && staleEntries.length > 0) {
               if (typeof onBeforeStaleReclaim === 'function') {
                 await onBeforeStaleReclaim({ lockDir, staleEntries: [...staleEntries] })
               }
@@ -249,7 +283,22 @@ export async function withDirLock(lockDir, fn, {
       }
     }
 
-    return await fn()
+    const ownerPath = join(lockDir, ownerFile)
+    const isHeld = () => {
+      try {
+        return existsSync(ownerPath)
+      } catch {
+        return false
+      }
+    }
+    const assertHeld = () => {
+      if (!isHeld()) {
+        const error = new Error(`ledger lock lost for ${label}`)
+        error.code = 'lock_lost'
+        throw error
+      }
+    }
+    return await fn({ ownerFile, ownerPath, isHeld, assertHeld })
   } finally {
     if (held) {
       let unlinkedMine = false
@@ -366,9 +415,10 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   // dedupe/conflict without posting.
   async function withRequestLock(requestId, fn) {
     assertRequestId(requestId)
-    return withDirLock(requestLockPath(requestId), async () => {
+    return withDirLock(requestLockPath(requestId), async (lock) => {
       const existing = await readRequestRaw(requestId)
       const saveRecord = async (record) => {
+        lock.assertHeld()
         const text = `${JSON.stringify(record, null, 2)}\n`
         const created = await writeTextExclusive(requestPath(requestId), text)
         if (created) return { created: true, record }
@@ -380,13 +430,60 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
 
   async function discardUnpublishedJob(jobId) {
     assertJobId(jobId)
-    await withLock(jobId, async () => {
-      await rm(jobPath(jobId), { force: true })
+    await withLock(jobId, async (lock) => {
+      lock.assertHeld()
+      const current = await readJobRaw(jobId)
+      if (current !== null && !current.corrupt && current.status === 'submitted') {
+        lock.assertHeld()
+        await rm(jobPath(jobId), { force: true })
+      }
     })
   }
 
-  async function writeJob(job) {
+  async function assertJobWritable(jobId, { lock, expectedRevision, nextJob } = {}) {
+    if (lock) lock.assertHeld()
+    const current = await readJobRaw(jobId)
+    if (expectedRevision === null) {
+      if (current !== null) {
+        const error = new Error('job id already exists')
+        error.code = 'job_exists'
+        throw error
+      }
+      return null
+    }
+    if (current !== null && current.corrupt) {
+      const error = new Error(`refusing to overwrite corrupt job ${jobId}`)
+      error.code = 'stale_write'
+      throw error
+    }
+    if (current !== null && TERMINAL_STATUSES.has(current.status)) {
+      const isTerminalAuditUpdate = nextJob !== undefined
+        && TERMINAL_STATUSES.has(nextJob.status)
+        && current.status === nextJob.status
+        && current.finishedAt === nextJob.finishedAt
+        && current.answerBytes === nextJob.answerBytes
+      if (!isTerminalAuditUpdate) {
+        const error = new Error(`refusing to overwrite terminal job ${jobId}`)
+        error.code = 'stale_write'
+        throw error
+      }
+    }
+    if (typeof expectedRevision === 'number') {
+      const currentRev = current ? (current.revision ?? 0) : null
+      if (currentRev !== expectedRevision) {
+        const error = new Error(`refusing stale revision write for job ${jobId}`)
+        error.code = 'stale_write'
+        throw error
+      }
+    }
+    return current
+  }
+
+  async function writeJob(job, { lock, expectedRevision } = {}) {
+    const current = await assertJobWritable(job.jobId, { lock, expectedRevision, nextJob: job })
+    job.revision = (current ? (current.revision ?? 0) : (job.revision ?? 0)) + 1
     job.updatedAt = Date.now()
+    if (lock) lock.assertHeld()
     await writeTextAtomic(jobPath(job.jobId), `${JSON.stringify(job, null, 2)}\n`)
   }
 
@@ -412,14 +509,14 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       lateAnswers: 0,
       invalidAttempts: 0,
     }
-    return withLock(jobId, async () => {
+    return withLock(jobId, async (lock) => {
       const existing = await readJobRaw(jobId)
       if (existing !== null) {
         const error = new Error('job id already exists')
         error.code = 'job_exists'
         throw error
       }
-      await writeJob(job)
+      await writeJob(job, { lock, expectedRevision: null })
       return job
     })
   }
@@ -430,12 +527,15 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   }
 
   // Record the verdict of the one submission POST. accepted → waiting,
-  // rejected → failed (terminal), uncertain → unknown (answerable).
+  // rejected/cancelled → failed (terminal), uncertain → unknown (answerable).
+  // If a non-rejected submission's deadline already passed before settlement,
+  // fold directly to timed_out so delegate() never reports an expired job as live.
   async function settleSubmission(jobId, outcome) {
     assertJobId(jobId)
-    return withLock(jobId, async () => {
+    return withLock(jobId, async (lock) => {
       const job = await readJobRaw(jobId)
       if (job === null || job.corrupt || job.status !== 'submitted') return job
+      const expectedRevision = job.revision ?? 0
       if (outcome.outcome === 'accepted') {
         job.status = 'waiting'
         pushEvent(job, 'submit_accepted', { httpStatus: outcome.status })
@@ -445,13 +545,24 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         if (outcome.preview) job.errorDetail = redact(outcome.preview).slice(0, BODY_PREVIEW_CHARS)
         job.finishedAt = Date.now()
         pushEvent(job, 'submit_rejected', { httpStatus: outcome.status })
+      } else if (outcome.outcome === 'cancelled') {
+        job.status = 'failed'
+        job.error = redact(outcome.error ?? 'delegation cancelled before submission').slice(0, 200)
+        job.finishedAt = Date.now()
+        pushEvent(job, 'submit_cancelled')
       } else {
         job.status = 'unknown'
         job.submitAmbiguity = redact(outcome.error ?? `HTTP ${outcome.status ?? 'unknown'}`).slice(0, 200)
         if (outcome.preview) job.submitAmbiguityDetail = redact(outcome.preview).slice(0, BODY_PREVIEW_CHARS)
         pushEvent(job, 'submit_uncertain', { httpStatus: outcome.status ?? null })
       }
-      await writeJob(job)
+      if (outcome.outcome !== 'rejected' && outcome.outcome !== 'cancelled'
+        && typeof job.deadlineAt === 'number' && Date.now() >= job.deadlineAt) {
+        job.status = 'timed_out'
+        job.finishedAt = Date.now()
+        pushEvent(job, 'deadline_passed')
+      }
+      await writeJob(job, { lock, expectedRevision })
       return job
     })
   }
@@ -465,22 +576,23 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     const expired = typeof job.deadlineAt === 'number' && now >= job.deadlineAt
     const interrupted = job.status === 'submitted' && now - job.updatedAt > SUBMIT_INTERRUPTED_MS
     if (!expired && !interrupted) return job
-    return withLock(jobId, async () => {
+    return withLock(jobId, async (lock) => {
       const fresh = await readJobRaw(jobId)
       if (fresh === null || fresh.corrupt || !ANSWERABLE_STATUSES.has(fresh.status)) return fresh ?? job
+      const expectedRevision = fresh.revision ?? 0
       const freshNow = Date.now()
       if (typeof fresh.deadlineAt === 'number' && freshNow >= fresh.deadlineAt) {
         fresh.status = 'timed_out'
         fresh.finishedAt = freshNow
         pushEvent(fresh, 'deadline_passed')
-        await writeJob(fresh)
+        await writeJob(fresh, { lock, expectedRevision })
         return fresh
       }
       if (fresh.status === 'submitted' && freshNow - fresh.updatedAt > SUBMIT_INTERRUPTED_MS) {
         fresh.status = 'unknown'
         fresh.submitAmbiguity = 'submission interrupted: no verdict was recorded within 30s'
         pushEvent(fresh, 'submit_interrupted')
-        await writeJob(fresh)
+        await writeJob(fresh, { lock, expectedRevision })
         return fresh
       }
       return fresh
@@ -523,7 +635,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     if (bytes > MAX_ANSWER_BYTES) {
       return { disposition: 'too_large', job: await readJobRaw(jobId), bytes }
     }
-    return withLock(jobId, async () => {
+    return withLock(jobId, async (lock) => {
       const job = await readJobRaw(jobId)
       if (job === null) {
         // Archive even for unknown job ids — a misdirected answer is evidence,
@@ -535,6 +647,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       if (job.corrupt) {
         return { disposition: 'corrupt', job }
       }
+      const expectedRevision = job.revision ?? 0
       // The deadline is enforced inside the same lock that accepts answers:
       // a job whose deadline passed is folded to timed_out before any token
       // check, so a valid answer can never resurrect it and a forged one is
@@ -550,8 +663,9 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       if (!match) {
         job.invalidAttempts += 1
         pushEvent(job, 'invalid_answer_attempt')
-        await writeJob(job)
+        await writeJob(job, { lock, expectedRevision })
         if (job.invalidAttempts <= ARCHIVE_KEEP_PER_JOB) {
+          lock.assertHeld()
           await archiveJson(`${jobId}-invalid-${job.invalidAttempts}`, {
             at: Date.now(),
             mode: mode ?? 'success',
@@ -564,18 +678,39 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       if (!ANSWERABLE_STATUSES.has(job.status)) {
         job.lateAnswers += 1
         pushEvent(job, 'late_answer_archived')
-        await writeJob(job)
+        await writeJob(job, { lock, expectedRevision })
         if (job.lateAnswers <= ARCHIVE_KEEP_PER_JOB) {
+          lock.assertHeld()
           await archiveText(`${jobId}-late-${job.lateAnswers}`, body)
         }
         return { disposition: 'late', job }
       }
-      await writeTextAtomic(answerPath(jobId), body)
-      job.status = mode === 'failure' ? 'failed' : 'completed'
+      const nextStatus = mode === 'failure' ? 'failed' : 'completed'
+      // Re-verify lock ownership and canonical non-terminal revision right
+      // before creating answers/<jobId>.txt exclusively (first-write-wins at
+      // the OS filesystem level, impossible for a second writer to overwrite).
+      await assertJobWritable(jobId, { lock, expectedRevision, nextJob: { ...job, status: nextStatus } })
+      const answerCreated = await writeTextExclusive(answerPath(jobId), body)
+      if (!answerCreated) {
+        const canonical = (await readJobRaw(jobId)) ?? job
+        if (canonical && !canonical.corrupt) {
+          const canonicalRev = canonical.revision ?? 0
+          canonical.lateAnswers = (canonical.lateAnswers ?? 0) + 1
+          pushEvent(canonical, 'late_answer_archived')
+          try {
+            await writeJob(canonical, { lock, expectedRevision: canonicalRev })
+          } catch { /* canonical already progressed */ }
+          if (canonical.lateAnswers <= ARCHIVE_KEEP_PER_JOB) {
+            await archiveText(`${jobId}-late-${canonical.lateAnswers}`, body)
+          }
+        }
+        return { disposition: 'late', job: canonical }
+      }
+      job.status = nextStatus
       job.finishedAt = Date.now()
       job.answerBytes = bytes
       pushEvent(job, mode === 'failure' ? 'answer_failed' : 'answer_accepted', { bytes })
-      await writeJob(job)
+      await writeJob(job, { lock, expectedRevision })
       return { disposition: 'accepted', job }
     })
   }
@@ -607,7 +742,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   async function archiveOrphan(jobId, body) {
     const lockDir = join(archiveDir, ORPHAN_LOCK)
     try {
-      return await withDirLock(lockDir, async () => {
+      return await withDirLock(lockDir, async (lock) => {
         let names = []
         try { names = await readdir(archiveDir) } catch { names = [] }
         let count = 0
@@ -628,11 +763,12 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
           return false
         }
         if (bytes - oldBytes + bodyBytes > ORPHAN_MAX_BYTES) return false
+        lock.assertHeld()
         await writeTextAtomic(join(archiveDir, target), body)
         return true
       }, { ...lockOptions, label: ORPHAN_LOCK })
     } catch (error) {
-      if (error?.code === 'lock_timeout') return false
+      if (error?.code === 'lock_timeout' || error?.code === 'lock_lost') return false
       throw error
     }
   }
