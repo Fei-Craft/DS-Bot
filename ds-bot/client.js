@@ -96670,14 +96670,6 @@ var shownPlugins = (view, { ownWindow = false } = {}) => (view?.plugins ?? []).f
 // src/client/plugins-page.js
 var import_react94 = require("react");
 init_i18n();
-function AlertCircleIcon() {
-  return (0, import_react94.createElement)(
-    "svg",
-    { width: 18, height: 18, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-    (0, import_react94.createElement)("circle", { cx: 10, cy: 10, r: 7 }),
-    (0, import_react94.createElement)("path", { d: "M10 6.5v4.2M10 13.4h.01" })
-  );
-}
 function PluginsSkeleton() {
   return (0, import_react94.createElement)(
     "div",
@@ -97893,7 +97885,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react94.createElement)(
         "div",
         { className: "bt-plg-load-error-body" },
-        (0, import_react94.createElement)("span", { className: "bt-plg-load-error-icon" }, (0, import_react94.createElement)(AlertCircleIcon)),
+        (0, import_react94.createElement)("span", { className: "bt-plg-load-error-icon" }, (0, import_react94.createElement)(WarnIcon)),
         (0, import_react94.createElement)("span", { className: "bt-plg-load-error-msg" }, pluginErrorText(error))
       ),
       (0, import_react94.createElement)("button", {

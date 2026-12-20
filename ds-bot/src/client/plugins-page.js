@@ -11,18 +11,12 @@ import { PluginMark, browserMetaFor } from './plugin-marks.js'
 import { isExternalBrowserPlugin } from './browser-plugin-mode.js'
 import {
   CheckIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon,
-  PlusIcon, SpinnerIcon, TrashIcon,
+  PlusIcon, SpinnerIcon, TrashIcon, WarnIcon,
 } from './icons.js'
 import { Segmented } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { isReservedCuaPlugin, isUnsupportedPlatform, pluginText as localizedField, shownPlugins } from './plugin-text.js'
 import { DelayedLoading } from './delayed-loading.js'
-
-function AlertCircleIcon() {
-  return h('svg', { width: 18, height: 18, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-    h('circle', { cx: 10, cy: 10, r: 7 }),
-    h('path', { d: 'M10 6.5v4.2M10 13.4h.01' }))
-}
 
 function PluginsSkeleton() {
   return h('div', { className: 'bt-plg-skeleton', 'aria-busy': true, 'aria-label': t('Loading…') },
@@ -1108,7 +1102,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       : initialLoadError
         ? h('div', { className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
             h('div', { className: 'bt-plg-load-error-body' },
-              h('span', { className: 'bt-plg-load-error-icon' }, h(AlertCircleIcon)),
+              h('span', { className: 'bt-plg-load-error-icon' }, h(WarnIcon)),
               h('span', { className: 'bt-plg-load-error-msg' }, pluginErrorText(error))),
             h('button', {
               type: 'button',
