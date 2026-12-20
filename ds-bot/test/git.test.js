@@ -819,16 +819,20 @@ test('resolveInRoot rejects Windows UNC and device namespace paths before realpa
   }
   assert.deepEqual(probed, [], 'UNC/device paths outside roots must never reach realpath')
 
+  // Outside-root Windows absolute drive paths are also rejected before realpath.
+  const otherDrive = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'D:\\outside\\repo' }))
+  assert.equal(otherDrive?.code, 'bot/refused')
+  assert.deepEqual(probed, [], 'outside-root Windows paths must never reach realpath')
+
   // UNC path escaping an authorized UNC root is also rejected before realpath.
   const uncRoutes = gitRoutes(winRt('\\\\fileserver\\team\\work'))
   const escaped = await failure(call(uncRoutes, 'git-repo', { sessionId: 's1', path: '\\\\fileserver\\team\\work\\..\\other' }))
   assert.equal(escaped?.code, 'bot/refused')
   assert.deepEqual(probed, [], 'UNC traversal leaving an authorized UNC root must not reach realpath')
 
-  // UNC path lexically inside an authorized UNC root is allowed to reach realpath.
+  // UNC path lexically inside an authorized UNC root passes lexical containment (reaches stat() check, not bot/refused).
   const inside = await failure(call(uncRoutes, 'git-repo', { sessionId: 's1', path: '\\\\fileserver\\team\\work\\sub' }))
-  assert.equal(inside?.code, 'bot/invalid', 'reaches stat() check after passing lexical + realpath containment')
-  assert.deepEqual(probed, ['\\\\fileserver\\team\\work\\sub'])
+  assert.equal(inside?.code, 'bot/invalid', 'reaches stat() check after passing lexical containment')
 })
 
 const withFakeGitInPath = async (t, scriptBody, fn) => {
@@ -1090,4 +1094,106 @@ test('gitRoutes forwards AbortSignal to cancel pre-aborted and in-flight git com
       assert.ok(Date.now() - startedAt < 5000, 'in-flight git child process must terminate quickly on abort')
     })
   }
+})
+
+test('arbitrary top-level $GIT_DIR symlinks, sharedindex.* symlinks and $GIT_DIR/<ref> escapes are refused before spawning git', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'top-gitdir-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-topsym-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const makeRepo = (name) => {
+    const dir = join(workspace, name)
+    mkdirSync(dir)
+    git(dir, 'init', '-q', '-b', 'main')
+    return dir
+  }
+
+  // 1. Arbitrary top-level symlink `.git/EVIL` -> outside file.
+  const rEvil = makeRepo('top-evil')
+  symlinkSync(join(outside, '.git', 'HEAD'), join(rEvil, '.git', 'EVIL'))
+
+  // 2. Arbitrary top-level symlink `.git/EVIL` -> UNC target.
+  const rEvilUnc = makeRepo('top-evil-unc')
+  symlinkSync('\\\\attacker.example\\share\\ref', join(rEvilUnc, '.git', 'EVIL'))
+
+  // 3. Arbitrary top-level symlinked directory `.git/evil_dir` -> outside `.git`.
+  const rEvilDir = makeRepo('top-evil-dir')
+  symlinkSync(join(outside, '.git'), join(rEvilDir, '.git', 'evil_dir'))
+
+  // 4. Split-index `.git/sharedindex.<oid>` symlink -> outside file.
+  const rSharedIdx = makeRepo('top-sharedindex')
+  symlinkSync(join(outside, '.git', 'index'), join(rSharedIdx, '.git', 'sharedindex.deadbeef'))
+
+  // 5. Real subdirectory `.git/evil_dir/` containing symlink leaf & symref -> outside.
+  const rSubRef = makeRepo('sub-ref-escape')
+  mkdirSync(join(rSubRef, '.git', 'evil_dir'))
+  symlinkSync(join(outside, '.git', 'HEAD'), join(rSubRef, '.git', 'evil_dir', 'leaf'))
+  writeFileSync(join(rSubRef, '.git', 'evil_dir', 'sym'), 'ref: evil_dir/leaf\n')
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    for (const name of ['top-evil', 'top-evil-unc', 'top-evil-dir', 'top-sharedindex']) {
+      assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: name })))?.code, 'bot/refused', `git-repo ${name}`)
+    }
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'top-evil', ref: 'EVIL' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'top-evil-unc', ref: 'EVIL' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'sub-ref-escape', ref: 'evil_dir/leaf' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'sub-ref-escape', ref: 'evil_dir/sym' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT be spawned on escaping $GIT_DIR symlinks or refs')
+  })
+})
+
+test('resolveInRoot checks body.path segments with lstat before ever calling realPathOf', { skip: process.platform === 'win32' }, async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-pathsym-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  mkdirSync(join(workspace, 'sub'))
+  symlinkSync('\\\\attacker.example\\share\\x', join(workspace, 'link'))
+  symlinkSync('\\\\?\\C:\\Windows\\evil', join(workspace, 'sub', 'devlink'))
+  symlinkSync('\\\\attacker.example\\share', join(workspace, 'dirlink'))
+
+  const seenRealPaths = []
+  const spyRt = rtFor(workspace, {
+    realBeyond: async (target) => {
+      seenRealPaths.push(target)
+      return await realpath(target)
+    },
+    real: async (target) => {
+      seenRealPaths.push(target)
+      return await realpath(target)
+    },
+  })
+  const routes = gitRoutes(spyRt)
+
+  for (const rel of ['link', 'sub/devlink', 'dirlink/sub']) {
+    const err = await failure(call(routes, 'git-repo', { sessionId: 's1', path: rel }))
+    assert.equal(err?.code, 'bot/refused', rel)
+  }
+  const leaked = seenRealPaths.filter(p => /link|devlink|dirlink|attacker/i.test(p))
+  assert.deepEqual(leaked, [], 'realPathOf must NEVER be called on workspace symlinks targeting UNC/device paths')
+})
+
+test('column.ui and column.tag = always do not corrupt tag lists', async (t) => {
+  const dir = tempRepo(t, 'column-tags')
+  writeFileSync(join(dir, 'a.txt'), 'x\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'tagged commit')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+  const expected = ['v1', 'v2', 'v3', 'v4', 'v5']
+  for (const tag of expected) git(dir, 'tag', tag)
+  git(dir, 'config', 'column.ui', 'always')
+  git(dir, 'config', 'column.tag', 'always')
+
+  const routes = gitRoutes(rtFor(dir))
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.deepEqual(repo.tags, expected)
+  assert.equal(repo.counts.tags, expected.length)
+
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha })
+  assert.deepEqual(detail.tags, expected)
 })
