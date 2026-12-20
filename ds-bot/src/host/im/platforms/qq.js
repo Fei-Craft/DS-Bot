@@ -10,7 +10,7 @@ import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
   fileExtension, FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, mediaSignal, readCappedBytes, readJson,
 } from './media.js'
-import { retryDelay, retryWait } from './retry.js'
+import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { boundPeerClose, CLOSE_GRACE_MS, closeOrTerminate, socketClass, terminateSocket } from './socket.js'
 
 const API = 'https://api.sgroup.qq.com'
@@ -764,13 +764,6 @@ export default {
       },
     }
   },
-}
-
-const parseRetryAfter = (headers) => {
-  const raw = headers?.get?.('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
 }
 
 async function api(env, token, path, { method = 'GET', body, signal } = {}) {

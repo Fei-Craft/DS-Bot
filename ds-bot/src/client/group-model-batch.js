@@ -3,7 +3,7 @@
 // member on a local agent keeps that and is reported as skipped instead of being moved
 // onto a DS Bot model; the group's own Session is not a Bot, so it moves through its own
 // host call.
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, modelRefOf } from './bot-model-batch.js'
 
 // Whether an owner already runs on the pick. `effort` undefined means the level was not
