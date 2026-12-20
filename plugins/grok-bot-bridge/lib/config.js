@@ -54,7 +54,7 @@ export function parseIpv6(host) {
       const octets = parseIpv4(tail)
       if (!Array.isArray(octets)) return null
       ipv4Tail = octets
-      input = input.slice(0, lastColon + 1)
+      input = input[lastColon - 1] === ':' ? input.slice(0, lastColon + 1) : input.slice(0, lastColon)
     }
   }
   if ((input.match(/::/g) ?? []).length > 1) return null

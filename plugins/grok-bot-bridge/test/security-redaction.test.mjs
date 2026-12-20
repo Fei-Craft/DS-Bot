@@ -17,9 +17,11 @@ import {
 } from "./harness/bridge-env.mjs";
 import { findLeaks, noLeakIn } from "./harness/helpers.mjs";
 import {
+  ipv6TextIsPublic,
   loadConfig,
   MAX_WEBHOOK_KEY_LEN,
   MAX_WEBHOOK_URL_LEN,
+  parseIpv6,
   redact,
   validateProductionWebhookUrl,
   validateTestHarnessUrl,
@@ -100,6 +102,21 @@ test("production URL validation: rejects the full bypass matrix", () => {
   for (const url of bad) {
     const r = validateProductionWebhookUrl(url);
     assert.equal(r.ok, false, `${url} must be rejected`);
+  }
+});
+
+test("parseIpv6 / ipv6TextIsPublic: handles dotted-IPv4-tail literals with preceding hex groups", () => {
+  assert.deepEqual(parseIpv6("::ffff:8.8.8.8"), [0, 0, 0, 0, 0, 0xffff, 0x0808, 0x0808]);
+  assert.equal(ipv6TextIsPublic("::ffff:8.8.8.8"), true);
+  assert.deepEqual(parseIpv6("0:0:0:0:0:ffff:8.8.8.8"), [0, 0, 0, 0, 0, 0xffff, 0x0808, 0x0808]);
+  assert.equal(ipv6TextIsPublic("0:0:0:0:0:ffff:8.8.8.8"), true);
+  assert.equal(ipv6TextIsPublic("::ffff:127.0.0.1"), false);
+  assert.equal(ipv6TextIsPublic("::ffff:10.0.0.1"), false);
+  assert.equal(ipv6TextIsPublic("::8.8.8.8"), false);
+  assert.equal(ipv6TextIsPublic("::ffff:0:8.8.8.8"), false);
+  assert.equal(ipv6TextIsPublic("64:ff9b::8.8.8.8"), false);
+  for (const bad of [":8.8.8.8", ":::8.8.8.8", "1:2:3:4:5:6::8.8.8.8", "1:2:3:4:5:6:7:8.8.8.8"]) {
+    assert.equal(parseIpv6(bad), null, `${bad} must be rejected as malformed IPv6`);
   }
 });
 

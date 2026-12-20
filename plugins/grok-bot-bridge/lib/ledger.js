@@ -526,6 +526,35 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     if (job.history.length > 40) job.history.splice(0, job.history.length - 40)
   }
 
+  async function readCommittedAnswerMeta(jobId) {
+    const existingAnswer = await readAnswer(jobId)
+    if (existingAnswer === null) return null
+    const existingBytes = Buffer.byteLength(existingAnswer, 'utf8')
+    let finishedAt = Date.now()
+    try {
+      const info = await stat(answerPath(jobId))
+      if (typeof info.mtimeMs === 'number' && Number.isFinite(info.mtimeMs)) {
+        finishedAt = Math.trunc(info.mtimeMs)
+      }
+    } catch { /* fallback to now */ }
+    return { existingAnswer, existingBytes, finishedAt }
+  }
+
+  // Reconcile a half-committed answer (answers/<jobId>.txt was atomically
+  // created after token validation, then the process crashed before writeJob).
+  // Preserves the first-write-wins answer on disk and transitions the job to
+  // terminal completed/failed without overwriting answers/<jobId>.txt.
+  async function reconcileCommittedAnswerInLock(job, { lock, expectedRevision, mode = 'success' }) {
+    const meta = await readCommittedAnswerMeta(job.jobId)
+    if (meta === null) return null
+    job.status = mode === 'failure' ? 'failed' : 'completed'
+    job.finishedAt = meta.finishedAt
+    job.answerBytes = meta.existingBytes
+    pushEvent(job, mode === 'failure' ? 'answer_failed_reconciled' : 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+    await writeJob(job, { lock, expectedRevision })
+    return { job, existingAnswer: meta.existingAnswer, existingBytes: meta.existingBytes }
+  }
+
   // Record the verdict of the one submission POST. accepted → waiting,
   // rejected/cancelled → failed (terminal), uncertain → unknown (answerable).
   // If a non-rejected submission's deadline already passed before settlement,
@@ -536,6 +565,10 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       const job = await readJobRaw(jobId)
       if (job === null || job.corrupt || job.status !== 'submitted') return job
       const expectedRevision = job.revision ?? 0
+      if (existsSync(answerPath(jobId))) {
+        const reconciled = await reconcileCommittedAnswerInLock(job, { lock, expectedRevision })
+        if (reconciled !== null) return reconciled.job
+      }
       if (outcome.outcome === 'accepted') {
         job.status = 'waiting'
         pushEvent(job, 'submit_accepted', { httpStatus: outcome.status })
@@ -567,19 +600,29 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     })
   }
 
-  // Lazily fold a job whose deadline passed into timed_out. Returns the job
-  // unchanged when no transition applies. Safe to call on every read.
+  // Lazily reconcile half-committed answers or fold a job whose deadline passed
+  // into timed_out. Returns the job unchanged when no transition applies.
   async function sweepDeadline(jobId, job) {
     if (job === null || job.corrupt) return job
     if (!ANSWERABLE_STATUSES.has(job.status)) return job
     const now = Date.now()
     const expired = typeof job.deadlineAt === 'number' && now >= job.deadlineAt
-    const interrupted = job.status === 'submitted' && now - job.updatedAt > SUBMIT_INTERRUPTED_MS
-    if (!expired && !interrupted) return job
+    const interrupted = job.status === 'submitted'
+      && typeof job.createdAt === 'number'
+      && now - job.createdAt > SUBMIT_INTERRUPTED_MS
+    const hasCommittedAnswer = existsSync(answerPath(jobId))
+    if (!expired && !interrupted && !hasCommittedAnswer) return job
     return withLock(jobId, async (lock) => {
       const fresh = await readJobRaw(jobId)
       if (fresh === null || fresh.corrupt || !ANSWERABLE_STATUSES.has(fresh.status)) return fresh ?? job
       const expectedRevision = fresh.revision ?? 0
+      // Reconcile an already-committed answer BEFORE checking deadline so a
+      // crash between writing answers/<jobId>.txt and writeJob() never loses
+      // the answer to timed_out.
+      if (existsSync(answerPath(jobId))) {
+        const reconciled = await reconcileCommittedAnswerInLock(fresh, { lock, expectedRevision })
+        if (reconciled !== null) return reconciled.job
+      }
       const freshNow = Date.now()
       if (typeof fresh.deadlineAt === 'number' && freshNow >= fresh.deadlineAt) {
         fresh.status = 'timed_out'
@@ -588,7 +631,9 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         await writeJob(fresh, { lock, expectedRevision })
         return fresh
       }
-      if (fresh.status === 'submitted' && freshNow - fresh.updatedAt > SUBMIT_INTERRUPTED_MS) {
+      if (fresh.status === 'submitted'
+        && typeof fresh.createdAt === 'number'
+        && freshNow - fresh.createdAt > SUBMIT_INTERRUPTED_MS) {
         fresh.status = 'unknown'
         fresh.submitAmbiguity = 'submission interrupted: no verdict was recorded within 30s'
         pushEvent(fresh, 'submit_interrupted')
@@ -648,19 +693,25 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         return { disposition: 'corrupt', job }
       }
       const expectedRevision = job.revision ?? 0
-      // The deadline is enforced inside the same lock that accepts answers:
-      // a job whose deadline passed is folded to timed_out before any token
-      // check, so a valid answer can never resurrect it and a forged one is
-      // still documented — deterministically, regardless of sweep timing.
-      if (ANSWERABLE_STATUSES.has(job.status) && typeof job.deadlineAt === 'number' && Date.now() >= job.deadlineAt) {
-        job.status = 'timed_out'
-        job.finishedAt = Date.now()
-        pushEvent(job, 'deadline_passed')
-      }
+      const hasCommittedAnswer = ANSWERABLE_STATUSES.has(job.status) && existsSync(answerPath(jobId))
       const expected = typeof job.replyTokenHash === 'string' ? job.replyTokenHash : ''
       const match = expected.length === providedTokenHash.length
         && timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(providedTokenHash, 'utf8'))
+
       if (!match) {
+        if (hasCommittedAnswer) {
+          const meta = await readCommittedAnswerMeta(jobId)
+          if (meta !== null) {
+            job.status = 'completed'
+            job.finishedAt = meta.finishedAt
+            job.answerBytes = meta.existingBytes
+            pushEvent(job, 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+          }
+        } else if (ANSWERABLE_STATUSES.has(job.status) && typeof job.deadlineAt === 'number' && Date.now() >= job.deadlineAt) {
+          job.status = 'timed_out'
+          job.finishedAt = Date.now()
+          pushEvent(job, 'deadline_passed')
+        }
         job.invalidAttempts += 1
         pushEvent(job, 'invalid_answer_attempt')
         await writeJob(job, { lock, expectedRevision })
@@ -674,6 +725,50 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
           })
         }
         return { disposition: 'invalid', job }
+      }
+
+      // Helper: reconcile a half-committed answer file already on disk while
+      // the canonical job record is still answerable. Preserves first-write-wins:
+      // an identical retry finishes the commit and returns 'accepted'; a
+      // conflicting body still reconciles the original answer to terminal and
+      // archives the second body as 'late'.
+      const reconcileAnswerRetry = async (targetJob, targetExpectedRev) => {
+        const meta = await readCommittedAnswerMeta(jobId)
+        if (meta === null) return null
+        if (meta.existingAnswer === body) {
+          targetJob.status = mode === 'failure' ? 'failed' : 'completed'
+          targetJob.finishedAt = meta.finishedAt
+          targetJob.answerBytes = meta.existingBytes
+          pushEvent(targetJob, mode === 'failure' ? 'answer_failed_reconciled' : 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+          await writeJob(targetJob, { lock, expectedRevision: targetExpectedRev })
+          return { disposition: 'accepted', job: targetJob, reconciled: true }
+        }
+        targetJob.status = 'completed'
+        targetJob.finishedAt = meta.finishedAt
+        targetJob.answerBytes = meta.existingBytes
+        pushEvent(targetJob, 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+        targetJob.lateAnswers += 1
+        pushEvent(targetJob, 'late_answer_archived')
+        await writeJob(targetJob, { lock, expectedRevision: targetExpectedRev })
+        if (targetJob.lateAnswers <= ARCHIVE_KEEP_PER_JOB) {
+          lock.assertHeld()
+          await archiveText(`${jobId}-late-${targetJob.lateAnswers}`, body)
+        }
+        return { disposition: 'late', job: targetJob }
+      }
+
+      if (hasCommittedAnswer) {
+        const reconciled = await reconcileAnswerRetry(job, expectedRevision)
+        if (reconciled !== null) return reconciled
+      }
+
+      // The deadline is enforced inside the same lock that accepts answers:
+      // a job whose deadline passed (with no already-committed answer on disk)
+      // is folded to timed_out so a late answer can never resurrect it.
+      if (ANSWERABLE_STATUSES.has(job.status) && typeof job.deadlineAt === 'number' && Date.now() >= job.deadlineAt) {
+        job.status = 'timed_out'
+        job.finishedAt = Date.now()
+        pushEvent(job, 'deadline_passed')
       }
       if (!ANSWERABLE_STATUSES.has(job.status)) {
         job.lateAnswers += 1
@@ -693,6 +788,10 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       const answerCreated = await writeTextExclusive(answerPath(jobId), body)
       if (!answerCreated) {
         const canonical = (await readJobRaw(jobId)) ?? job
+        if (canonical && !canonical.corrupt && ANSWERABLE_STATUSES.has(canonical.status)) {
+          const reconciled = await reconcileAnswerRetry(canonical, canonical.revision ?? 0)
+          if (reconciled !== null) return reconciled
+        }
         if (canonical && !canonical.corrupt) {
           const canonicalRev = canonical.revision ?? 0
           canonical.lateAnswers = (canonical.lateAnswers ?? 0) + 1

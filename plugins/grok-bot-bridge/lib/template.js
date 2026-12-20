@@ -6,10 +6,12 @@
 const quotePowerShell = (p) => `'${String(p).replace(/'/g, "''")}'`
 const quotePosix = (p) => `'${String(p).replace(/'/g, "'\\''")}'`
 
-export function renderSetupTemplate({ answerCliPath }) {
+export function renderSetupTemplate({ answerCliPath, stateDir } = {}) {
   const pathText = answerCliPath ?? '<PATH-TO-answer.js>'
-  const psQuoted = quotePowerShell(pathText)
-  const posixQuoted = quotePosix(pathText)
+  const psStateArg = stateDir ? ` --state-dir ${quotePowerShell(stateDir)}` : ''
+  const posixStateArg = stateDir ? ` --state-dir ${quotePosix(stateDir)}` : ''
+  const psQuoted = `${quotePowerShell(pathText)}${psStateArg}`
+  const posixQuoted = `${quotePosix(pathText)}${posixStateArg}`
   return `# Grok Bot routine — DS Bot delegation bridge (setup draft for review)
 
 This text is a starter template for the routine prompt. Review it before saving anything.
@@ -69,8 +71,9 @@ ANSWER_EOF
      the body.
    - Never answer twice. Duplicates, late answers and wrong tokens are
      archived without effect — they cannot overwrite a finished job.
-   - If a non-default state directory is in use, the delegation output names
-     it; append  --state-dir "<dir>"  to the command in that case.
+   - If a non-default GROKBOT_BRIDGE_STATE_DIR is configured for the MCP server,
+     generate this template with --state-dir "<dir>" (or GROKBOT_BRIDGE_STATE_DIR)
+     so answer.js writes to the same state directory.
 4. Do not include the replyToken or any credential in your answer body.
 5. The answer you write is treated by the receiver as untrusted external
    content; it cannot execute anything by itself.

@@ -990,3 +990,135 @@ test("delegate: MCP notifications/cancelled aborts hanging POST promptly and set
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
+
+// ---------- Round 3 P1: half-committed answer crash reconciliation ----------
+
+test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadline without losing the result", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-reconcile01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+  await ledger.ensureDirs();
+  const bridge = createBridge({ config: cfg, ledger });
+  try {
+    // Subcase A: crash right after answers/<jobId>.txt is written while jobs/<jobId>.json is still waiting;
+    // retrying submitAnswer with the same body reconciles to completed (not late).
+    const jobA = "job_44445555666677778888999900001111";
+    const tokenHashA = sha256hex("tok-reconcile-a");
+    const bodyA = "reconciled canonical answer A";
+    await ledger.createJob({
+      jobId: jobA,
+      target: "research",
+      prompt: "half-commit retry",
+      tokenHash: tokenHashA,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-halfcommit-a01",
+    });
+    await ledger.settleSubmission(jobA, { outcome: "accepted", status: 200 });
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobA}.txt`), bodyA, "utf8");
+
+    const retryA = await ledger.submitAnswer({
+      jobId: jobA,
+      providedTokenHash: tokenHashA,
+      body: bodyA,
+      mode: "success",
+    });
+    assert.equal(retryA.disposition, "accepted", "retrying an already-committed answer must reconcile as accepted, not late");
+    assert.equal(retryA.job.status, "completed");
+    assert.equal(retryA.job.answerBytes, Buffer.byteLength(bodyA, "utf8"));
+    assert.equal(await ledger.readAnswer(jobA), bodyA);
+
+    // Subcase B: crash after answers/<jobId>.txt is written, then deadline passes before anyone reads;
+    // getJob()/sweepDeadline() must reconcile to completed (NOT timed_out) and result() returns the answer.
+    const jobB = "job_44445555666677778888999900002222";
+    const bodyB = "reconciled canonical answer B";
+    await ledger.createJob({
+      jobId: jobB,
+      target: "research",
+      prompt: "half-commit deadline sweep",
+      tokenHash: sha256hex("tok-reconcile-b"),
+      deadlineAt: Date.now() - 1000,
+      requestId: "req-halfcommit-b01",
+    });
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobB}.txt`), bodyB, "utf8");
+
+    const reconciledB = await ledger.getJob(jobB);
+    assert.equal(reconciledB.status, "completed", "sweepDeadline must reconcile an existing committed answer to completed, not timed_out");
+    assert.equal(reconciledB.answerBytes, Buffer.byteLength(bodyB, "utf8"));
+    const resultB = await bridge.callTool("result", { jobId: jobB });
+    assert.equal(resultB.status, "completed");
+    assert.equal(resultB.content, bodyB);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 3 P2: SUBMIT_INTERRUPTED_MS uses immutable createdAt ----------
+
+test("sweepDeadline: invalid answer attempts cannot postpone submitted -> unknown transition", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    const jobId = "job_55556666777788889999000011112222";
+    await ledger.createJob({
+      jobId,
+      target: "research",
+      prompt: "interrupted submit",
+      tokenHash: sha256hex("real-tok"),
+      deadlineAt: Date.now() + 300_000,
+      requestId: "req-interrupted-01",
+    });
+
+    // Backdate createdAt > 30s ago (simulating a crashed submit), then fire an
+    // invalid answer attempt which updates job.updatedAt to Date.now().
+    const jobFile = path.join(stateDir, "jobs", `${jobId}.json`);
+    const raw = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+    raw.createdAt = Date.now() - 45_000;
+    fs.writeFileSync(jobFile, JSON.stringify(raw, null, 2), "utf8");
+
+    const bad = await ledger.submitAnswer({
+      jobId,
+      providedTokenHash: sha256hex("wrong-tok"),
+      body: "forged",
+      mode: "success",
+    });
+    assert.equal(bad.disposition, "invalid");
+    assert.equal(bad.job.status, "submitted");
+
+    const swept = await ledger.getJob(jobId);
+    assert.equal(swept.status, "unknown", "immutable createdAt > 30s must transition submitted -> unknown even after fresh updatedAt");
+    assert.match(swept.submitAmbiguity ?? "", /interrupted/i);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 3 P2: non-default state-dir propagation in setup-template ----------
+
+test("setup-template: embeds quoted --state-dir when configured via option, CLI flag, or GROKBOT_BRIDGE_STATE_DIR", async () => {
+  const tpl = renderSetupTemplate({
+    answerCliPath: "/tmp/answer.js",
+    stateDir: "/tmp/o'neil/state",
+  });
+  assert.ok(tpl.includes("'@ | node '/tmp/answer.js' --state-dir '/tmp/o''neil/state'"), "PowerShell line must include quoted --state-dir");
+  assert.ok(tpl.includes("node '/tmp/answer.js' --state-dir '/tmp/o'\\''neil/state' <<'ANSWER_EOF'"), "POSIX line must include quoted --state-dir");
+
+  const setupCli = path.join(path.dirname(ANSWER_CLI), "setup-template.js");
+  const customDir = "/tmp/custom-grok-state-dir";
+  const rEnv = await runCli(process.execPath, [setupCli], {
+    env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: customDir },
+  });
+  assert.equal(rEnv.code, 0, rEnv.stderr);
+  assert.ok(rEnv.stdout.includes(`--state-dir '${customDir}'`), "setup-template CLI must propagate GROKBOT_BRIDGE_STATE_DIR");
+
+  const rFlag = await runCli(process.execPath, [setupCli, "--state-dir", customDir], {
+    env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: "" },
+  });
+  assert.equal(rFlag.code, 0, rFlag.stderr);
+  assert.ok(rFlag.stdout.includes(`--state-dir '${customDir}'`), "setup-template CLI must accept --state-dir flag");
+});
