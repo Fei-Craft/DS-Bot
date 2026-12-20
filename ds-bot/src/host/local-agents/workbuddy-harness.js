@@ -1238,7 +1238,9 @@ export class WorkbuddyHarnessEngine {
     const entry = configEntryOf(configOptions ?? [], 'model')
     if (entry?.type !== 'select') return []
     const thoughtEntry = configEntryOf(configOptions ?? [], 'thought_level')
-    const efforts = thoughtEntry?.type === 'select' ? selectValuesFlattened(thoughtEntry) : []
+    const efforts = thoughtEntry?.type === 'select'
+      ? selectValuesOf(thoughtEntry).map(option => ({ id: option.value, name: option.name }))
+      : []
     const defaultEffort = thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string'
       ? thoughtEntry.currentValue
       : undefined

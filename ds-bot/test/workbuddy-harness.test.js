@@ -662,7 +662,11 @@ test('listModels deletes throwaway probe sessions and attaches reasoning efforts
     const cwd = tempDir('dsb-wb-cwd-')
     const models = await loggedEngine.listModels({ cwd })
     const active = models.find(m => m.id === 'fake/model-large')
-    assert.ok(active?.reasoning?.efforts?.length > 0, 'active model carries thought_level reasoning efforts')
+    assert.deepEqual(active?.reasoning?.efforts, [
+      { id: 'low', name: 'Low' },
+      { id: 'medium', name: 'Medium' },
+      { id: 'high', name: 'High' },
+    ], 'active model carries { id, name } thought_level reasoning efforts')
     assert.equal(active.reasoning.defaultEffort, 'medium')
     const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
     assert.equal(lines.some(m => m.method === 'session/delete'), true, 'probe session is deleted via session/delete')
