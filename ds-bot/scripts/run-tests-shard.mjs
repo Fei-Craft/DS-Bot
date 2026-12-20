@@ -165,8 +165,24 @@ function normalizePathKey(filePath, cwd) {
   return process.platform === 'win32' ? abs.toLowerCase() : abs
 }
 
-function hasReporterArg(args) {
-  return args.some(arg => arg === '--test-reporter' || arg.startsWith('--test-reporter='))
+function countReporterFlags(args) {
+  let reporters = 0
+  let destinations = 0
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--test-reporter') {
+      reporters += 1
+      i += 1
+    } else if (arg.startsWith('--test-reporter=')) {
+      reporters += 1
+    } else if (arg === '--test-reporter-destination') {
+      destinations += 1
+      i += 1
+    } else if (arg.startsWith('--test-reporter-destination=')) {
+      destinations += 1
+    }
+  }
+  return { reporters, destinations }
 }
 
 function readRecordedFailedFiles(reportPath, selected, cwd) {
@@ -219,12 +235,28 @@ export function runShardFiles({
   try {
     const reporterArgs = []
     if (retries > 0) {
-      reportDir = mkdtempSync(join(tmpdir(), 'dsb-shard-report-'))
-      reportPath = join(reportDir, 'failed-files.txt')
-      if (!hasReporterArg(extraArgs)) {
-        reporterArgs.push('--test-reporter=spec', '--test-reporter-destination=stdout')
+      const { reporters, destinations } = countReporterFlags(extraArgs)
+      if (reporters === 0 && destinations === 0) {
+        reportDir = mkdtempSync(join(tmpdir(), 'dsb-shard-report-'))
+        reportPath = join(reportDir, 'failed-files.txt')
+        reporterArgs.push(
+          '--test-reporter=spec',
+          '--test-reporter-destination=stdout',
+          `--test-reporter=${import.meta.url}`,
+          `--test-reporter-destination=${reportPath}`,
+        )
+      } else if (reporters > 0 && destinations === 0) {
+        reportDir = mkdtempSync(join(tmpdir(), 'dsb-shard-report-'))
+        reportPath = join(reportDir, 'failed-files.txt')
+        for (let i = 0; i < reporters; i += 1) {
+          reporterArgs.push('--test-reporter-destination=stdout')
+        }
+        reporterArgs.push(`--test-reporter=${import.meta.url}`, `--test-reporter-destination=${reportPath}`)
+      } else if (reporters > 0 && destinations === reporters) {
+        reportDir = mkdtempSync(join(tmpdir(), 'dsb-shard-report-'))
+        reportPath = join(reportDir, 'failed-files.txt')
+        reporterArgs.push(`--test-reporter=${import.meta.url}`, `--test-reporter-destination=${reportPath}`)
       }
-      reporterArgs.push(`--test-reporter=${import.meta.url}`, `--test-reporter-destination=${reportPath}`)
     }
 
     const initialArgs = [
@@ -232,8 +264,8 @@ export function runShardFiles({
       `--test-concurrency=${String(concurrency)}`,
       `--test-timeout=${String(timeoutMs)}`,
       '--test-force-exit',
-      ...reporterArgs,
       ...extraArgs,
+      ...reporterArgs,
       ...files,
     ]
     const initialRes = spawnSync(process.execPath, initialArgs, { cwd, env, stdio: 'inherit' })

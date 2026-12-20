@@ -2084,6 +2084,24 @@ describe('Windows test shard runner', () => {
         `expected flake warning in logs, got:\n${flakeLogs.join('\n')}`,
       )
 
+      // Custom --test-reporter without --test-reporter-destination still pairs cleanly during retry runs.
+      rmSync(flakyCountPath, { force: true })
+      const customReporterLogs = []
+      const customReporterOutcome = runShardFiles({
+        files: ['flaky.test.js'],
+        concurrency: 1,
+        timeoutMs: 30_000,
+        retries: 1,
+        extraArgs: ['--test-reporter=tap'],
+        cwd: dir,
+        importModule: null,
+        env: cleanEnv,
+        log: line => customReporterLogs.push(line),
+      })
+      assert.equal(customReporterOutcome.status, 0, customReporterLogs.join('\n'))
+      assert.deepEqual(customReporterOutcome.flaked, ['flaky.test.js'])
+      assert.deepEqual(customReporterOutcome.failed, [])
+
       // Persistent failure still exits non-zero even with retries enabled.
       const persistLogs = []
       const persistOutcome = runShardFiles({
