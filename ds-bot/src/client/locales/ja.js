@@ -1748,6 +1748,7 @@ export const JA = {
   "New browser tab": "新しいブラウザタブ",
   "Terminal": "ターミナル",
   "Files": "ファイル",
+  "Start page": "スタートページ",
   "Close side chat": "サイドチャットを閉じる",
   "Delete side chat": "サイドチャットを削除",
   "Ask without interrupting": "現在の作業を止めずに質問する",
