@@ -1573,6 +1573,8 @@ test('General Locations renders DeepSeek Harness team import row when detected a
       const text = textOf(tree)
       assert.match(text, /DeepSeek Harness team/)
       assert.match(text, /Found 4 Bots, 2 group chats in \/tmp\/user-dsh/)
+      const pathEllipsis = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-mid-ellipsis') && textOf(n) === '/tmp/user-dsh')[0]
+      assert.ok(pathEllipsis, 'source path rendered with MiddleEllipsis')
       const importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
       assert.ok(importBtn, 'Import… button rendered')
       assert.equal(importBtn.props.disabled, false)

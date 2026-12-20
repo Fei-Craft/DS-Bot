@@ -1419,4 +1419,92 @@ describe('finding the team', () => {
       },
     )
   })
+
+  test('replace: true rolls back same-ID sessions, keys, attachments, and workspace on abort or writeModelPatch failure and cleans up temp patch files', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-full-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        dsh1: { id: 'dsh1', name: 'Imported1', sessionId: 's-shared' },
+        dsh2: { id: 'dsh2', name: 'Imported2', sessionId: 's-new' },
+      },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'g', 's-shared', 'notes.txt'), 'imported-shared-session')
+    write(join(from, 'sessions', 'g', 's-new', 'notes.txt'), 'imported-new-session')
+    write(join(from, 'attachments', 'ab', 'new-att'), 'imported-attachment')
+    write(join(from, 'bot', 'workspace', 'new-work.txt'), 'imported-work')
+    write(join(from, 'bot', 'workspace', 'keep-work.txt'), 'imported-overwrite-attempt')
+    write(join(from, '.credentials.yaml'), 'DEEPSEEK_API_KEY: imported-key\n')
+    write(join(from, '.env'), 'IMPORTED=1\n')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's-shared', 'notes.txt'), 'existing-shared-session')
+    write(join(to, 'attachments', 'ab', 'keep-att'), 'existing-attachment')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+    write(join(workspace, 'keep-work.txt'), 'existing-work')
+
+    const assertCleanOriginalState = () => {
+      assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+      assert.equal(readFileSync(join(to, 'sessions', 'g', 's-shared', 'notes.txt'), 'utf8'), 'existing-shared-session')
+      assert.equal(existsSync(join(to, 'sessions', 'g', 's-new')), false)
+      assert.equal(readFileSync(join(to, 'attachments', 'ab', 'keep-att'), 'utf8'), 'existing-attachment')
+      assert.equal(existsSync(join(to, 'attachments', 'ab', 'new-att')), false)
+      assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), HOST_CREDENTIALS)
+      assert.equal(existsSync(join(to, '.env')), false)
+      assert.equal(readFileSync(join(workspace, 'keep-work.txt'), 'utf8'), 'existing-work')
+      assert.equal(existsSync(join(workspace, 'new-work.txt')), false)
+      assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+      assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+      assert.deepEqual(staged(to), [])
+    }
+
+    // 1. Abort mid-commit after the shared-ID session is replaced: everything rolls back cleanly.
+    const sharedSessionFile = join(to, 'sessions', 'g', 's-shared', 'notes.txt')
+    let abortedAfterShared = false
+    const abortMidSession = {
+      get aborted() { return abortedAfterShared },
+      throwIfAborted() {
+        if (existsSync(sharedSessionFile) && readFileSync(sharedSessionFile, 'utf8') === 'imported-shared-session') {
+          abortedAfterShared = true
+        }
+        if (abortedAfterShared) throw Object.assign(new Error('cancelled-mid-session'), { name: 'AbortError' })
+      },
+    }
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, profile: 'desktop', replace: true, signal: abortMidSession }),
+      { name: 'AbortError' },
+    )
+    assertCleanOriginalState()
+
+    // 2. writeFile(temp) failure during writeModelPatch cleans up temp file and rolls back every directory.
+    const realWriteFile = disk.promises.writeFile
+    t.mock.method(disk.promises, 'writeFile', async (path, data, options) => {
+      if (typeof path === 'string' && path.includes('.cordis.patch.yml.import-')) {
+        await realWriteFile(path, 'partial', options)
+        throw Object.assign(new Error('simulated ENOSPC on temp patch'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, data, options)
+    })
+    const { importTeam: importWithPatchWriteFailure } = await import('../src/import.mjs?replace-patch-write-failure')
+    await assert.rejects(
+      () => importWithPatchWriteFailure({ from, to, workspace, profile: 'desktop', replace: true }),
+      /simulated ENOSPC on temp patch/u,
+    )
+    assertCleanOriginalState()
+    const leftoverTempPatches = readdirSync(join(to, 'profiles', 'ds-bot')).filter(name => name.includes('.cordis.patch.yml.import-'))
+    assert.deepEqual(leftoverTempPatches, [], 'temp cordis.patch.yml file cleaned up after writeFile failure')
+  })
 })

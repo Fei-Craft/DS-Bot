@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { homedir, hostname } from 'node:os'
-import { join, relative, resolve, win32 } from 'node:path'
+import { dirname, join, relative, resolve, win32 } from 'node:path'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
@@ -443,13 +443,32 @@ async function copySessionDirs(from, to, sessions, signal, seen, each = () => {}
   signal?.throwIfAborted()
 }
 
-async function moveSessionDirs(stage, to, sessions, signal) {
+async function moveSessionDirs(stage, to, sessions, signal, rollback) {
   for (const { id, group } of sessions) {
     signal?.throwIfAborted()
-    await mkdir(join(to, 'sessions', group), { recursive: true })
-    // A copy that stopped can have moved the Session in already.
-    await rm(join(to, 'sessions', group, id), { recursive: true, force: true })
-    await rename(join(stage, 'sessions', group, id), join(to, 'sessions', group, id))
+    const targetDir = join(to, 'sessions', group)
+    const target = join(targetDir, id)
+    const staged = join(stage, 'sessions', group, id)
+    await mkdir(targetDir, { recursive: true })
+    if (rollback !== undefined) {
+      let saved
+      if (existsSync(target)) {
+        saved = join(stage, 'rollback-sessions', group, id)
+        await mkdir(dirname(saved), { recursive: true })
+        await rename(target, saved)
+      }
+      try {
+        await rename(staged, target)
+      } catch (error) {
+        if (saved !== undefined) await rename(saved, target).catch(() => {})
+        throw error
+      }
+      rollback.sessions.push({ target, saved, groupDir: targetDir })
+    } else {
+      // A copy that stopped can have moved the Session in already.
+      await rm(target, { recursive: true, force: true })
+      await rename(staged, target)
+    }
   }
 }
 
@@ -579,20 +598,88 @@ async function onlyHostRecords(file) {
 
 // A key file the data location has already is the user's own, saved there since, and stays;
 // a .credentials.yaml that only the Host wrote is not.
-// Returns 'copied', 'kept', or undefined when the old home has none.
-async function copyKey(from, to, name) {
-  const source = join(from, name)
-  if (!existsSync(source)) return undefined
-  const target = join(to, name)
-  const replace = name === '.credentials.yaml' && existsSync(target) && await onlyHostRecords(target)
-  try {
-    await cp(source, target, { force: replace, errorOnExist: !replace })
-  } catch (error) {
-    if (error?.code === 'ERR_FS_CP_EEXIST') return 'kept'
-    throw error
+// Stages eligible keys into `stage/keys` without modifying `to`.
+async function prepareKeys(from, to, stage) {
+  const keys = []
+  const keptKeys = []
+  const planned = []
+  for (const name of ['.credentials.yaml', '.env']) {
+    const source = join(from, name)
+    if (!existsSync(source)) continue
+    const target = join(to, name)
+    const targetExists = existsSync(target)
+    if (targetExists) {
+      const canReplace = name === '.credentials.yaml' && await onlyHostRecords(target)
+      if (!canReplace) {
+        keptKeys.push(name)
+        continue
+      }
+    }
+    const staged = join(stage, 'keys', name)
+    await mkdir(dirname(staged), { recursive: true })
+    await cp(source, staged)
+    keys.push(name)
+    planned.push({ name, staged, target, replaceExisting: targetExists })
   }
-  if (process.platform !== 'win32') await chmod(target, 0o600)
-  return 'copied'
+  return { keys, keptKeys, planned }
+}
+
+async function commitKeys(stage, planned, rollback) {
+  for (const { name, staged, target, replaceExisting } of planned) {
+    let saved
+    if (rollback !== undefined && existsSync(target)) {
+      saved = join(stage, 'rollback-keys', name)
+      await mkdir(dirname(saved), { recursive: true })
+      await rename(target, saved)
+    }
+    try {
+      if (rollback !== undefined) {
+        await rename(staged, target)
+      } else {
+        await cp(staged, target, { force: replaceExisting, errorOnExist: !replaceExisting })
+      }
+      if (process.platform !== 'win32') await chmod(target, 0o600)
+    } catch (error) {
+      if (saved !== undefined) {
+        await rm(target, { force: true }).catch(() => {})
+        await rename(saved, target).catch(() => {})
+      }
+      throw error
+    }
+    if (rollback !== undefined) rollback.keys.push({ target, saved })
+  }
+}
+
+async function copyNewEntries(fromDir, toDir, created) {
+  await cp(fromDir, toDir, {
+    recursive: true,
+    force: false,
+    filter: async (source) => {
+      const rel = relative(fromDir, source)
+      const target = rel === '' ? toDir : join(toDir, rel)
+      if (created !== undefined) {
+        const exists = await lstat(target).then(() => true, () => false)
+        if (!exists) created.push(target)
+      }
+      return true
+    },
+  })
+}
+
+function firstMissingAncestor(target) {
+  let cur = resolve(target)
+  if (existsSync(cur)) return undefined
+  while (true) {
+    const parent = dirname(cur)
+    if (parent === cur || existsSync(parent)) return cur
+    cur = parent
+  }
+}
+
+async function cleanupCreated(paths) {
+  for (let i = paths.length - 1; i >= 0; i -= 1) {
+    await rm(paths[i], { recursive: true, force: true }).catch(() => {})
+  }
 }
 
 async function prepareModelRows(to, rows) {
@@ -607,8 +694,8 @@ async function prepareModelRows(to, rows) {
 async function writeModelPatch({ dir, file, content }) {
   await mkdir(dir, { recursive: true })
   const temp = join(dir, `.cordis.patch.yml.import-${String(Date.now())}`)
-  await writeFile(temp, content)
   try {
+    await writeFile(temp, content)
     await rename(temp, file)
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {})
@@ -681,28 +768,11 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   if (existsSync(join(from, 'attachments'))) await cpSeen(join(from, 'attachments'), join(stage, 'attachments'), { recursive: true, seen })
 
   signal?.throwIfAborted()
-  await mkdir(workspace, { recursive: true })
-  if (!skipWork && existsSync(join(oldBot, 'workspace'))) {
-    const leave = leaveRegenerable ? path => path.split(/[\\/]/u).some(name => REGENERABLE.has(name)) : undefined
-    // Bots that ran npm or pnpm there leave links, some of them to nothing.
-    const skipped = await copyTree(join(oldBot, 'workspace'), workspace, { force: false, skip: true, signal, leave, seen })
-    if (skipped.length > 0) console.warn('DS Bot: the import skipped what it could not read in the old team workspace:', skipped)
-  }
-  signal?.throwIfAborted()
-  const keys = []
-  const keptKeys = []
-  for (const name of ['.credentials.yaml', '.env']) {
-    const done = await copyKey(from, to, name)
-    if (done === 'copied') keys.push(name)
-    if (done === 'kept') keptKeys.push(name)
-  }
+  const { keys, keptKeys, planned: plannedKeys } = await prepareKeys(from, to, stage)
   if (keptKeys.length > 0) console.warn(`DS Bot: the import kept the ${keptKeys.join(' and ')} that the data location has`)
   const rows = found.profiles.find(entry => entry.name === profile)?.rows ?? []
   const modelPatch = rows.length > 0 ? await prepareModelRows(to, rows) : undefined
 
-  await moveSessionDirs(stage, to, sessions, signal)
-  signal?.throwIfAborted()
-  if (existsSync(join(stage, 'attachments'))) await cp(join(stage, 'attachments'), join(to, 'attachments'), { recursive: true, force: false })
   const targetBot = join(to, 'bot')
   const backupPath = replace && existsSync(targetBot) ? uniqueBackupPath(to) : undefined
   const summary = {
@@ -714,31 +784,97 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   }
   signal?.throwIfAborted()
   await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
-  // Until this rename the data has no new Bot team, so a copy that stopped can run again.
-  if (backupPath !== undefined) {
-    await rename(targetBot, backupPath)
-    let swapped = false
-    try {
-      await rename(join(stage, 'bot'), targetBot)
-      swapped = true
-      if (modelPatch !== undefined) await writeModelPatch(modelPatch)
-    } catch (error) {
-      // Restore the prior bot folder if moving the staged import into place or committing model settings fails.
-      try {
-        if (swapped) await rename(targetBot, join(stage, 'bot'))
-        await rename(backupPath, targetBot)
-      } catch (restoreError) {
-        console.error(restoreError)
-        const message = error instanceof Error ? error.message : String(error)
-        const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
-        throw new Error(`${message} (failed to restore backup from ${backupPath}: ${restoreMessage})`, { cause: error })
-      }
-      throw error
+
+  if (!replace) {
+    signal?.throwIfAborted()
+    await mkdir(workspace, { recursive: true })
+    if (!skipWork && existsSync(join(oldBot, 'workspace'))) {
+      const leave = leaveRegenerable ? path => path.split(/[\\/]/u).some(name => REGENERABLE.has(name)) : undefined
+      // Bots that ran npm or pnpm there leave links, some of them to nothing.
+      const skipped = await copyTree(join(oldBot, 'workspace'), workspace, { force: false, skip: true, signal, leave, seen })
+      if (skipped.length > 0) console.warn('DS Bot: the import skipped what it could not read in the old team workspace:', skipped)
     }
-  } else {
+    signal?.throwIfAborted()
+    await commitKeys(stage, plannedKeys)
+    await moveSessionDirs(stage, to, sessions, signal)
+    signal?.throwIfAborted()
+    if (existsSync(join(stage, 'attachments'))) await cp(join(stage, 'attachments'), join(to, 'attachments'), { recursive: true, force: false })
+    signal?.throwIfAborted()
+    // Until this rename the data has no new Bot team, so a copy that stopped can run again.
     await rm(targetBot, { recursive: true, force: true })
     await rename(join(stage, 'bot'), targetBot)
     if (modelPatch !== undefined) await writeModelPatch(modelPatch)
+    return summary
+  }
+
+  // Transactional replace mode: track every live mutation so abort or failure in any step
+  // restores the prior bot/, sessions/, keys, attachments, workspace, and cordis.patch.yml.
+  const rollback = {
+    workspaceRootCreated: firstMissingAncestor(workspace),
+    workspaceCreated: [],
+    keys: [],
+    sessions: [],
+    attachmentsCreated: [],
+    botBackedUp: false,
+    botSwapped: false,
+  }
+  try {
+    signal?.throwIfAborted()
+    await mkdir(workspace, { recursive: true })
+    if (!skipWork && existsSync(join(oldBot, 'workspace'))) {
+      const leave = leaveRegenerable ? path => path.split(/[\\/]/u).some(name => REGENERABLE.has(name)) : undefined
+      // Bots that ran npm or pnpm there leave links, some of them to nothing.
+      const skipped = await copyTree(join(oldBot, 'workspace'), workspace, { force: false, skip: true, signal, leave, seen, created: rollback.workspaceCreated })
+      if (skipped.length > 0) console.warn('DS Bot: the import skipped what it could not read in the old team workspace:', skipped)
+    }
+    signal?.throwIfAborted()
+    if (backupPath !== undefined) {
+      await rename(targetBot, backupPath)
+      rollback.botBackedUp = true
+    }
+    await commitKeys(stage, plannedKeys, rollback)
+    await moveSessionDirs(stage, to, sessions, signal, rollback)
+    signal?.throwIfAborted()
+    if (existsSync(join(stage, 'attachments'))) {
+      await copyNewEntries(join(stage, 'attachments'), join(to, 'attachments'), rollback.attachmentsCreated)
+    }
+    if (backupPath === undefined) await rm(targetBot, { recursive: true, force: true })
+    await rename(join(stage, 'bot'), targetBot)
+    rollback.botSwapped = true
+    if (modelPatch !== undefined) await writeModelPatch(modelPatch)
+  } catch (error) {
+    let botRestoreError
+    try {
+      if (rollback.botSwapped) {
+        if (rollback.botBackedUp) await rename(targetBot, join(stage, 'bot'))
+        else await rm(targetBot, { recursive: true, force: true })
+      }
+      if (rollback.botBackedUp) await rename(backupPath, targetBot)
+    } catch (restoreError) {
+      botRestoreError = restoreError
+      console.error(restoreError)
+    }
+    await cleanupCreated(rollback.attachmentsCreated)
+    for (let i = rollback.sessions.length - 1; i >= 0; i -= 1) {
+      const { target, saved } = rollback.sessions[i]
+      await rm(target, { recursive: true, force: true }).catch(() => {})
+      if (saved !== undefined) await rename(saved, target).catch((restoreError) => { console.error(restoreError) })
+    }
+    for (let i = rollback.keys.length - 1; i >= 0; i -= 1) {
+      const { target, saved } = rollback.keys[i]
+      await rm(target, { force: true }).catch(() => {})
+      if (saved !== undefined) await rename(saved, target).catch((restoreError) => { console.error(restoreError) })
+    }
+    await cleanupCreated(rollback.workspaceCreated)
+    if (rollback.workspaceRootCreated !== undefined) {
+      await rm(rollback.workspaceRootCreated, { recursive: true, force: true }).catch(() => {})
+    }
+    if (botRestoreError !== undefined) {
+      const message = error instanceof Error ? error.message : String(error)
+      const restoreMessage = botRestoreError instanceof Error ? botRestoreError.message : String(botRestoreError)
+      throw new Error(`${message} (failed to restore backup from ${backupPath}: ${restoreMessage})`, { cause: error })
+    }
+    throw error
   }
   return summary
 }

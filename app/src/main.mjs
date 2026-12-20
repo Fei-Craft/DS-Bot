@@ -1463,7 +1463,7 @@ function handleIpc() {
   })
   ipcMain.handle(IPC.moveData, (event, workspace) => {
     assertWindow(event)
-    return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
+    return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places?.workspace)
   })
   ipcMain.handle(IPC.importStatus, (event) => {
     assertWindow(event)
@@ -1471,7 +1471,7 @@ function handleIpc() {
   })
   ipcMain.handle(IPC.importTeam, (event, workspace) => {
     assertWindow(event)
-    return fixed ? false : importTeamFromSettings(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
+    return fixed ? false : importTeamFromSettings(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places?.workspace)
   })
   // ds-bot's Bot browsers: one webview per lease, in the storage of the Bot's key.
   ipcMain.handle(IPC.browserAcquire, (event, key) => {
@@ -2021,7 +2021,7 @@ function importStatusOf(fixed) {
 // The data moves as a copy while the Host is stopped, and the app starts again on the new
 // folder; after a failed copy it starts again on the old one. The old folder stays.
 async function moveData(workspace) {
-  if (settingsAction || copying !== undefined || stopping || mainWindow === undefined) return false
+  if (settingsAction || copying !== undefined || stopping || mainWindow === undefined || places === undefined) return false
   settingsAction = true
   let to
   try {
@@ -2046,7 +2046,7 @@ async function importTeamFromSettings(workspace) {
   try {
     answer = await askInWindow({
       message: tx('dialog.import.confirm'),
-      detail: tx('dialog.import.detail', { from: initial.from, dataDir: places.dataDir }),
+      detail: tx('dialog.import.detail', { from: initial.from, backupDir: join(places.dataDir, 'bot-backup-*') }),
       buttons: [{ label: tx('btn.importRestart'), primary: true }, { label: tx('btn.cancel') }],
       cancel: 1,
     })

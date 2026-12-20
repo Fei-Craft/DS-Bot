@@ -7,7 +7,7 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
-import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
+import { Choice, MiddleEllipsis, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
@@ -231,11 +231,19 @@ function LocationsSection({ actions, run, readOnly = false }) {
     void runExclusive(() => app.importTeam(team ?? undefined))
   }
   const importHint = importInfo?.available
-    ? t('Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot', {
-      bots: t(importInfo.bots === 1 ? '{count} Bot' : '{count} Bots', { count: importInfo.bots ?? 0 }),
-      groups: t(importInfo.rooms === 1 ? '{count} group chat' : '{count} group chats', { count: importInfo.rooms ?? 0 }),
-      path: importInfo.from ?? '',
-    })
+    ? (() => {
+      const fromPath = importInfo.from ?? ''
+      const pathToken = '\u0000PATH\u0000'
+      const template = t('Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot', {
+        bots: t(importInfo.bots === 1 ? '{count} Bot' : '{count} Bots', { count: importInfo.bots ?? 0 }),
+        groups: t(importInfo.rooms === 1 ? '{count} group chat' : '{count} group chats', { count: importInfo.rooms ?? 0 }),
+        path: pathToken,
+      })
+      const parts = template.split(pathToken)
+      return parts.length === 2
+        ? [parts[0], h(MiddleEllipsis, { key: 'path', text: fromPath, kind: 'path' }), parts[1]]
+        : template.replaceAll(pathToken, fromPath)
+    })()
     : null
   return h(SetSection, { title: t('Locations'), className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
     h(SetRow, { label: t('Team workspace'), settingId: 'team-workspace' },

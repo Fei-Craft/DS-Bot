@@ -106832,11 +106832,17 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     if (importDisabled || typeof app?.importTeam !== "function") return;
     void runExclusive(() => app.importTeam(team ?? void 0));
   };
-  const importHint = importInfo?.available ? t("Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot", {
-    bots: t(importInfo.bots === 1 ? "{count} Bot" : "{count} Bots", { count: importInfo.bots ?? 0 }),
-    groups: t(importInfo.rooms === 1 ? "{count} group chat" : "{count} group chats", { count: importInfo.rooms ?? 0 }),
-    path: importInfo.from ?? ""
-  }) : null;
+  const importHint = importInfo?.available ? (() => {
+    const fromPath = importInfo.from ?? "";
+    const pathToken = "\0PATH\0";
+    const template = t("Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot", {
+      bots: t(importInfo.bots === 1 ? "{count} Bot" : "{count} Bots", { count: importInfo.bots ?? 0 }),
+      groups: t(importInfo.rooms === 1 ? "{count} group chat" : "{count} group chats", { count: importInfo.rooms ?? 0 }),
+      path: pathToken
+    });
+    const parts = template.split(pathToken);
+    return parts.length === 2 ? [parts[0], (0, import_react107.createElement)(MiddleEllipsis, { key: "path", text: fromPath, kind: "path" }), parts[1]] : template.replaceAll(pathToken, fromPath);
+  })() : null;
   return (0, import_react107.createElement)(
     SettingSection,
     { title: t("Locations"), className: "bt-set-places", tour: "locations", settingId: "locations" },
