@@ -2,7 +2,7 @@
 // control of its own is not a link to a page but the page's own row, alive in the window.
 // One setting shows its row alone; a page, a Bot or a group opens in place, and whatever it
 // leads to opens there too.
-import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
@@ -21,14 +21,26 @@ const quoted = text => (typeof CSS !== 'undefined' && typeof CSS.escape === 'fun
   ? CSS.escape(text)
   // eslint-disable-next-line no-control-regex
   : text.replace(/[\0-\x1f\x7f"\\]/g, ch => `\\${ch.codePointAt(0).toString(16)} `))
-/** The first selector that finds a setting on its page, or undefined while it is not there. */
-export function settingSelector(box, settingId) {
+function settingSelectorMatch(box, settingId) {
   const raw = String(settingId ?? '')
   if (!box || raw === '') return undefined
-  const selectors = ['data-setting', 'data-item', 'data-diagnostic-item'].map(name => `[${name}="${quoted(raw)}"]`)
-  return [...selectors, STAND_INS[raw]].filter(Boolean).find((selector) => {
+  const direct = ['data-setting', 'data-item', 'data-diagnostic-item'].map(name => `[${name}="${quoted(raw)}"]`)
+  const matchedDirect = direct.find((selector) => {
     try { return box.querySelector?.(selector) != null } catch { return false }
   })
+  if (matchedDirect) return { selector: matchedDirect, direct: true }
+  const standIn = STAND_INS[raw]
+  if (standIn) {
+    try {
+      if (box.querySelector?.(standIn) != null) return { selector: standIn, direct: false }
+    } catch { return undefined }
+  }
+  return undefined
+}
+
+/** The first selector that finds a setting on its page, or undefined while it is not there. */
+export function settingSelector(box, settingId) {
+  return settingSelectorMatch(box, settingId)?.selector
 }
 
 // A page whose row never comes (it needs something this computer does not have) is shown whole.
@@ -76,9 +88,14 @@ function useLive({ env, start }) {
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
   }), [env.actions, go])
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const run = useCallback(promise => Promise.resolve(promise)
-    .then(() => { setError(''); return true })
-    .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
+    .then(() => { if (mounted.current) setError(''); return true })
+    .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false }), [])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
     env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
@@ -111,17 +128,67 @@ export function LiveSettings({ hits, env }) {
   const scope = useId().replace(/[^\w-]/g, '')
   const box = useRef(null)
   const ids = hits.map(hit => hit.settingId)
+  const idsKey = ids.join(' ')
   const [found, setFound] = useState('')
   const [late, setLate] = useState(false)
   useLayoutEffect(() => {
-    const look = () => setFound([...new Set(ids.map(id => settingSelector(box.current, id)).filter(Boolean))].join(','))
-    look()
-    if (typeof MutationObserver !== 'function') return undefined
-    const observer = new MutationObserver(look)
-    observer.observe(box.current, { childList: true, subtree: true })
-    const timer = setTimeout(() => setLate(true), GIVE_UP_MS)
-    return () => { observer.disconnect(); clearTimeout(timer) }
-  }, [ids.join(' ')])
+    setLate(false)
+    let observer = null
+    let giveUpTimer = 0
+    let upgradeTimer = 0
+    const clearGiveUp = () => {
+      if (!giveUpTimer) return
+      clearTimeout(giveUpTimer)
+      giveUpTimer = 0
+    }
+    const clearUpgrade = () => {
+      if (!upgradeTimer) return
+      clearTimeout(upgradeTimer)
+      upgradeTimer = 0
+    }
+    const disconnect = () => {
+      if (!observer) return
+      observer.disconnect()
+      observer = null
+    }
+    const armUpgrade = () => {
+      if (upgradeTimer) return
+      // A stand-in row stays visible while waiting for the direct row to mount; stop observing
+      // if it never upgrades so unrelated page mutations do not keep re-querying.
+      upgradeTimer = setTimeout(() => {
+        upgradeTimer = 0
+        disconnect()
+      }, GIVE_UP_MS)
+    }
+    const look = () => {
+      const matches = ids.map(id => settingSelectorMatch(box.current, id))
+      const nextFound = [...new Set(matches.map(match => match?.selector).filter(Boolean))].join(',')
+      const allDirect = ids.length > 0 && matches.every(match => match?.direct === true)
+      setFound(nextFound)
+      if (nextFound !== '') clearGiveUp()
+      if (allDirect) {
+        clearUpgrade()
+        disconnect()
+      } else if (nextFound !== '') {
+        armUpgrade()
+      }
+      return { nextFound, allDirect }
+    }
+    const { nextFound, allDirect } = look()
+    if (allDirect) return () => { clearGiveUp(); clearUpgrade() }
+    if (nextFound === '') {
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = 0
+        setLate(true)
+        disconnect()
+      }, GIVE_UP_MS)
+    }
+    if (typeof MutationObserver === 'function' && box.current) {
+      observer = new MutationObserver(look)
+      observer.observe(box.current, { childList: true, subtree: true })
+    }
+    return () => { disconnect(); clearGiveUp(); clearUpgrade() }
+  }, [idsKey])
   const alone = !live.moved && found !== ''
   return h('div', { className: 'bt-live', 'data-live': scope, 'data-wait': !live.moved && found === '' && !late ? '' : undefined, 'aria-busy': found === '' && !late ? true : undefined },
     alone ? h('style', null, aloneStyle(scope, found)) : null,

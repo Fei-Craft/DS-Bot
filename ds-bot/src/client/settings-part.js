@@ -192,23 +192,28 @@ function LocationsSection({ actions, run, readOnly = false }) {
   // a later team workspace must not finish before an earlier one.
   const [moving, setMoving] = useState(false)
   const busy = useRef(false)
+  const mounted = useRef(true)
   useEffect(() => {
+    mounted.current = true
+    let active = true
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return
       setTeam(info?.team ?? null)
       if (app === undefined && info?.data) setData({ path: info.data, fixed: true })
     }).catch(() => {})
-    if (app !== undefined) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {})
+    if (app !== undefined) void Promise.resolve(app.dataLocation()).then((info) => { if (active) setData(info) }).catch(() => {})
+    return () => { active = false; mounted.current = false }
   }, [])
   const pickTeam = (path) => {
     if (busy.current || readOnly) return undefined
     busy.current = true
     setMoving(true)
     return run(Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
-      setTeam(answer.team)
       app?.teamWorkspaceChanged(answer.team)
+      if (mounted.current) setTeam(answer.team)
     }).finally(() => {
       busy.current = false
-      setMoving(false)
+      if (mounted.current) setMoving(false)
     }))
   }
   return h(SetSection, { title: t('Locations'), className: 'bt-set-places', tour: 'locations', settingId: 'locations' },

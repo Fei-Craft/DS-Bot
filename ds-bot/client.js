@@ -106755,25 +106755,35 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const [data, setData] = (0, import_react107.useState)(null);
   const [moving, setMoving] = (0, import_react107.useState)(false);
   const busy = (0, import_react107.useRef)(false);
+  const mounted2 = (0, import_react107.useRef)(true);
   (0, import_react107.useEffect)(() => {
+    mounted2.current = true;
+    let active = true;
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return;
       setTeam(info?.team ?? null);
       if (app === void 0 && info?.data) setData({ path: info.data, fixed: true });
     }).catch(() => {
     });
-    if (app !== void 0) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {
+    if (app !== void 0) void Promise.resolve(app.dataLocation()).then((info) => {
+      if (active) setData(info);
+    }).catch(() => {
     });
+    return () => {
+      active = false;
+      mounted2.current = false;
+    };
   }, []);
   const pickTeam = (path2) => {
     if (busy.current || readOnly) return void 0;
     busy.current = true;
     setMoving(true);
     return run2(Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
-      setTeam(answer.team);
       app?.teamWorkspaceChanged(answer.team);
+      if (mounted2.current) setTeam(answer.team);
     }).finally(() => {
       busy.current = false;
-      setMoving(false);
+      if (mounted2.current) setMoving(false);
     }));
   };
   return (0, import_react107.createElement)(
@@ -107216,17 +107226,30 @@ var STAND_INS = {
   "ws-fetch-billing": '[data-setting="ws-fetch-provider"]'
 };
 var quoted2 = (text) => typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(text) : text.replace(/[\0-\x1f\x7f"\\]/g, (ch) => `\\${ch.codePointAt(0).toString(16)} `);
-function settingSelector(box, settingId) {
+function settingSelectorMatch(box, settingId) {
   const raw = String(settingId ?? "");
   if (!box || raw === "") return void 0;
-  const selectors = ["data-setting", "data-item", "data-diagnostic-item"].map((name) => `[${name}="${quoted2(raw)}"]`);
-  return [...selectors, STAND_INS[raw]].filter(Boolean).find((selector) => {
+  const direct = ["data-setting", "data-item", "data-diagnostic-item"].map((name) => `[${name}="${quoted2(raw)}"]`);
+  const matchedDirect = direct.find((selector) => {
     try {
       return box.querySelector?.(selector) != null;
     } catch {
       return false;
     }
   });
+  if (matchedDirect) return { selector: matchedDirect, direct: true };
+  const standIn = STAND_INS[raw];
+  if (standIn) {
+    try {
+      if (box.querySelector?.(standIn) != null) return { selector: standIn, direct: false };
+    } catch {
+      return void 0;
+    }
+  }
+  return void 0;
+}
+function settingSelector(box, settingId) {
+  return settingSelectorMatch(box, settingId)?.selector;
 }
 var GIVE_UP_MS = 2500;
 function liveBlocks(rows2, catalog) {
@@ -107262,11 +107285,18 @@ function useLive2({ env, start }) {
   const actions = (0, import_react108.useMemo)(() => new Proxy(env.actions, {
     get: (target, key) => key === "openSettings" ? go : DOORS[key] && target[key] ? (id) => go(DOORS[key], typeof id === "string" ? id : null) : target[key]
   }), [env.actions, go]);
+  const mounted2 = (0, import_react108.useRef)(true);
+  (0, import_react108.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
   const run2 = (0, import_react108.useCallback)((promise) => Promise.resolve(promise).then(() => {
-    setError("");
+    if (mounted2.current) setError("");
     return true;
   }).catch((failure) => {
-    setError(failure?.message ?? String(failure));
+    if (mounted2.current) setError(failure?.message ?? String(failure));
     return false;
   }), []);
   return {
@@ -107298,20 +107328,72 @@ function LiveSettings({ hits, env }) {
   const scope = (0, import_react108.useId)().replace(/[^\w-]/g, "");
   const box = (0, import_react108.useRef)(null);
   const ids = hits.map((hit) => hit.settingId);
+  const idsKey = ids.join(" ");
   const [found, setFound] = (0, import_react108.useState)("");
   const [late, setLate] = (0, import_react108.useState)(false);
   (0, import_react108.useLayoutEffect)(() => {
-    const look = () => setFound([...new Set(ids.map((id) => settingSelector(box.current, id)).filter(Boolean))].join(","));
-    look();
-    if (typeof MutationObserver !== "function") return void 0;
-    const observer2 = new MutationObserver(look);
-    observer2.observe(box.current, { childList: true, subtree: true });
-    const timer3 = setTimeout(() => setLate(true), GIVE_UP_MS);
-    return () => {
-      observer2.disconnect();
-      clearTimeout(timer3);
+    setLate(false);
+    let observer2 = null;
+    let giveUpTimer = 0;
+    let upgradeTimer = 0;
+    const clearGiveUp = () => {
+      if (!giveUpTimer) return;
+      clearTimeout(giveUpTimer);
+      giveUpTimer = 0;
     };
-  }, [ids.join(" ")]);
+    const clearUpgrade = () => {
+      if (!upgradeTimer) return;
+      clearTimeout(upgradeTimer);
+      upgradeTimer = 0;
+    };
+    const disconnect = () => {
+      if (!observer2) return;
+      observer2.disconnect();
+      observer2 = null;
+    };
+    const armUpgrade = () => {
+      if (upgradeTimer) return;
+      upgradeTimer = setTimeout(() => {
+        upgradeTimer = 0;
+        disconnect();
+      }, GIVE_UP_MS);
+    };
+    const look = () => {
+      const matches = ids.map((id) => settingSelectorMatch(box.current, id));
+      const nextFound2 = [...new Set(matches.map((match) => match?.selector).filter(Boolean))].join(",");
+      const allDirect2 = ids.length > 0 && matches.every((match) => match?.direct === true);
+      setFound(nextFound2);
+      if (nextFound2 !== "") clearGiveUp();
+      if (allDirect2) {
+        clearUpgrade();
+        disconnect();
+      } else if (nextFound2 !== "") {
+        armUpgrade();
+      }
+      return { nextFound: nextFound2, allDirect: allDirect2 };
+    };
+    const { nextFound, allDirect } = look();
+    if (allDirect) return () => {
+      clearGiveUp();
+      clearUpgrade();
+    };
+    if (nextFound === "") {
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = 0;
+        setLate(true);
+        disconnect();
+      }, GIVE_UP_MS);
+    }
+    if (typeof MutationObserver === "function" && box.current) {
+      observer2 = new MutationObserver(look);
+      observer2.observe(box.current, { childList: true, subtree: true });
+    }
+    return () => {
+      disconnect();
+      clearGiveUp();
+      clearUpgrade();
+    };
+  }, [idsKey]);
   const alone = !live2.moved && found !== "";
   return (0, import_react108.createElement)(
     "div",
@@ -109729,12 +109811,32 @@ function useWindowSize() {
   }, []);
   return size;
 }
-function pagesBox({ width, height }, fit3) {
+var ZERO_CHROME = { chromeTop: 0, overlayTop: 0 };
+function readChromeOffsets() {
+  if (typeof document === "undefined" || !document.body || typeof getComputedStyle !== "function") return ZERO_CHROME;
   const style = getComputedStyle(document.body);
-  const read = (name) => Number.parseFloat(style.getPropertyValue(name)) || 0;
-  if (width <= PHONE) return { width, height: height - read("--bt-chrome-top"), y: 0, radius: 0 };
-  const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
-  return { width: Math.min(1100, width - 48), height: fit3 === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit3 + 10)), y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
+  return {
+    chromeTop: Number.parseFloat(style.getPropertyValue("--bt-chrome-top")) || 0,
+    overlayTop: Number.parseFloat(style.getPropertyValue("--bt-overlay-top")) || 0
+  };
+}
+function useChromeOffsets() {
+  const [offsets, setOffsets] = (0, import_react111.useState)(ZERO_CHROME);
+  (0, import_react111.useEffect)(() => {
+    const sync2 = () => {
+      const next = readChromeOffsets();
+      setOffsets((prev) => prev.chromeTop === next.chromeTop && prev.overlayTop === next.overlayTop ? prev : next);
+    };
+    sync2();
+    window.addEventListener("resize", sync2);
+    return () => window.removeEventListener("resize", sync2);
+  }, []);
+  return offsets;
+}
+function pagesBox({ width, height }, fit3, { chromeTop = 0, overlayTop = 0 } = ZERO_CHROME) {
+  if (width <= PHONE) return { width, height: height - chromeTop, y: 0, radius: 0 };
+  const tall = Math.min(820, height - 2 * Math.max(32, overlayTop));
+  return { width: Math.min(1100, width - 48), height: fit3 === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit3 + 10)), y: Math.round((height - chromeTop - tall) / 2), radius: 26 };
 }
 function useHeld(read, deps) {
   const [value, setValue] = (0, import_react111.useState)(null);
@@ -109758,14 +109860,25 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const [plugins] = useHeld(() => asking ? actions.pluginsList?.(false) : void 0, [actions.pluginsList, asking]);
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
+  const mounted2 = (0, import_react111.useRef)(true);
+  (0, import_react111.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
   return (0, import_react111.useMemo)(() => ({
     proxy: bridge3?.proxy && proxy ? { value: proxy, save: async (patch) => {
       const next = { ...proxyOf(await bridge3.proxy.get()), ...patch };
-      setProxy(proxyOf(await bridge3.proxy.set(next), next));
+      const saved = proxyOf(await bridge3.proxy.set(next), next);
+      if (!mounted2.current) return;
+      setProxy(saved);
       onSaved();
     } } : null,
     telemetry: telemetry && typeof actions.telemetryUpdate === "function" ? { value: telemetry, save: async (patch) => {
-      setTelemetry(await actions.telemetryUpdate(patch));
+      const saved = await actions.telemetryUpdate(patch);
+      if (!mounted2.current) return;
+      setTelemetry(saved);
       onSaved();
     } } : null,
     notify: ownWindow ? { on: notify2.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
@@ -109868,6 +109981,14 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const context = (0, import_react111.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
   const catalog = (0, import_react111.useMemo)(() => intentCatalog(context), [context]);
   const screen = useWindowSize();
+  const chrome = useChromeOffsets();
+  const mounted2 = (0, import_react111.useRef)(true);
+  (0, import_react111.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
   const [entry] = (0, import_react111.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react111.useState)("idle");
   const [rows2, setRows] = (0, import_react111.useState)([]);
@@ -110025,6 +110146,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph();
     const before = changes.map(({ control }) => ({ control, value: control.value }));
     const { saved, failed } = await saveChanges(changes);
+    if (!mounted2.current) return;
     const kept = new Set(saved.map(({ control }) => control.id));
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])));
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) });
@@ -110164,7 +110286,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     return () => observer2.disconnect();
   }, [drop, phase]);
   const top = Math.round(roomy ? Math.max(36, screen.height * 0.07) : Math.max(56, screen.height * 0.22));
-  const box = paged ? pagesBox(screen, filled ? null : fit3) : null;
+  const box = paged ? pagesBox(screen, filled ? null : fit3, chrome) : null;
   const shape = box ?? (drop ? { width: dropWidth, height: 48, radius: 24, y: top + 6 } : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full2, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top });
   const env = {
     roster,
@@ -110231,7 +110353,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       import_react111.Fragment,
       null,
       phase === "done" ? (0, import_react111.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react111.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
-      (0, import_react111.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), onClick: onClose }, (0, import_react111.createElement)(CloseIcon))
+      (0, import_react111.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), disabled: phase === "saving", onClick: () => {
+        if (phase !== "saving") onClose();
+      } }, (0, import_react111.createElement)(CloseIcon))
     ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
   );
   const list = filled || needsModel && !paged;

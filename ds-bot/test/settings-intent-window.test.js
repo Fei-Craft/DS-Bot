@@ -18,7 +18,7 @@ const { outputFiles } = await build({
     contents: `
       export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
-      export { liveBlocks } from './src/client/settings-live.js'
+      export { LiveSettings, liveBlocks, settingSelector } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
     `,
@@ -46,7 +46,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
+const { LiveSettings, SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, settingSelector } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -683,4 +683,174 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.deepEqual(at(50, 20), [128, 128])
   assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
+})
+
+test('in paged mode, the close button is locked while a save is under way and keeps failure alerts and Undo', async () => {
+  let failBot
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+    more: { updateBot: () => new Promise((_, fail) => { failBot = () => fail(new Error('Not now')) }) },
+  })
+  await ui.type('dark, and call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  const closeBtn = ui.$('.bt-settings-close')
+  assert.equal(closeBtn.disabled, true)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 0)
+  await act(async () => failBot())
+  assert.equal(ui.phase(), 'plan')
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Not now'])
+  assert.ok(ui.$('.bt-intent-foot .bt-intent-said button'), 'Undo stays available after partial failure')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
+})
+
+test('typing in paged Settings does not call getComputedStyle(document.body) during render, and resize refreshes offsets', async (t) => {
+  const original = globalThis.getComputedStyle
+  let bodyReads = 0
+  const spy = (node, ...rest) => {
+    if (node === window.document.body) bodyReads += 1
+    return original.call(window, node, ...rest)
+  }
+  globalThis.getComputedStyle = spy
+  window.getComputedStyle = spy
+  t.after(() => {
+    globalThis.getComputedStyle = original
+    window.getComputedStyle = original
+  })
+  const ui = await open({ page: 'appearance' })
+  await ui.wait(30)
+  assert.ok(bodyReads >= 1, 'initial mount effect reads chrome offsets')
+  bodyReads = 0
+  for (const text of ['f', 'fo', 'fon', 'font']) {
+    await ui.type(text)
+  }
+  assert.equal(bodyReads, 0, 'typing triggers zero synchronous getComputedStyle(document.body) calls')
+  await act(async () => { window.dispatchEvent(new window.Event('resize')) })
+  assert.equal(bodyReads, 1, 'window resize refreshes cached chrome offsets')
+})
+
+test('LiveSettings resets late across same-page queries after timeout and disconnects MutationObserver on direct resolution', async (t) => {
+  const RealObserver = globalThis.MutationObserver
+  const created = []
+  class TrackingObserver extends RealObserver {
+    constructor(callback) {
+      super(callback)
+      this.disconnected = false
+      created.push(this)
+    }
+    disconnect() {
+      this.disconnected = true
+      return super.disconnect()
+    }
+  }
+  globalThis.MutationObserver = TrackingObserver
+  window.MutationObserver = TrackingObserver
+  t.after(() => {
+    globalThis.MutationObserver = RealObserver
+    window.MutationObserver = RealObserver
+  })
+
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: { openSettings() {}, closeSettings() {}, setPrefs: async () => {}, folders: async () => ({ team: '/work' }) },
+    dsh: { items: [{ id: 'composer-enter' }], sections: [], renderSlot: () => null },
+  }
+  const renderLive = hits => act(async () => root.render(React.createElement(LiveSettings, { hits, env })))
+  const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
+
+  // 1. Direct match on initial render skips attaching a MutationObserver.
+  await renderLive([{ page: 'general', settingId: 'enter-send', title: 'Enter sends message' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
+  assert.equal(created.length, 0, 'no MutationObserver attached when all requested IDs match directly')
+
+  // 2. STAND_INS match keeps observer active until direct row arrives, then disconnects.
+  created.length = 0
+  await renderLive([{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }])
+  assert.equal(settingSelector(host.querySelector('.bt-live-page'), 'enter-while-running'), '[data-item="composer-enter"]')
+  assert.equal(created.length, 1, 'STAND_INS fallback keeps observer active for direct upgrade')
+  assert.equal(created[0].disconnected, false)
+  await act(async () => {
+    const directRow = window.document.createElement('div')
+    directRow.setAttribute('data-setting', 'enter-while-running')
+    host.querySelector('.bt-live-page').append(directRow)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(created[0].disconnected, true, 'observer disconnects once direct selector resolves')
+
+  // 3. After GIVE_UP_MS (2500 ms), switching to another setting on the same page resets late to false.
+  created.length = 0
+  await renderLive([{ page: 'general', settingId: 'missing-first', title: 'Missing first' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true)
+  assert.equal(created.length, 1)
+  await wait(2_600)
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'gives up after 2500 ms')
+  assert.equal(created[0].disconnected, true, 'disconnects observer on timeout')
+
+  await renderLive([{ page: 'general', settingId: 'missing-second', title: 'Missing second' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'late resets to false on same-page query change')
+  assert.equal(created.length, 2)
+  assert.equal(created[1].disconnected, false)
+
+  // Resolving via mutation disconnects the observer and clears data-wait.
+  await act(async () => {
+    const row = window.document.createElement('div')
+    row.setAttribute('data-setting', 'missing-second')
+    host.querySelector('.bt-live-page').append(row)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
+  assert.equal(created[1].disconnected, true)
+})
+
+test('unmounting Settings while async saves or fetches are in flight causes no post-unmount updates', async (t) => {
+  let resolveProxySet
+  let resolveFolders
+  let resolvePrefs
+  globalThis.dsBotApp = {
+    dataLocation: () => new Promise(() => {}),
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: next => new Promise((done) => { resolveProxySet = () => done(next) }),
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  const consoleErrors = []
+  const origError = console.error
+  console.error = (...args) => { consoleErrors.push(args.join(' ')) }
+  t.after(() => { console.error = origError })
+
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'network-proxy-address', value: 'http://new.test:7890' }], note: '' }),
+    more: {
+      folders: () => new Promise((done) => { resolveFolders = () => done({ team: '/work', data: '/data' }) }),
+      setPrefs: () => new Promise((done) => { resolvePrefs = done }),
+    },
+  })
+  await ui.type('dark and proxy')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  await ui.close()
+
+  await act(async () => {
+    resolveFolders?.()
+    resolveProxySet?.()
+    resolvePrefs?.()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(consoleErrors, [])
 })

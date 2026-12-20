@@ -59,14 +59,35 @@ function useWindowSize() {
   return size
 }
 
+const ZERO_CHROME = { chromeTop: 0, overlayTop: 0 }
+function readChromeOffsets() {
+  if (typeof document === 'undefined' || !document.body || typeof getComputedStyle !== 'function') return ZERO_CHROME
+  const style = getComputedStyle(document.body)
+  return {
+    chromeTop: Number.parseFloat(style.getPropertyValue('--bt-chrome-top')) || 0,
+    overlayTop: Number.parseFloat(style.getPropertyValue('--bt-overlay-top')) || 0,
+  }
+}
+function useChromeOffsets() {
+  const [offsets, setOffsets] = useState(ZERO_CHROME)
+  useEffect(() => {
+    const sync = () => {
+      const next = readChromeOffsets()
+      setOffsets(prev => (prev.chromeTop === next.chromeTop && prev.overlayTop === next.overlayTop ? prev : next))
+    }
+    sync()
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [])
+  return offsets
+}
+
 // The pane while the settings pages are open: as tall as the page in view needs, its top edge
 // always in one place; the whole window at phone width.
-function pagesBox({ width, height }, fit) {
-  const style = getComputedStyle(document.body)
-  const read = name => Number.parseFloat(style.getPropertyValue(name)) || 0
-  if (width <= PHONE) return { width, height: height - read('--bt-chrome-top'), y: 0, radius: 0 }
-  const tall = Math.min(820, height - 2 * Math.max(32, read('--bt-overlay-top')))
-  return { width: Math.min(1100, width - 48), height: fit === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit + 10)), y: Math.round((height - read('--bt-chrome-top') - tall) / 2), radius: 26 }
+function pagesBox({ width, height }, fit, { chromeTop = 0, overlayTop = 0 } = ZERO_CHROME) {
+  if (width <= PHONE) return { width, height: height - chromeTop, y: 0, radius: 0 }
+  const tall = Math.min(820, height - 2 * Math.max(32, overlayTop))
+  return { width: Math.min(1100, width - 48), height: fit === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit + 10)), y: Math.round((height - chromeTop - tall) / 2), radius: 26 }
 }
 
 // A value that lives outside the team's settings, kept as saved. The page below has its own
@@ -94,14 +115,26 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const [plugins] = useHeld(() => (asking ? actions.pluginsList?.(false) : undefined), [actions.pluginsList, asking])
   const notify = useNotifyPrefs()
   const update = useUpdate?.(value => value)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   return useMemo(() => ({
     proxy: bridge?.proxy && proxy ? { value: proxy, save: async (patch) => {
       // On top of what is set by now, wherever that was changed.
       const next = { ...proxyOf(await bridge.proxy.get()), ...patch }
-      setProxy(proxyOf(await bridge.proxy.set(next), next))
+      const saved = proxyOf(await bridge.proxy.set(next), next)
+      if (!mounted.current) return
+      setProxy(saved)
       onSaved()
     } } : null,
-    telemetry: telemetry && typeof actions.telemetryUpdate === 'function' ? { value: telemetry, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
+    telemetry: telemetry && typeof actions.telemetryUpdate === 'function' ? { value: telemetry, save: async (patch) => {
+      const saved = await actions.telemetryUpdate(patch)
+      if (!mounted.current) return
+      setTelemetry(saved)
+      onSaved()
+    } } : null,
     notify: ownWindow ? { on: notify.enabled === true, save: enabled => changeNotify({ enabled }) } : null,
     updates: update?.source === 'app' ? update.ownApp : null,
     plugins,
@@ -205,6 +238,12 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
   const catalog = useMemo(() => intentCatalog(context), [context])
   const screen = useWindowSize()
+  const chrome = useChromeOffsets()
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [entry] = useState(paged ? 'pages' : 'input')
   // idle · preview (found while typing) · thinking · plan · saving · done
   const [phase, setPhase] = useState('idle')
@@ -364,6 +403,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph()
     const before = changes.map(({ control }) => ({ control, value: control.value }))
     const { saved, failed } = await saveChanges(changes)
+    if (!mounted.current) return
     const kept = new Set(saved.map(({ control }) => control.id))
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])))
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) })
@@ -487,7 +527,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }, [drop, phase])
   const top = Math.round(roomy ? Math.max(36, screen.height * 0.07) : Math.max(56, screen.height * 0.22))
   // A list found while typing is given all the room there is.
-  const box = paged ? pagesBox(screen, filled ? null : fit) : null
+  const box = paged ? pagesBox(screen, filled ? null : fit, chrome) : null
   const shape = box ?? (drop ? { width: dropWidth, height: 48, radius: 24, y: top + 6 }
     : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top })
 
@@ -534,7 +574,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
           phase === 'done' ? h('span', { className: 'bt-intent-said', role: 'status' }, doneLine)
             : ready ? (phase === 'plan' || phase === 'saving' || phase === 'thinking' ? null : send())
               : h('kbd', { className: 'bt-intent-kbd', 'aria-hidden': true }, isMac() ? '⌘K' : 'Ctrl K'),
-          h('button', { key: 'close', type: 'button', className: 'bt-round bt-intent-go bt-settings-close', 'aria-label': t('Close settings'), title: t('Close settings'), onClick: onClose }, h(CloseIcon)))
+          h('button', { key: 'close', type: 'button', className: 'bt-round bt-intent-go bt-settings-close', 'aria-label': t('Close settings'), title: t('Close settings'), disabled: phase === 'saving', onClick: () => { if (phase !== 'saving') onClose() } }, h(CloseIcon)))
       : phase === 'plan' || phase === 'saving' ? round('drop', t('Cancel'), CloseIcon, { disabled: phase === 'saving', onClick: stop })
         : ready ? send()
           : round('all', t('All settings'), SlidersIcon, { onClick: () => open(null) }))
