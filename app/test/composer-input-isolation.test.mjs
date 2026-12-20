@@ -1,0 +1,607 @@
+// Performance & behavioral regression suite for ComposerInput state isolation:
+// Verifies with real React 19 + mini-dom:
+//   1. Typing characters into an existing non-empty single-line draft renders only
+//      `ComposerInput` (0 renders of `Composer` and all 8 memoized sibling controls).
+//   2. Caret movement (`click` / `keyUp` / `select`) without an active `@`/`/` trigger
+//      triggers 0 renders of `Composer`, `ComposerInput`, and all sibling controls.
+//   3. Coarse boolean transitions (`hasText`, `isMultiline`) update `canSend`,
+//      `showContinueButton`, and `data-multiline` while memoized siblings with unchanged
+//      props still bail out (0 renders).
+//   4. When `CSS.supports('field-sizing', 'content')` is true, typing triggers 0 writes
+//      to `textarea.style.height` and 0 reads of `textarea.scrollHeight`.
+//   5. When `CSS.supports('field-sizing', 'content')` is false, the guarded JS resize
+//      fallback skips `'auto'` resets on single-line edits while accurately resizing on
+//      line additions, line deletions, soft-wrap/unwrap, and draft clears.
+//   6. Imperative bridge (`insertTextRef`), `@`/`/` trigger menus, and submit work cleanly.
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { build } from 'esbuild'
+import { installMiniDom } from './mini-dom.mjs'
+
+installMiniDom()
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+globalThis.requestAnimationFrame = (cb) => {
+  cb(Date.now())
+  return 1
+}
+globalThis.cancelAnimationFrame = () => {}
+if (globalThis.window) {
+  globalThis.window.requestAnimationFrame = globalThis.requestAnimationFrame
+  globalThis.window.cancelAnimationFrame = globalThis.cancelAnimationFrame
+}
+
+const appDir = fileURLToPath(new URL('..', import.meta.url))
+const dsBotClientDir = fileURLToPath(new URL('../../ds-bot/src/client', import.meta.url))
+const dir = mkdtempSync(join(tmpdir(), 'dsb-composer-isolation-test-'))
+
+const renderCounts = new Map()
+globalThis.__onRender = (name) => {
+  renderCounts.set(name, (renderCounts.get(name) ?? 0) + 1)
+}
+const resetCounts = () => renderCounts.clear()
+const countOf = name => renderCounts.get(name) ?? 0
+
+const realComposerArea = join(appDir, 'ui/src/composer-area.js')
+const realFailedSendBar = join(appDir, 'ui/src/failed-send-bar.js')
+const realComposerRails = join(appDir, 'ui/src/composer-rails.js')
+const realClassicControls = join(appDir, 'ui/src/classic-controls.js')
+const realSlots = join(appDir, 'ui/src/slots.js')
+const realDsBotComposer = join(dsBotClientDir, 'composer.js')
+
+const wrapMemoHelper = `
+  import { memo as __reactMemo } from 'react'
+  function __spyMemo(name, comp) {
+    const fn = typeof comp === 'function' ? comp : comp?.type
+    const compare = typeof comp === 'object' && comp !== null ? comp.compare : undefined
+    if (typeof fn !== 'function') return comp
+    const wrapped = function __Spy(props) {
+      globalThis.__onRender(name)
+      return fn(props)
+    }
+    return __reactMemo(wrapped, compare)
+  }
+`
+
+const shims = {
+  'shim-failed-send-bar': `
+    export * from ${JSON.stringify(realFailedSendBar)}
+    import { FailedSendBar as __Orig } from ${JSON.stringify(realFailedSendBar)}
+    ${wrapMemoHelper}
+    export const FailedSendBar = __spyMemo('FailedSendBar', __Orig)
+  `,
+  'shim-composer-rails': `
+    export * from ${JSON.stringify(realComposerRails)}
+    import {
+      ComposerQuotes as __OrigQuotes,
+      ComposerAttachments as __OrigAttachments,
+      AgentComposerPlus as __OrigAgentPlus,
+    } from ${JSON.stringify(realComposerRails)}
+    ${wrapMemoHelper}
+    export const ComposerQuotes = __spyMemo('ComposerQuotes', __OrigQuotes)
+    export const ComposerAttachments = __spyMemo('ComposerAttachments', __OrigAttachments)
+    export const AgentComposerPlus = __spyMemo('AgentComposerPlus', __OrigAgentPlus)
+  `,
+  'shim-classic-controls': `
+    export * from ${JSON.stringify(realClassicControls)}
+    import {
+      ClassicControls as __OrigClassic,
+      ContextMeter as __OrigMeter,
+    } from ${JSON.stringify(realClassicControls)}
+    ${wrapMemoHelper}
+    export const ClassicControls = __spyMemo('ClassicControls', __OrigClassic)
+    export const ContextMeter = __spyMemo('ContextMeter', __OrigMeter)
+  `,
+  'shim-slots': `
+    export * from ${JSON.stringify(realSlots)}
+    import { SlotEntryView as __OrigSlot } from ${JSON.stringify(realSlots)}
+    ${wrapMemoHelper}
+    export const SlotEntryView = __spyMemo('SlotEntryView', __OrigSlot)
+  `,
+  'shim-dsbot-composer': `
+    export * from ${JSON.stringify(realDsBotComposer)}
+    import {
+      ComposerPlus as __OrigPlus,
+      ComposerVoice as __OrigVoice,
+    } from ${JSON.stringify(realDsBotComposer)}
+    ${wrapMemoHelper}
+    export const ComposerPlus = __spyMemo('ComposerPlus', __OrigPlus)
+    export const ComposerVoice = __spyMemo('ComposerVoice', __OrigVoice)
+  `,
+}
+
+const entryCode = `
+  export { createElement, act, Profiler } from 'react'
+  export { createRoot } from 'react-dom/client'
+  export * from ${JSON.stringify(realComposerArea)}
+  export { slots, CONVERSATION_INPUT_RIGHT_SLOT } from ${JSON.stringify(realSlots)}
+`
+
+const outFile = join(dir, 'bundle.mjs')
+const { outputFiles } = await build({
+  stdin: { contents: entryCode, resolveDir: appDir, loader: 'js' },
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  nodePaths: [join(appDir, 'node_modules')],
+  alias: {
+    react: join(appDir, 'node_modules/react'),
+    'react-dom': join(appDir, 'node_modules/react-dom'),
+    'react-dom/client': join(appDir, 'node_modules/react-dom/client'),
+  },
+  write: false,
+  logLevel: 'silent',
+  plugins: [{
+    name: 'composer-isolation-spy',
+    setup(bundler) {
+      const intercept = (target, shimName) => {
+        bundler.onResolve({ filter: /\.js$/ }, (args) => {
+          if (args.importer && args.importer.includes(shimName)) return null
+          const resolved = join(args.resolveDir, args.path)
+          if (resolved === target) return { path: shimName, namespace: 'spy-shim' }
+          return null
+        })
+      }
+      intercept(realFailedSendBar, 'shim-failed-send-bar')
+      intercept(realComposerRails, 'shim-composer-rails')
+      intercept(realClassicControls, 'shim-classic-controls')
+      intercept(realSlots, 'shim-slots')
+      intercept(realDsBotComposer, 'shim-dsbot-composer')
+      bundler.onResolve({ filter: /(src\/client\/(model-menu|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
+        const name = args.path.split('/').pop()
+        return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'stub' }
+      })
+      bundler.onResolve({ filter: /^\.\/model-menu\.js$/ }, (args) => {
+        if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+        return { path: 'model-menu.js', namespace: 'stub' }
+      })
+      bundler.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+        if (args.path === 'model-menu.js') {
+          return {
+            contents: `
+              export const ModelChoiceTail = () => null
+              export const ModelKeyCard = () => null
+              export const ModelMenu = () => null
+              export const Caret = () => null
+              export const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })
+              export const modelOf = () => null
+              export const manageModels = () => undefined
+            `,
+            loader: 'js',
+          }
+        }
+        return {
+          contents: `
+            import { createElement as h } from 'react'
+            export const FishLogo = () => null
+            export const MarkdownText = ({ text }) => h('div', { className: 'stub-md' }, text)
+            export const JsonBlock = ({ value }) => h('pre', null, JSON.stringify(value))
+            export const writeClipboard = async () => true
+            export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
+            export const fileSizeText = bytes => (Number.isFinite(bytes) ? bytes + ' B' : '')
+          `,
+          resolveDir: appDir,
+          loader: 'js',
+        }
+      })
+      bundler.onLoad({ filter: /.*/, namespace: 'spy-shim' }, args => ({
+        contents: shims[args.path],
+        resolveDir: appDir,
+        loader: 'js',
+      }))
+      // Spy on Composer and ComposerInput directly inside composer-area.js
+      bundler.onLoad({ filter: /composer-area\.js$/ }, async (args) => {
+        if (args.path !== realComposerArea) return null
+        const { readFileSync } = await import('node:fs')
+        let src = readFileSync(args.path, 'utf8')
+        src = src.replace(
+          'const [text, setText] = useState(() => textRef.current ?? initialText)',
+          'globalThis.__onRender("ComposerInput");\n  const [text, setText] = useState(() => textRef.current ?? initialText)',
+        )
+        src = src.replace(
+          'const roster = useRoster(value => value)',
+          'globalThis.__onRender("Composer");\n  const roster = useRoster(value => value)',
+        )
+        return { contents: src, resolveDir: join(appDir, 'ui/src'), loader: 'js' }
+      })
+    },
+  }],
+})
+
+writeFileSync(outFile, outputFiles[0].text)
+const mod = await import(pathToFileURL(outFile).href)
+const { createElement: h, act, createRoot, Composer, supportsFieldSizing, slots, CONVERSATION_INPUT_RIGHT_SLOT } = mod
+
+after(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+function findInTree(node, predicate) {
+  if (!node || typeof node !== 'object') return null
+  if (predicate(node)) return node
+  for (const child of node.childNodes ?? []) {
+    const hit = findInTree(child, predicate)
+    if (hit) return hit
+  }
+  return null
+}
+
+function setReactInputValue(node, value, selectionStart = value.length) {
+  node.value = value
+  node.selectionStart = selectionStart
+  node.selectionEnd = selectionStart
+  const propsKey = Object.keys(node).find(k => k.startsWith('__reactProps$'))
+  assert.ok(propsKey, 'expected React props on textarea node')
+  node[propsKey].onChange?.({ target: node, currentTarget: node })
+}
+
+function fireReactEvent(node, handlerName, event = {}) {
+  const propsKey = Object.keys(node).find(k => k.startsWith('__reactProps$'))
+  assert.ok(propsKey, 'expected React props on node')
+  node[propsKey][handlerName]?.({
+    target: node,
+    currentTarget: node,
+    preventDefault() {},
+    stopPropagation() {},
+    ...event,
+  })
+}
+
+function makeStores({ agent = false } = {}) {
+  const roster = agent
+    ? {
+        ready: true,
+        byId: {},
+        roomsById: {},
+        agentOf: { 'sess-1': 'agent-1' },
+        prefs: { enterToSend: true },
+        bots: [],
+      }
+    : {
+        ready: true,
+        byId: { 'bot-1': { id: 'bot-1', name: 'Alpha', sessionId: 'sess-1' } },
+        roomsById: {},
+        agentOf: {},
+        prefs: { enterToSend: true },
+        bots: [{ id: 'bot-1', name: 'Alpha', sessionId: 'sess-1' }],
+      }
+  const sessions = [{ id: 'sess-1', title: 'Test Chat' }]
+  const ui = { locale: 'en' }
+  const work = { bots: {} }
+  const queues = {}
+  const conn = { status: 'connected' }
+  return {
+    useRoster: sel => sel(roster),
+    useSessions: sel => sel(sessions),
+    useUi: sel => sel(ui),
+    useWork: sel => sel(work),
+    useSessionQueues: sel => sel(queues),
+    useConnection: sel => sel(conn),
+  }
+}
+
+function mountComposer(extraProps = {}, { agent = false } = {}) {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const stores = makeStores({ agent })
+  const sent = []
+  const actions = {
+    speech: () => ({}),
+    sessionControls: async () => ({ contextPressure: { used: 100, limit: 1000 } }),
+    sessionCommands: async () => ({ commands: [{ name: 'compact', description: 'Compact context' }] }),
+    sessionSkills: async () => ({ skills: [] }),
+    sessionFiles: async () => ({ files: ['src/index.js'] }),
+    ...(extraProps.actions ?? {}),
+  }
+  const baseProps = {
+    sessionId: 'sess-1',
+    placeholder: 'Ask anything',
+    disabled: false,
+    running: false,
+    onSend: async (text) => { sent.push(text) },
+    onStop: async () => {},
+    actions,
+    ...stores,
+    ...extraProps,
+  }
+  act(() => {
+    root.render(h(Composer, baseProps))
+  })
+  const getTextarea = () => findInTree(container, n => n.tagName === 'TEXTAREA')
+  const getComposerBox = () => findInTree(container, n => n.getAttribute?.('data-bt-composer') === '')
+  const getSendBtn = () => findInTree(container, n => n.tagName === 'BUTTON' && n.className === 'dsb-send')
+  const getContinueBtn = () => findInTree(container, n => n.tagName === 'BUTTON' && n.className === 'dsb-continue-btn')
+  const unmount = () => {
+    act(() => root.unmount())
+    container.remove()
+  }
+  return { container, root, sent, getTextarea, getComposerBox, getSendBtn, getContinueBtn, unmount, rerender: next => act(() => root.render(h(Composer, { ...baseProps, ...next }))) }
+}
+
+test('typing regular characters renders only ComposerInput and 0 times for Composer and all memoized siblings (Bot DM + SlotEntryView)', () => {
+  globalThis.CSS = { supports: () => true }
+  const offSlot = slots.register(
+    CONVERSATION_INPUT_RIGHT_SLOT,
+    () => h('span', { className: 'test-slot' }, 'S'),
+    { id: 'test-slot-btn', order: 1 },
+  )
+  const mounted = mountComposer({
+    retryableFailure: { paused: false, message: 'retry me' },
+    onContinueFailure: async () => {},
+  }, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    assert.ok(ta, 'textarea mounted')
+
+    // Prime non-empty single-line draft
+    act(() => { setReactInputValue(ta, 'h', 1) })
+    resetCounts()
+
+    // Type 20 more single-line characters
+    const phrase = 'hello world composer!'
+    for (let i = 2; i <= phrase.length; i++) {
+      act(() => { setReactInputValue(ta, phrase.slice(0, i), i) })
+    }
+
+    assert.equal(ta.value, phrase)
+    assert.equal(countOf('ComposerInput'), phrase.length - 1, 'ComposerInput should render once per keystroke')
+    assert.equal(countOf('Composer'), 0, 'Composer must render 0 times on single-line character edits')
+    assert.equal(countOf('FailedSendBar'), 0, 'FailedSendBar must render 0 times')
+    assert.equal(countOf('ComposerQuotes'), 0, 'ComposerQuotes must render 0 times')
+    assert.equal(countOf('ComposerAttachments'), 0, 'ComposerAttachments must render 0 times')
+    assert.equal(countOf('ContextMeter'), 0, 'ContextMeter must render 0 times')
+    assert.equal(countOf('ComposerPlus'), 0, 'ComposerPlus must render 0 times')
+    assert.equal(countOf('ComposerVoice'), 0, 'ComposerVoice must render 0 times')
+    assert.equal(countOf('SlotEntryView'), 0, 'SlotEntryView must render 0 times')
+
+    // Caret moves without active @ or / trigger must render 0 times across the entire subtree
+    resetCounts()
+    for (const pos of [0, 3, 7, 12, phrase.length]) {
+      ta.selectionStart = pos
+      ta.selectionEnd = pos
+      act(() => {
+        fireReactEvent(ta, 'onClick')
+        fireReactEvent(ta, 'onKeyUp', { key: 'ArrowRight' })
+        fireReactEvent(ta, 'onSelect')
+      })
+    }
+    assert.equal(countOf('ComposerInput'), 0, 'non-trigger caret moves should not re-render ComposerInput')
+    assert.equal(countOf('Composer'), 0, 'non-trigger caret moves should not re-render Composer')
+    assert.equal(countOf('ComposerVoice'), 0, 'non-trigger caret moves should not re-render siblings')
+  } finally {
+    mounted.unmount()
+    offSlot()
+  }
+})
+
+test('typing regular characters renders 0 times for ClassicControls and AgentComposerPlus in Classic Agent mode', () => {
+  globalThis.CSS = { supports: () => true }
+  const mounted = mountComposer({
+    externalControls: { model: 'deepseek-chat', contextPressure: { used: 50, limit: 1000 } },
+    onExternalControlsChange: () => {},
+  }, { agent: true })
+  try {
+    const ta = mounted.getTextarea()
+    act(() => { setReactInputValue(ta, 'a', 1) })
+    resetCounts()
+
+    for (const next of ['ab', 'abc', 'abcd', 'abcde']) {
+      act(() => { setReactInputValue(ta, next, next.length) })
+    }
+    assert.equal(countOf('ComposerInput'), 4)
+    assert.equal(countOf('Composer'), 0)
+    assert.equal(countOf('ClassicControls'), 0, 'ClassicControls must render 0 times while typing')
+    assert.equal(countOf('AgentComposerPlus'), 0, 'AgentComposerPlus must render 0 times while typing')
+    assert.equal(countOf('FailedSendBar'), 0)
+    assert.equal(countOf('ComposerQuotes'), 0)
+    assert.equal(countOf('ComposerAttachments'), 0)
+    assert.equal(countOf('ComposerVoice'), 0)
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('coarse boolean transitions update canSend, showContinueButton, and data-multiline while memoized siblings stay skipped', () => {
+  globalThis.CSS = { supports: () => true }
+  const offSlot = slots.register(
+    CONVERSATION_INPUT_RIGHT_SLOT,
+    () => h('span', { className: 'test-slot' }, 'S'),
+    { id: 'test-slot-coarse', order: 1 },
+  )
+  const mounted = mountComposer({
+    retryableFailure: { paused: false, message: 'retry me' },
+    onContinueFailure: async () => {},
+  }, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    assert.equal(mounted.getSendBtn().disabled, true, 'send disabled when empty')
+    assert.ok(mounted.getContinueBtn(), 'continue button visible when empty with retryableFailure')
+    assert.equal(mounted.getComposerBox().hasAttribute('data-multiline'), false)
+
+    resetCounts()
+    // empty -> non-empty
+    act(() => { setReactInputValue(ta, 'x', 1) })
+    assert.equal(mounted.getSendBtn().disabled, false, 'send enabled when non-empty')
+    assert.equal(mounted.getContinueBtn(), null, 'continue button hidden when draft has text')
+    assert.equal(countOf('Composer'), 1, 'Composer renders once on empty -> non-empty transition')
+    assert.equal(countOf('FailedSendBar'), 0, 'memoized FailedSendBar skips render on coarse transition')
+    assert.equal(countOf('ComposerQuotes'), 0, 'memoized ComposerQuotes skips render on coarse transition')
+    assert.equal(countOf('ComposerAttachments'), 0, 'memoized ComposerAttachments skips render on coarse transition')
+    assert.equal(countOf('ComposerPlus'), 0, 'memoized ComposerPlus skips render on coarse transition')
+    assert.equal(countOf('ComposerVoice'), 0, 'memoized ComposerVoice skips render on coarse transition')
+    assert.equal(countOf('SlotEntryView'), 0, 'memoized SlotEntryView skips render on coarse transition')
+
+    // single-line -> multiline
+    resetCounts()
+    act(() => { setReactInputValue(ta, 'x\ny', 3) })
+    assert.equal(mounted.getComposerBox().hasAttribute('data-multiline'), true, 'data-multiline set when text has newline')
+    assert.equal(countOf('Composer'), 1)
+
+    // still multiline -> 0 Composer renders
+    resetCounts()
+    act(() => { setReactInputValue(ta, 'x\nyz', 4) })
+    assert.equal(countOf('Composer'), 0, 'typing on multiline draft renders Composer 0 times')
+
+    // multiline -> single-line
+    resetCounts()
+    act(() => { setReactInputValue(ta, 'x', 1) })
+    assert.equal(mounted.getComposerBox().hasAttribute('data-multiline'), false, 'data-multiline cleared on single-line')
+    assert.equal(countOf('Composer'), 1)
+
+    // non-empty -> empty
+    resetCounts()
+    act(() => { setReactInputValue(ta, '', 0) })
+    assert.equal(mounted.getSendBtn().disabled, true, 'send disabled again when cleared')
+    assert.ok(mounted.getContinueBtn(), 'continue button restored when cleared')
+    assert.equal(countOf('Composer'), 1)
+  } finally {
+    mounted.unmount()
+    offSlot()
+  }
+})
+
+test('CSS field-sizing: content fast path triggers 0 style.height writes and 0 scrollHeight reads', () => {
+  globalThis.CSS = { supports: (prop, val) => prop === 'field-sizing' && val === 'content' }
+  assert.equal(supportsFieldSizing(), true)
+
+  const mounted = mountComposer({}, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    let heightWrites = 0
+    let scrollHeightReads = 0
+    let rawHeight = ''
+    Object.defineProperty(ta.style, 'height', {
+      configurable: true,
+      get() { return rawHeight },
+      set(v) { heightWrites += 1; rawHeight = v },
+    })
+    Object.defineProperty(ta, 'scrollHeight', {
+      configurable: true,
+      get() { scrollHeightReads += 1; return 24 },
+    })
+
+    act(() => { setReactInputValue(ta, 'hello', 5) })
+    act(() => { setReactInputValue(ta, 'hello\nworld', 11) })
+    act(() => { setReactInputValue(ta, 'hello', 5) })
+    act(() => { setReactInputValue(ta, '', 0) })
+
+    assert.equal(heightWrites, 0, 'must not write textarea.style.height when field-sizing: content is supported')
+    assert.equal(scrollHeightReads, 0, 'must not read textarea.scrollHeight when field-sizing: content is supported')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('guarded JS resize fallback skips auto reset on single-line edits and resizes accurately on multiline, wrap/unwrap, and clear', () => {
+  globalThis.CSS = { supports: () => false }
+  assert.equal(supportsFieldSizing(), false)
+
+  const mounted = mountComposer({}, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    const writes = []
+    let rawHeight = ''
+    let simulatedScrollHeight = 24
+    Object.defineProperty(ta.style, 'height', {
+      configurable: true,
+      get() { return rawHeight },
+      set(v) { writes.push(v); rawHeight = v },
+    })
+    Object.defineProperty(ta, 'clientHeight', {
+      configurable: true,
+      get() { return 24 },
+    })
+    Object.defineProperty(ta, 'scrollHeight', {
+      configurable: true,
+      get() { return simulatedScrollHeight },
+    })
+
+    // Single-line typing (no wrap, height stays 24)
+    act(() => { setReactInputValue(ta, 'a', 1) })
+    act(() => { setReactInputValue(ta, 'ab', 2) })
+    act(() => { setReactInputValue(ta, 'abc', 3) })
+    act(() => { setReactInputValue(ta, 'ab', 2) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0, 'single-line edits must skip height = "auto" reset')
+
+    // Soft-wrap on long single line -> grows to 48px without auto reset
+    writes.length = 0
+    simulatedScrollHeight = 48
+    act(() => { setReactInputValue(ta, 'a'.repeat(80), 80) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0, 'growing via soft-wrap should not reset to auto')
+    assert.equal(ta.style.height, '48px', 'should grow to wrapped scrollHeight')
+
+    // Unwrap back to single line -> resets auto and shrinks to 24px
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'short', 5) })
+    assert.ok(writes.includes('auto'), 'unwrapping must reset height to auto to measure shrunk height')
+    assert.equal(ta.style.height, '24px', 'should shrink back to 24px')
+
+    // Equal-length ASCII -> wide CJK replacement that soft-wraps must still measure and grow.
+    writes.length = 0
+    simulatedScrollHeight = 48
+    act(() => { setReactInputValue(ta, '中文中文中', 5) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0, 'growing via CJK soft-wrap should not reset to auto')
+    assert.equal(ta.style.height, '48px', 'equal-length CJK replacement must grow to wrapped scrollHeight')
+
+    // Reset back to single line for subsequent line-addition checks
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'short', 5) })
+    assert.equal(ta.style.height, '24px')
+
+    // Line addition -> grows to 72px without auto reset
+    writes.length = 0
+    simulatedScrollHeight = 72
+    act(() => { setReactInputValue(ta, 'line1\nline2\nline3', 17) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0, 'adding lines should not reset to auto')
+    assert.equal(ta.style.height, '72px')
+
+    // Line deletion -> resets auto and shrinks to 48px
+    writes.length = 0
+    simulatedScrollHeight = 48
+    act(() => { setReactInputValue(ta, 'line1\nline2', 11) })
+    assert.ok(writes.includes('auto'), 'deleting lines must reset height to auto')
+    assert.equal(ta.style.height, '48px')
+
+    // Draft clear -> clears inline height to ''
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, '', 0) })
+    assert.equal(ta.style.height, '', 'clearing draft must reset inline height to empty string')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('imperative bridge (insertTextRef) and submit read/clear ComposerInput text accurately', async () => {
+  globalThis.CSS = { supports: () => true }
+  const insertTextRef = { current: undefined }
+  const mounted = mountComposer({ insertTextRef }, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    act(() => { setReactInputValue(ta, 'hello ', 6) })
+    assert.equal(typeof insertTextRef.current, 'function')
+
+    act(() => { insertTextRef.current('world') })
+    assert.equal(ta.value, 'hello world')
+    assert.equal(mounted.getSendBtn().disabled, false)
+
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    assert.deepEqual(mounted.sent, ['hello world'])
+    assert.equal(ta.value, '', 'submit must clear ComposerInput text')
+    assert.equal(mounted.getSendBtn().disabled, true, 'send button must disable after submit clears draft')
+  } finally {
+    mounted.unmount()
+  }
+})

@@ -115732,7 +115732,7 @@ function formatDictationTime(seconds) {
   const s = safe2 % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
 }
-function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+var ComposerVoice = memo(function ComposerVoice2({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster((state) => sendsOnEnter(state.prefs));
   const allowDeepseekAsr = useRoster((state) => state.prefs?.deepseekServices?.asr !== false);
   const composerRoot = (0, import_react124.useRef)(null);
@@ -116055,7 +116055,7 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
       onClick: openVoiceChat
     }, (0, import_react124.createElement)(WaveIcon, { size: 18 })) : null
   );
-}
+});
 var MAX_MENU_MARKS = 200;
 function menuIcons(roster) {
   const marks2 = /* @__PURE__ */ new Map();
@@ -116075,7 +116075,7 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+var ComposerPlus = memo(function ComposerPlus2({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -116212,7 +116212,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
       (0, import_react124.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react124.createElement)(ClockIcon), (0, import_react124.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))
     ), document.body) : null
   );
-}
+});
 var NO_IDS = [];
 var NO_QUEUE = [];
 var NO_SUBMISSIONS = [];

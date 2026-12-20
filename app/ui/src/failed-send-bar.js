@@ -6,6 +6,7 @@ import { createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 import { DeepView, DeepViewActions, IntoTranscript } from '../../../ds-bot/src/client/ui/deep-view.js'
+import { memo } from './memo.js'
 import {
   beginFailedSendRetry,
   clearFailedSends,
@@ -101,7 +102,7 @@ function statusNoteOf(entry, reconnecting) {
   return null
 }
 
-export function FailedSendBar({ items, disabled = false, reconnecting = false, retryingId = null, onRetry, onRestore, onDismiss }) {
+export const FailedSendBar = /* @__PURE__ */ memo(function FailedSendBar({ items, disabled = false, reconnecting = false, retryingId = null, onRetry, onRestore, onDismiss }) {
   if (!Array.isArray(items) || items.length === 0) return null
   return h(IntoTranscript, { blank: true },
     h('div', { className: 'bt-tail dsb-failed-list', 'data-failed-sends': '', role: 'region', 'aria-label': t('Failed to send') },
@@ -155,4 +156,4 @@ export function FailedSendBar({ items, disabled = false, reconnecting = false, r
             }),
           }))
       })))
-}
+})
