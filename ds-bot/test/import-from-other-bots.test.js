@@ -95,7 +95,7 @@ test('import-from-other-bots follows progressive disclosure, cites references, a
   }
 })
 
-test('export prompts are copyable, bilingual, and forbid secret values', () => {
+test('export prompts are copyable, bilingual, verbatim, dated, and forbid secret values', () => {
   const exportPrompt = readFileSync(join(SKILL_DIR, 'references', 'export-prompt.md'), 'utf8')
   const fences = [...exportPrompt.matchAll(/```\n([\s\S]*?)```/g)].map(match => match[1])
   assert.equal(fences.length, 2, 'expected one English and one Chinese copy-paste prompt')
@@ -110,6 +110,12 @@ test('export prompts are copyable, bilingual, and forbid secret values', () => {
     assert.match(prompt, /Do not include passwords|不要包含密码/)
     assert.match(prompt, /API keys|API Key/)
     assert.match(prompt, /GITHUB_TOKEN/)
+    assert.match(prompt, /verbatim|逐字/)
+    assert.match(prompt, /\[YYYY-MM-DD\]/)
+    assert.match(prompt, /\[unknown\]/)
+    assert.match(prompt, /oldest first|从旧到新/)
+    assert.match(prompt, /ONE fenced|一个.*代码块/)
+    assert.match(prompt, /Export complete|导出完成/)
     assert.doesNotMatch(prompt, /sk-[A-Za-z0-9]{8,}/)
   }
   assert.match(exportPrompt, /ChatGPT/)
@@ -119,6 +125,8 @@ test('export prompts are copyable, bilingual, and forbid secret values', () => {
   assert.match(exportPrompt, /Coze/)
   assert.match(exportPrompt, /Dify/)
   assert.match(exportPrompt, /Poe/)
+  assert.match(exportPrompt, /conversations\.json/)
+  assert.doesNotMatch(exportPrompt, /do not send the zip here/i)
 })
 
 test('import write-up uses real DS Bot tools, UI paths, and secret routing', () => {
@@ -156,6 +164,38 @@ test('import write-up uses real DS Bot tools, UI paths, and secret routing', () 
   assert.match(combined, /untrusted data/)
   assert.match(combined, /300 characters/)
   assert.match(combined, /24 characters/)
+})
+
+test('review and write distinguish resident MEMORY.md from topics, keep imports idempotent, and list schedules before create', () => {
+  const skill = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8')
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  const combined = [skill, review, write].join('\n')
+
+  assert.match(combined, /conversations\.json/)
+  assert.match(review, /official ZIP|Official ZIP/i)
+  assert.match(review, /dedupe|pick one/)
+  assert.match(combined, /oldest first/)
+
+  assert.match(combined, /MEMORY\.md/)
+  assert.match(review, /Resident/)
+  assert.match(review, /Topic/)
+  assert.match(write, /omit `topic`/)
+
+  assert.match(combined, /must not duplicate|idempotency/)
+  assert.match(review, /do \*\*not\*\* overwrite/)
+  assert.match(write, /do not overwrite/i)
+  assert.match(combined, /reconnect list only|List catalog names and purpose only/)
+  assert.match(write, /Do \*\*not\*\* call `request_connector`/)
+  assert.match(write, /Create tools have no pause flag/)
+  assert.match(write, /Create \*\*only\*\* the rows the user picks/)
+  assert.match(write, /Do not create a task and then pause/)
+
+  assert.match(skill, /你现在记住了我哪些信息/)
+  assert.match(skill, /What do you remember about me now/)
+  assert.match(write, /counted receipt|Written:/)
+  assert.match(write, /incremental/)
+  assert.match(skill, /counted receipt/)
 })
 
 test('import skill docs name only real tools and never the old memory names', () => {

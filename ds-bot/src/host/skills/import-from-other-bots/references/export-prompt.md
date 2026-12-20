@@ -4,9 +4,17 @@ Give the user a prompt they can copy into the other Bot or assistant. Put **only
 
 Do not wrap the prompt in quotes. Do not add commentary inside the code block. After the block, add the short source-tool tips below that match the named product, or the generic tips if the source is unknown.
 
+Official export packs are also valid instead of (or as well as) this prompt: a ChatGPT data-export ZIP (`conversations.json`), a Claude memory Markdown ZIP, or a JSON/Markdown file the user attaches here. See the source-tool tips.
+
 ## What the prompt must collect
 
-The source should fill these headings as a single Markdown document. Skip a heading only when it has nothing durable to say. Prefer facts the user would still want in a new tool, not a chat transcript.
+The source should fill these headings as one Markdown document **inside a single fenced code block**, so the user can copy it in one click and the formatting is not rewritten. Skip a heading only when it has nothing durable to say. Prefer facts the user would still want in a new tool.
+
+Keep the user's own wording **verbatim** — especially instructions, preferences, and corrections. Do not summarize, merge, or omit. Standing rules come only from stored memory or custom instructions, not from guessing at casual chat.
+
+Each fact is one line: `[YYYY-MM-DD] - …` using the original date when known, or `[unknown] - …`. Sort **oldest first** so a later import can see what superseded what.
+
+After that code block, in plain text, say whether the export is **complete** or which numbered sections still remain, so a truncated reply can continue from the next heading.
 
 1. User profile and lasting facts — name or preferred address, role, time zone, long-term preferences, usual machines and folders.
 2. Collaboration style and standing rules — tone, format, things to avoid, workflow conventions.
@@ -23,9 +31,13 @@ The source must **not** export passwords, API keys, tokens, cookies, private key
 ## English prompt
 
 ```
-Export a migration pack I can import into another assistant (DS Bot). Reply with one Markdown document using the headings below. Use my current language. Include only durable facts, standing rules, and reusable workflows — not a chat dump, not one-off debugging, not file paths that only made sense in a past task.
+Export a migration pack I can import into another assistant (DS Bot). Put the entire pack in ONE fenced Markdown code block (so I can copy it in one click). Use my current language. After that code block, in plain text, say "Export complete" or list which numbered sections still remain.
 
-Skip a heading when you have nothing durable to say. Keep each fact short and concrete. If this reply would be truncated, stop at a heading boundary and tell me the next heading to continue from.
+Keep my own wording verbatim — especially instructions, preferences, and corrections. Do not summarize, merge, or omit. Standing rules come only from stored memory or custom instructions; do not invent rules from casual chat.
+
+Include only durable facts, standing rules, and reusable workflows — not a full chat dump, not one-off debugging, not file paths that only made sense in a past task. Skip a heading when you have nothing durable to say.
+
+Each fact is one line: "[YYYY-MM-DD] - …" using the original date when known, or "[unknown] - …". Sort oldest first. If this reply would be truncated, stop at a heading boundary inside the code block, close the fence, and tell me the next heading to continue from.
 
 # Migration pack
 
@@ -39,10 +51,10 @@ Tone, format, things to avoid, and workflow conventions I expect you to keep acr
 Who matters, which projects or workstreams are active, and decisions that should not be rediscovered.
 
 ## 4. This assistant's persona and duties
-Only if I am migrating this role: your name, role label, responsibilities, and current system / custom instructions (the durable parts).
+Only if I am migrating this role: your name, role label, responsibilities, and current system / custom instructions (the durable parts), verbatim.
 
 ## 5. Reusable workflows, skills, and prompt templates
-For each: a short name, when to use it, and the steps or prompt text.
+For each: a short name, when to use it, and the steps or prompt text, verbatim.
 
 ## 6. Recurring tasks, reminders, and monitoring
 For each: what it should do, how often, time zone, and why. Describe intent only. Do not claim it is already scheduled elsewhere.
@@ -57,9 +69,13 @@ Do not include passwords, API keys, tokens, cookies, private keys, recovery code
 ## Chinese prompt
 
 ```
-请导出一份我可以导入到另一个助手（DS Bot）的迁移包。只用一份 Markdown 文档回复，并使用下面的标题。用我现在的语言。只写仍然长期有用的事实、规则和可复用工作流，不要倒出整段聊天，不要一次性排障记录，也不要只对旧任务有意义的文件路径。
+请导出一份我可以导入到另一个助手（DS Bot）的迁移包。把整份迁移包放进「一个」Markdown 代码块里，方便我一键复制、避免格式被改写。用我现在的语言。代码块结束后，用普通文本写「导出完成」，或列出还剩哪些编号板块，方便分轮续传。
 
-某一节没有长期可迁移的内容就跳过。每条事实写短、写具体。如果回复可能被截断，请停在某个标题边界，并告诉我下一节从哪个标题继续。
+尽量逐字保留我的原话——尤其是指令、偏好和纠正。不要总结、合并或省略。规则只取已存记忆或自定义指令，不要从闲聊里脑补。
+
+只写仍然长期有用的事实、规则和可复用工作流，不要倒出整段聊天，不要一次性排障记录，也不要只对旧任务有意义的文件路径。某一节没有长期可迁移的内容就跳过。
+
+每条一行，格式「[YYYY-MM-DD] - …」；日期未知写「[unknown] - …」。按从旧到新排序。如果回复可能被截断，请停在某个标题边界、关闭代码块，并告诉我下一节从哪个标题继续。
 
 # 迁移包
 
@@ -73,10 +89,10 @@ Do not include passwords, API keys, tokens, cookies, private keys, recovery code
 还需要记住的人、仍在进行的项目或工作线、以及不应重新发现的决策。
 
 ## 4. 本助手的人设、职责与系统说明
-仅当我要迁移这个角色时：名称、职责标签、负责的工作、以及当前系统/自定义指令里可长期保留的部分。
+仅当我要迁移这个角色时：名称、职责标签、负责的工作、以及当前系统/自定义指令里可长期保留的部分（逐字）。
 
 ## 5. 常用工作流 / Skill / 提示词模板
-每一项写：短名称、何时使用、步骤或提示词正文。
+每一项写：短名称、何时使用、步骤或提示词正文（逐字）。
 
 ## 6. 定时任务 / 提醒 / 监控需求
 每一项写：要做什么、频率、时区、意图。只描述需求，不要声称已在别处排好程。
@@ -92,11 +108,13 @@ Do not include passwords, API keys, tokens, cookies, private keys, recovery code
 
 Give only the tips that match the source the user named. If they did not name one, give the generic block.
 
-- **Generic:** Ask the source for one Markdown document, not a full chat export. If the reply is cut off, tell it to continue from the last heading. A file they attach here should be that Markdown (or a `.txt` of it).
-- **ChatGPT / Custom GPT:** Paste the prompt into that chat (or the Custom GPT you are moving). If ChatGPT offers a data-export zip, do not send the zip here; have it write the seven-section document instead.
-- **Claude:** Paste into that Project or chat. Prefer project instructions and memory over a raw conversation export.
-- **Cursor / Grok Bot:** Ask it to summarize User Rules, memories, and skills into the seven sections. Do not dump the repository or agent transcripts.
+- **Generic:** Prefer the seven-section pack in one code block. They may instead attach JSON or Markdown, or an official ZIP. If a reply is cut off, tell the source to continue from the last heading. After the code block, the source should say whether the export is complete.
+- **ChatGPT / Custom GPT:** Paste the prompt into that chat (or the Custom GPT you are moving). A ChatGPT data-export ZIP is also valid here — look for `conversations.json` inside it. Extract durable facts only; keep original timestamps; process oldest first. Do not send `.env` or credential files.
+- **Claude:** Paste into that Project or chat, or attach Claude's memory Markdown ZIP. Prefer project instructions and memory files; a full conversation export is usable if they attach it, with the same durable-only, oldest-first rules.
+- **Cursor / Grok Bot:** Ask it to export User Rules, memories, and skills **verbatim** into the seven sections. Do not dump the repository or agent transcripts.
 - **OpenClaw:** Ask for the same seven sections. Do not paste workspace dumps, `.env`, or credential stores.
-- **Coze / Dify / Poe / self-hosted:** Ask the bot (or paste its instruction and knowledge text into the prompt as context) to rewrite durable parts into the seven sections. Never copy console API keys.
+- **Coze / Dify / Poe / self-hosted:** Ask the bot (or paste its instruction and knowledge text into the prompt as context) to rewrite durable parts into the seven sections, verbatim. Never copy console API keys.
 
-After they paste or attach the document, go to [review-plan.md](review-plan.md).
+If they will upload both a prompt-pack summary and a raw chat ZIP/JSON, say so in the tips: DS Bot will ask them to pick one or will dedupe, so the same fact is not written twice.
+
+After they paste or attach the document, ZIP, or JSON, go to [review-plan.md](review-plan.md).
