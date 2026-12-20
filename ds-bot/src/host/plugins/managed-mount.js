@@ -1,0 +1,157 @@
+import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { mountManagedSkill } from './managed-skill.js'
+import { createManagedMcpAdapter } from './managed-mcp.js'
+
+const unavailable = () => new Error('Managed capability unavailable for this session')
+
+export function addManagedCapabilities(library, managed) {
+  for (const record of managed?.records() ?? []) {
+    for (const { key, shortName, type, id, conflict } of record.components) {
+      if (conflict || Object.hasOwn(library, shortName)) continue
+      library[shortName] = {
+        kind: type, name: shortName, description: record.packageId + ' / ' + id,
+        managed: { sourceId: record.sourceId, component: key, generation: record.generation },
+      }
+    }
+  }
+  return library
+}
+
+function grantFor(record, component, botId, operation) {
+  return record?.grants.find(g => g.component === component && g.subject.kind === 'bot' &&
+    g.subject.id === botId && g.operation === operation)
+}
+
+export function canSelectManaged(managed, item, botId) {
+  const { sourceId, component } = item.managed
+  const record = managed.records().find(r => r.sourceId === sourceId)
+  return !!grantFor(record, component, botId, item.kind === 'skill' ? 'skill.read' : 'connect') &&
+    managed.enabled(record, component, botId) && !managed.terminated(record)
+}
+
+function managedSession(rt, agent, botId, kind) {
+  const id = agent.session.id
+  const owner = rt.groupOwners?.get(id) ?? rt.taskOwners?.get(id)
+  const room = owner?.roomId ? rt.roomOf(owner.roomId) : undefined
+  const bot = rt.botOf(botId)
+  const recipient = owner?.botId ?? rt.selfOf(id)
+  const permission = room?.permission ?? bot?.permission
+  const presets = rt.ctx.get?.('permissionPresets')
+  const preset = permission && permission !== 'review' ? presets?.resolve?.(permission) : undefined
+  const sandbox = rt.ctx.get?.('sandboxPolicy')?.resolve?.({ session: agent.session })
+  const readOnly = permission === 'read-only' || preset?.sandbox === 'read-only' || sandbox?.mode === 'read-only'
+  const isolated = !!scopeOf(agent.ctx) && scopeOf(agent.ctx) !== scopeOf(rt.ctx)
+  const live = isolated && !!bot && rt.isBotSession(id) && rt.selfOf(id) === botId &&
+    recipient === botId && (!owner?.roomId || !!room) && !rt.pastOwners?.has(id) &&
+    rt.readOnly() === undefined && !rt.inScheduledCheck?.()
+  const privateBot = bot?.private === true
+  return {
+    intent: 'execute', channel: 'bot', recipient, readOnly,
+    group: room?.permission ? 'allow' : 'inherit', memberAllowed: !!bot,
+    privacy: privateBot && (room || kind === 'mcp') ? 'blocked' : 'allowed',
+    hardAllowed: live && !(readOnly && kind === 'mcp'),
+  }
+}
+
+// One lifetime per leaf in the Agent's existing mount map, shared by all pack paths.
+export function startManagedMount(rt, agent, botId, item, load, currentMount) {
+  const managed = rt.plugins.managed
+  const { store } = managed
+  const { component, sourceId, generation } = item.managed
+  const recordOf = () => managed.records().find(r => r.sourceId === sourceId)
+  const record = recordOf()
+  const skill = item.kind === 'skill'
+  const request = grantFor(record, component, botId, skill ? 'skill.read' : 'connect')
+  if (!request || request.generation !== generation) throw unavailable()
+  const controller = new AbortController()
+  const { signal } = controller
+  const removers = new Set()
+  let handle, binding
+  const executorAllowed = () => rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
+  const scripts = skill && executorAllowed()
+  function facts() {
+    signal.throwIfAborted()
+    const live = recordOf()
+    const session = managedSession(rt, agent, botId, item.kind)
+    const enabled = !!live && (!scripts || executorAllowed()) && currentMount() && live.generation === generation &&
+      managed.enabled(live, component, botId) && (!binding || rt.canUseSecret(binding.id, botId))
+    const terminated = !live || managed.terminated(live)
+    const subject = { kind: 'bot', id: botId }
+    return { session, enabled, terminated, subject, isolated: session.hardAllowed,
+      grant: grantFor(live, component, botId, request.operation) ?? null,
+      current: { ...request, subject, generation: live?.generation, revision: live?.fingerprint, enabled, terminated } }
+  }
+  async function approve({ operation }, _payload, abort) {
+    const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort,
+      reason: 'Allow ' + item.name + ' / ' + operation + ' for ' + botId + '?' },
+    { kind: 'plugin', action: operation, target: request.target })
+    return !abort.aborted && result === 'allowed-once'
+  }
+  function register(name, description, parameters, run) {
+    signal.throwIfAborted()
+    const remove = agent.ctx.tools.register({ name: 'mcp__' + item.name + '__' + name,
+      description: description ?? name, parameters,
+      output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+      async execute(args, exec) {
+        signal.throwIfAborted()
+        if (exec?.agent !== agent) throw unavailable()
+        exec.signal?.throwIfAborted()
+        const cancel = () => controller.abort()
+        exec.signal?.addEventListener('abort', cancel, { once: true })
+        try {
+          const result = await run(args)
+          signal.throwIfAborted()
+          exec.signal?.throwIfAborted()
+          return result
+        } finally {
+          exec.signal?.removeEventListener('abort', cancel)
+        }
+      } })
+    removers.add(remove)
+  }
+  async function mount() {
+    if (skill) {
+      const cwd = await rt.ctx.get?.('workingDirectory')?.ensure?.(agent, signal) ?? agent.session.cwd
+      if (!cwd) throw unavailable()
+      handle = await mountManagedSkill({ store, ctx: agent.ctx, cwd, request, facts, signal,
+        restricted: true, scriptExecutionAllowed: scripts })
+      return
+    }
+    if (request.purpose !== 'anonymous') {
+      const [kind, id, field, purpose] = JSON.parse(request.purpose)
+      if (kind !== 'secret') throw unavailable()
+      binding = { kind, id, field, purpose }
+    }
+    const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load,
+      credential: ({ id }) => rt.canUseSecret(id, botId) ? rt.secretValue(id) : undefined })
+    handle = await connect({ request, binding, dataDirectory: managed.dataDirectory(record, botId) }, signal)
+    const allowed = op => grantFor(record, component, botId, op)
+    const tools = await handle.listTools()
+    for (const tool of tools) {
+      if (!allowed('tools/call:' + tool.name) || !/^[a-zA-Z0-9_-]+$/.test(tool.name)) continue
+      register(tool.name, tool.description, tool.inputSchema, args => handle.call(tool.name, args))
+    }
+    const resources = record.grants.filter(g => g.subject.kind === 'bot' && g.subject.id === botId &&
+      g.component === component && g.operation.startsWith('resources/read:')).map(g => g.operation.slice(15))
+    if (allowed('resources/list') && !tools.some(t => t.name === 'list_resources')) {
+      register('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, args => handle.listResources(args.cursor))
+    }
+    if (resources.length && !tools.some(t => t.name === 'read_resource')) {
+      register('read_resource', 'Read an approved resource', { type: 'object', required: ['uri'],
+        properties: { uri: { type: 'string', enum: resources } } }, args => handle.read(args.uri))
+    }
+  }
+  const ready = mount()
+  async function dispose() {
+    controller.abort()
+    const pending = Promise.allSettled(Array.from(removers, async remove => {
+      await remove()
+      removers.delete(remove)
+    }))
+    await ready.catch(() => {})
+    if (handle) await (skill ? handle.dispose() : handle.release())
+    const results = await pending
+    if (results.some(r => r.status === 'rejected')) throw unavailable()
+  }
+  return { await: () => ready, dispose }
+}

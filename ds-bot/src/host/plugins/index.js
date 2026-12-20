@@ -25,6 +25,7 @@ import {
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
 import { BUILTIN_CAPABILITIES } from '../catalog-skills.js'
+import { createManagedGrants } from './managed-grants.js'
 import { createManagedInstallStore } from './managed-install.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
@@ -315,11 +316,8 @@ export function install(rt) {
   }
 
   async function managedView() {
-    const records = await managedStore().list()
-    return records.map(({ sourceId, packageId, version, fingerprint, components }) => ({
-      sourceId, packageId, version, fingerprint,
-      components: components.map(({ type, id, shortName, conflict }) => ({ type, id, shortName, conflict })),
-    }))
+    await managed.refresh()
+    return grants.view()
   }
 
   const catalogManager = createCatalogManager({
@@ -346,6 +344,9 @@ export function install(rt) {
     writable: () => rt.readOnly?.() === undefined,
   })
 
+  const grants = createManagedGrants(rt, managedStore, killListStore)
+  const { managed } = grants
+
   // Apply kill lists carried by one catalog snapshot. Returns true when genuinely new
   // or changed kill state landed, so callers can re-run reconciliation — fresh kills
   // must stop already-running plugins, not only future activations. Updates are
@@ -362,7 +363,10 @@ export function install(rt) {
         if (result.applied && result.changed) changed = true
       } catch { /* a malformed embedded list is inert, the catalog entry flow continues */ }
     }
-    if (changed) killListGeneration += 1
+    if (changed) {
+      killListGeneration += 1
+      await Promise.all(managed.records().map(record => grants.notify(record.sourceId)))
+    }
     return changed
   }
 
@@ -2970,7 +2974,7 @@ function oversizedConsentMessage(hashError) {
         await unmountAll()
         return
       }
-      const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load()])
+      const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load(), managed.refresh().catch(() => {})])
       if (stopped) return
       // Kill state lands before any activation gate evaluates, inside the same pass —
       // record both the kill-list generation and the installed catalog-inputs signature
@@ -4744,6 +4748,12 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'describe-managed':
+      case 'grant-managed':
+      case 'revoke-managed':
+      case 'disable-managed':
+        ensureWritable()
+        return grants.endpoint(action, body)
       case 'install-managed': {
         await rt.load()
         ensureWritable()
@@ -5014,6 +5024,7 @@ function oversizedConsentMessage(hashError) {
   })
 
   rt.plugins = {
+    managed,
     registerBuiltin: registerBuiltinPlugin,
     registerNative: registerNativePlugin,
     unregisterNative: unregisterNativePlugin,

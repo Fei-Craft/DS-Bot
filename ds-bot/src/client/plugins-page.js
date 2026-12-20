@@ -5,6 +5,7 @@
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderMenu } from './folder-menu.js'
+import { DeepViewFields } from './ui/deep-view-blocks.js'
 import { DeepViewActions, StatusAlert } from './ui/index.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
@@ -539,6 +540,73 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   ])
 }
 
+function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update }) {
+  const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
+  const granted = pkg.components.some(component => component.grants?.length)
+  const status = granted ? t('Access granted') : t('Not authorized')
+  return h(Row, { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(' · '), hint: pkg.sourceId },
+    pkg.components.map(component => h('div', { key: component.key ?? component.type + ':' + component.id },
+      [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
+      [component.conflict, component.reason].filter(Boolean).map(reason => h(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
+      component.key && bots.map(bot => h(ManagedAccess, {
+        key: bot.id, bot, component, source, actions, busy, update, readOnly, disabled: Boolean(component.reason || component.conflict),
+      })))),
+    !readOnly && granted && actions.pluginsDisableManaged && h(DeepViewActions, { actions: [
+      { label: t('Disable package'), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) },
+    ] }))
+}
+
+function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
+  const [draft, setDraft] = useState(null)
+  const [review, setReview] = useState(null)
+  const [error, setError] = useState('')
+  const grant = component.grants?.find(item => item.botId === bot.id)
+  const scope = { ...source, component: component.key, botId: bot.id }
+  const mcp = component.type === 'mcp'
+  const start = [bot.name || bot.id, grant ? grant.operations.join(', ') : t('Not authorized')].join(' · ')
+  if (readOnly) return h('div', null, start)
+  if (!draft || disabled || grant) return h(DeepViewActions, { start, actions: [
+    grant && { label: t('Revoke'), disabled: busy, onClick: () => update(actions.pluginsRevokeManaged(scope)) },
+    !disabled && !grant && actions.pluginsDescribeManaged && { label: t('Grant'), disabled: busy, onClick: () => setDraft({}) },
+  ] })
+  const field = (key, label, extra) => ({ key, label, value: draft[key] ?? '', onChange: value => setDraft({ ...draft, [key]: value }), ...extra })
+  const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim()
+  const binding = id || name || purpose ? { kind: 'secret', id, field: name, purpose } : null
+  const operations = (draft.operations ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some(op =>
+    op.includes('*') || !/^(tools\/call:[^\s]+|resources\/list|resources\/read:[^\s]+)$/.test(op))
+  const describe = async () => {
+    const body = { ...scope, ...(binding && { binding }), ...(operations.length && { operations }) }
+    setError('')
+    setReview({ pending: true })
+    try {
+      const description = await actions.pluginsDescribeManaged(body)
+      setReview({ body: { ...body, target: description.target }, purpose: description.purpose })
+    } catch (failure) {
+      setError(pluginErrorText(failure.message))
+      setReview(null)
+    }
+  }
+  const close = () => { setReview(null); setDraft(null); setError('') }
+  return h('div', null,
+    h('strong', null, bot.name, ' · ', bot.id),
+    mcp && !review && h(DeepViewFields, { dense: true, busy, fields: [
+      field('id', t('Secret reference ID (optional)')), field('field', t('Secret field')), field('purpose', t('Secret purpose')),
+      field('operations', t('Extra operations (one per line)'), { kind: 'textarea', placeholder: 'tools/call:name\nresources/list\nresources/read:uri' }),
+    ] }),
+    error && h(StatusAlert, { error }),
+    review?.body && h('div', null,
+      h('div', null, review.body.target, ' · ', review.purpose),
+      h('div', null, mcp ? t('Allow connection and tool discovery') : t('Skill'), ' · ',
+        (mcp ? ['connect', 'tools/list', ...operations] : ['skill.read']).join(', '))),
+    h(DeepViewActions, { actions: [
+      { label: t('Cancel'), disabled: busy || review?.pending, onClick: close },
+      review?.body ? { label: t('Confirm grant'), variant: 'primary', disabled: busy || !review.body.target,
+        onClick: () => { close(); return update(actions.pluginsGrantManaged(review.body)) } }
+        : { label: t('Review access'), disabled: busy || invalid || review?.pending, onClick: describe },
+    ] }))
+}
+
 function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
   const [name, setName] = useState('')
@@ -1068,13 +1136,11 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       banners,
       h(Subview, { title: t('Installed'), onBack: () => setSubview(null) },
         view?.managed?.length > 0 ? h(Section, { title: t('Managed plugins') },
-          view.managed.map(pkg => h(Row, {
-            key: pkg.sourceId, stack: true,
-            label: [pkg.packageId, pkg.version, t('Not authorized')].filter(Boolean).join(' · '),
-            hint: pkg.sourceId,
-          }, pkg.components.map(component => h('div', { key: component.type + ':' + component.id },
-            [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
-            component.conflict ? h(StatusAlert, { error: pluginErrorText(component.conflict) }) : null))))) : null,
+          view.managed.map(pkg => h(ManagedPackage, {
+            key: JSON.stringify([pkg.sourceId, pkg.generation]), pkg, bots, Row, actions, readOnly,
+            busy: busyId !== null,
+            update: promise => exec('managed', promise.then(result => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {}),
+          }))) : null,
         installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser plugins')),

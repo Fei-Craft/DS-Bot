@@ -118,7 +118,9 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     domain: 'plugins',
     prefix: 'plugins-',
     names: Object.freeze([
-      'list', 'catalog-refresh', 'preview', 'install-managed', 'install', 'toggle', 'remove', 'update',
+      'list', 'catalog-refresh', 'preview', 'install-managed',
+      'describe-managed', 'grant-managed', 'revoke-managed', 'disable-managed',
+      'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
       'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
@@ -1072,6 +1074,11 @@ export function install(rt) {
       const requests = {}
       if (endpoint === 'set-prefs') {
         for (const key of Object.keys(modelRequests)) if (body[key] !== undefined) requests[key] = ++modelRequests[key]
+      }
+      // A live grant must stop before the first asynchronous channel refresh.
+      if (endpoint === 'plugins-revoke-managed' || endpoint === 'plugins-disable-managed') {
+        if (remote) return fail('Plugin changes require the local window', 'bot/refused')
+        return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
       }
       await rt.refresh()
       const registered = registry.get(endpoint)
@@ -2245,7 +2252,7 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
-            if (remote && endpoint === 'plugins-install-managed') return fail('Installation requires the local window', 'bot/refused')
+            if (remote && endpoint.endsWith('-managed')) return fail('Plugin changes require the local window', 'bot/refused')
             if (remote && endpoint === 'plugins-preview') return fail('Preview requires a local directory', 'bot/refused')
             if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))

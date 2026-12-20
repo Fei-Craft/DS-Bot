@@ -218,6 +218,51 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
 })
 
+test('managed grants require review and bind exact operations to one Bot and target', async () => {
+  const requests = []
+  const source = { sourceId: 'local', expectedGeneration: 1 }
+  const scope = { ...source, component: 'local.notes', botId: 'writer' }
+  const managed = [{ sourceId: 'local', packageId: 'Notes', generation: 1, components: [
+    { type: 'mcp', id: 'notes', key: 'local.notes', grants: [{ botId: 'chief', operations: ['connect', 'tools/list'] }] },
+    { type: 'skill', id: 'old', key: 'local.old', grants: [], reason: 'terminated' },
+  ] }]
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
+    pluginsDescribeManaged: async body => { requests.push(['describe', body]); return { target: 'https://notes.example', purpose: 'lookup' } },
+    pluginsGrantManaged: async body => { requests.push(['grant', body]); return { managed } },
+    pluginsRevokeManaged: async body => { requests.push(['revoke', body]); return { managed } },
+    pluginsDisableManaged: async body => { requests.push(['disable', body]); return { managed } },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  const fill = (label, value) => findAll(draw(), n => n.props?.['aria-label'] === label)[0].props.onChange({ target: { value } })
+  draw()
+  await flush()
+  button('1 installed').props.onClick()
+  assert.match(textOf(draw()), /Chief.*tools\/list.*Writer.*terminated/)
+  button('Grant').props.onClick()
+  await button('Review access').props.onClick()
+  assert.match(textOf(draw()), /notes\.example.*Allow connection and tool discovery.*connect, tools\/list/)
+  button('Cancel').props.onClick()
+  assert.deepEqual(requests, [['describe', scope]])
+  button('Grant').props.onClick()
+  fill('Secret reference ID (optional)', 'ref')
+  assert.equal(button('Review access').props.disabled, true)
+  fill('Secret field', 'token')
+  fill('Secret purpose', 'lookup')
+  fill('Extra operations (one per line)', 'tools/call:*')
+  assert.equal(button('Review access').props.disabled, true)
+  fill('Extra operations (one per line)', 'tools/call:lookup\nresources/list\nresources/read:notes://one')
+  await button('Review access').props.onClick()
+  await button('Confirm grant').props.onClick()
+  const body = { ...scope, binding: { kind: 'secret', id: 'ref', field: 'token', purpose: 'lookup' },
+    operations: ['tools/call:lookup', 'resources/list', 'resources/read:notes://one'] }
+  await button('Revoke').props.onClick()
+  await button('Disable package').props.onClick()
+  assert.deepEqual(requests.slice(1), [
+    ['describe', body], ['grant', { ...body, target: 'https://notes.example' }],
+    ['revoke', { ...scope, botId: 'chief' }], ['disable', source],
+  ])
+})
+
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
   const first = mountPluginsPage({ viewCache })

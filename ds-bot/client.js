@@ -2642,6 +2642,15 @@ var init_zh = __esm({
       "Confirm installation": "确认安装",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
+      "Access granted": "已授权",
+      "Disable package": "停用插件包",
+      "Secret reference ID (optional)": "密钥引用 ID（可选）",
+      "Secret field": "密钥字段",
+      "Secret purpose": "密钥用途",
+      "Extra operations (one per line)": "附加操作（每行一项）",
+      "Allow connection and tool discovery": "允许连接并发现工具",
+      "Confirm grant": "确认授权",
+      "Review access": "核对权限",
       "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
       "Schema version": "架构版本",
       "Fingerprint": "指纹",
@@ -7111,6 +7120,15 @@ var init_ja = __esm({
       "Confirm installation": "インストールを確定",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
+      "Access granted": "許可済み",
+      "Disable package": "パッケージを無効化",
+      "Secret reference ID (optional)": "シークレット参照 ID（任意）",
+      "Secret field": "シークレットのフィールド",
+      "Secret purpose": "シークレットの用途",
+      "Extra operations (one per line)": "追加の操作（1 行に 1 件）",
+      "Allow connection and tool discovery": "接続とツールの検出を許可",
+      "Confirm grant": "許可を確定",
+      "Review access": "権限を確認",
       "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
       "Schema version": "スキーマのバージョン",
       "Fingerprint": "フィンガープリント",
@@ -11851,6 +11869,15 @@ var init_ko = __esm({
       "Confirm installation": "설치 확인",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
+      "Access granted": "승인됨",
+      "Disable package": "패키지 비활성화",
+      "Secret reference ID (optional)": "비밀 참조 ID(선택 사항)",
+      "Secret field": "비밀 필드",
+      "Secret purpose": "비밀 사용 목적",
+      "Extra operations (one per line)": "추가 작업(한 줄에 하나씩)",
+      "Allow connection and tool discovery": "연결 및 도구 검색 허용",
+      "Confirm grant": "승인 확인",
+      "Review access": "권한 검토",
       "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
       "Schema version": "스키마 버전",
       "Fingerprint": "지문",
@@ -16592,6 +16619,15 @@ var init_es = __esm({
       "Confirm installation": "Confirmar instalación",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
+      "Access granted": "Acceso concedido",
+      "Disable package": "Desactivar paquete",
+      "Secret reference ID (optional)": "ID de referencia del secreto (opcional)",
+      "Secret field": "Campo del secreto",
+      "Secret purpose": "Uso del secreto",
+      "Extra operations (one per line)": "Operaciones adicionales (una por línea)",
+      "Allow connection and tool discovery": "Permitir conexión y detección de herramientas",
+      "Confirm grant": "Confirmar acceso",
+      "Review access": "Revisar acceso",
       "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
       "Schema version": "Versión del esquema",
       "Fingerprint": "Huella digital",
@@ -21289,6 +21325,15 @@ var init_fr = __esm({
       "Confirm installation": "Confirmer l’installation",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
+      "Access granted": "Accès accordé",
+      "Disable package": "Désactiver le paquet",
+      "Secret reference ID (optional)": "ID de référence du secret (facultatif)",
+      "Secret field": "Champ du secret",
+      "Secret purpose": "Usage du secret",
+      "Extra operations (one per line)": "Opérations supplémentaires (une par ligne)",
+      "Allow connection and tool discovery": "Autoriser la connexion et la découverte des outils",
+      "Confirm grant": "Confirmer l’accès",
+      "Review access": "Vérifier les accès",
       "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
       "Schema version": "Version du schéma",
       "Fingerprint": "Empreinte",
@@ -26029,6 +26074,15 @@ var init_de = __esm({
       "Confirm installation": "Installation bestätigen",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
+      "Access granted": "Zugriff gewährt",
+      "Disable package": "Paket deaktivieren",
+      "Secret reference ID (optional)": "Secret-Referenz-ID (optional)",
+      "Secret field": "Secret-Feld",
+      "Secret purpose": "Verwendungszweck des Secrets",
+      "Extra operations (one per line)": "Weitere Aktionen (eine pro Zeile)",
+      "Allow connection and tool discovery": "Verbindung und Tool-Erkennung erlauben",
+      "Confirm grant": "Zugriff bestätigen",
+      "Review access": "Zugriff prüfen",
       "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
       "Schema version": "Schemaversion",
       "Fingerprint": "Fingerabdruck",
@@ -41220,7 +41274,11 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
     pluginsPreview: (path2) => call2("plugins-preview", { path: path2 }),
-    pluginsInstallManaged: (body) => call2("plugins-install-managed", body),
+    pluginsInstallManaged: (body) => after(call2("plugins-install-managed", body)),
+    pluginsDescribeManaged: (body) => call2("plugins-describe-managed", body),
+    pluginsGrantManaged: (body) => after(call2("plugins-grant-managed", body)),
+    pluginsRevokeManaged: (body) => after(call2("plugins-revoke-managed", body)),
+    pluginsDisableManaged: (body) => after(call2("plugins-disable-managed", body)),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),
@@ -73784,8 +73842,8 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
         "span",
         { className: "bt-connector-actions" },
         item.kind === "mcp" && item.transport === "stdio" && !item.approved ? (0, import_react50.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onApprove }, t("Allow")) : null,
-        item.builtin ? null : (0, import_react50.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
-        item.builtin ? null : (0, import_react50.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
+        item.builtin || item.managed ? null : (0, import_react50.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
+        item.builtin || item.managed ? null : (0, import_react50.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
       )
     )
   );
@@ -97176,6 +97234,107 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
     ]
   );
 }
+function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update }) {
+  const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation };
+  const granted = pkg.components.some((component) => component.grants?.length);
+  const status = granted ? t("Access granted") : t("Not authorized");
+  return (0, import_react94.createElement)(
+    Row4,
+    { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(" · "), hint: pkg.sourceId },
+    pkg.components.map((component) => (0, import_react94.createElement)(
+      "div",
+      { key: component.key ?? component.type + ":" + component.id },
+      [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
+      [component.conflict, component.reason].filter(Boolean).map((reason) => (0, import_react94.createElement)(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
+      component.key && bots.map((bot) => (0, import_react94.createElement)(ManagedAccess, {
+        key: bot.id,
+        bot,
+        component,
+        source,
+        actions,
+        busy,
+        update,
+        readOnly,
+        disabled: Boolean(component.reason || component.conflict)
+      }))
+    )),
+    !readOnly && granted && actions.pluginsDisableManaged && (0, import_react94.createElement)(DeepViewActions, { actions: [
+      { label: t("Disable package"), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) }
+    ] })
+  );
+}
+function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
+  const [draft, setDraft] = (0, import_react94.useState)(null);
+  const [review, setReview] = (0, import_react94.useState)(null);
+  const [error, setError] = (0, import_react94.useState)("");
+  const grant = component.grants?.find((item) => item.botId === bot.id);
+  const scope = { ...source, component: component.key, botId: bot.id };
+  const mcp = component.type === "mcp";
+  const start = [bot.name || bot.id, grant ? grant.operations.join(", ") : t("Not authorized")].join(" · ");
+  if (readOnly) return (0, import_react94.createElement)("div", null, start);
+  if (!draft || disabled || grant) return (0, import_react94.createElement)(DeepViewActions, { start, actions: [
+    grant && { label: t("Revoke"), disabled: busy, onClick: () => update(actions.pluginsRevokeManaged(scope)) },
+    !disabled && !grant && actions.pluginsDescribeManaged && { label: t("Grant"), disabled: busy, onClick: () => setDraft({}) }
+  ] });
+  const field = (key, label, extra) => ({ key, label, value: draft[key] ?? "", onChange: (value) => setDraft({ ...draft, [key]: value }), ...extra });
+  const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim();
+  const binding = id || name || purpose ? { kind: "secret", id, field: name, purpose } : null;
+  const operations = (draft.operations ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some((op) => op.includes("*") || !/^(tools\/call:[^\s]+|resources\/list|resources\/read:[^\s]+)$/.test(op));
+  const describe = async () => {
+    const body = { ...scope, ...binding && { binding }, ...operations.length && { operations } };
+    setError("");
+    setReview({ pending: true });
+    try {
+      const description = await actions.pluginsDescribeManaged(body);
+      setReview({ body: { ...body, target: description.target }, purpose: description.purpose });
+    } catch (failure) {
+      setError(pluginErrorText(failure.message));
+      setReview(null);
+    }
+  };
+  const close = () => {
+    setReview(null);
+    setDraft(null);
+    setError("");
+  };
+  return (0, import_react94.createElement)(
+    "div",
+    null,
+    (0, import_react94.createElement)("strong", null, bot.name, " · ", bot.id),
+    mcp && !review && (0, import_react94.createElement)(DeepViewFields, { dense: true, busy, fields: [
+      field("id", t("Secret reference ID (optional)")),
+      field("field", t("Secret field")),
+      field("purpose", t("Secret purpose")),
+      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:name\nresources/list\nresources/read:uri" })
+    ] }),
+    error && (0, import_react94.createElement)(StatusAlert, { error }),
+    review?.body && (0, import_react94.createElement)(
+      "div",
+      null,
+      (0, import_react94.createElement)("div", null, review.body.target, " · ", review.purpose),
+      (0, import_react94.createElement)(
+        "div",
+        null,
+        mcp ? t("Allow connection and tool discovery") : t("Skill"),
+        " · ",
+        (mcp ? ["connect", "tools/list", ...operations] : ["skill.read"]).join(", ")
+      )
+    ),
+    (0, import_react94.createElement)(DeepViewActions, { actions: [
+      { label: t("Cancel"), disabled: busy || review?.pending, onClick: close },
+      review?.body ? {
+        label: t("Confirm grant"),
+        variant: "primary",
+        disabled: busy || !review.body.target,
+        onClick: () => {
+          close();
+          return update(actions.pluginsGrantManaged(review.body));
+        }
+      } : { label: t("Review access"), disabled: busy || invalid || review?.pending, onClick: describe }
+    ] })
+  );
+}
 function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react94.useState)("dsh");
   const [name, setName] = (0, import_react94.useState)("");
@@ -97815,17 +97974,17 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         view?.managed?.length > 0 ? (0, import_react94.createElement)(
           Section2,
           { title: t("Managed plugins") },
-          view.managed.map((pkg) => (0, import_react94.createElement)(Row4, {
-            key: pkg.sourceId,
-            stack: true,
-            label: [pkg.packageId, pkg.version, t("Not authorized")].filter(Boolean).join(" · "),
-            hint: pkg.sourceId
-          }, pkg.components.map((component) => (0, import_react94.createElement)(
-            "div",
-            { key: component.type + ":" + component.id },
-            [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
-            component.conflict ? (0, import_react94.createElement)(StatusAlert, { error: pluginErrorText(component.conflict) }) : null
-          ))))
+          view.managed.map((pkg) => (0, import_react94.createElement)(ManagedPackage, {
+            key: JSON.stringify([pkg.sourceId, pkg.generation]),
+            pkg,
+            bots,
+            Row: Row4,
+            actions,
+            readOnly,
+            busy: busyId !== null,
+            update: (promise) => exec("managed", promise.then((result) => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {
+            })
+          }))
         ) : null,
         installedBrowser.length > 0 ? (0, import_react94.createElement)(
           "section",
