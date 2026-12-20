@@ -489,7 +489,6 @@ const MOBILE_ZH: Record<string, string> = {
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
   'Stuck': '卡住',
   'Matches device language': '与设备语言保持一致',
-  'Matches all 8 languages supported on DS Bot desktop, including localized error messages.': '与 DS Bot 桌面端支持的全部 8 种语言保持一致，包括本地化错误提示。',
 }
 
 const ZH_PACK: LocalePack = {

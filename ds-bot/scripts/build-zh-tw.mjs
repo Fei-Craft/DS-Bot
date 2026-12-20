@@ -1,29 +1,34 @@
 // Build-time OpenCC (s2twp) generator for Traditional Chinese (zh-TW).
 //
-//   node scripts/build-zh-tw.mjs           writes src/shared/locales/zh-tw.js
-//   node scripts/build-zh-tw.mjs --check   exits 1 if zh-tw.js is stale or leaks Simplified chars
+//   node scripts/build-zh-tw.mjs           writes src/shared/locales/zh-tw.js and mobile/src/ui/locales/zh-tw.ts
+//   node scripts/build-zh-tw.mjs --check   exits 1 if either file is stale or leaks Simplified chars
 //
-// Uses OpenCC `cn -> twp` (s2twp) plus curated DS Bot Taiwan terminology overrides
-// so runtime code never depends on a hand-maintained Simplified->Traditional char table
-// for DS Bot's own dictionary or host error tables.
-// Note: `mobile/src/ui/locales/zh-tw.ts` is generated from `MOBILE_ZH` using the same
-// `convertZhToTw` pipeline and verified for zero Simplified leaks in `ds-bot/test/i18n.test.js`.
+// Uses OpenCC `cn -> twp` (s2twp) plus curated DS Bot Taiwan terminology overrides.
+// `src/shared/locales/zh-tw.js` emits a compact runtime converter + exact delta table
+// derived from `./zh.js`, keeping `ds-bot/client.js` small while guaranteeing 100%
+// bit-for-bit parity with OpenCC `s2twp` output.
+// `mobile/src/ui/locales/zh-tw.ts` is generated from `MOBILE_ZH` in `mobile/src/ui/i18n.ts`
+// using the exact same `buildZhTwDict` pipeline and verified in `--check` and `test/i18n.test.js`.
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import * as OpenCC from 'opencc-js'
 import { HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, ZH } from '../src/shared/locales/zh.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const REPO_ROOT = dirname(PLUGIN)
 export const ZH_TW_OUTPUT = join(PLUGIN, 'src', 'shared', 'locales', 'zh-tw.js')
+export const MOBILE_ZH_SOURCE = join(REPO_ROOT, 'mobile', 'src', 'ui', 'i18n.ts')
+export const MOBILE_ZH_TW_OUTPUT = join(REPO_ROOT, 'mobile', 'src', 'ui', 'locales', 'zh-tw.ts')
 
 const s2twp = OpenCC.Converter({ from: 'cn', to: 'twp' })
 const s2t = OpenCC.Converter({ from: 'cn', to: 't' })
 const t2s = OpenCC.Converter({ from: 't', to: 'cn' })
 
-// Curated pre-conversion phrases for DS Bot domain terms where Taiwan UI
-// conventions differ from generic s2twp output.
+// Curated pre-conversion phrases for DS Bot domain terms and high-frequency Taiwan UI
+// vocabulary (shared by both build-time OpenCC conversion and runtime fallback).
 const PRE_PHRASES = [
   ['默认 Agent 预设', '預設的 Agent 預設集'],
   ['默认预设', '預設的預設集'],
@@ -34,6 +39,9 @@ const PRE_PHRASES = [
   ['文件夹', '資料夾'],
   ['快捷键', '快捷鍵'],
   ['终端机', '終端機'],
+  ['二维码', 'QR Code'],
+  ['标签页', '分頁'],
+  ['服务器', '伺服器'],
   ['全屏', '全螢幕'],
   ['屏幕', '螢幕'],
   ['窗口', '視窗'],
@@ -88,9 +96,48 @@ const PRE_PHRASES = [
   ['为准', '為準'],
   ['关系', '關係'],
   ['折叠', '摺疊'],
+  ['通过', '透過'],
+  ['访问', '存取'],
+  ['权限', '權限'],
+  ['这台', '這台'],
+  ['平台', '平台'],
+  ['添加', '新增'],
+  ['运行', '執行'],
+  ['加载', '載入'],
+  ['连接', '連線'],
+  ['保存', '儲存'],
+  ['文件', '檔案'],
+  ['数据', '資料'],
+  ['支持', '支援'],
+  ['查看', '檢視'],
+  ['实时', '即時'],
+  ['用户', '使用者'],
+  ['项目', '專案'],
+  ['创建', '建立'],
+  ['后台', '背景'],
+  ['禁用', '停用'],
+  ['卸载', '解除安裝'],
+  ['导入', '匯入'],
+  ['导出', '匯出'],
+  ['打印', '列印'],
+  ['回调', '回呼'],
+  ['队列', '佇列'],
+  ['进程', '處理程序'],
+  ['线程', '執行緒'],
+  ['异常', '例外'],
+  ['日志', '日誌'],
+  ['异步', '非同步'],
+  ['接口', '介面'],
+  ['变量', '變數'],
+  ['当前', '目前'],
+  ['脚本', '指令碼'],
+  ['视图', '檢視'],
+  ['审核', '稽核'],
+  ['交互', '互動'],
+  ['了解', '瞭解'],
 ]
 
-// Post-conversion terminology normalization for Taiwan UI standards.
+// Post-conversion terminology & punctuation normalization for Taiwan UI standards.
 const POST_PHRASES = [
   ['賬號', '帳號'],
   ['賬戶', '帳戶'],
@@ -98,6 +145,13 @@ const POST_PHRASES = [
   ['貼上板', '剪貼簿'],
   ['服務器', '伺服器'],
   ['預設集集', '預設集'],
+  ['許可權', '權限'],
+  ['這臺', '這台'],
+  ['平臺', '平台'],
+  ['“', '「'],
+  ['”', '」'],
+  ['‘', '『'],
+  ['’', '』'],
 ]
 
 export const DICT_OVERRIDES = {
@@ -141,12 +195,19 @@ export const DICT_OVERRIDES = {
 }
 
 // Characters that are valid Taiwan Standard Traditional Chinese (MOE / OpenCC twp)
-// even though OpenCC `s2t` maps them to HK/classical variants (臺/羣/準/遊).
-const VALID_TW_CHARS = new Set(['台', '群', '准', '游'])
+// even though OpenCC `s2t` maps them to HK/classical variants (臺/羣/準/遊/佔).
+const VALID_TW_CHARS = new Set(['台', '群', '准', '游', '占'])
+
+// Explicit Taiwan MOE standard single-character overrides where isolated OpenCC `s2twp(ch)`
+// defaults to surname or HK/classical forms (鍾/賬) instead of standard UI forms (鐘/帳).
+const RUNTIME_CHAR_OVERRIDES = {
+  钟: '鐘',
+  账: '帳',
+}
 
 /**
  * Converts a Simplified Chinese string to Taiwan Traditional Chinese via OpenCC `s2twp`
- * plus curated DS Bot phrase rules.
+ * plus curated DS Bot phrase and punctuation rules.
  */
 export function convertZhToTw(text) {
   if (typeof text !== 'string' || !text) return text
@@ -189,9 +250,8 @@ export function buildZhTwHostErrors(pairs) {
   return pairs.map(([re, replacement]) => [re, convertZhToTw(replacement)])
 }
 
-// Minimal runtime fallback for third-party DSH plugin namespaces registered dynamically
-// (e.g., `open-in-app` or `locale.resolveText`), derived from OpenCC for every Han char
-// that appears in `ZH` plus common DSH UI characters.
+// Runtime character map derived from OpenCC `s2twp` + Taiwan MOE standard overrides
+// for every Han character in `ZH`, host error tables, and common DSH UI characters.
 function buildRuntimeCharMap() {
   const chars = new Set('打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线')
   for (const v of Object.values(ZH)) {
@@ -203,13 +263,32 @@ function buildRuntimeCharMap() {
   const hans = []
   const hant = []
   for (const ch of [...chars].sort()) {
-    const mapped = s2t(ch)
-    if (mapped !== ch && mapped.length === 1 && !VALID_TW_CHARS.has(ch)) {
+    if (VALID_TW_CHARS.has(ch)) continue
+    const mapped = Object.hasOwn(RUNTIME_CHAR_OVERRIDES, ch) ? RUNTIME_CHAR_OVERRIDES[ch] : s2twp(ch)
+    if (mapped !== ch && mapped.length === 1) {
       hans.push(ch)
       hant.push(mapped)
     }
   }
   return { hans: hans.join(''), hant: hant.join('') }
+}
+
+function makeRuntimeConverter(hans, hant) {
+  const charMap = new Map()
+  for (let i = 0; i < hans.length; i++) charMap.set(hans[i], hant[i])
+  return (text) => {
+    if (typeof text !== 'string' || !text) return text
+    let out = text
+    for (const [src, dst] of PRE_PHRASES) {
+      if (out.includes(src)) out = out.replaceAll(src, dst)
+    }
+    let res = ''
+    for (const ch of out) res += charMap.get(ch) ?? ch
+    for (const [src, dst] of POST_PHRASES) {
+      if (res.includes(src)) res = res.replaceAll(src, dst)
+    }
+    return res
+  }
 }
 
 export function generateZhTwModule() {
@@ -236,28 +315,36 @@ export function generateZhTwModule() {
   }
 
   const { hans, hant } = buildRuntimeCharMap()
-  const formatPairs = (pairs) => pairs
-    .map(([re, tmpl]) => `  [${re.toString()}, ${JSON.stringify(tmpl)}],`)
-    .join('\n')
+  const runtimeToTrad = makeRuntimeConverter(hans, hant)
+
+  // Emit only the compact delta entries where OpenCC `s2twp` (or DICT_OVERRIDES)
+  // differs from the runtime converter, keeping `zh-tw.js` and `client.js` compact
+  // while remaining 100% bit-for-bit identical to full OpenCC `s2twp` output.
+  const deltaDict = {}
+  for (const [k, v] of Object.entries(ZH)) {
+    const target = dict[k]
+    if (runtimeToTrad(v) !== target) deltaDict[k] = target
+  }
+  const deltaHostErrors = {}
+  for (let i = 0; i < HOST_ERRORS.length; i++) {
+    const target = hostErrors[i][1]
+    if (runtimeToTrad(HOST_ERRORS[i][1]) !== target) deltaHostErrors[i] = target
+  }
+  const deltaLocalAgentHostErrors = {}
+  for (let i = 0; i < LOCAL_AGENT_HOST_ERRORS.length; i++) {
+    const target = localAgentHostErrors[i][1]
+    if (runtimeToTrad(LOCAL_AGENT_HOST_ERRORS[i][1]) !== target) deltaLocalAgentHostErrors[i] = target
+  }
 
   return [
     '// Generated by `node scripts/build-zh-tw.mjs` using OpenCC (s2twp) + curated overrides.',
     '// Do not edit by hand; update `src/shared/locales/zh.js` or `scripts/build-zh-tw.mjs` and rebuild.',
     '',
-    `export const ZH_TW = ${JSON.stringify(dict, null, 2)}`,
+    "import { HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, ZH } from './zh.js'",
     '',
-    'export const HOST_ERRORS_TW = [',
-    formatPairs(hostErrors),
-    ']',
-    '',
-    'export const LOCAL_AGENT_HOST_ERRORS_TW = [',
-    formatPairs(localAgentHostErrors),
-    ']',
-    '',
-    '// Lightweight runtime fallback used only for dynamically registered third-party DSH plugin',
-    '// namespaces and `locale.resolveText` objects that do not ship their own `zh-TW` table.',
     `const RUNTIME_OVERRIDES = ${JSON.stringify(DICT_OVERRIDES)}`,
     `const RUNTIME_PHRASES = ${JSON.stringify(PRE_PHRASES)}`,
+    `const RUNTIME_POST_PHRASES = ${JSON.stringify(POST_PHRASES)}`,
     `const RUNTIME_HANS = ${JSON.stringify(hans)}`,
     `const RUNTIME_HANT = ${JSON.stringify(hant)}`,
     'const RUNTIME_CHAR_MAP = new Map()',
@@ -271,6 +358,9 @@ export function generateZhTwModule() {
     '  }',
     "  let res = ''",
     '  for (const ch of out) res += RUNTIME_CHAR_MAP.get(ch) ?? ch',
+    '  for (const [src, dst] of RUNTIME_POST_PHRASES) {',
+    '    if (res.includes(src)) res = res.replaceAll(src, dst)',
+    '  }',
     '  return res',
     '}',
     '',
@@ -284,11 +374,71 @@ export function generateZhTwModule() {
     '  return pairs.map(([re, replacement]) => [re, toTraditional(replacement)])',
     '}',
     '',
+    '// Compact OpenCC (s2twp) + override deltas relative to `toTraditional(ZH)`.',
+    `const DELTA_DICT = ${JSON.stringify(deltaDict, null, 2)}`,
+    '',
+    `const DELTA_HOST_ERRORS = ${JSON.stringify(deltaHostErrors, null, 2)}`,
+    '',
+    `const DELTA_LOCAL_AGENT_HOST_ERRORS = ${JSON.stringify(deltaLocalAgentHostErrors, null, 2)}`,
+    '',
+    'export const ZH_TW = (() => {',
+    '  const out = {}',
+    '  for (const [k, v] of Object.entries(ZH)) {',
+    '    out[k] = Object.hasOwn(DELTA_DICT, k) ? DELTA_DICT[k] : toTraditional(v)',
+    '  }',
+    '  return out',
+    '})()',
+    '',
+    'export const HOST_ERRORS_TW = HOST_ERRORS.map(([re, replacement], i) => [',
+    '  re,',
+    '  Object.hasOwn(DELTA_HOST_ERRORS, i) ? DELTA_HOST_ERRORS[i] : toTraditional(replacement),',
+    '])',
+    '',
+    'export const LOCAL_AGENT_HOST_ERRORS_TW = LOCAL_AGENT_HOST_ERRORS.map(([re, replacement], i) => [',
+    '  re,',
+    '  Object.hasOwn(DELTA_LOCAL_AGENT_HOST_ERRORS, i) ? DELTA_LOCAL_AGENT_HOST_ERRORS[i] : toTraditional(replacement),',
+    '])',
+    '',
+  ].join('\n')
+}
+
+export function loadMobileZhDict(sourcePath = MOBILE_ZH_SOURCE) {
+  const src = readFileSync(sourcePath, 'utf8')
+  const match = src.match(/const MOBILE_ZH:\s*Record<string,\s*string>\s*=\s*(\{[\s\S]*?\n\})/)
+  if (!match) throw new Error(`Could not locate MOBILE_ZH in ${sourcePath}`)
+  const allMobileZh = runInNewContext(`(${match[1]})`, Object.create(null))
+  const senseMatch = src.match(/const MOBILE_SENSE\s*=\s*new Set\((\[[\s\S]*?\])\)/)
+  const mobileSense = new Set(senseMatch ? runInNewContext(senseMatch[1], Object.create(null)) : [])
+  const mobileOnly = {}
+  for (const [k, v] of Object.entries(allMobileZh)) {
+    if (!Object.hasOwn(ZH, k) || mobileSense.has(k)) mobileOnly[k] = v
+  }
+  return mobileOnly
+}
+
+export function generateMobileZhTwModule(sourcePath = MOBILE_ZH_SOURCE) {
+  const mobileZh = loadMobileZhDict(sourcePath)
+  const dict = buildZhTwDict(mobileZh)
+  const leaks = []
+  for (const [k, v] of Object.entries(dict)) {
+    const found = findSimplifiedLeaks(v)
+    if (found.length > 0) leaks.push(`MOBILE_ZH_TW[${JSON.stringify(k)}]: ${found.join('')} in ${v}`)
+  }
+  if (leaks.length > 0) {
+    throw new Error(`mobile zh-TW generation leaked Simplified characters:\n${leaks.slice(0, 20).join('\n')}`)
+  }
+  return [
+    '// Generated by `node ds-bot/scripts/build-zh-tw.mjs` using OpenCC (s2twp) + curated Taiwan overrides.',
+    '// Do not edit by hand; update `MOBILE_ZH` in `mobile/src/ui/i18n.ts` or `ds-bot/scripts/build-zh-tw.mjs` and rebuild.',
+    `export const MOBILE_ZH_TW: Record<string, string> = ${JSON.stringify(dict, null, 2)}`,
+    '',
   ].join('\n')
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const next = generateZhTwModule()
+  const hasMobile = existsSync(MOBILE_ZH_SOURCE)
+  const nextMobile = hasMobile ? generateMobileZhTwModule() : null
   if (process.argv.includes('--check')) {
     let current = null
     try { current = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
@@ -296,9 +446,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error('src/shared/locales/zh-tw.js is stale: run `npm run build` in ds-bot and commit the result')
       process.exit(1)
     }
+    if (hasMobile) {
+      let currentMobile = null
+      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+      if (currentMobile !== nextMobile) {
+        console.error('mobile/src/ui/locales/zh-tw.ts is stale: run `npm run build` in ds-bot and commit the result')
+        process.exit(1)
+      }
+    }
   } else {
     let current = null
     try { current = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
     if (current !== next) writeFileSync(ZH_TW_OUTPUT, next)
+    if (hasMobile) {
+      let currentMobile = null
+      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
+      if (currentMobile !== nextMobile) writeFileSync(MOBILE_ZH_TW_OUTPUT, nextMobile)
+    }
   }
 }

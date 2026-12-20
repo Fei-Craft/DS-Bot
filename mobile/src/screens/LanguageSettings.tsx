@@ -20,18 +20,18 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
   const { p } = useTheme()
   const [selected, setSelected] = useState<LangPref>(() => getLang())
   const [loadingId, setLoadingId] = useState<LangPref | null>(null)
-  const [failedId, setFailedId] = useState<LangPref | null>(null)
+  const [failed, setFailed] = useState<{ id: LangPref; message: string } | null>(null)
   const pickSeqRef = useRef(0)
 
   useEffect(() => onLangChange(() => {
     setSelected(getLang())
     setLoadingId(null)
-    setFailedId(null)
+    setFailed(null)
   }), [])
 
   const pick = (next: LangPref) => {
     const seq = ++pickSeqRef.current
-    setFailedId(null)
+    setFailed(null)
     const target = resolveTargetLocale(next)
     const needsLoad = !isLangLoaded(target)
     if (!needsLoad) {
@@ -48,11 +48,12 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       setSelected(next)
       setLang(next)
       void writePrefs({ lang: next })
-    }, () => {
+    }, (err: unknown) => {
       if (pickSeqRef.current !== seq) return
       setLoadingId(null)
       setSelected(getLang())
-      setFailedId(next)
+      const detail = err instanceof Error ? err.message.trim() : typeof err === 'string' ? err.trim() : ''
+      setFailed({ id: next, message: detail || t('Something went wrong') })
     })
   }
 
@@ -115,21 +116,23 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
             )
           })}
         </View>
-        {failedId !== null ? (
-          <View style={styles.errorRow}>
+        {failed !== null ? (
+          <View style={styles.errorRow} accessibilityLiveRegion="polite">
             <Text style={[typeScale.caption, { color: p.danger, flex: 1 }]}>
-              {t('Something went wrong')}
+              {failed.message}
             </Text>
-            <Pressable onPress={() => pick(failedId)} accessibilityRole="button">
+            <Pressable
+              onPress={() => pick(failed.id)}
+              accessibilityRole="button"
+              hitSlop={8}
+              style={styles.retryBtn}
+            >
               <Text style={[typeScale.caption, { color: p.accent, fontWeight: '600' }]}>
                 {t('Try again')}
               </Text>
             </Pressable>
           </View>
         ) : null}
-        <Text style={[typeScale.caption, styles.caption, { color: p.ink3 }]}>
-          {t('Matches all 8 languages supported on DS Bot desktop, including localized error messages.')}
-        </Text>
       </ScrollView>
     </SettingsScreen>
   )
@@ -164,5 +167,9 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingHorizontal: 18,
   },
-  caption: { marginTop: 12, paddingHorizontal: 18, lineHeight: 17 },
+  retryBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
 })

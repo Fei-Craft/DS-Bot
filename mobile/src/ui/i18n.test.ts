@@ -93,9 +93,8 @@ test('mobile-only packs cover all keys with matching placeholders and zero Simpl
   ])
 
   const referenceKeys = Object.keys(ja.MOBILE_JA).sort()
-  assert.ok(referenceKeys.length >= 335, `expected at least 335 mobile-only keys, got ${referenceKeys.length}`)
+  assert.ok(referenceKeys.length >= 332, `expected at least 332 mobile-only keys, got ${referenceKeys.length}`)
   assert.ok(referenceKeys.includes('Matches device language'))
-  assert.ok(referenceKeys.includes('Matches all 8 languages supported on DS Bot desktop, including localized error messages.'))
 
   const packs: [string, Record<string, string>][] = [
     ['zh-TW', tw.MOBILE_ZH_TW],
@@ -124,8 +123,10 @@ test('mobile-only packs cover all keys with matching placeholders and zero Simpl
   for (const [key, value] of Object.entries(tw.MOBILE_ZH_TW)) {
     const converted = toTraditional(value)
     if (converted !== value) leaks.push(`${key}: ${value} -> ${converted}`)
+    if (/[“”‘’]/.test(value)) leaks.push(`${key}: Mainland curly quote in ${value}`)
+    if (/二維碼|標籤頁|許可權|這臺/.test(value)) leaks.push(`${key}: Mainland term in ${value}`)
   }
-  assert.deepEqual(leaks, [], `Simplified character leaks in MOBILE_ZH_TW:\n${leaks.join('\n')}`)
+  assert.deepEqual(leaks, [], `Simplified/Mainland leaks in MOBILE_ZH_TW:\n${leaks.join('\n')}`)
 })
 
 test('hostText and localAgentHostText localize across all 8 locales on mobile', async ctx => {

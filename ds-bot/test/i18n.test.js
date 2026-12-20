@@ -804,11 +804,35 @@ test('hostText and localAgentHostText localize across all 7 non-English locales'
   }
 })
 
-test('build-time OpenCC zh-TW pack has zero Simplified-character leaks and preserves domain overrides', async () => {
+test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan MOE chars, and mobile parity', async () => {
   const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW } = await import('../src/client/locales/zh-tw.js')
-  const { findSimplifiedLeaks } = await import('../scripts/build-zh-tw.mjs')
+  const {
+    findSimplifiedLeaks,
+    generateMobileZhTwModule,
+    MOBILE_ZH_TW_OUTPUT,
+    ZH_TW_OUTPUT,
+  } = await import('../scripts/build-zh-tw.mjs')
   assert.equal(ZH_TW['Revoke'], '撤銷')
   assert.equal(ZH_TW['Preview after'], '預覽門檻')
+
+  // Compact delta module must stay small instead of duplicating all ~4k ZH entries.
+  const zhTwSrc = readFileSync(ZH_TW_OUTPUT, 'utf8')
+  assert.ok(
+    Buffer.byteLength(zhTwSrc, 'utf8') < 60_000,
+    `src/shared/locales/zh-tw.js should stay compact (<60 KB), got ${Buffer.byteLength(zhTwSrc, 'utf8')} bytes`,
+  )
+
+  // RUNTIME_HANT must use Taiwan MOE standard forms (為/裡/啟/鐘/帳), not HK/classical variants (爲/佔/裏/啓/鍾/賬).
+  const runtimeHantMatch = zhTwSrc.match(/const RUNTIME_HANT = ("(?:\\.|[^"\\])*")/)
+  assert.ok(runtimeHantMatch, 'expected RUNTIME_HANT declaration in zh-tw.js')
+  const runtimeHant = JSON.parse(runtimeHantMatch[1])
+  for (const forbidden of ['爲', '佔', '裏', '啓', '鍾', '賬']) {
+    assert.ok(!runtimeHant.includes(forbidden), `RUNTIME_HANT must not contain non-TW variant ${forbidden}`)
+  }
+  for (const required of ['為', '裡', '啟', '鐘', '帳']) {
+    assert.ok(runtimeHant.includes(required), `RUNTIME_HANT must contain Taiwan standard ${required}`)
+  }
+
   const leaks = []
   for (const [k, v] of Object.entries(ZH_TW)) {
     const found = findSimplifiedLeaks(v)
@@ -822,14 +846,11 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks and prese
     const found = findSimplifiedLeaks(LOCAL_AGENT_HOST_ERRORS_TW[i][1])
     if (found.length) leaks.push(`LOCAL_AGENT_HOST_ERRORS_TW[${i}]: ${found.join('')}`)
   }
-  const mobileZhTwSrc = readFileSync(new URL('../../mobile/src/ui/locales/zh-tw.ts', import.meta.url), 'utf8')
-  let mobileCheckedCount = 0
-  for (const m of mobileZhTwSrc.matchAll(/:\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")/g)) {
-    const val = m[1] ?? m[2]
-    mobileCheckedCount += 1
-    const found = findSimplifiedLeaks(val)
-    if (found.length) leaks.push(`MOBILE_ZH_TW: ${found.join('')} in ${val}`)
-  }
-  assert.ok(mobileCheckedCount >= 335, `expected at least 335 MOBILE_ZH_TW entries checked, got ${mobileCheckedCount}`)
+
+  // mobile/src/ui/locales/zh-tw.ts must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
+  const mobileZhTwSrc = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8')
+  assert.equal(mobileZhTwSrc, generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')
+  assert.doesNotMatch(mobileZhTwSrc, /[“”‘’]/, 'mobile/src/ui/locales/zh-tw.ts must use Taiwan corner brackets 「」')
+  assert.doesNotMatch(mobileZhTwSrc, /二維碼|標籤頁|許可權|這臺/, 'mobile/src/ui/locales/zh-tw.ts contains Mainland terms')
   assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)
 })
