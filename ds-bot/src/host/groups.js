@@ -7574,7 +7574,14 @@ export function install(rt) {
           }
           if (slot.resultWorkIds !== undefined) {
             const handle = existingDb()
+            const failedCallerWake = handle && !handle.isClosed?.()
+              && handle.getWork(slot.workId)?.kind === CALLER_WORK_KIND
+              && handle.getWork(slot.workId)?.status === 'failed'
             for (const rwId of slot.resultWorkIds) {
+              const rwStatus = handle && !handle.isClosed?.() ? handle.getWork(rwId)?.status : undefined
+              // Preserve durable delivery for a failed top-level caller wake; ordinary
+              // stopped/failed result works remain suppressed to avoid replay loops.
+              if ((rwStatus === 'stopped' || rwStatus === 'failed') && !failedCallerWake) continue
               markResultWakeDelivered(rwId)
               const maxSeq = handle && !handle.isClosed?.()
                 ? (handle.listInbox(rwId, { unreadOnly: false, includeNotes: false, limit: 500 }).at(-1)?.seq ?? 0)
