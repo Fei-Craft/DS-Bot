@@ -960,8 +960,16 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(hostAllowlist.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
     }
 
-    const unrelated = runClassifier('test.yml', ['README.md'])
-    assert.equal(unrelated.telemetry, 'false')
+    for (const file of [
+      'README.md',
+      'ds-bot/src/host/telemetry-other.js',
+      'ds-bot/src/host/telemetry.js.bak',
+      'ds-bot/src/host/provider-presets-extra.js',
+      'telemetry-other/src/validate.js',
+    ]) {
+      const unrelated = runClassifier('test.yml', [file])
+      assert.equal(unrelated.telemetry, 'false', `${file} must not trigger telemetry`)
+    }
   })
 
   it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
