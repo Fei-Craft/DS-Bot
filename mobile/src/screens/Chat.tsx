@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
+import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 import { useIsFocused, useNavigation } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -18,6 +18,7 @@ import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pend
 import { markSeen } from '../team/seen.ts'
 import { messageClock, t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
+import { SafeModal as Modal } from '../ui/safe-area.tsx'
 import { shadow, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { ArrowDownIcon, FishLogo } from '../ui/icons.tsx'
@@ -1198,20 +1199,18 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
         onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
-      <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
-        <View style={[styles.reader, { backgroundColor: p.main }]}>
-          <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 24, paddingBottom: 100 }}>
-            {readerTitle !== null ? <Text style={[type.caption, { color: p.ink3, marginBottom: 10 }]}>{readerTitle}</Text> : null}
-            <Text selectable style={[type.bubble, { color: p.ink, fontFamily: readerTitle === null || readerTitle.match(/\.(md|markdown|txt)$/i) ? undefined : 'monospace' }]}>{readerText ?? ''}</Text>
-          </ScrollView>
-          <Pressable accessibilityRole="button" onPress={() => setReaderText(null)} style={[styles.readerClose, { backgroundColor: p.card, borderColor: p.line, bottom: insets.bottom + 16 }]}>
-            <Text style={[type.settingsRow, { color: p.accent }]}>{t('Done')}</Text>
-          </Pressable>
-        </View>
+      <Modal variant="fullscreen" visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
+        <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 24, paddingBottom: 100 + insets.bottom }}>
+          {readerTitle !== null ? <Text style={[type.caption, { color: p.ink3, marginBottom: 10 }]}>{readerTitle}</Text> : null}
+          <Text selectable style={[type.bubble, { color: p.ink, fontFamily: readerTitle === null || readerTitle.match(/\.(md|markdown|txt)$/i) ? undefined : 'monospace' }]}>{readerText ?? ''}</Text>
+        </ScrollView>
+        <Pressable accessibilityRole="button" onPress={() => setReaderText(null)} style={[styles.readerClose, { backgroundColor: p.card, borderColor: p.line, bottom: insets.bottom + 16 }]}>
+          <Text style={[type.settingsRow, { color: p.accent }]}>{t('Done')}</Text>
+        </Pressable>
       </Modal>
-      <Modal visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
+      <Modal variant="fullscreen" includeBottom visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
         {preview !== null ? (
-          <View style={[styles.reader, { backgroundColor: p.main, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+          <View style={styles.reader}>
             <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: p.line }}>
               <Text accessibilityRole="header" numberOfLines={1} style={[type.settingsRow, { color: p.ink, flex: 1 }]}>{preview.name}</Text>
               <Pressable accessibilityRole="button" onPress={closePreview} style={{ minHeight: 44, paddingLeft: 16, justifyContent: 'center' }}>
@@ -1225,7 +1224,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </View>
         ) : null}
       </Modal>
-      <Modal visible={modelPickerOpen && bot !== undefined} transparent animationType="slide" onRequestClose={() => { if (!modelPickerBusy) setModelPickerOpen(false) }}>
+      <Modal variant="custom" visible={modelPickerOpen && bot !== undefined} transparent animationType="slide" onRequestClose={() => { if (!modelPickerBusy) setModelPickerOpen(false) }}>
         {modelPickerOpen && bot !== undefined ? (
           <ModelSheetContent
             bot={bot}

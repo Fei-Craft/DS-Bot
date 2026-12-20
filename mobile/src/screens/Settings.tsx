@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AppState, PermissionsAndroid, Platform, ScrollView, Switch } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { loadCloudSession, onCloudAuthChange, type StoredCloudSession } from '../team/cloud-auth.ts'
@@ -17,6 +18,7 @@ import { SettingsChoice as Choice, SettingsRow as Row, SettingsSection as Sectio
 
 export function Settings({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
+  const insets = useSafeAreaInsets()
   const { computer, authError } = useTeam()
   const appUpdate = useAppUpdate()
   const [prefs, setPrefs] = useState<Record<string, string>>({})
@@ -87,7 +89,7 @@ export function Settings({ navigation }: { navigation?: any }) {
     ? (cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in'))
     : (authError ? t('Sign in required') : t('Sign in'))
   return (
-    <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+    <ScrollView contentContainerStyle={{ paddingBottom: 40 + insets.bottom }}>
       <Section label={t('Phone')}>
         <Row label={t('Computers')} value={computer?.name ?? ''} onPress={() => navigation?.navigate('Computers')} />
         <Row

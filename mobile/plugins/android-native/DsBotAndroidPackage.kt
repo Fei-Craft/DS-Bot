@@ -13,6 +13,7 @@ class DsBotAndroidPackage : BaseReactPackage() {
       DsBotUpdaterModule.NAME -> DsBotUpdaterModule(reactContext)
       DsBotNotificationsModule.NAME -> DsBotNotificationsModule(reactContext)
       DsBotMediaModule.NAME -> DsBotMediaModule(reactContext)
+      DsBotSystemBarsModule.NAME -> DsBotSystemBarsModule(reactContext)
       else -> null
     }
 
@@ -37,6 +38,14 @@ class DsBotAndroidPackage : BaseReactPackage() {
       DsBotMediaModule.NAME to ReactModuleInfo(
         DsBotMediaModule.NAME,
         DsBotMediaModule::class.java.name,
+        false,
+        false,
+        false,
+        false,
+      ),
+      DsBotSystemBarsModule.NAME to ReactModuleInfo(
+        DsBotSystemBarsModule.NAME,
+        DsBotSystemBarsModule::class.java.name,
         false,
         false,
         false,

@@ -4,12 +4,12 @@ import { useIsFocused } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SvgXml } from 'react-native-svg'
 import { matchProviderId, providerLogoSpec, providerSvgXml } from '../../../ds-bot/src/shared/provider-logo-data.js'
-import { useInSheet } from '../nav/sheet.tsx'
 import { useTeam } from '../team/context.tsx'
 import { compact, percent, rankUsage, usageActivity, usageChart, usageRanges, usageReport, type UsageBucket, type UsageRange, type UsageReport, type UsageView } from '../team/usage.ts'
 import { t } from '../ui/i18n.ts'
 import { ChevronLeftIcon } from '../ui/icons.tsx'
 import { BotMark } from '../ui/marks.tsx'
+import { SafeScreen } from '../ui/safe-area.tsx'
 import { inkColor, radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 
 const rangeName = (id: string) => t(({ '24h': '24 hours', '7d': '7 days', '30d': '30 days', '12w': '12 weeks', '12m': '12 months' })[id] ?? id)
@@ -187,7 +187,6 @@ export function TeamUsage({ navigation }: any) {
   const { p, dark } = useTheme()
   const { call, team, online } = useTeam()
   const insets = useSafeAreaInsets()
-  const inSheet = useInSheet()
   const focused = useIsFocused()
   const [view, setView] = useState<UsageView | null>(null)
   const [error, setError] = useState('')
@@ -253,7 +252,7 @@ export function TeamUsage({ navigation }: any) {
     : id === -2 ? { id, name: t('Other'), color: p.ink3 }
     : (by === 'bot' ? ownerSeries : modelSeries)[id]).filter((item): item is Series => item !== undefined)
   const refresh = () => { setRefreshing(true); setReload(value => value + 1) }
-  return <View style={{ flex: 1, backgroundColor: p.main, paddingTop: inSheet ? 0 : insets.top }}>
+  return <SafeScreen edges={['top', 'left', 'right']}>
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel={t('Back')} onPress={() => navigation.goBack()} style={styles.back}><ChevronLeftIcon size={20} /></Pressable>
       <Text accessibilityRole="header" style={[typeScale.headerTitle, { color: p.ink }]}>{t('Usage')}</Text>
@@ -284,7 +283,7 @@ export function TeamUsage({ navigation }: any) {
         <Activity view={view} />
       </> : null}
     </ScrollView>
-  </View>
+  </SafeScreen>
 }
 
 const styles = StyleSheet.create({

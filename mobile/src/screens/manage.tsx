@@ -3,9 +3,9 @@
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
 import { Children, Fragment, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useIsFocused } from '@react-navigation/native'
-import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { confirmDanger, Sheet, SheetHeader, useInSheet } from '../nav/sheet.tsx'
+import { confirmDanger, Sheet, SheetHeader } from '../nav/sheet.tsx'
 import { openChat } from '../nav/open-chat.ts'
 import * as Crypto from 'expo-crypto'
 import { listComputers, removeComputer, type StoredComputer } from '../store.ts'
@@ -22,6 +22,7 @@ import { roomTitle } from '../ui/phrases.ts'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, GearIcon } from '../ui/icons.tsx'
 import { lookOf, PICKER_SHAPES } from '../../../ds-bot/src/shared/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
+import { SafeModal, SafeScreen, type SafeEdge } from '../ui/safe-area.tsx'
 import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
@@ -44,15 +45,8 @@ export const roomOf = (team: TeamState | null, id: string) => team?.rooms?.find(
 const mainsOf = (team: TeamState | null) => new Set(team?.mainBotIds ?? (team?.mainBotId ? [team.mainBotId] : []))
 const isMain = (team: TeamState | null, id: string) => mainsOf(team).has(id)
 
-function Screen({ title, children }: { title: string; children: React.ReactNode }) {
-  const { p } = useTheme()
-  const insets = useSafeAreaInsets()
-  const inSheet = useInSheet()
-  return (
-    <View style={{ flex: 1, backgroundColor: p.main, paddingTop: inSheet ? 0 : insets.top }}>
-      {children}
-    </View>
-  )
+function Screen({ children, edges }: { title?: string; children: React.ReactNode; edges?: readonly SafeEdge[] }) {
+  return <SafeScreen edges={edges}>{children}</SafeScreen>
 }
 
 export function BackRow({ title, onBack, end }: { title: string; onBack: () => void; end?: React.ReactNode }) {
@@ -555,6 +549,7 @@ function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids
 
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
+  const insets = useSafeAreaInsets()
   const { team } = useTeam()
   const { run, error } = useWrite(navigation)
   const [name, setName] = useState('')
@@ -580,7 +575,7 @@ export function NewBot({ navigation }: any) {
     <Sheet>
       <SheetHeader title={t('Create new Bot')} left={{ label: t('Cancel'), onPress: () => navigation.goBack() }}
         right={{ label: t('Create'), onPress: () => void create(), disabled: busy || clash, strong: true }} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive">
+      <ScrollView contentContainerStyle={{ paddingBottom: 40 + insets.bottom }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive">
         {error ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error}</Text> : null}
         {/* The Bot as it will look, over its name, as the picks change. */}
         <View style={{ alignItems: 'center', marginTop: 8 }}>
@@ -807,6 +802,7 @@ export function GroupSettings({ route, navigation }: any) {
 
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
+  const insets = useSafeAreaInsets()
   const { team } = useTeam()
   const { run, error } = useWrite(navigation)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -826,7 +822,7 @@ export function NewGroup({ navigation }: any) {
     <Sheet>
       <SheetHeader title={t('Create group chat')} left={{ label: t('Cancel'), onPress: () => navigation.goBack() }}
         right={{ label: t('Create'), onPress: create, disabled: !ready, strong: true }} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 40 + insets.bottom }}>
         <Text style={[typeScale.small, { color: p.ink3, marginHorizontal: 18, marginTop: 14 }]}>{t('Pick at least two Bots. The admin leads the group.')}</Text>
         {error ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error}</Text> : null}
         {/* One list: tick the members; among them, the admin is marked and another
@@ -929,7 +925,7 @@ export function Memory({ route, navigation }: any) {
           <Row label={t('Add')} onPress={() => setEditor({ index: null, scope: 'own', topic: '', text: '' })} />
         </Section>
       </ScrollView>
-      <Modal visible={editor !== null} transparent animationType="fade" onRequestClose={() => setEditor(null)}>
+      <SafeModal variant="custom" visible={editor !== null} transparent animationType="fade" onRequestClose={() => setEditor(null)}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalWrap}>
           <Pressable style={styles.scrim} onPress={() => setEditor(null)} />
           <View style={[styles.sheet, { backgroundColor: p.card, borderColor: p.line }]}>
@@ -943,7 +939,7 @@ export function Memory({ route, navigation }: any) {
             </View>
           </View>
         </KeyboardAvoidingView>
-      </Modal>
+      </SafeModal>
     </Screen>
   )
 }
@@ -1351,6 +1347,7 @@ interface BrowserFrame { mime: string; data: string; url?: string; title?: strin
 
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
   const { p, dark } = useTheme()
+  const insets = useSafeAreaInsets()
   const { team, call } = useTeam()
   const focused = useIsFocused()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
@@ -1368,9 +1365,9 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   }, [focused, refresh])
   const act = (endpoint: string, payload: Record<string, unknown>) => void call(endpoint, payload).catch(() => {}).then(refresh)
   return (
-    <Screen title={t('Browser')}>
+    <Screen title={t('Browser')} edges={['top', 'left', 'right']}>
       <BackRow title={t('Browser')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ padding: 14 }}>
+      <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 14 + insets.bottom }}>
         {frame?.data ? (
           <Image source={{ uri: `data:${frame.mime};base64,${frame.data}` }} style={{ width: '100%', aspectRatio: 0.62, borderRadius: radius.card, backgroundColor: p.hover }} resizeMode="contain" />
         ) : null}

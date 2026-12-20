@@ -1,22 +1,25 @@
-import { createContext, useContext } from 'react'
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native'
-import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context'
+import { InSheetContext, SafeScreen, useInSheet } from '../ui/safe-area.tsx'
 import { type as typeScale, useTheme } from '../ui/tokens.ts'
 export { confirmDanger } from './confirm-danger'
+export { useInSheet }
 
 // A page that slides up over the chat (Settings, Needs you, Create new Bot, Create
-// group chat). Its own safe-area provider measures the sheet: on iOS a page sheet
-// starts below the status bar, on Android it covers the screen.
-// Pages inside a sheet take its top edge as given instead of adding the status bar again.
-const InSheet = createContext(false)
-export const useInSheet = () => useContext(InSheet)
+// group chat). On iOS a page sheet starts below the status bar and needs its own
+// SafeAreaProvider seeded with initialWindowMetrics so it measures without a blank
+// first frame; on Android and Web it shares the root window metrics directly.
+// Bottom inset is left to scrollable sheet bodies or nested SafeScreens.
 export function Sheet({ children }: { children: React.ReactNode }) {
-  return <SafeAreaProvider><InSheet.Provider value={true}><SheetBody>{children}</SheetBody></InSheet.Provider></SafeAreaProvider>
-}
-function SheetBody({ children }: { children: React.ReactNode }) {
-  const { p } = useTheme()
-  const insets = useSafeAreaInsets()
-  return <View style={{ flex: 1, backgroundColor: p.main, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }}>{children}</View>
+  const body = (
+    <InSheetContext.Provider value={true}>
+      <SafeScreen edges={['top', 'left', 'right']}>{children}</SafeScreen>
+    </InSheetContext.Provider>
+  )
+  if (Platform.OS === 'ios') {
+    return <SafeAreaProvider initialMetrics={initialWindowMetrics}>{body}</SafeAreaProvider>
+  }
+  return body
 }
 
 interface HeaderAction { label: string; onPress: () => void; disabled?: boolean; strong?: boolean }

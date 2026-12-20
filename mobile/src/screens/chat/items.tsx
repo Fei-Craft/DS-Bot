@@ -10,6 +10,7 @@ import type { Bot, ShownView } from '../../connection.ts'
 import { imPlatform } from '../../../../ds-bot/src/shared/im-platforms.js'
 import { inkColor, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
+import { SafeModal } from '../../ui/safe-area.tsx'
 import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
@@ -544,21 +545,19 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage 
 // selectable page. ChatView mounts one of each for the whole conversation.
 export function Actions({ visible, text, p, onClose, onSelect }: { visible: boolean; text: string; p: Palette; onClose: () => void; onSelect: () => void }) {
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.scrim} onPress={onClose}>
-        <View style={[styles.sheet, { backgroundColor: p.card, borderColor: p.line }]}>
-          <Pressable accessibilityRole="button" onPress={async () => { await Clipboard.setStringAsync(text); onClose() }} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
-            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Copy')}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={onSelect} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
-            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Select text')}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
-            <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Cancel')}</Text>
-          </Pressable>
-        </View>
-      </Pressable>
-    </Modal>
+    <SafeModal variant="sheet" visible={visible} animationType="fade" backdropColor="rgba(0,0,0,.35)" onRequestClose={onClose}>
+      <View style={[styles.sheet, { backgroundColor: p.card, borderColor: p.line }]}>
+        <Pressable accessibilityRole="button" onPress={async () => { await Clipboard.setStringAsync(text); onClose() }} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+          <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Copy')}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={onSelect} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+          <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Select text')}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => [styles.sheetRow, pressed && { backgroundColor: p.hover }]}>
+          <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Cancel')}</Text>
+        </Pressable>
+      </View>
+    </SafeModal>
   )
 }
 
@@ -600,7 +599,6 @@ const styles = StyleSheet.create({
   reader: { flex: 1, paddingTop: 60 },
   via: { fontSize: 11, lineHeight: 16, paddingHorizontal: 6, borderRadius: 6, overflow: 'hidden', flexShrink: 0 },
   readerClose: { position: 'absolute', bottom: 30, alignSelf: 'center', paddingHorizontal: 24, paddingVertical: 10, borderRadius: 20, borderWidth: 1 },
-  scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,.35)', justifyContent: 'flex-end' },
-  sheet: { marginHorizontal: 12, marginBottom: 34, borderRadius: 14, borderWidth: 1, overflow: 'hidden' },
+  sheet: { marginHorizontal: 12, borderRadius: 14, borderWidth: 1, overflow: 'hidden' },
   sheetRow: { paddingVertical: 14, paddingHorizontal: 18 },
 })

@@ -25,6 +25,7 @@ const KOTLIN_FILES = [
   'DsBotNotifyHelper.kt',
   'DsBotRelaySockets.kt',
   'DsBotSyncJobService.kt',
+  'DsBotSystemBarsModule.kt',
   'DsBotUnifiedPushReceiver.kt',
   'DsBotUpdaterModule.kt',
   'DsBotVendorInfo.kt',

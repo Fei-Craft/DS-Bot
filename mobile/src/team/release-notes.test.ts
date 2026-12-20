@@ -41,6 +41,7 @@ before(async () => {
       if (
         specifier === '../storage'
         || specifier === 'react-native'
+        || specifier === 'react-native-safe-area-context'
         || specifier === '../team/app-version.ts'
         || specifier === './i18n.ts'
         || specifier === './tokens.ts'
@@ -64,12 +65,20 @@ before(async () => {
           source: `
             export const Linking = { openURL: async (url) => globalThis.__rnReleaseNotesOpenUrl?.(url) }
             export const Modal = ({ children, visible }) => (visible ? children : null)
+            export const Platform = { OS: 'ios' }
             export const Pressable = ({ children, ...props }) => ({ type: 'Pressable', props, children })
             export const ScrollView = ({ children, ...props }) => ({ type: 'ScrollView', props, children })
             export const Text = ({ children, ...props }) => ({ type: 'Text', props, children })
             export const View = ({ children, ...props }) => ({ type: 'View', props, children })
             export const StyleSheet = { create: s => s, absoluteFill: {}, hairlineWidth: 1 }
           `,
+        }
+      }
+      if (url === 'mock:rn:react-native-safe-area-context') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const useSafeAreaInsets = () => ({ top: 0, bottom: 0, left: 0, right: 0 })',
         }
       }
       if (url === 'mock:rn:../team/app-version.ts') {
