@@ -35,6 +35,7 @@ import {
   isWorkTool,
 } from './constants.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
+import { warnPersistenceError } from './errors.js'
 import { searchGroupBook } from './group-search.js'
 import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
 import { parseBook } from './ledger.js'
@@ -842,7 +843,7 @@ export function install(rt) {
     if (toldUnsaved(room, text)) return
     try {
       say(room, { who: 'DS Bot', kind: 'notice', reason: 'unsaved', text })
-    } catch {}
+    } catch { /* best-effort unsaved notice; avoid recursive failure */ }
   }
   // A line the book did not keep calls nobody: the caller hears the rejection (and closes its
   // batch), the room hears a warning of its own. This one draws synchronously; a refusal leaves
@@ -1814,7 +1815,7 @@ export function install(rt) {
       } catch {
         return false
       } finally {
-        try { await handle?.close?.() } catch {}
+        try { await handle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
     }
     if (typeof rt.readSessionEvidence === 'function' && typeof roomSid === 'string' && roomSid !== '') {
@@ -1836,7 +1837,11 @@ export function install(rt) {
     const alreadySuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) === true
     if (alreadySuperseded) {
       clearUnpersistedRoomSupersede(room.id, record.seq)
-      try { await rt.ledger.written?.(book) } catch {}
+      try {
+        await rt.ledger.written?.(book)
+      } catch (error) {
+        warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+      }
       return true
     }
     const nativePersisted = await confirmRoomNativeUserMessagePersisted(room, record, options)
@@ -2096,7 +2101,7 @@ export function install(rt) {
       } catch (error) {
         return { persistedSeqs: [], unpersistedSeqs: seqList, error }
       } finally {
-        try { await handle?.close?.() } catch {}
+        try { await handle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
     }
     const hasPersistenceBackend = typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
@@ -2328,7 +2333,9 @@ export function install(rt) {
               flushSid,
               positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS),
             )
-          } catch {}
+          } catch (error) {
+            warnPersistenceError(rt, `flushing session ${flushSid} after pruning cancelled message`, error, { disposed })
+          }
         }
       }
     }
@@ -2852,7 +2859,7 @@ export function install(rt) {
               state.asyncRelayAnchor = parsed.anchor
               state.asyncRelayFrom = parsed.from
             }
-          } catch {}
+          } catch { /* non-JSON relay tool output */ }
         }
         continue
       }
@@ -3808,7 +3815,11 @@ export function install(rt) {
         clearFailedRoomLedgerHandover(room.id, identity)
         if (isRoomIdentityCancelled(room, identity)) {
           markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true, rpcId, ...(inboxId !== '' ? { messageId: inboxId } : {}) })
-          try { await rt.ledger.written?.(book) } catch {}
+          try {
+            await rt.ledger.written?.(book)
+          } catch (error) {
+            warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+          }
           continue
         }
         await supersedeRoomLedgerLine(room, rec, 'session-claimed', options)
@@ -3877,7 +3888,9 @@ export function install(rt) {
       }
     }
     if (removed > 0 && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
-      void ctx.sessions.flush(agent.session).catch(() => {})
+      void ctx.sessions.flush(agent.session).catch((error) => {
+        warnPersistenceError(rt, `flushing room session ${agent.id ?? room.id} after pruning committed inbox`, error, { disposed })
+      })
     }
     return removed
   }
@@ -7098,7 +7111,11 @@ export function install(rt) {
         stillPending.push(seq)
       }
       if (markedAny) {
-        try { await rt.ledger.written?.(book) } catch {}
+        try {
+          await rt.ledger.written?.(book)
+        } catch (error) {
+          warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+        }
       }
       if (hadUnknown || hadClaimed) {
         schedulePendingRoomLedgerRetry(room.id)
@@ -7416,7 +7433,11 @@ export function install(rt) {
             }
           }
           if (marked) {
-            try { await rt.ledger.written?.(book) } catch {}
+            try {
+              await rt.ledger.written?.(book)
+            } catch (error) {
+              warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+            }
           }
         }
         if (Array.isArray(alreadyConsumedSeqs) && alreadyConsumedSeqs.length > 0) {
@@ -7877,7 +7898,9 @@ export function install(rt) {
         const identity = { inboxId, rpcId }
         if (sessionHasRoomUserMessage(agent, identity)) {
           if (agent.inbox.remove(line.id) === true && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
-            void ctx.sessions.flush(agent.session).catch(() => {})
+            void ctx.sessions.flush(agent.session).catch((error) => {
+              warnPersistenceError(rt, `flushing room session ${agent.id ?? room.id} after removing duplicate inbox item`, error, { disposed })
+            })
           }
           continue
         }
@@ -7888,7 +7911,9 @@ export function install(rt) {
         const existing = findRoomLedgerHandover(room.id, identity)
         if (existing.persisted === true) {
           if (agent.inbox.remove(line.id) === true && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
-            void ctx.sessions.flush(agent.session).catch(() => {})
+            void ctx.sessions.flush(agent.session).catch((error) => {
+              warnPersistenceError(rt, `flushing room session ${agent.id ?? room.id} after removing handed-over inbox item`, error, { disposed })
+            })
           }
           if (existing.record?.dispatch === 'pending') {
             void recoverPendingRoomLedgerDispatches(room, agent)
@@ -8002,7 +8027,9 @@ export function install(rt) {
           const activeRecord = record ?? existing.record
           const removed = agent.inbox.remove(line.id)
           if (removed && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
-            void ctx.sessions.flush(agent.session).catch(() => {})
+            void ctx.sessions.flush(agent.session).catch((error) => {
+              warnPersistenceError(rt, `flushing room session ${agent.id ?? room.id} after ledger-before-dequeue`, error, { disposed })
+            })
           }
           if (!removed && record === undefined) continue
           if (record !== undefined) drawLine(room, record)
@@ -11253,7 +11280,7 @@ export function install(rt) {
     let roomAgent
     try {
       roomAgent = await rt.resolveAgent(rt.sessionOfRoom(room))
-    } catch {}
+    } catch { /* cold or missing room session; fall back to live agents map */ }
     if (roomAgent === undefined) {
       roomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
     }
@@ -11346,7 +11373,12 @@ export function install(rt) {
       rt.warn('ds-bot: flushing cancelled room queues in %s failed: %s', room.name, error)
     }
     if (cancelledLedger) {
-      try { await rt.ledger.written?.(bookOf(room.id)) } catch {}
+      const book = bookOf(room.id)
+      try {
+        await rt.ledger.written?.(book)
+      } catch (error) {
+        warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+      }
     }
     return stopped
   }
@@ -12685,7 +12717,11 @@ export function install(rt) {
       ? 0
       : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
     if (recordsLenAfterInitial > recordsLenBeforeInitial) {
-      try { await rt.ledger.written?.(bookForInitial) } catch {}
+      try {
+        await rt.ledger.written?.(bookForInitial)
+      } catch (error) {
+        warnPersistenceError(rt, `persisting room ledger ${bookForInitial}`, error, { disposed })
+      }
       if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
         clearPendingRoomLedgerRetry(room.id)
         return 0
@@ -12840,7 +12876,12 @@ export function install(rt) {
     }
     const { pruned: prunedLegacy, verifiedModernSeqs } = pruneSettledLegacyColdPendingDispatches(room, eventsBySession)
     if (prunedLegacy > 0) {
-      try { await rt.ledger.written?.(bookOf(room.id)) } catch {}
+      const book = bookOf(room.id)
+      try {
+        await rt.ledger.written?.(book)
+      } catch (error) {
+        warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+      }
       if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
         clearPendingRoomLedgerRetry(room.id)
         return 0
@@ -12983,7 +13024,12 @@ export function install(rt) {
       ? await reconcileRoomLedgerWithMemberSessions(room, memberCheckItems)
       : { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map() }
     if (marked > 0) {
-      try { await rt.ledger.written?.(bookOf(room.id)) } catch {}
+      const book = bookOf(room.id)
+      try {
+        await rt.ledger.written?.(book)
+      } catch (error) {
+        warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+      }
     }
     if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
       clearPendingRoomLedgerRetry(room.id)
@@ -13481,7 +13527,11 @@ export function install(rt) {
         clearFailedRoomLedgerHandover(room.id, identity)
         if (isRoomIdentityCancelled(room, identity)) {
           markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true })
-          try { await rt.ledger.written?.(book) } catch {}
+          try {
+            await rt.ledger.written?.(book)
+          } catch (error) {
+            warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+          }
           return
         }
         const liveSession = agent?.session ?? liveSessionOf(post.eventSession ?? rt.sessionOfRoom(room))
@@ -13586,7 +13636,11 @@ export function install(rt) {
         : undefined
       if (owner?.roomId !== undefined && owner?.botId !== undefined) {
         if (pruneCancelledMemberRoomInbox(owner.roomId, owner.botId, agent) > 0) {
-          try { await ctx.sessions?.flush?.(agent.session) } catch {}
+          try {
+            await ctx.sessions?.flush?.(agent.session)
+          } catch (error) {
+            warnPersistenceError(rt, `flushing member session ${sid} after pruning cancelled room inbox`, error, { disposed })
+          }
         }
       }
       return
@@ -13757,7 +13811,12 @@ export function install(rt) {
               }
             }
             if (marked) {
-              try { await rt.ledger.written?.(bookOf(memberRoom.id)) } catch {}
+              const book = bookOf(memberRoom.id)
+              try {
+                await rt.ledger.written?.(book)
+              } catch (error) {
+                warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+              }
             }
             if (check.unpersistedSeqs.length > 0) {
               schedulePendingRoomLedgerRetry(memberRoom.id)
