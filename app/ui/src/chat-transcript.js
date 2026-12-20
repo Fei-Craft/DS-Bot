@@ -1225,11 +1225,11 @@ export const Transcript = memo(function Transcript({
   const onScroll = () => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
-    if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
     const top = node.scrollTop ?? 0
     const delta = top - lastScrollTopRef.current
     const prevEnd = lastScrollEndRef.current
     const end = scrollEnd(node)
+    const visible = node.clientHeight > 0 && node.clientWidth > 0
     const grew = end > prevEnd
     lastScrollTopRef.current = top
     lastScrollEndRef.current = end
@@ -1245,7 +1245,7 @@ export const Transcript = memo(function Transcript({
     if (delta < -0.5 && end >= prevEnd - 1 && dist > 1) {
       smoothScrollRef.current = null
       userBrokeFollowRef.current = true
-      if (pendingRestoreRef.current?.sessionId === activeSessionId) pendingRestoreRef.current = null
+      if (visible && pendingRestoreRef.current?.sessionId === activeSessionId) pendingRestoreRef.current = null
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
@@ -1267,7 +1267,7 @@ export const Transcript = memo(function Transcript({
     if (follow.current && !atBottom) notifyBreakFollow()
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
-    if (activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
+    if (visible && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
       const anchor = atBottom ? null : captureScrollAnchor(node)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
     }
