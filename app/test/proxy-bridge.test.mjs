@@ -2363,6 +2363,12 @@ test('createFetch({ headersTimeoutMs }) aborts stalled proxies/upstreams cleanly
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
     timeoutMs: 400,
+    // HTTP upstream proxies fail closed on local ENOTFOUND, so resolve the synthetic
+    // `.invalid` target hermetically to TEST-NET-2 so the request actually dials silentProxy.
+    dnsLookup: async (host) => {
+      if (host === 'example.invalid') return [{ address: '198.51.100.10', family: 4 }]
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    },
   })
 
   try {
