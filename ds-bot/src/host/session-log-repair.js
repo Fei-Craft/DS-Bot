@@ -81,18 +81,8 @@ function isSafeInt(value) {
 const INTERRUPTED_STARTED_TEXT = 'The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.'
 const INTERRUPTED_NOT_STARTED_TEXT = 'The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.'
 
-import { isCorruptSessionError } from '../shared/session-corruption.js'
-export { isCorruptSessionError }
-
-/**
- * Extract the `(raw log: <path>)` annotation DSH includes on persistence corruption errors.
- */
-export function extractRawLogPath(error) {
-  const message = String(error?.message ?? error ?? '')
-  const match = /\(raw log:\s*([^)\r\n]+)\)/.exec(message)
-  const path = match?.[1]?.trim()
-  return path && path.length > 0 ? path : undefined
-}
+import { extractRawLogPath, isCorruptSessionError } from '../shared/session-corruption.js'
+export { extractRawLogPath, isCorruptSessionError }
 
 // Node 22's zlib.zstdDecompressSync stops after the first concatenated frame and
 // does not reject truncated frames, so split and validate RFC 8878 frame bounds

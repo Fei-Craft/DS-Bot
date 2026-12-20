@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -15,9 +15,11 @@ import {
   REMOTE_CORRUPT_SESSION_MESSAGE,
   buildOfflineRepairCommand,
   buildSessionRecoveryCommands,
+  errorSessionId,
   hasExplicitCorruptSessionCode,
   isCorruptSessionError,
   isExplicitCorruptSessionError,
+  isForeignRawLogPath,
 } from '../src/shared/session-corruption.js'
 import { isCorruptSessionError as isRepairCorruptSessionError } from '../src/host/session-log-repair.js'
 import { SessionRecoveryCard, SessionRecoveryTail } from '../src/client/session-recovery-card.js'
@@ -1017,8 +1019,16 @@ test('recover-session refuses to replace a usable foreground session on unrelate
 
   // 3j) Stale cached `repairable` quarantine record (or foreign raw log path error) must NOT
   //     short-circuit live `bypassCache: true` verification when a verifier is available.
+  assert.equal(isForeignRawLogPath('s-healthy-bot', '/data/sessions/s-other-foreign/session.v4.jsonl.zstd'), true)
+  assert.equal(isForeignRawLogPath('s-healthy-bot', '/data/sessions/s-healthy-bot/session.v4.jsonl.zstd'), false)
+  assert.equal(errorSessionId({ details: { sessionId: 's-det' } }), 's-det')
+  assert.equal(errorSessionId({ cause: { details: { sessionId: 's-cause-det' } } }), 's-cause-det')
   const foreignLogPath = join(home, 's-other-foreign.v4.jsonl.zstd')
   writeV4ZstdLog(foreignLogPath, { ...validHeader, id: 's-other-foreign' }, makeRepairableOutOfTurnRows())
+  const canonicalForeignDir = join(home, 'sessions', 's-other-canonical')
+  mkdirSync(canonicalForeignDir, { recursive: true })
+  const canonicalForeignUnreadablePath = join(canonicalForeignDir, 'session.v4.jsonl.zstd')
+  writeFileSync(canonicalForeignUnreadablePath, Buffer.from([0x00, 0x01, 0x02, 0x03]))
   const origStatForForeign = ctx.sessionPersistence.stat
   ctx.sessionPersistence.stat = async () => undefined
   try {
@@ -1027,6 +1037,13 @@ test('recover-session refuses to replace a usable foreground session on unrelate
       new Error(`stored log is corrupt (raw log: ${foreignLogPath})`),
     )
     assert.equal(ignoredForeign?.logPath, undefined, 'resolveLogPath must ignore foreign session raw log path')
+    rt.clearCorruptSession('s-healthy-bot')
+    const ignoredCanonical = await rt.noteCorruptSession(
+      's-healthy-bot',
+      new Error(`stored log is corrupt (raw log: ${canonicalForeignUnreadablePath})`),
+    )
+    assert.equal(ignoredCanonical?.logPath, undefined, 'resolveLogPath must ignore canonical <other>/session.v4.jsonl.zstd when header is unreadable')
+    rt.clearCorruptSession('s-healthy-bot')
   } finally {
     ctx.sessionPersistence.stat = origStatForForeign
   }
@@ -1381,6 +1398,7 @@ test('recover-session without events recovers uncached DSH-strict-corrupt sessio
   // 1) healthy observeSession refuses to replace; 2) corrupt observeSession recovers an uncached strict-corrupt session.
   let observeCalls = 0
   let disposedCount = 0
+  let symbolDisposedCount = 0
   let observeMode = 'healthy'
   ctx.sessionPersistence.open = undefined
   ctx.sessionQuery = {
@@ -1389,6 +1407,9 @@ test('recover-session without events recovers uncached DSH-strict-corrupt sessio
       assert.equal(id, 's-fresh-1')
       if (observeMode === 'corrupt') {
         throw Object.assign(new Error('strict catalog validation failed'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
+      }
+      if (observeMode === 'healthy-symbol-dispose') {
+        return { [Symbol.dispose]: () => { symbolDisposedCount += 1 } }
       }
       return { dispose: () => { disposedCount += 1 } }
     },
@@ -1402,6 +1423,15 @@ test('recover-session without events recovers uncached DSH-strict-corrupt sessio
   assert.equal(healthyObserveRes.ok, false)
   assert.equal(observeCalls, 1)
   assert.equal(disposedCount, 1)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+
+  // Also verify Symbol.dispose cleanup path on observeSession.
+  observeMode = 'healthy-symbol-dispose'
+  const healthySymRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(healthySymRes.ok, false)
+  assert.equal(observeCalls, 2)
+  assert.equal(symbolDisposedCount, 1)
   assert.equal(createdSeq, 1)
   assert.equal(rt.chatOf('m1'), 's-fresh-1')
 
@@ -1429,26 +1459,34 @@ test('recover-session without events recovers uncached DSH-strict-corrupt sessio
   assert.equal(rt.corruptSessionOf('s-fresh-1'), undefined)
   const corruptObserveRes = await rt.channelCall('recover-session', { botId: 'm1' })
   assert.equal(corruptObserveRes.ok, true, corruptObserveRes.error?.message)
-  assert.equal(observeCalls, 2)
+  assert.equal(observeCalls, 3)
   assert.equal(createdSeq, 2)
   assert.equal(rt.chatOf('m1'), 's-fresh-2')
 
   // Without any parse-capable verifier (no events, no persistence.open, no observeSession; only stat returning ok):
-  // 1) foreign sessionId explicit corruption code fails closed and never quarantines s-fresh-2;
+  // 1) foreign sessionId (top-level, details.sessionId, cause.details.sessionId), quoted foreign session,
+  //    or foreign canonical raw log path fail closed and never quarantine or retire s-fresh-2;
   // 2) target session explicit corruption code (uncached, no prior noteCorruptSession) recovers end-to-end.
   ctx.sessionQuery = undefined
-  ctx.sessionController.resolveAgent = async (id) => {
-    if (id === 's-fresh-2') {
-      return { error: Object.assign(new Error('other session corrupt'), { code: 'SESSION_DATA_CORRUPT', sessionId: 's-other' }) }
+  const foreignCases = [
+    ['top-level sessionId', Object.assign(new Error('other session corrupt'), { code: 'SESSION_DATA_CORRUPT', sessionId: 's-other' })],
+    ['details.sessionId', Object.assign(new Error('other session corrupt'), { code: 'SESSION_DATA_CORRUPT', details: { sessionId: 's-other' } })],
+    ['cause.details.sessionId', Object.assign(new Error('other session corrupt'), { code: 'SESSION_DATA_CORRUPT', cause: { details: { sessionId: 's-other' } } })],
+    ['quoted foreign session', Object.assign(new Error('session "s-other" is corrupt'), { code: 'SESSION_DATA_CORRUPT' })],
+    ['foreign canonical raw log', Object.assign(new Error('stored log is corrupt (raw log: /data/sessions/s-other/session.v4.jsonl.zstd)'), { code: 'SESSION_DATA_CORRUPT' })],
+  ]
+  for (const [label, foreignErr] of foreignCases) {
+    ctx.sessionController.resolveAgent = async (id) => {
+      if (id === 's-fresh-2') return { error: foreignErr }
+      return origResolve(id)
     }
-    return origResolve(id)
+    assert.equal(rt.corruptSessionOf('s-fresh-2'), undefined, `precondition clean before ${label}`)
+    const foreignRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(foreignRes.ok, false, `verifier-less fallback must reject ${label}`)
+    assert.equal(createdSeq, 2, `must not create fresh session on ${label}`)
+    assert.equal(rt.chatOf('m1'), 's-fresh-2', `must not retire target on ${label}`)
+    assert.equal(rt.corruptSessionOf('s-fresh-2'), undefined, `must not quarantine target on ${label}`)
   }
-  assert.equal(rt.corruptSessionOf('s-fresh-2'), undefined)
-  const foreignNoVerifierRes = await rt.channelCall('recover-session', { botId: 'm1' })
-  assert.equal(foreignNoVerifierRes.ok, false)
-  assert.equal(createdSeq, 2)
-  assert.equal(rt.chatOf('m1'), 's-fresh-2')
-  assert.equal(rt.corruptSessionOf('s-fresh-2'), undefined, 'foreign sessionId error must not quarantine s-fresh-2')
 
   ctx.sessionController.resolveAgent = async (id) => {
     if (id === 's-fresh-2') {
@@ -1461,6 +1499,42 @@ test('recover-session without events recovers uncached DSH-strict-corrupt sessio
   assert.equal(statOnlyRecoverRes.ok, true, statOnlyRecoverRes.error?.message)
   assert.equal(createdSeq, 3)
   assert.equal(rt.chatOf('m1'), 's-fresh-3')
+
+  // Passive controller.events probe returning a gateway-wrapped DSH corruption error on an
+  // uncached structurally-ok session must set confirmedByDsh and recover end-to-end, while
+  // rejecting a gateway-wrapped error naming a foreign session.
+  const fresh3LogPath = join(home, 's-fresh-3.v4.jsonl.zstd')
+  const fresh3Header = { ...validHeader, id: 's-fresh-3' }
+  writeV4ZstdLog(fresh3LogPath, fresh3Header, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+  ctx.sessionPersistence.stat = async (id) => (id === 's-fresh-3' ? { header: fresh3Header, location: { kind: 'jsonl', path: fresh3LogPath } } : undefined)
+  let gwEventsMode = 'foreign'
+  ctx.sessionController.events = async () => {
+    if (gwEventsMode === 'foreign') {
+      throw Object.assign(new Error('stored log is corrupt (raw log: /data/sessions/s-other/session.v4.jsonl.zstd)'), { code: 'gateway/internal' })
+    }
+    throw Object.assign(new Error('stored session "s-fresh-3" is corrupt: unrecognized turn/end reason'), { code: 'gateway/internal' })
+  }
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 's-fresh-3') {
+      return { error: Object.assign(new Error('stored session "s-fresh-3" is corrupt: unrecognized turn/end reason'), { code: 'gateway/internal' }) }
+    }
+    return origResolve(id)
+  }
+  const gwForeignRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(gwForeignRes.ok, false, 'gateway-wrapped probe naming foreign session must fail closed')
+  assert.equal(createdSeq, 3)
+  assert.equal(rt.chatOf('m1'), 's-fresh-3')
+
+  gwEventsMode = 'target'
+  rt.clearCorruptSession('s-fresh-3')
+  const gwTargetRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(gwTargetRes.ok, true, gwTargetRes.error?.message)
+  assert.equal(createdSeq, 4)
+  assert.equal(rt.chatOf('m1'), 's-fresh-4')
 })
 
 test('SessionRecoveryCard ignores stale clipboard copy resolution after switching sessions', async (t) => {

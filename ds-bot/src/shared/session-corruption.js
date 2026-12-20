@@ -22,11 +22,15 @@ export const OFFLINE_REPAIR_PACKAGES = Object.freeze([
 
 const CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u
-const MESSAGE_MATCHABLE_ERROR_CODES = new Set([
+const SESSION_ID_RE = /^[\w-]{1,128}$/
+const GATEWAY_WRAPPED_ERROR_CODES = new Set([
   'gateway/internal',
   'INTERNAL_ERROR',
   'UNKNOWN',
   'ERR_INTERNAL',
+])
+const MESSAGE_MATCHABLE_ERROR_CODES = new Set([
+  ...GATEWAY_WRAPPED_ERROR_CODES,
   'SESSION_QUERY_CORRUPT_SESSION',
 ])
 
@@ -40,6 +44,95 @@ const EXPLICIT_CORRUPT_ERROR_CODES = new Set([
   'SESSION_QUERY_CORRUPT_SESSION',
   ...PERSISTENCE_CORRUPT_ERROR_CODES,
 ])
+
+/**
+ * Extract the `(raw log: <path>)` annotation DSH includes on persistence corruption errors.
+ */
+export function extractRawLogPath(error) {
+  if (error === undefined || error === null) return undefined
+  const message = String(error?.message ?? error ?? '')
+  const match = /\(raw log:\s*([^)\r\n]+)\)/.exec(message)
+  const path = match?.[1]?.trim()
+  return path && path.length > 0 ? path : undefined
+}
+
+/**
+ * Extract the sessionId targeted by a DSH error or RemoteError (checking top-level,
+ * `details`, `cause`, and `cause.details`).
+ */
+export function errorSessionId(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return undefined
+  const candidates = [
+    error.sessionId,
+    error.details?.sessionId,
+    error.cause?.sessionId,
+    error.cause?.details?.sessionId,
+  ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate !== '') return candidate
+  }
+  return undefined
+}
+
+/**
+ * Extract a quoted `session "<id>"` identifier from an error message (or its cause).
+ */
+export function quotedSessionIdFromError(error) {
+  if (error === undefined || error === null) return undefined
+  const direct = /\bsession\s+"([^"]+)"/i.exec(String(error?.message ?? error))?.[1]
+  if (direct !== undefined) return direct
+  if (typeof error === 'object' && error.cause !== undefined && error.cause !== null) {
+    return /\bsession\s+"([^"]+)"/i.exec(String(error.cause?.message ?? error.cause))?.[1]
+  }
+  return undefined
+}
+
+/**
+ * True when a raw log path identifies a different session than `sessionId`
+ * (covering both `<other>.v4.jsonl.zstd` and canonical `<other>/session.v4.jsonl.zstd`).
+ */
+export function isForeignRawLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== 'string' || rawPath === '') return false
+  const normalized = rawPath.replaceAll('\\', '/')
+  const parts = normalized.split('/').filter(Boolean)
+  const file = parts.at(-1) ?? ''
+  const parent = parts.at(-2) ?? ''
+  const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, '')
+  if (file === sessionId || stem === sessionId || (stem === 'session' && parent === sessionId) || normalized.includes(`/${sessionId}/`)) {
+    return false
+  }
+  if (stem === 'session') return parent !== '' && SESSION_ID_RE.test(parent)
+  return stem !== '' && SESSION_ID_RE.test(stem)
+}
+
+/**
+ * True when an error identifies a different session than `sessionId` via structured
+ * `sessionId`/`details.sessionId`/`cause`, a quoted `session "<other>"` message, or an
+ * unquoted foreign `(raw log: ...)` path.
+ */
+export function isForeignSessionError(error, sessionId) {
+  if (error === undefined || error === null || typeof sessionId !== 'string' || sessionId === '') return false
+  const sid = errorSessionId(error)
+  if (sid !== undefined && sid !== sessionId) return true
+  const quoted = quotedSessionIdFromError(error)
+  if (quoted !== undefined && quoted !== sessionId) return true
+  if (quoted !== sessionId) {
+    const rawPath = extractRawLogPath(error) ?? (typeof error === 'object' ? extractRawLogPath(error.cause) : undefined)
+    if (rawPath !== undefined && isForeignRawLogPath(sessionId, rawPath)) return true
+  }
+  return false
+}
+
+/**
+ * True when a passive DSH RPC/gateway probe error carries a gateway-wrapped code
+ * (e.g. `gateway/internal`) whose message matches a DSH corruption error.
+ */
+export function isGatewayWrappedCorruptSessionError(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return false
+  return typeof error.code === 'string'
+    && GATEWAY_WRAPPED_ERROR_CODES.has(error.code)
+    && isCorruptSessionError(error)
+}
 
 /**
  * True only when the error carries an explicit DSH session corruption error code

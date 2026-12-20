@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { errorSessionId } from '../shared/session-corruption.js'
 import { SESSION_IDLE_SWEEP_MS, SESSION_IDLE_UNLOAD_MS } from './constants.js'
 import { rootOf, serviceOf, unwrapService } from './services.js'
 
@@ -390,8 +391,17 @@ export function install(rt) {
 
   const isArchivedSession = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
-    const archivedIds = ctx.workspaceRegistry?.archivedSessionIds
-    return Array.isArray(archivedIds) && archivedIds.includes(sessionId)
+    try {
+      const archivedIds = ctx.workspaceRegistry?.archivedSessionIds
+      if (typeof archivedIds?.has === 'function') return archivedIds.has(sessionId)
+      if (Array.isArray(archivedIds)) return archivedIds.includes(sessionId)
+      if (typeof archivedIds?.[Symbol.iterator] === 'function') {
+        for (const item of archivedIds) if (item === sessionId) return true
+      }
+      return false
+    } catch {
+      return false
+    }
   }
 
   const releaseLease = (sessionId) => {
@@ -826,11 +836,7 @@ export function install(rt) {
       if (!canOwnAgents()) {
         const resolved = await ctx.sessionController.resolveAgent(sessionId)
         if ('error' in resolved) {
-          const errorSid = typeof resolved.error?.sessionId === 'string' && resolved.error.sessionId !== ''
-            ? resolved.error.sessionId
-            : (typeof resolved.error?.details?.sessionId === 'string' && resolved.error.details.sessionId !== ''
-                ? resolved.error.details.sessionId
-                : undefined)
+          const errorSid = errorSessionId(resolved.error)
           throw Object.assign(
             new Error(resolved.error?.message ?? 'Session unavailable', { cause: resolved.error }),
             {

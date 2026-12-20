@@ -116915,11 +116915,15 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
 ]);
 var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
-var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
+var SESSION_ID_RE = /^[\w-]{1,128}$/;
+var GATEWAY_WRAPPED_ERROR_CODES = /* @__PURE__ */ new Set([
   "gateway/internal",
   "INTERNAL_ERROR",
   "UNKNOWN",
-  "ERR_INTERNAL",
+  "ERR_INTERNAL"
+]);
+var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
+  ...GATEWAY_WRAPPED_ERROR_CODES,
   "SESSION_QUERY_CORRUPT_SESSION"
 ]);
 var PERSISTENCE_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
@@ -116931,6 +116935,64 @@ var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
   "SESSION_QUERY_CORRUPT_SESSION",
   ...PERSISTENCE_CORRUPT_ERROR_CODES
 ]);
+function extractRawLogPath(error) {
+  if (error === void 0 || error === null) return void 0;
+  const message = String(error?.message ?? error ?? "");
+  const match = /\(raw log:\s*([^)\r\n]+)\)/.exec(message);
+  const path2 = match?.[1]?.trim();
+  return path2 && path2.length > 0 ? path2 : void 0;
+}
+function errorSessionId(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return void 0;
+  const candidates = [
+    error.sessionId,
+    error.details?.sessionId,
+    error.cause?.sessionId,
+    error.cause?.details?.sessionId
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate !== "") return candidate;
+  }
+  return void 0;
+}
+function quotedSessionIdFromError(error) {
+  if (error === void 0 || error === null) return void 0;
+  const direct = /\bsession\s+"([^"]+)"/i.exec(String(error?.message ?? error))?.[1];
+  if (direct !== void 0) return direct;
+  if (typeof error === "object" && error.cause !== void 0 && error.cause !== null) {
+    return /\bsession\s+"([^"]+)"/i.exec(String(error.cause?.message ?? error.cause))?.[1];
+  }
+  return void 0;
+}
+function isForeignRawLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const normalized2 = rawPath.replaceAll("\\", "/");
+  const parts = normalized2.split("/").filter(Boolean);
+  const file = parts.at(-1) ?? "";
+  const parent = parts.at(-2) ?? "";
+  const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, "");
+  if (file === sessionId || stem === sessionId || stem === "session" && parent === sessionId || normalized2.includes(`/${sessionId}/`)) {
+    return false;
+  }
+  if (stem === "session") return parent !== "" && SESSION_ID_RE.test(parent);
+  return stem !== "" && SESSION_ID_RE.test(stem);
+}
+function isForeignSessionError(error, sessionId) {
+  if (error === void 0 || error === null || typeof sessionId !== "string" || sessionId === "") return false;
+  const sid = errorSessionId(error);
+  if (sid !== void 0 && sid !== sessionId) return true;
+  const quoted3 = quotedSessionIdFromError(error);
+  if (quoted3 !== void 0 && quoted3 !== sessionId) return true;
+  if (quoted3 !== sessionId) {
+    const rawPath = extractRawLogPath(error) ?? (typeof error === "object" ? extractRawLogPath(error.cause) : void 0);
+    if (rawPath !== void 0 && isForeignRawLogPath(sessionId, rawPath)) return true;
+  }
+  return false;
+}
+function isGatewayWrappedCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  return typeof error.code === "string" && GATEWAY_WRAPPED_ERROR_CODES.has(error.code) && isCorruptSessionError(error);
+}
 function hasExplicitCorruptSessionCode(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
   return typeof error.code === "string" && EXPLICIT_CORRUPT_ERROR_CODES.has(error.code);

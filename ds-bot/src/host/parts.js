@@ -54,7 +54,7 @@ import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
-import { hasExplicitCorruptSessionCode } from '../shared/session-corruption.js'
+import { hasExplicitCorruptSessionCode, isForeignSessionError } from '../shared/session-corruption.js'
 import { normalizeView, readViewReply, resolveViewInput, viewCardText, viewReply, viewReplyText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 
@@ -9565,17 +9565,14 @@ export function install(rt) {
     || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
   const isExplicitMissingError = error => isExplicitMissingCode(error)
     || error?.name === 'SessionPersistenceNotFoundError'
-  const hasForeignSessionId = (error, sessionId) => {
-    const direct = typeof error?.sessionId === 'string' && error.sessionId !== '' ? error.sessionId : undefined
-    const caused = typeof error?.cause?.sessionId === 'string' && error.cause.sessionId !== '' ? error.cause.sessionId : undefined
-    const sid = direct ?? caused
-    return sid !== undefined && sid !== sessionId
-  }
   const isArchivedInWorkspace = (sessionId) => {
     try {
       const archived = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
+      if (typeof archived?.has === 'function') return archived.has(sessionId)
       if (Array.isArray(archived)) return archived.includes(sessionId)
-      if (archived instanceof Set) return archived.has(sessionId)
+      if (typeof archived?.[Symbol.iterator] === 'function') {
+        for (const item of archived) if (item === sessionId) return true
+      }
       return false
     } catch {
       return false
@@ -9617,7 +9614,7 @@ export function install(rt) {
           missing = false
           rt.clearCorruptSession?.(sessionId)
         } catch (probeError) {
-          missing = !hasForeignSessionId(probeError, sessionId)
+          missing = !isForeignSessionError(probeError, sessionId)
             && (isExplicitMissingError(probeError)
               || String(probeError?.message ?? '') === `session "${sessionId}" not found`)
         }
@@ -9626,10 +9623,10 @@ export function install(rt) {
           const stat = await persistence.stat(sessionId)
           missing = stat === undefined
         } catch (statError) {
-          missing = !hasForeignSessionId(statError, sessionId)
+          missing = !isForeignSessionError(statError, sessionId)
             && (statError?.code === 'ENOENT' || isExplicitMissingError(statError))
         }
-      } else if (!hasExistenceVerifier && isExplicitMissingCode(resolveError) && !hasForeignSessionId(resolveError, sessionId)) {
+      } else if (!hasExistenceVerifier && isExplicitMissingCode(resolveError) && !isForeignSessionError(resolveError, sessionId)) {
         missing = true
       }
     }
@@ -9644,8 +9641,8 @@ export function install(rt) {
       corrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
       // Only fall back to trusting an explicit corruption code when the host provides
       // no parse-capable verifier (`events`, `persistence.open`, or `query.observeSession`)
-      // and the error does not identify a different sessionId.
-      if (!corrupt && !hasCorruptionVerifier && hasExplicitCode && !hasForeignSessionId(resolveError, sessionId)) {
+      // and the error does not identify a different sessionId, quoted session, or foreign log path.
+      if (!corrupt && !hasCorruptionVerifier && hasExplicitCode && !isForeignSessionError(resolveError, sessionId)) {
         corrupt = true
       }
     }
