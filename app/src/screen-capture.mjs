@@ -7,10 +7,34 @@
 export const MACOS_SCREEN_RECORDING_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
 
 const DEFAULT_HIDE_DELAY_MS = 120
+const DEFAULT_PREVIEW_JPEG_QUALITY = 90
+const WAYLAND_CANCEL_RE = /cancel|dismiss|abort|denied|not\s*allowed|user/i
 const DEFAULT_LABELS = {
   instruction: 'Drag to select a region · Esc to cancel',
   cancel: 'Cancel',
   confirm: 'Confirm',
+}
+
+/**
+ * Detect Linux Wayland sessions where xdg-desktop-portal handles screen
+ * capture authorization and compositors disallow client-driven x/y placement.
+ */
+export function isWaylandSession(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return false
+  const sessionType = typeof env?.XDG_SESSION_TYPE === 'string' ? env.XDG_SESSION_TYPE.trim().toLowerCase() : ''
+  return sessionType === 'wayland' || Boolean(env?.WAYLAND_DISPLAY)
+}
+
+function previewDataUrlOf(thumbnail) {
+  if (typeof thumbnail?.toJPEG === 'function') {
+    try {
+      const jpeg = thumbnail.toJPEG(DEFAULT_PREVIEW_JPEG_QUALITY)
+      if (jpeg && jpeg.length > 0) {
+        return `data:image/jpeg;base64,${Buffer.from(jpeg).toString('base64')}`
+      }
+    } catch {}
+  }
+  return typeof thumbnail?.toDataURL === 'function' ? thumbnail.toDataURL() : ''
 }
 
 /**
@@ -66,10 +90,12 @@ export function createScreenCapture({
   desktopCapturer,
   screen,
   systemPreferences,
+  nativeTheme,
   ipcMain,
   openExternal = async () => {},
   getMainWindow = () => null,
   platform = process.platform,
+  env = process.env,
   preload,
   hideDelayMs = DEFAULT_HIDE_DELAY_MS,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -80,7 +106,10 @@ export function createScreenCapture({
 
   const senderEntryOf = (event) => {
     if (!active || !event?.sender) return null
-    return active.overlays.find(entry => entry.win.webContents === event.sender) ?? null
+    return active.overlays.find((entry) => {
+      const wc = entry.win?.webContents
+      return Boolean(wc && event.sender === wc && event.senderFrame && event.senderFrame === wc.mainFrame)
+    }) ?? null
   }
 
   // Register overlay IPC channels once for the lifetime of the controller,
@@ -97,6 +126,7 @@ export function createScreenCapture({
         scaleFactor: entry.scaleFactor,
         dataUrl: entry.dataUrl,
         labels: active.labels,
+        ...(active.theme ? { theme: active.theme } : {}),
       })
     } catch (error) {
       log.warn?.(`DS Bot: screen capture overlay init failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -188,8 +218,18 @@ export function createScreenCapture({
     }
 
     const labels = sanitizeCaptureLabels(options?.labels)
+    const theme = typeof nativeTheme?.shouldUseDarkColors === 'boolean'
+      ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+      : undefined
+    const wayland = isWaylandSession(platform, env)
     const mainWin = getMainWindow?.() ?? null
-    const wasVisible = Boolean(mainWin && !mainWin.isDestroyed?.() && mainWin.isVisible?.())
+    const wasVisible = Boolean(
+      mainWin
+      && !mainWin.isDestroyed?.()
+      && mainWin.isVisible?.()
+      && !mainWin.isMinimized?.(),
+    )
+    let didHideMain = false
 
     let resolveSession
     const sessionPromise = new Promise((resolve) => { resolveSession = resolve })
@@ -197,6 +237,7 @@ export function createScreenCapture({
 
     const session = {
       labels,
+      theme,
       overlays: [],
       finish(result) {
         if (settled) return
@@ -205,15 +246,20 @@ export function createScreenCapture({
         session.overlays = []
         if (active === session) active = null
         closeOverlays(closing)
-        restoreMainWindow(mainWin, wasVisible)
+        restoreMainWindow(mainWin, didHideMain)
         resolveSession(result)
       },
     }
     active = session
 
     try {
-      if (wasVisible) {
-        try { mainWin.hide?.() } catch {}
+      // On Linux Wayland, desktopCapturer.getSources() triggers an xdg-desktop-portal
+      // picker dialog; avoid hiding the app window before the user interacts with it.
+      if (wasVisible && !wayland) {
+        try {
+          mainWin.hide?.()
+          didHideMain = true
+        } catch {}
         if (hideDelayMs > 0) await sleep(hideDelayMs)
       }
 
@@ -238,15 +284,29 @@ export function createScreenCapture({
         height: Math.max(1, maxPhysH),
       }
 
-      const sources = await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize,
-        fetchWindowIcons: false,
-      })
+      let sources
+      try {
+        sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize,
+          fetchWindowIcons: false,
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (wayland && WAYLAND_CANCEL_RE.test(message)) {
+          session.finish({ ok: false, canceled: true })
+          return await sessionPromise
+        }
+        throw error
+      }
 
       if (settled) return await sessionPromise
 
       if (!Array.isArray(sources) || sources.length === 0) {
+        if (wayland) {
+          session.finish({ ok: false, canceled: true })
+          return await sessionPromise
+        }
         if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
           const afterStatus = systemPreferences.getMediaAccessStatus('screen')
           if (afterStatus !== 'granted') {
@@ -281,29 +341,46 @@ export function createScreenCapture({
           },
           scaleFactor: Number(display?.scaleFactor) > 0 ? Number(display.scaleFactor) : 1,
           image: source.thumbnail,
-          dataUrl: typeof source.thumbnail.toDataURL === 'function' ? source.thumbnail.toDataURL() : '',
+          dataUrl: previewDataUrlOf(source.thumbnail),
         })
       }
 
       if (matched.length === 0) {
-        session.finish({ ok: false, error: 'no-sources' })
+        session.finish(wayland ? { ok: false, canceled: true } : { ok: false, error: 'no-sources' })
         return await sessionPromise
+      }
+
+      // On Wayland, compositors disallow client-side multi-monitor x/y positioning
+      // and xdg-desktop-portal grants a single chosen screen; hide mainWin now and
+      // open a single fullscreen overlay for the captured screen.
+      const overlayTargets = wayland ? matched.slice(0, 1) : matched
+      if (wayland && wasVisible) {
+        try {
+          mainWin.hide?.()
+          didHideMain = true
+        } catch {}
       }
 
       const cursorPoint = typeof screen?.getCursorScreenPoint === 'function' ? screen.getCursorScreenPoint() : null
       const activeDisplay = cursorPoint && typeof screen?.getDisplayNearestPoint === 'function'
         ? screen.getDisplayNearestPoint(cursorPoint)
         : displays[0]
-      const focusDisplayId = String(activeDisplay?.id ?? matched[0].displayId)
+      const focusDisplayId = wayland ? overlayTargets[0].displayId : String(activeDisplay?.id ?? overlayTargets[0].displayId)
 
-      const pageUrl = `data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(labels))}`
+      const pageUrl = `data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(labels, { theme }))}`
 
-      for (const item of matched) {
+      for (const item of overlayTargets) {
         const win = new BrowserWindow({
-          x: item.bounds.x,
-          y: item.bounds.y,
-          width: item.bounds.width,
-          height: item.bounds.height,
+          ...(wayland
+            ? { fullscreen: true, fullscreenable: true }
+            : {
+                x: item.bounds.x,
+                y: item.bounds.y,
+                width: item.bounds.width,
+                height: item.bounds.height,
+                fullscreenable: false,
+                enableLargerThanScreen: true,
+              }),
           frame: false,
           transparent: true,
           alwaysOnTop: true,
@@ -312,10 +389,8 @@ export function createScreenCapture({
           movable: false,
           minimizable: false,
           maximizable: false,
-          fullscreenable: false,
           skipTaskbar: true,
           hasShadow: false,
-          enableLargerThanScreen: true,
           show: false,
           ...(platform === 'darwin' ? { type: 'panel' } : {}),
           webPreferences: {
@@ -327,10 +402,17 @@ export function createScreenCapture({
         })
 
         // Re-assert exact display bounds after creation to avoid DPI placement drift
-        // on Windows/Linux multi-monitor layouts with negative coordinates.
-        try { win.setBounds?.(item.bounds) } catch {}
+        // on Windows/Linux X11 multi-monitor layouts with negative coordinates.
+        if (!wayland) {
+          try { win.setBounds?.(item.bounds) } catch {}
+        }
         try { win.setAlwaysOnTop?.(true, 'screen-saver') } catch {}
         try { win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true }) } catch {}
+
+        // Lock down overlay webContents against popups and top-level navigations/redirects.
+        try { win.webContents?.setWindowOpenHandler?.(() => ({ action: 'deny' })) } catch {}
+        try { win.webContents?.on?.('will-navigate', (event) => { event?.preventDefault?.() }) } catch {}
+        try { win.webContents?.on?.('will-redirect', (event) => { event?.preventDefault?.() }) } catch {}
 
         const entry = { ...item, win, initialized: false }
         session.overlays.push(entry)
@@ -376,16 +458,52 @@ export function createScreenCapture({
  * Generates the self-contained HTML for the frameless region capture overlay,
  * matching the approved Stitch design (381b19eb57e246ce934efa2dc5f915b9).
  */
-export function overlayHtml(rawLabels = {}) {
+export function overlayHtml(rawLabels = {}, { theme } = {}) {
   const labels = sanitizeCaptureLabels(rawLabels)
+  const themeAttr = theme === 'dark' || theme === 'light' ? ` data-theme="${theme}"` : ''
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${themeAttr}>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
   <title>Screen Capture</title>
   <style>
+    :root {
+      --bt-accent: #4d6bfe;
+      --bt-accent-hover: #3b57eb;
+      --bt-card: #ffffff;
+      --bt-ink: #141414;
+      --bt-ink-2: rgba(20, 20, 20, 0.68);
+      --bt-line-2: rgba(20, 20, 20, 0.15);
+      --bt-hover: rgba(119, 119, 119, 0.12);
+      --sc-bar-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
+      --sc-handle-fill: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bt-accent: #4d6bfe;
+        --bt-accent-hover: #5f7aff;
+        --bt-card: #1f1f1f;
+        --bt-ink: #f2f2f2;
+        --bt-ink-2: rgba(242, 242, 242, 0.72);
+        --bt-line-2: rgba(255, 255, 255, 0.15);
+        --bt-hover: rgba(160, 160, 160, 0.16);
+        --sc-bar-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+        --sc-handle-fill: #1f1f1f;
+      }
+    }
+    :root[data-theme="dark"] {
+      --bt-accent: #4d6bfe;
+      --bt-accent-hover: #5f7aff;
+      --bt-card: #1f1f1f;
+      --bt-ink: #f2f2f2;
+      --bt-ink-2: rgba(242, 242, 242, 0.72);
+      --bt-line-2: rgba(255, 255, 255, 0.15);
+      --bt-hover: rgba(160, 160, 160, 0.16);
+      --sc-bar-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+      --sc-handle-fill: #1f1f1f;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
@@ -456,7 +574,7 @@ export function overlayHtml(rawLabels = {}) {
     }
     .selection-frame {
       position: absolute;
-      border: 1.5px solid #2563eb;
+      border: 1.5px solid var(--bt-accent);
       box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
       display: none;
       cursor: move;
@@ -465,10 +583,19 @@ export function overlayHtml(rawLabels = {}) {
       position: absolute;
       width: 10px;
       height: 10px;
-      background: #ffffff;
-      border: 2px solid #2563eb;
+      background: var(--sc-handle-fill);
+      border: 2px solid var(--bt-accent);
       border-radius: 50%;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+    .handle::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 28px;
+      height: 28px;
+      transform: translate(-50%, -50%);
     }
     .handle-tl { top: -5px; left: -5px; cursor: nwse-resize; }
     .handle-tr { top: -5px; right: -5px; cursor: nesw-resize; }
@@ -493,13 +620,13 @@ export function overlayHtml(rawLabels = {}) {
     .action-bar {
       position: absolute;
       display: none;
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line-2);
       border-radius: 9999px;
       padding: 5px;
       align-items: center;
       gap: 6px;
-      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
+      box-shadow: var(--sc-bar-shadow);
     }
     .action-bar.visible { display: flex; }
     .btn {
@@ -517,14 +644,14 @@ export function overlayHtml(rawLabels = {}) {
     }
     .btn-cancel {
       background: transparent;
-      color: #475569;
+      color: var(--bt-ink-2);
     }
-    .btn-cancel:hover { background: #f1f5f9; color: #0f172a; }
+    .btn-cancel:hover { background: var(--bt-hover); color: var(--bt-ink); }
     .btn-confirm {
-      background: #2563eb;
+      background: var(--bt-accent);
       color: #ffffff;
     }
-    .btn-confirm:hover { background: #1d4ed8; }
+    .btn-confirm:hover { background: var(--bt-accent-hover); }
   </style>
 </head>
 <body>
@@ -792,6 +919,9 @@ export function overlayHtml(rawLabels = {}) {
 
       if (api) {
         api.onInit((payload) => {
+          if (payload?.theme === 'dark' || payload?.theme === 'light') {
+            document.documentElement.dataset.theme = payload.theme;
+          }
           if (payload?.dataUrl) backdrop.src = payload.dataUrl;
           if (typeof payload?.scaleFactor === 'number' && payload.scaleFactor > 0) scaleFactor = payload.scaleFactor;
           if (payload?.labels?.instruction) instruction.textContent = payload.labels.instruction;

@@ -17,7 +17,7 @@ import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfi
 import { createWebFetchBridge } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
-import { createScreenCapture } from './screen-capture.mjs'
+import { createScreenCapture, MACOS_SCREEN_RECORDING_URL } from './screen-capture.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -1391,8 +1391,11 @@ function handleIpc() {
     desktopCapturer,
     screen,
     systemPreferences,
+    nativeTheme,
     ipcMain,
-    openExternal: url => electronShell.openExternal(url),
+    openExternal: (url) => {
+      if (url === MACOS_SCREEN_RECORDING_URL) return electronShell.openExternal(url)
+    },
     getMainWindow: () => mainWindow,
     platform: process.platform,
     preload: join(here, 'screen-capture-preload.cjs'),
