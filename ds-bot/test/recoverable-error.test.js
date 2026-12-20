@@ -201,7 +201,7 @@ async function loadModules(react) {
     stdin: {
       contents: `
         export { RecoverableError } from './src/client/ui/controls.js'
-        export { PageBoundary } from './src/client/settings.js'
+        export { PageBoundary } from './src/client/settings-part.js'
         export { ProvidersPage, ProviderPage } from './src/client/providers-page.js'
         export { History, MemoryDialog } from './src/client/memory-panel.js'
         export { UsagePage } from './src/client/usage-page.js'

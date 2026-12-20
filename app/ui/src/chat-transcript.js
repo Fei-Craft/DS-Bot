@@ -808,6 +808,11 @@ export const Transcript = memo(function Transcript({
   const deferHeadRef = useRef(false)
   const dmVisibleRef = useRef({ count: 0, hasEarlierBridge: false })
   const maybeAutoFillRef = useRef(null)
+  const beforeBreakFollowRef = useRef(null)
+  const reconcileAnchorRef = useRef(null)
+  const notifyBreakFollow = () => {
+    if (typeof beforeBreakFollowRef.current === 'function') beforeBreakFollowRef.current()
+  }
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
@@ -818,7 +823,10 @@ export const Transcript = memo(function Transcript({
     if (deferHeadRef.current && keep.current === null) {
       keep.current = node.scrollHeight - node.scrollTop
     }
-    if (follow.current) follow.current = false
+    if (follow.current) {
+      notifyBreakFollow()
+      follow.current = false
+    }
     setFollowing(prev => (prev ? false : prev))
   }, [scrollerRef])
 
@@ -1017,8 +1025,8 @@ export const Transcript = memo(function Transcript({
       if (keep.current !== null || stopJumpCentering.current) return
       const prevEnd = lastScrollEndRef.current
       const end = scrollEnd(node)
-      const top = node.scrollTop ?? 0
-      const dist = end - top
+      let top = node.scrollTop ?? 0
+      let dist = end - top
       const now = Date.now()
       const scrollerResized = Array.isArray(entries) && entries.some(entry => entry.target === node)
       const localActive = now < localInteractUntilRef.current
@@ -1029,13 +1037,11 @@ export const Transcript = memo(function Transcript({
             lastScrollTopRef.current = top
             if (dist > 1) {
               suppressColumnPinRef.current = true
-              if (end > prevEnd && now < localDisclosureUntilRef.current) {
-                userBrokeFollowRef.current = true
+              const disclosure = end > prevEnd && now < localDisclosureUntilRef.current
+              if (disclosure || dist >= FOLLOW_PX) {
+                if (disclosure) userBrokeFollowRef.current = true
                 if (deferHeadRef.current && keep.current === null) keep.current = node.scrollHeight - top
-                follow.current = false
-                setFollowing(prev => (prev ? false : prev))
-              } else if (dist >= FOLLOW_PX) {
-                if (deferHeadRef.current && keep.current === null) keep.current = node.scrollHeight - top
+                notifyBreakFollow()
                 follow.current = false
                 setFollowing(prev => (prev ? false : prev))
               }
@@ -1052,21 +1058,20 @@ export const Transcript = memo(function Transcript({
         }
         if (end === 0) maybeAutoFillRef.current?.()
       } else {
+        if (pendingRestoreRef.current === null && typeof reconcileAnchorRef.current === 'function' && reconcileAnchorRef.current()) {
+          top = node.scrollTop ?? 0
+          dist = end - top
+        }
         lastScrollEndRef.current = end
         lastScrollTopRef.current = top
         if (pendingRestoreRef.current !== null) return
-        if (end === 0) {
-          pinTail(node, end)
+        if (end === 0 || (!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
+          if (end === 0) pinTail(node, end)
           userBrokeFollowRef.current = false
-          suppressColumnPinRef.current = false
+          suppressColumnPinRef.current = end > 0 && dist > 1
           follow.current = true
           setFollowing(true)
-          maybeAutoFillRef.current?.()
-        } else if ((!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
-          userBrokeFollowRef.current = false
-          suppressColumnPinRef.current = dist > 1
-          follow.current = true
-          setFollowing(true)
+          if (end === 0) maybeAutoFillRef.current?.()
         }
       }
     })
@@ -1080,8 +1085,9 @@ export const Transcript = memo(function Transcript({
     if (!node || messageJump || stopJumpCentering.current) return
     const top = node.scrollTop ?? 0
     const delta = top - lastScrollTopRef.current
+    const prevEnd = lastScrollEndRef.current
     const end = scrollEnd(node)
-    const grew = end > lastScrollEndRef.current
+    const grew = end > prevEnd
     lastScrollTopRef.current = top
     lastScrollEndRef.current = end
     const dist = end - top
@@ -1090,6 +1096,12 @@ export const Transcript = memo(function Transcript({
     if (follow.current && keep.current === null && !localSuppress && grew && delta >= 0 && dist > 1) {
       pinTail(node, end)
       return
+    }
+    // Upward user scrolling via scrollbar drag or non-wheel gestures (when scrollEnd did
+    // not shrink-clamp scrollTop) breaks tail following so async image loads never yank back.
+    if (delta < -0.5 && end >= prevEnd - 1 && dist > 1) {
+      smoothScrollRef.current = null
+      userBrokeFollowRef.current = true
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
@@ -1108,6 +1120,7 @@ export const Transcript = memo(function Transcript({
         return
       }
     }
+    if (follow.current && !atBottom) notifyBreakFollow()
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
@@ -1386,13 +1399,14 @@ export const Transcript = memo(function Transcript({
 
   const syncScrollAfterHydration = useCallback(() => {
     const node = scrollerRef.current
-    if (!node || messageJump || stopJumpCentering.current) return
+    if (!node || messageJump || stopJumpCentering.current) return false
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
       noteScrollTop(node)
       lastScrollEndRef.current = scrollEnd(node)
       lastScrollTopRef.current = node.scrollTop
       keep.current = null
+      return true
     } else if (follow.current) {
       if (suppressColumnPinRef.current || Date.now() < localInteractUntilRef.current) {
         const end = scrollEnd(node)
@@ -1408,6 +1422,7 @@ export const Transcript = memo(function Transcript({
       }
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
+    return false
   }, [scrollerRef, messageJump, pinTail])
   const onProgrammaticScroll = useCallback((delta) => {
     const node = scrollerRef.current
@@ -1664,6 +1679,9 @@ export const Transcript = memo(function Transcript({
               forceFullMount: Boolean(messageJump) || jumpPinned,
               scrollerRef,
               following,
+              followRef: follow,
+              beforeBreakFollowRef,
+              reconcileAnchorRef,
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
               onProgrammaticScroll,
