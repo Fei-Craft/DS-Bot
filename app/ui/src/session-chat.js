@@ -2033,6 +2033,7 @@ export function SessionTranscript({
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false, forceEarlierParts = false,
   scrollerRef, following = true, initialScrollTop, followRef, beforeBreakFollowRef, reconcileAnchorRef,
   onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null,
+  earlierRestoreRef = null, onEarlierState = null,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
@@ -2084,7 +2085,7 @@ export function SessionTranscript({
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
   const rowModeKey = `${classic ? 1 : 0}:${showThinking ? 1 : 0}`
-  const measuredHeightsRef = useRef({ sessionId: null, width: 0, modeKey: '', map: new Map() })
+  const measuredHeightsRef = useRef({ sessionId: null, width: 0, modeKey: '', map: new Map(), needsHydrate: true })
   const pendingShrinkKeysRef = useRef(new Set())
   const heightsDirtyRef = useRef(false)
   const anchorRef = useRef(null)
@@ -2095,7 +2096,7 @@ export function SessionTranscript({
   const mountedSessionRef = useRef(null)
   const sessionVisitRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
-    measuredHeightsRef.current = { sessionId, width: 0, modeKey: rowModeKey, map: new Map() }
+    measuredHeightsRef.current = { sessionId, width: 0, modeKey: rowModeKey, map: new Map(), needsHydrate: true }
     pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = false
     anchorRef.current = null
@@ -2106,7 +2107,7 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    measuredHeightsRef.current = { sessionId, width: measuredHeightsRef.current.width, modeKey: rowModeKey, map: new Map() }
+    measuredHeightsRef.current = { sessionId, width: measuredHeightsRef.current.width, modeKey: rowModeKey, map: new Map(), needsHydrate: true }
     pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = true
   }
@@ -2136,10 +2137,11 @@ export function SessionTranscript({
     const width = node.clientWidth || 0
     const cached = readCachedRowHeights(sessionId, width, rowModeKey)
     if (cached) {
-      measuredHeightsRef.current = { sessionId, width, modeKey: rowModeKey, map: cached }
+      measuredHeightsRef.current = { sessionId, width, modeKey: rowModeKey, map: cached, needsHydrate: false }
     } else if (width > 0) {
       measuredHeightsRef.current.width = width
       measuredHeightsRef.current.modeKey = rowModeKey
+      measuredHeightsRef.current.needsHydrate = false
     }
     const flow = node.querySelector('[data-bt-flow]')
     const flowTop = flow ? computeVirtualOriginTop(node, flow) : 0
@@ -2239,6 +2241,22 @@ export function SessionTranscript({
       if (pendingShrinkKeysRef.current.size > 0) measureFlowRowsRef.current?.()
       rafId = 0
       const nextHeight = scroller.clientHeight || 0
+      const nextWidth = scroller.clientWidth || 0
+      if (nextWidth > 0 && measuredHeightsRef.current.needsHydrate) {
+        if (measuredHeightsRef.current.map.size === 0) {
+          const cachedHeights = readCachedRowHeights(sessionId, nextWidth, rowModeKey)
+          if (cachedHeights) {
+            measuredHeightsRef.current = { sessionId, width: nextWidth, modeKey: rowModeKey, map: cachedHeights, needsHydrate: false }
+            heightsDirtyRef.current = true
+          } else {
+            measuredHeightsRef.current.width = nextWidth
+            measuredHeightsRef.current.modeKey = rowModeKey
+            measuredHeightsRef.current.needsHydrate = false
+          }
+        } else {
+          measuredHeightsRef.current.needsHydrate = false
+        }
+      }
       const nextTop = scroller.scrollTop || 0
       const nextFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
       const bumpHeights = heightsDirtyRef.current
@@ -2341,7 +2359,7 @@ export function SessionTranscript({
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, scrollerRef, sessionId, following, preparing, initVirtualWindow, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift])
+  }, [canVirtualize, scrollerRef, sessionId, rowModeKey, following, preparing, initVirtualWindow, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
   useLayoutEffect(() => {
@@ -2904,7 +2922,9 @@ export function SessionTranscript({
     renderUserText: renderEarlierUserText,
     renderDeliverables: renderEarlierDeliverables,
     wrapBotReply: wrapEarlierBotReply,
-  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables])
+    restoreRef: earlierRestoreRef,
+    onRestoreState: onEarlierState,
+  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, onEarlierState])
   const baseRowProps = useMemo(() => ({
     canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,

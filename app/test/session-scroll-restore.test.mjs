@@ -155,7 +155,8 @@ const entry = `
       ...(parts.length > 0 && opts.earlier ? {
         earlier(sessionId, cursor) {
           window.earlierCalls.push({ sessionId, cursor })
-          const payload = typeof opts.earlier === 'function' ? opts.earlier(sessionId, cursor) : opts.earlier
+          const fn = typeof window.__earlierLoader === 'function' ? window.__earlierLoader : null
+          const payload = fn ? fn(sessionId, cursor) : (typeof opts.earlier === 'function' ? opts.earlier(sessionId, cursor) : opts.earlier)
           if (!holdEarlier) return Promise.resolve(payload)
           return new Promise(resolve => { heldEarlier.push(() => resolve(payload)) })
         },
@@ -1168,6 +1169,79 @@ test('PR #3859 R8: EarlierParts cross-part anchor defers exhaustion until earlie
   })
   assert.ok(!after.following && after.y !== null && Math.abs(after.y - before.y) <= 4,
     `cross-part EarlierParts anchor must wait for aria-busy=false and restore exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
+test('PR #3859 R9: EarlierParts multi-page cross-part anchor pages past page 1 into page 2 and restores exact row', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const current = historyOf(8, 'text')
+  const makeItems = (from, count) => Array.from({ length: count }, (_, idx) => {
+    const seq = from + idx
+    return {
+      kind: 'user',
+      sessionId: 'part-0',
+      seq,
+      turn: seq,
+      time: 1699990000000 + seq * 1000,
+      text: `Earlier page message ${seq}: ` + 'Long context paragraph spanning several lines. '.repeat(8),
+    }
+  })
+  const page1 = { items: makeItems(13, 12), btw: [], cursor: { part: 0, beforeSeq: 13 }, startedAt: 1699990000000 }
+  const page2 = { items: makeItems(1, 12), btw: [], cursor: null, startedAt: 1699980000000 }
+  await page.evaluate(([p1, p2]) => {
+    window.__earlierLoader = (_sessionId, cursor) => (cursor?.beforeSeq === 13 ? p2 : p1)
+    window.openChat('A', false, { parts: ['part-0'], earlier: p1 })
+  }, [page1, page2])
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:13"]', { timeout: 10000 })
+  // Load page 2 by clicking "Load earlier" like a real reader scrolling deep into part-0.
+  await page.evaluate(() => {
+    const btn = document.querySelector('.bt-earlier .bt-earlier-top button')
+    if (btn) btn.click()
+  })
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]', { timeout: 10000 })
+  await position(page)
+  const before = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]')
+    node.scrollTop = Math.max(0, node.scrollTop + (el.getBoundingClientRect().top - node.getBoundingClientRect().top) + 12)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const rect = el.getBoundingClientRect()
+    return {
+      top: node.scrollTop,
+      y: rect.top - node.getBoundingClientRect().top,
+      cached: window.cached('A'),
+    }
+  })
+  assert.equal(before.cached?.anchor?.session, 'part-0', JSON.stringify(before))
+  assert.equal(before.cached?.anchor?.key, 'event:5')
+
+  // Switch away and cold-return: page 1 misses event:5, so restore must drive EarlierParts to page 2.
+  await openChat(page, 'B')
+  await page.waitForTimeout(80)
+  await page.evaluate(() => {
+    window.earlierCalls = []
+    window.openChat('A', true, { parts: ['part-0'], earlier: true })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]', { timeout: 10000 })
+  await page.waitForTimeout(250)
+  const after = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]')
+    return {
+      top: node.scrollTop,
+      following: node.dataset.btFollowingTail === 'true',
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+      calls: window.earlierCalls.length,
+    }
+  })
+  assert.ok(after.calls >= 2, `expected EarlierParts restore to load page 2 automatically, calls=${after.calls}`)
+  assert.ok(!after.following && after.y !== null && Math.abs(after.y - before.y) <= 4,
+    `multi-page EarlierParts restore must match exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })
 
 test('PR #3859 R8: Classic, Room, and non-virtualized DM preserve scroll position across same-session hide/reveal', async t => {

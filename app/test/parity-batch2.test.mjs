@@ -1360,3 +1360,67 @@ test('Unkeyed Transcript preserves outgoing session snapshot when incoming sessi
     clearScrollPositionCache()
   }
 })
+
+test('Transcript unmount cleanup preserves snapshot when hidden seat reveals at scrollTop=0 before ResizeObserver', async () => {
+  clearScrollPositionCache()
+  const scrollerRef = { current: null }
+  const roster = {
+    bots: [],
+    byId: {},
+    rooms: [{ id: 'h1', name: 'Room 1', members: [] }],
+    roomsById: { h1: { id: 'h1', name: 'Room 1', members: [] } },
+    prefs: {},
+  }
+  const hooks = {
+    useRoster: sel => sel(roster),
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useSessionStatus: sel => sel(new Map()),
+    useUi: sel => sel({}),
+  }
+  mockFetch = makeBotApiFetch((endpoint) => {
+    if (endpoint === 'room-chat') return { items: [], cursor: null, tip: null }
+    return {}
+  })
+  const view = mountDom(h(Transcript, {
+    sessionId: 'h1',
+    activeSessionId: 'h1',
+    viewedSessionId: 'h1',
+    room: roster.roomsById.h1,
+    isRoom: true,
+    isAgent: false,
+    isClassic: false,
+    name: 'h1',
+    readOnly: false,
+    pending: [],
+    transcriptPending: [],
+    scrollerRef,
+    actions: { finishMessageJump() {} },
+    hooks,
+  }))
+  try {
+    await flush(20)
+    const node = scrollerRef.current
+    Object.defineProperty(node, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true })
+    node.scrollTop = 1500
+    React.act(() => { node.dispatchEvent(makeEvent('scroll', { bubbles: false })) })
+    node.scrollTop = 480
+    React.act(() => { node.dispatchEvent(makeEvent('scroll', { bubbles: false })) })
+    assert.equal(getCachedScrollPosition('h1')?.scrollTop, 480)
+
+    // Hide seat so onScroll records wasHiddenRef=true, then unhide at scrollTop=0 and unmount immediately before ResizeObserver runs.
+    Object.defineProperty(node, 'clientHeight', { value: 0, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { value: 0, configurable: true })
+    node.scrollTop = 0
+    React.act(() => { node.dispatchEvent(makeEvent('scroll', { bubbles: false })) })
+    Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true })
+  } finally {
+    view.unmount()
+  }
+  const saved = getCachedScrollPosition('h1')
+  assert.equal(saved?.atBottom, false, 'must keep non-following state across reveal+unmount race')
+  assert.equal(saved?.scrollTop, 480, 'unmount cleanup before ResizeObserver must not overwrite scrollTop=480 with 0')
+  clearScrollPositionCache()
+})

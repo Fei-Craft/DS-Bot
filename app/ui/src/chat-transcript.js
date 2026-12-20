@@ -862,6 +862,7 @@ export const Transcript = memo(function Transcript({
   const lastVisibleSnapshotRef = useRef(null)
   const wasHiddenRef = useRef(false)
   const earlierObserverRef = useRef(null)
+  const earlierCtrlRef = useRef(null)
   const activeSessionIdRef = useRef(activeSessionId)
   activeSessionIdRef.current = activeSessionId
   const touchStartYRef = useRef(null)
@@ -1008,6 +1009,14 @@ export const Transcript = memo(function Transcript({
       if (pendingRestoreRef.current?.sessionId === activeSessionId) return
       const atBottom = follow.current
       const snap = lastVisibleSnapshotRef.current?.sessionId === activeSessionId ? lastVisibleSnapshotRef.current : null
+      if (wasHiddenRef.current && (node.scrollTop ?? 0) <= 1 && !atBottom && snap?.atBottom === false && snap.scrollTop > 0) {
+        rememberScrollPosition(activeSessionId, {
+          atBottom: false,
+          scrollTop: snap.scrollTop,
+          ...(snap.anchor ? { anchor: snap.anchor } : {}),
+        })
+        return
+      }
       const sessionChanged = activeSessionIdRef.current !== activeSessionId
       if (sessionChanged && snap) {
         rememberScrollPosition(activeSessionId, atBottom
@@ -1822,24 +1831,40 @@ export const Transcript = memo(function Transcript({
     if (busy) return
     const anchorSession = target.anchor.kind === 'msg' ? target.anchor.session : target.anchor.msgSession
     const crossPart = !isRoom && Boolean(anchorSession) && Boolean(dmDisplaySessionId) && anchorSession !== dmDisplaySessionId
-    if (crossPart && !dmChat.hasMore && !dmChat.pageFailed && typeof MutationObserver === 'function') {
-      const earlierEl = node.querySelector?.('.bt-earlier')
-      if (earlierEl?.getAttribute?.('aria-busy') === 'true') {
-        if (earlierObserverRef.current?.__target !== earlierEl) {
-          earlierObserverRef.current?.disconnect?.()
-          const observer = new MutationObserver(() => {
-            if (earlierEl.getAttribute?.('aria-busy') === 'true') return
-            observer.disconnect()
-            if (earlierObserverRef.current === observer) earlierObserverRef.current = null
-            const liveNode = scrollerRef.current
-            if (liveNode) restorePositionRef.current?.(liveNode)
-            maybeAdvanceAnchorRestoreRef.current?.()
-          })
-          observer.__target = earlierEl
-          observer.observe(earlierEl, { attributes: true, attributeFilter: ['aria-busy'] })
-          earlierObserverRef.current = observer
+    if (crossPart && !dmChat.hasMore && !dmChat.pageFailed) {
+      const ctrl = earlierCtrlRef.current
+      if (ctrl && ctrl.sessionId === dmDisplaySessionId) {
+        earlierObserverRef.current?.disconnect?.()
+        earlierObserverRef.current = null
+        if (ctrl.loading) return
+        if (ctrl.hasMore && !ctrl.failed) {
+          if ((target.attempts ?? 0) < MAX_RESTORE_PAGES) {
+            if (ctrl.loadMore()) {
+              target.attempts = (target.attempts ?? 0) + 1
+              return
+            }
+            if (ctrl.isBusy?.()) return
+          }
         }
-        return
+      } else if (typeof MutationObserver === 'function') {
+        const earlierEl = node.querySelector?.('.bt-earlier')
+        if (earlierEl?.getAttribute?.('aria-busy') === 'true') {
+          if (earlierObserverRef.current?.__target !== earlierEl) {
+            earlierObserverRef.current?.disconnect?.()
+            const observer = new MutationObserver(() => {
+              if (earlierEl.getAttribute?.('aria-busy') === 'true') return
+              observer.disconnect()
+              if (earlierObserverRef.current === observer) earlierObserverRef.current = null
+              const liveNode = scrollerRef.current
+              if (liveNode) restorePositionRef.current?.(liveNode)
+              maybeAdvanceAnchorRestoreRef.current?.()
+            })
+            observer.__target = earlierEl
+            observer.observe(earlierEl, { attributes: true, attributeFilter: ['aria-busy'] })
+            earlierObserverRef.current = observer
+          }
+          return
+        }
       }
     }
     earlierObserverRef.current?.disconnect?.()
@@ -1854,6 +1879,13 @@ export const Transcript = memo(function Transcript({
   }, [activeSessionId, isRoom, dmDisplaySessionId, dmChat.hasMore, dmChat.pageFailed, contentLoading, contentMatches, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
   const maybeAdvanceAnchorRestoreRef = useRef(maybeAdvanceAnchorRestore)
   maybeAdvanceAnchorRestoreRef.current = maybeAdvanceAnchorRestore
+  const onEarlierState = useCallback(() => {
+    const liveNode = scrollerRef.current
+    const target = pendingRestoreRef.current
+    if (!target || target.sessionId !== activeSessionIdRef.current) return
+    if (liveNode) restorePositionRef.current?.(liveNode)
+    maybeAdvanceAnchorRestoreRef.current?.()
+  }, [scrollerRef])
   useEffect(() => {
     maybeAdvanceAnchorRestore()
   }, [maybeAdvanceAnchorRestore, viewedSessionId, contentRevision, dmMatches, roomMatches, dmChat.hasMore, dmChat.paging, dmChat.pageFailed, dmChat.loading, roomChat.view.cursor, roomChat.view.loading, roomChat.view.failed])
@@ -2179,6 +2211,8 @@ export const Transcript = memo(function Transcript({
               onTailHydrated: syncScrollAfterHydration,
               onProgrammaticScroll,
               resolveAnchorRef,
+              earlierRestoreRef: earlierCtrlRef,
+              onEarlierState,
               registry,
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
