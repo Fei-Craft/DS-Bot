@@ -964,3 +964,138 @@ test('switching from Bot DM draft ("/" or "@secret_query") into cold Classic ses
     mounted.unmount()
   }
 })
+
+test('switching to an unscoped session does not leave a dangling skipNextSaveRef, and rolled-over Bot roster resolution keeps pre-roster draft', async () => {
+  globalThis.CSS = { supports: () => true }
+  const origStorage = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)) },
+    removeItem: k => { store.delete(k) },
+    clear: () => { store.clear() },
+    get length() { return store.size },
+    key: i => Array.from(store.keys())[i] ?? null,
+  }
+
+  let rosterState = {
+    ready: true,
+    byId: { 'bot-1': { id: 'bot-1', name: 'Alpha', sessionId: 'bot-1' } },
+    roomsById: {},
+    agentOf: {},
+    prefs: { enterToSend: true },
+    bots: [{ id: 'bot-1', name: 'Alpha', sessionId: 'bot-1' }],
+  }
+  const useRoster = sel => sel(rosterState)
+
+  // (a) Scoped bot-1 -> unscoped new Classic session (draftScopeId=null) -> type draft ->
+  //     roster.agentOf resolves draftScopeId='classic-new' -> draft MUST persist across chat switches.
+  const mountedA = mountComposer({ sessionId: 'bot-1', useRoster }, { agent: false })
+  try {
+    act(() => { setReactInputValue(mountedA.getTextarea(), 'bot1 draft', 10) })
+    // Switch to 'classic-new' while agentOf does NOT yet contain it (draftScopeId === null).
+    mountedA.rerender({ sessionId: 'classic-new', useRoster })
+    assert.equal(mountedA.getTextarea().value, '')
+    act(() => { setReactInputValue(mountedA.getTextarea(), 'persist me please', 17) })
+
+    // Now roster.agentOf resolves 'classic-new' -> draftScopeId transitions null -> 'classic-new'.
+    rosterState = { ...rosterState, agentOf: { 'classic-new': 'agent-1' } }
+    mountedA.rerender({ sessionId: 'classic-new', useRoster: sel => sel(rosterState) })
+    await act(async () => { await Promise.resolve() })
+
+    // Switch away to bot-1 and back to classic-new: draft must survive via localStorage!
+    mountedA.rerender({ sessionId: 'bot-1', useRoster: sel => sel(rosterState) })
+    assert.equal(mountedA.getTextarea().value, 'bot1 draft')
+    mountedA.rerender({ sessionId: 'classic-new', useRoster: sel => sel(rosterState) })
+    assert.equal(mountedA.getTextarea().value, 'persist me please', 'draft typed before draftScopeId resolved must be saved and restored')
+  } finally {
+    mountedA.unmount()
+  }
+
+  // (b) Open rolled-over Bot DM ('bot-1-part-2') BEFORE roster resolves (chatId=null, chatKey='bot-1-part-2'),
+  //     type a draft, then resolve roster (chatId='bot-1', chatKey='bot-1', same sessionId):
+  //     draft MUST NOT be wiped and MUST persist under 'bot-1'.
+  store.clear()
+  let bootRoster = {
+    ready: false,
+    byId: {},
+    roomsById: {},
+    agentOf: {},
+    prefs: { enterToSend: true },
+    bots: [],
+  }
+  const mountedB = mountComposer({ sessionId: 'bot-1-part-2', useRoster: sel => sel(bootRoster) }, { agent: false })
+  try {
+    act(() => { setReactInputValue(mountedB.getTextarea(), 'typed during startup', 20) })
+    assert.equal(mountedB.getTextarea().value, 'typed during startup')
+
+    // Roster finishes loading: part 'bot-1-part-2' belongs to bot 'bot-1'.
+    bootRoster = {
+      ready: true,
+      byId: {
+        'bot-1': { id: 'bot-1', name: 'Alpha', sessionId: 'bot-1-part-2', parts: ['bot-1'] },
+        'bot-1-part-2': { id: 'bot-1', name: 'Alpha', sessionId: 'bot-1-part-2', parts: ['bot-1'] },
+        'bot-2': { id: 'bot-2', name: 'Beta', sessionId: 'bot-2' },
+      },
+      roomsById: {},
+      agentOf: {},
+      prefs: { enterToSend: true },
+      bots: [
+        { id: 'bot-1', name: 'Alpha', sessionId: 'bot-1-part-2', parts: ['bot-1'] },
+        { id: 'bot-2', name: 'Beta', sessionId: 'bot-2' },
+      ],
+    }
+    mountedB.rerender({ sessionId: 'bot-1-part-2', useRoster: sel => sel(bootRoster) })
+    await act(async () => { await Promise.resolve() })
+    assert.equal(mountedB.getTextarea().value, 'typed during startup', 'pre-roster draft on rolled-over Bot must not be wiped when roster loads')
+
+    // Switching away and back verifies the preserved draft was saved under resolved bot-1.
+    mountedB.rerender({ sessionId: 'bot-2', useRoster: sel => sel(bootRoster) })
+    assert.equal(mountedB.getTextarea().value, '')
+    mountedB.rerender({ sessionId: 'bot-1-part-2', useRoster: sel => sel(bootRoster) })
+    assert.equal(mountedB.getTextarea().value, 'typed during startup', 'pre-roster draft must persist under resolved bot-1 scope')
+  } finally {
+    mountedB.unmount()
+  }
+
+  // (c) With roster.ready === true, opening an unknown rolled-over Bot part starts with
+  //     isAgentChat === true and remounts ComposerInput when roster maps it to a Bot (isAgentChat: true -> false).
+  //     syncOwnerChatKey must restore the visible textarea value from textRef instead of rendering blank.
+  store.clear()
+  let readyRoster = {
+    ready: true,
+    byId: { 'bot-2': { id: 'bot-2', name: 'Beta', sessionId: 'bot-2' } },
+    roomsById: {},
+    agentOf: {},
+    prefs: { enterToSend: true },
+    bots: [{ id: 'bot-2', name: 'Beta', sessionId: 'bot-2' }],
+  }
+  const mountedC = mountComposer({ sessionId: 'bot-9-part-2', useRoster: sel => sel(readyRoster) }, { agent: false })
+  try {
+    act(() => { setReactInputValue(mountedC.getTextarea(), 'keep across remount', 19) })
+    assert.equal(mountedC.getTextarea().value, 'keep across remount')
+
+    readyRoster = {
+      ...readyRoster,
+      byId: {
+        ...readyRoster.byId,
+        'bot-9': { id: 'bot-9', name: 'Gamma', sessionId: 'bot-9-part-2', parts: ['bot-9'] },
+        'bot-9-part-2': { id: 'bot-9', name: 'Gamma', sessionId: 'bot-9-part-2', parts: ['bot-9'] },
+      },
+      bots: [...readyRoster.bots, { id: 'bot-9', name: 'Gamma', sessionId: 'bot-9-part-2', parts: ['bot-9'] }],
+    }
+    mountedC.rerender({ sessionId: 'bot-9-part-2', useRoster: sel => sel(readyRoster) })
+    await act(async () => { await Promise.resolve() })
+    assert.equal(mountedC.getTextarea().value, 'keep across remount', 'visible textarea value must survive isAgentChat true->false remount')
+
+    mountedC.rerender({ sessionId: 'bot-2', useRoster: sel => sel(readyRoster) })
+    assert.equal(mountedC.getTextarea().value, '')
+    mountedC.rerender({ sessionId: 'bot-9-part-2', useRoster: sel => sel(readyRoster) })
+    assert.equal(mountedC.getTextarea().value, 'keep across remount', 'preserved draft must persist after remount resolution')
+  } finally {
+    globalThis.localStorage = origStorage
+    mountedC.unmount()
+  }
+})
+
+

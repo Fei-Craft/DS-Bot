@@ -1,10 +1,10 @@
 // Canonical anchored popover / menu carrier (`PopoverMenu`, `useAnchoredMenu`,
 // `useInlineMenu`, `Collapse`), re-exporting lightweight hover & scroll-fade
 // primitives from `ui/hover.js` and `ui/scroll-fade.js`.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MENU_ITEM_SELECTOR, SPRING_SLIDE, focusFirstMenuItem, restoreFocus, stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
-import { ESCAPE_PRIORITY, collectFocusableControls, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, acquireInert, collectFocusableControls, releaseInert, syncModalFocusTraps, useEscape } from '../overlay-hooks.js'
 import { registerPopupOwner } from '../popup-ownership.js'
 import { measureScrollFade, useScrollFade } from './scroll-fade.js'
 
@@ -27,7 +27,7 @@ const MENU_FORM_CONTROL_SELECTOR = [
 // focusable controls in DOM order before dismissing at the boundary; embedded filter
 // inputs move forward to the first enabled menu item; otherwise dismisses the menu
 // and restores trigger focus without preventDefault so tabbing continues in DOM order.
-function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
+function handleMenuTab(menuEl, triggerEl, event, onDismiss, onLockMenu) {
   if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return false
   const active = typeof document === 'undefined' ? null : document.activeElement
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)))
@@ -77,12 +77,10 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
     }
   }
   if (inMenu || inTrigger) {
-    // Mark the closing menu inert synchronously before restoring trigger focus so
-    // native Tab navigation cannot jump back into a leaving portal lingering in body.
-    if (menuEl) {
-      menuEl.inert = true
-      menuEl.setAttribute?.('inert', '')
-    }
+    // Acquire a ref-counted inert lock synchronously before restoring trigger focus so
+    // native Tab navigation cannot jump back into a leaving portal lingering in body,
+    // while coordinating cleanly with `useModalFocusTrap` and rapid reopens.
+    if (menuEl) onLockMenu?.(menuEl)
     const modal = triggerEl?.closest?.('[aria-modal="true"]:not([data-leaving]), [role="alertdialog"]:not([data-leaving])') ?? null
     if (modal && typeof document !== 'undefined') {
       const controls = collectFocusableControls([modal], document).filter(el => !menuEl?.contains?.(el))
@@ -113,11 +111,28 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS)
   const button = useRef(null)
   const menu = useRef(null)
+  const tabInertElRef = useRef(null)
   const dismissRef = useRef(onDismiss)
   dismissRef.current = onDismiss
+  const lockClosingMenu = useCallback((el) => {
+    if (!el || tabInertElRef.current === el) return
+    if (tabInertElRef.current) releaseInert(tabInertElRef.current)
+    tabInertElRef.current = el
+    acquireInert(el)
+  }, [])
+  const unlockClosingMenu = useCallback(() => {
+    const prev = tabInertElRef.current
+    if (!prev) return
+    tabInertElRef.current = null
+    releaseInert(prev)
+  }, [])
   useLayoutEffect(() => registerPopupOwner(button, menu), [button, menu])
   const tick = useViewport(anchor !== null || Boolean(shownPlace))
   const isOpen = place !== null
+  useLayoutEffect(() => {
+    if (isOpen || !shownPlace) unlockClosingMenu()
+  }, [isOpen, shownPlace, unlockClosingMenu])
+  useLayoutEffect(() => () => unlockClosingMenu(), [unlockClosingMenu])
   const close = () => { setAnchor(null); setPlace(null) }
   const dismiss = (reason) => {
     close()
@@ -125,6 +140,7 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
   }
   useEffect(() => {
     if (!isOpen) return undefined
+    syncModalFocusTraps()
     focusFirstMenuItem(menu.current)
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return
@@ -134,7 +150,7 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
       stepMenuFocus(menu.current, event, button.current)
     }
     const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, () => dismiss('tab'))
+      handleMenuTab(menu.current, button.current, event, () => dismiss('tab'), lockClosingMenu)
     }
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return
@@ -151,7 +167,7 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
       window.removeEventListener('keydown', onTab)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [isOpen])
+  }, [isOpen, lockClosingMenu])
   useEscape(() => { dismiss('escape'); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
   const open = () => setAnchor({})
   useLayoutEffect(() => {
@@ -175,16 +191,34 @@ export function useInlineMenu() {
   const root = useRef(null)
   const button = useRef(null)
   const menu = useRef(null)
+  const tabInertElRef = useRef(null)
+  const lockClosingMenu = useCallback((el) => {
+    if (!el || tabInertElRef.current === el) return
+    if (tabInertElRef.current) releaseInert(tabInertElRef.current)
+    tabInertElRef.current = el
+    acquireInert(el)
+  }, [])
+  const unlockClosingMenu = useCallback(() => {
+    const prev = tabInertElRef.current
+    if (!prev) return
+    tabInertElRef.current = null
+    releaseInert(prev)
+  }, [])
+  useLayoutEffect(() => {
+    if (isOpen) unlockClosingMenu()
+  }, [isOpen, unlockClosingMenu])
+  useLayoutEffect(() => () => unlockClosingMenu(), [unlockClosingMenu])
   const close = () => setOpen(false)
   useEffect(() => {
     if (!isOpen) return undefined
+    syncModalFocusTraps()
     focusFirstMenuItem(menu.current)
     const onDown = (event) => { if (!root.current?.contains(event.target)) close() }
     const onKey = (event) => {
       stepMenuFocus(menu.current, event, button.current)
     }
     const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, close)
+      handleMenuTab(menu.current, button.current, event, close, lockClosingMenu)
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
@@ -194,7 +228,7 @@ export function useInlineMenu() {
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keydown', onTab)
     }
-  }, [isOpen])
+  }, [isOpen, lockClosingMenu])
   useEscape(() => { close(); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
   return { isOpen, root, button, menu, open: () => setOpen(true), close }
 }
@@ -229,24 +263,19 @@ export function PopoverMenu({
 }) {
   const scrollRef = useRef(null)
   const nodeRef = useRef(null)
-  const setRef = (node) => {
+  const setRef = useCallback((node) => {
     nodeRef.current = node
     if (typeof menuRef === 'function') menuRef(node)
     else if (menuRef && typeof menuRef === 'object') menuRef.current = node
-    if (node) {
-      node.inert = Boolean(leaving)
-      if (leaving) node.setAttribute?.('inert', '')
-      else node.removeAttribute?.('inert')
-    }
-  }
+  }, [menuRef])
+  const hasPlace = Boolean(place)
   useLayoutEffect(() => {
     const node = nodeRef.current
-    if (!node) return
-    node.inert = Boolean(leaving)
-    if (leaving) node.setAttribute?.('inert', '')
-    else node.removeAttribute?.('inert')
-  }, [leaving, place])
-  useScrollFade(scrollRef, { axis: 'y', active: Boolean(place) && !leaving })
+    if (!leaving || !node) return undefined
+    acquireInert(node)
+    return () => releaseInert(node)
+  }, [leaving, hasPlace])
+  useScrollFade(scrollRef, { axis: 'y', active: hasPlace && !leaving })
   if (!place || typeof document === 'undefined') return null
   const up = place.bottom !== undefined
   const classes = ['bt-menu', up ? 'bt-menu-up' : '', className].filter(Boolean).join(' ')
@@ -256,7 +285,6 @@ export function PopoverMenu({
     role,
     'aria-label': label,
     'aria-hidden': leaving || undefined,
-    inert: leaving || undefined,
     'data-leaving': leaving ? '' : undefined,
     style: style ? { ...place, ...style } : place,
   }, h('div', { ref: scrollRef, className: 'bt-menu-scroll', role: 'none' }, children)), document.body)

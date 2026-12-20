@@ -534,7 +534,8 @@ export function useTranscriptView(headRef) {
       ? new MutationObserver((records) => {
         if (watched) {
           if (!watched.isConnected) { schedule(); return }
-          const tracksBackBtn = !watched.hasAttribute?.('data-bt-following-tail')
+          const followingAttr = watched.getAttribute?.('data-bt-following-tail')
+          const tracksBackBtn = followingAttr !== 'true' && followingAttr !== 'false'
           for (const record of records) {
             if (!ancestorSet.has(record.target)) continue
             for (let index = 0; index < record.removedNodes.length; index += 1) {

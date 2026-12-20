@@ -47787,16 +47787,23 @@ var import_react6 = require("react");
 var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react6.useLayoutEffect === "function" ? import_react6.useLayoutEffect : import_react6.useEffect;
 var scheduleMicrotask = (fn2) => typeof queueMicrotask === "function" ? queueMicrotask(fn2) : Promise.resolve().then(fn2);
 var inertLocks = /* @__PURE__ */ new WeakMap();
+var activeFocusTrapSyncs = /* @__PURE__ */ new Set();
+function syncModalFocusTraps() {
+  for (const sync2 of Array.from(activeFocusTrapSyncs)) sync2();
+}
 function acquireInert(element) {
   if (!element || typeof element !== "object") return;
   const existing = inertLocks.get(element);
   if (existing) {
     existing.count += 1;
     element.inert = true;
+    element.setAttribute?.("inert", "");
     return;
   }
-  inertLocks.set(element, { count: 1, initial: Boolean(element.inert) });
+  const initial = Boolean(element.inert || element.hasAttribute?.("inert"));
+  inertLocks.set(element, { count: 1, initial });
   element.inert = true;
+  element.setAttribute?.("inert", "");
 }
 function releaseInert(element) {
   if (!element || typeof element !== "object") return;
@@ -47806,6 +47813,8 @@ function releaseInert(element) {
   if (existing.count <= 0) {
     inertLocks.delete(element);
     element.inert = existing.initial;
+    if (existing.initial) element.setAttribute?.("inert", "");
+    else element.removeAttribute?.("inert");
   }
 }
 function useInert(ref, active) {
@@ -48001,6 +48010,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
+    activeFocusTrapSyncs.add(sync2);
     sync2();
     let observer2 = null;
     if (typeof MutationObserver === "function") {
@@ -48016,6 +48026,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     win?.addEventListener("keydown", onWinKeyDown, true);
     return () => {
       disposed = true;
+      activeFocusTrapSyncs.delete(sync2);
       trapActiveRef.current = false;
       observer2?.disconnect();
       doc.removeEventListener("focusin", onFocusIn, true);
@@ -50875,7 +50886,7 @@ var MENU_FORM_CONTROL_SELECTOR = [
   'a[href]:not([aria-disabled="true"]):not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"]):not([disabled]):not([aria-disabled="true"])'
 ].join(", ");
-function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
+function handleMenuTab(menuEl, triggerEl, event, onDismiss, onLockMenu) {
   if (event.key !== "Tab" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return false;
   const active = typeof document === "undefined" ? null : document.activeElement;
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)));
@@ -50917,10 +50928,7 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
     }
   }
   if (inMenu || inTrigger) {
-    if (menuEl) {
-      menuEl.inert = true;
-      menuEl.setAttribute?.("inert", "");
-    }
+    if (menuEl) onLockMenu?.(menuEl);
     const modal = triggerEl?.closest?.('[aria-modal="true"]:not([data-leaving]), [role="alertdialog"]:not([data-leaving])') ?? null;
     if (modal && typeof document !== "undefined") {
       const controls2 = collectFocusableControls([modal], document).filter((el) => !menuEl?.contains?.(el));
@@ -50948,11 +50956,28 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS2);
   const button = (0, import_react16.useRef)(null);
   const menu = (0, import_react16.useRef)(null);
+  const tabInertElRef = (0, import_react16.useRef)(null);
   const dismissRef = (0, import_react16.useRef)(onDismiss);
   dismissRef.current = onDismiss;
+  const lockClosingMenu = (0, import_react16.useCallback)((el) => {
+    if (!el || tabInertElRef.current === el) return;
+    if (tabInertElRef.current) releaseInert(tabInertElRef.current);
+    tabInertElRef.current = el;
+    acquireInert(el);
+  }, []);
+  const unlockClosingMenu = (0, import_react16.useCallback)(() => {
+    const prev = tabInertElRef.current;
+    if (!prev) return;
+    tabInertElRef.current = null;
+    releaseInert(prev);
+  }, []);
   (0, import_react16.useLayoutEffect)(() => registerPopupOwner(button, menu), [button, menu]);
   const tick = useViewport(anchor !== null || Boolean(shownPlace));
   const isOpen = place !== null;
+  (0, import_react16.useLayoutEffect)(() => {
+    if (isOpen || !shownPlace) unlockClosingMenu();
+  }, [isOpen, shownPlace, unlockClosingMenu]);
+  (0, import_react16.useLayoutEffect)(() => () => unlockClosingMenu(), [unlockClosingMenu]);
   const close = () => {
     setAnchor(null);
     setPlace(null);
@@ -50963,6 +50988,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   };
   (0, import_react16.useEffect)(() => {
     if (!isOpen) return void 0;
+    syncModalFocusTraps();
     focusFirstMenuItem(menu.current);
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return;
@@ -50972,7 +50998,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
       stepMenuFocus(menu.current, event, button.current);
     };
     const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, () => dismiss("tab"));
+      handleMenuTab(menu.current, button.current, event, () => dismiss("tab"), lockClosingMenu);
     };
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return;
@@ -50989,7 +51015,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
       window.removeEventListener("keydown", onTab);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [isOpen]);
+  }, [isOpen, lockClosingMenu]);
   useEscape(() => {
     dismiss("escape");
     restoreFocus(button.current);
@@ -51012,9 +51038,27 @@ function useInlineMenu() {
   const root = (0, import_react16.useRef)(null);
   const button = (0, import_react16.useRef)(null);
   const menu = (0, import_react16.useRef)(null);
+  const tabInertElRef = (0, import_react16.useRef)(null);
+  const lockClosingMenu = (0, import_react16.useCallback)((el) => {
+    if (!el || tabInertElRef.current === el) return;
+    if (tabInertElRef.current) releaseInert(tabInertElRef.current);
+    tabInertElRef.current = el;
+    acquireInert(el);
+  }, []);
+  const unlockClosingMenu = (0, import_react16.useCallback)(() => {
+    const prev = tabInertElRef.current;
+    if (!prev) return;
+    tabInertElRef.current = null;
+    releaseInert(prev);
+  }, []);
+  (0, import_react16.useLayoutEffect)(() => {
+    if (isOpen) unlockClosingMenu();
+  }, [isOpen, unlockClosingMenu]);
+  (0, import_react16.useLayoutEffect)(() => () => unlockClosingMenu(), [unlockClosingMenu]);
   const close = () => setOpen(false);
   (0, import_react16.useEffect)(() => {
     if (!isOpen) return void 0;
+    syncModalFocusTraps();
     focusFirstMenuItem(menu.current);
     const onDown = (event) => {
       if (!root.current?.contains(event.target)) close();
@@ -51023,7 +51067,7 @@ function useInlineMenu() {
       stepMenuFocus(menu.current, event, button.current);
     };
     const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, close);
+      handleMenuTab(menu.current, button.current, event, close, lockClosingMenu);
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
@@ -51033,7 +51077,7 @@ function useInlineMenu() {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keydown", onTab);
     };
-  }, [isOpen]);
+  }, [isOpen, lockClosingMenu]);
   useEscape(() => {
     close();
     restoreFocus(button.current);
@@ -51069,24 +51113,19 @@ function PopoverMenu({
 }) {
   const scrollRef = (0, import_react16.useRef)(null);
   const nodeRef = (0, import_react16.useRef)(null);
-  const setRef = (node) => {
+  const setRef = (0, import_react16.useCallback)((node) => {
     nodeRef.current = node;
     if (typeof menuRef === "function") menuRef(node);
     else if (menuRef && typeof menuRef === "object") menuRef.current = node;
-    if (node) {
-      node.inert = Boolean(leaving);
-      if (leaving) node.setAttribute?.("inert", "");
-      else node.removeAttribute?.("inert");
-    }
-  };
+  }, [menuRef]);
+  const hasPlace = Boolean(place);
   (0, import_react16.useLayoutEffect)(() => {
     const node = nodeRef.current;
-    if (!node) return;
-    node.inert = Boolean(leaving);
-    if (leaving) node.setAttribute?.("inert", "");
-    else node.removeAttribute?.("inert");
-  }, [leaving, place]);
-  useScrollFade(scrollRef, { axis: "y", active: Boolean(place) && !leaving });
+    if (!leaving || !node) return void 0;
+    acquireInert(node);
+    return () => releaseInert(node);
+  }, [leaving, hasPlace]);
+  useScrollFade(scrollRef, { axis: "y", active: hasPlace && !leaving });
   if (!place || typeof document === "undefined") return null;
   const up = place.bottom !== void 0;
   const classes = ["bt-menu", up ? "bt-menu-up" : "", className].filter(Boolean).join(" ");
@@ -51096,7 +51135,6 @@ function PopoverMenu({
     role,
     "aria-label": label,
     "aria-hidden": leaving || void 0,
-    inert: leaving || void 0,
     "data-leaving": leaving ? "" : void 0,
     style: style ? { ...place, ...style } : place
   }, (0, import_react16.createElement)("div", { ref: scrollRef, className: "bt-menu-scroll", role: "none" }, children)), document.body);
@@ -115531,7 +115569,8 @@ function useTranscriptView(headRef) {
           schedule();
           return;
         }
-        const tracksBackBtn = !watched.hasAttribute?.("data-bt-following-tail");
+        const followingAttr = watched.getAttribute?.("data-bt-following-tail");
+        const tracksBackBtn = followingAttr !== "true" && followingAttr !== "false";
         for (const record of records) {
           if (!ancestorSet.has(record.target)) continue;
           for (let index = 0; index < record.removedNodes.length; index += 1) {

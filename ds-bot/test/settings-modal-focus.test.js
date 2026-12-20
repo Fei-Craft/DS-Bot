@@ -1228,7 +1228,8 @@ test('PopoverMenu marks leaving menu inert and wraps Tab/Shift+Tab at modal focu
     const lastMenuEl = dom.window.document.querySelector('[aria-label="Last menu"]')
     const lastItem = dom.window.document.getElementById('last-item')
     assert.ok(lastMenuEl && lastItem, 'last menu opens')
-    assert.equal(lastMenuEl.inert, false)
+    assert.equal(Boolean(lastMenuEl.inert), false)
+    assert.equal(lastMenuEl.hasAttribute('inert'), false)
     act(() => { lastItem.focus() })
     const tabWrapFwd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
     act(() => { lastItem.dispatchEvent(tabWrapFwd) })
@@ -1248,9 +1249,105 @@ test('PopoverMenu marks leaving menu inert and wraps Tab/Shift+Tab at modal focu
     assert.equal(tabWrapBack.defaultPrevented, true, 'Shift+Tab at first modal boundary prevents native escape')
     assert.equal(dom.window.document.activeElement, lastTrigger, 'Shift+Tab wraps cleanly to last modal control')
     assert.equal(firstMenuEl.inert, true, 'leaving first PopoverMenu is marked inert immediately')
+
+    // 3. Reopening the leaving PopoverMenu inside the modal within 120ms clears inert BEFORE
+    //    focusFirstMenuItem runs (syncModalFocusTraps releases modal trap lock before .focus()).
+    await act(async () => { await Promise.resolve() })
+    let inertAtFocusTime = null
+    const origFocus = firstItem.focus.bind(firstItem)
+    firstItem.focus = (...args) => {
+      inertAtFocusTime = Boolean(firstMenuEl.inert || firstMenuEl.hasAttribute('inert'))
+      return origFocus(...args)
+    }
+    await act(async () => { firstTrigger.click() })
+    assert.equal(inertAtFocusTime, false, 'menu must already be non-inert when focusFirstMenuItem calls .focus()')
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    const reopenedFirst = dom.window.document.querySelector('[aria-label="First menu"]')
+    assert.equal(reopenedFirst, firstMenuEl, 'reuses leaving PopoverMenu node during 120ms linger')
+    assert.equal(reopenedFirst.inert, false, 'reopened PopoverMenu inside modal must not remain inert')
+    assert.equal(reopenedFirst.hasAttribute('inert'), false, 'reopened PopoverMenu must clear inert attribute')
+    assert.equal(dom.window.document.activeElement, dom.window.document.getElementById('first-item'), 'focus enters reopened menu item')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()
     Object.assign(globalThis, prev)
   }
 })
+
+test('Raw useAnchoredMenu caller clears ref-counted inert lock when reopened within linger window after Tab dismissal', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>', {
+    url: 'http://localhost/',
+    pretendToBeVisual: true,
+  })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    HTMLElement: globalThis.HTMLElement,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    MutationObserver: dom.window.MutationObserver,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    MouseEvent: dom.window.MouseEvent,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { useAnchoredMenu } = loadSettingsModule()
+
+  function RawAnchoredMenuCaller() {
+    const m = useAnchoredMenu(160, 'left')
+    return React.createElement('div', null,
+      React.createElement('button', {
+        ref: m.button,
+        id: 'raw-trigger',
+        type: 'button',
+        onClick: () => (m.isOpen ? m.close() : m.open()),
+      }, 'Raw menu'),
+      m.shownPlace && React.createElement('div', {
+        ref: m.menu,
+        id: 'raw-menu',
+        role: 'menu',
+        'data-leaving': m.leaving ? '' : undefined,
+      }, React.createElement('button', { type: 'button', role: 'menuitem', id: 'raw-item' }, 'Item 1')))
+  }
+
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    await act(async () => { root.render(React.createElement(RawAnchoredMenuCaller)) })
+    const trigger = dom.window.document.getElementById('raw-trigger')
+    await act(async () => { trigger.click() })
+    const menuEl = dom.window.document.getElementById('raw-menu')
+    const item = dom.window.document.getElementById('raw-item')
+    assert.ok(menuEl && item)
+    act(() => { item.focus() })
+
+    // Dismiss with Tab -> acquires inert lock synchronously during linger.
+    const tabEv = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { item.dispatchEvent(tabEv) })
+    assert.equal(menuEl.inert, true, 'raw anchored menu is marked inert while lingering after Tab dismissal')
+    assert.equal(menuEl.hasAttribute('inert'), true)
+
+    // Reopen before the 120ms linger timer unmounts the node -> lock must release cleanly.
+    await act(async () => { trigger.click() })
+    assert.equal(dom.window.document.getElementById('raw-menu'), menuEl, 'reuses same DOM node during linger')
+    assert.equal(menuEl.inert, false, 'reopened raw anchored menu must not stay stuck inert')
+    assert.equal(menuEl.hasAttribute('inert'), false)
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+

@@ -10,6 +10,11 @@ const scheduleMicrotask = fn => (typeof queueMicrotask === 'function' ? queueMic
 // (ShortcutsDialog, PresetConfigModal, etc.) so overlapping mount/unmount and
 // MutationObserver timing never clobbers another modal's background isolation.
 const inertLocks = new WeakMap()
+const activeFocusTrapSyncs = new Set()
+
+export function syncModalFocusTraps() {
+  for (const sync of Array.from(activeFocusTrapSyncs)) sync()
+}
 
 export function acquireInert(element) {
   if (!element || typeof element !== 'object') return
@@ -17,10 +22,13 @@ export function acquireInert(element) {
   if (existing) {
     existing.count += 1
     element.inert = true
+    element.setAttribute?.('inert', '')
     return
   }
-  inertLocks.set(element, { count: 1, initial: Boolean(element.inert) })
+  const initial = Boolean(element.inert || element.hasAttribute?.('inert'))
+  inertLocks.set(element, { count: 1, initial })
   element.inert = true
+  element.setAttribute?.('inert', '')
 }
 
 export function releaseInert(element) {
@@ -31,6 +39,8 @@ export function releaseInert(element) {
   if (existing.count <= 0) {
     inertLocks.delete(element)
     element.inert = existing.initial
+    if (existing.initial) element.setAttribute?.('inert', '')
+    else element.removeAttribute?.('inert')
   }
 }
 
@@ -259,6 +269,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       controls[nextIndex]?.focus?.({ preventScroll: true })
     }
 
+    activeFocusTrapSyncs.add(sync)
     sync()
     let observer = null
     if (typeof MutationObserver === 'function') {
@@ -275,6 +286,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     return () => {
       disposed = true
+      activeFocusTrapSyncs.delete(sync)
       trapActiveRef.current = false
       observer?.disconnect()
       doc.removeEventListener('focusin', onFocusIn, true)

@@ -430,9 +430,12 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   onReportError,
   menuPortalRef,
 }) {
-  const [text, setText] = useState(() => (textOwnerChatKeyRef.current === chatKey ? (textRef.current ?? initialText) : ''))
+  const initialOwnedText = textOwnerChatKeyRef.current === chatKey ? (textRef.current ?? initialText) : ''
+  const [text, setText] = useState(() => initialOwnedText)
+  const renderedTextRef = useRef(text)
+  renderedTextRef.current = text
   const [textOwnerChatKey, setTextOwnerChatKey] = useState(() => textOwnerChatKeyRef.current)
-  const [caret, setCaret] = useState(() => (textOwnerChatKeyRef.current === chatKey ? (textRef.current ?? initialText).length : 0))
+  const [caret, setCaret] = useState(() => initialOwnedText.length)
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState(null)
   const [referenceTrigger, setReferenceTrigger] = useState(null)
@@ -441,7 +444,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const [classicFilesState, setClassicFilesState] = useState({ sessionId: null, query: null, files: EMPTY_LIST })
 
   const field = useRef(null)
-  const caretRef = useRef((textRef.current ?? initialText).length)
+  const caretRef = useRef(initialOwnedText.length)
   const mountedRef = useRef(true)
   const sessionIdRef = useRef(sessionId)
   const prevInputSessionIdRef = useRef(sessionId)
@@ -450,25 +453,26 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const fileQuerySeq = useRef(0)
   const skillsLoadedForRef = useRef(null)
   const skillsPromiseRef = useRef(null)
-  if (prevInputSessionIdRef.current !== sessionId) {
+  useLayoutEffect(() => {
+    if (prevInputSessionIdRef.current === sessionId) return
     prevInputSessionIdRef.current = sessionId
     skillsLoadedForRef.current = null
     skillsPromiseRef.current = null
     fileQuerySeq.current += 1
-  }
+  }, [sessionId])
   sessionIdRef.current = sessionId
   const isStaleChatText = textOwnerChatKey !== chatKey
   const composingRef = useRef(false)
   const compositionEndAtRef = useRef(0)
   const lastFlagsRef = useRef({
-    hasText: (textRef.current ?? initialText).trim() !== '',
-    isMultiline: (textRef.current ?? initialText).includes('\n'),
+    hasText: initialOwnedText.trim() !== '',
+    isMultiline: initialOwnedText.includes('\n'),
   })
   const resizeStateRef = useRef({
     height: null,
     baseHeight: null,
-    newlineCount: countNewlines(textRef.current ?? initialText),
-    length: (textRef.current ?? initialText).length,
+    newlineCount: countNewlines(initialOwnedText),
+    length: initialOwnedText.length,
     wrapped: false,
   })
 
@@ -766,6 +770,15 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const bridge = useMemo(() => ({
     getText: () => textRef.current ?? '',
     setText: applyText,
+    syncOwnerChatKey: () => {
+      const owned = textRef.current ?? ''
+      if (renderedTextRef.current !== owned) {
+        applyText(owned, { caret: owned.length })
+        return
+      }
+      textOwnerChatKeyRef.current = chatKeyRef.current
+      setTextOwnerChatKey(chatKeyRef.current)
+    },
     clear: ({ resetTrigger = true } = {}) => applyText('', { caret: 0, resetTrigger }),
     captureInsertion: () => (field.current ? { start: field.current.selectionStart, end: field.current.selectionEnd } : null),
     focus: opts => field.current?.focus?.(opts),
@@ -783,7 +796,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     isMenuOpen: () => menuOpenRef.current,
     isComposing,
     getFieldNode: () => field.current,
-  }), [textRef, applyText, isComposing])
+  }), [textRef, textOwnerChatKeyRef, applyText, isComposing])
   if (bridgeRef) bridgeRef.current = bridge
   useEffect(() => {
     if (bridgeRef) bridgeRef.current = bridge
@@ -856,8 +869,9 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     : trigger?.kind === 'reference' ? t('Reference a chat')
       : isAgentChat ? t('Workspace files') : t('Mention a Bot')
 
+  const activeText = isStaleChatText ? '' : text
   const canSteerQueuedEmpty = !disabled
-    && text === ''
+    && activeText === ''
     && !hasNonTextDraft
     && running
     && userQueuedIds.length > 0
@@ -865,7 +879,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const canSendQueuedEmpty = !disabled
     && !isRoomChat
     && !isSubagent
-    && text === ''
+    && activeText === ''
     && !hasNonTextDraft
     && !running
     && userQueuedIds.length > 0
@@ -1264,14 +1278,16 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   const commandsLoadedForRef = useRef(null)
   const commandsPromiseRef = useRef(null)
   const prevCommandSessionIdRef = useRef(sessionId)
-  if (prevCommandSessionIdRef.current !== sessionId) {
+  useLayoutEffect(() => {
+    if (prevCommandSessionIdRef.current === sessionId) return
     prevCommandSessionIdRef.current = sessionId
     classicCommandsRef.current = EMPTY_LIST
     commandsLoadedForRef.current = null
     commandsPromiseRef.current = null
-  }
+  }, [sessionId])
   const hydratedChatRef = useRef(null)
   const hydratedChatKeyRef = useRef(chatKey)
+  const hydratedSessionIdRef = useRef(sessionId)
   const draftViewRef = useRef({})
   const lastSubmitAtRef = useRef(0)
   const skipNextSaveRef = useRef(false)
@@ -1303,6 +1319,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   }, [])
   const setComposerText = useCallback((nextText, options) => {
     textRef.current = nextText
+    textOwnerChatKeyRef.current = chatKeyRef.current
     if (inputBridgeRef.current) {
       inputBridgeRef.current.setText(nextText, options)
     } else {
@@ -1712,7 +1729,9 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   // Restore saved draft text, staged quotes, and in-memory files once per chat/subagent scope.
   useEffect(() => {
     const keyChanged = hydratedChatKeyRef.current !== chatKey
+    const sessionChanged = hydratedSessionIdRef.current !== sessionId
     hydratedChatKeyRef.current = chatKey
+    hydratedSessionIdRef.current = sessionId
     if (!draftScopeId) {
       if (!keyChanged) return
       hydratedChatRef.current = null
@@ -1728,7 +1747,9 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       attachmentsRef.current = []
       const savedQuotes = readSavedDraftQuotes(null, chatKey)
       quotesRef.current = savedQuotes
-      skipNextSaveRef.current = true
+      // Never leave a dangling skipNextSaveRef while draftScopeId is null: saveDraftNow
+      // already bails out until hydratedChatRef matches a resolved draftScopeId.
+      skipNextSaveRef.current = false
       setError(null)
       setComposerText('', { caret: 0, resetTrigger: true })
       setQuotes(savedQuotes)
@@ -1736,7 +1757,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       return
     }
     if (hydratedChatRef.current === draftScopeId) return
-    const switching = hydratedChatRef.current !== null || keyChanged
+    const switching = hydratedChatRef.current !== null || (keyChanged && sessionChanged)
     hydratedChatRef.current = draftScopeId
     hydratedTextEditSeqRef.current = textEditSeqRef.current
     const savedText = (switching || textRef.current === '') ? readSavedDraftText(draftScopeId) : ''
@@ -1763,12 +1784,19 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       for (const item of next) startAttachmentUpload(item)
       return
     }
-    if (savedText !== '' && textRef.current === '') {
+    // Same-session chatKey resolution (e.g. rolled-over Bot DM resolving from part sessionId
+    // to bot.id once roster loads): keep pre-roster draft/attachments and adopt the new owner key.
+    if (keyChanged) {
+      textOwnerChatKeyRef.current = chatKey
+      inputBridgeRef.current?.syncOwnerChatKey?.()
+    }
+    const hadPreResolutionText = (textRef.current ?? '') !== ''
+    if (savedText !== '' && !hadPreResolutionText) {
       skipNextSaveRef.current = true
       setComposerText(savedText, { caret: savedText.length })
     }
     if (savedQuotes.length > 0 && (quotesRef.current ?? []).length === 0) {
-      skipNextSaveRef.current = true
+      if (!hadPreResolutionText) skipNextSaveRef.current = true
       quotesRef.current = savedQuotes
       setQuotes(savedQuotes)
     }
@@ -1776,7 +1804,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     if (taken.files.length > 0 && (attachmentsRef.current ?? []).length === 0) {
       const { next } = buildAttachmentEntries(taken.files)
       if (next.length > 0) {
-        skipNextSaveRef.current = true
+        if (!hadPreResolutionText) skipNextSaveRef.current = true
         attachmentsRef.current = next
         setAttachments(current => (current.length === 0 ? next : current))
         for (const item of next) startAttachmentUpload(item)
