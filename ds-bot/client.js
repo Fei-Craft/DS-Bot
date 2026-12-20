@@ -48878,25 +48878,6 @@ function StatusAlert({ error = "", notice = "", className = "" }) {
     role: error ? "alert" : "status"
   }, error || notice);
 }
-function WarningTriangleIcon() {
-  return (0, import_react9.createElement)(
-    "svg",
-    {
-      viewBox: "0 0 20 20",
-      width: 18,
-      height: 18,
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth: 1.6,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      "aria-hidden": true
-    },
-    (0, import_react9.createElement)("path", { d: "M8.57 3.45 2.18 14.5a1.65 1.65 0 0 0 1.43 2.48h12.78a1.65 1.65 0 0 0 1.43-2.48L11.43 3.45a1.65 1.65 0 0 0-2.86 0Z" }),
-    (0, import_react9.createElement)("path", { d: "M10 8v3.5" }),
-    (0, import_react9.createElement)("circle", { cx: 10, cy: 14.2, r: 0.7, fill: "currentColor", stroke: "none" })
-  );
-}
 function RecoverableError({
   title = "",
   message = "",
@@ -48907,6 +48888,7 @@ function RecoverableError({
   retrying = false,
   secondaryLabel = "",
   onSecondary = null,
+  compact: compact2 = false,
   className = ""
 }) {
   const [busy, setBusy] = (0, import_react9.useState)(false);
@@ -48919,6 +48901,7 @@ function RecoverableError({
     };
   }, []);
   const active = Boolean(retrying) || busy;
+  const primaryWidth = useStableBusyWidth(active);
   const handleRetry = () => {
     if (typeof onRetry !== "function" || active || inFlight.current) return;
     let outcome;
@@ -48928,6 +48911,7 @@ function RecoverableError({
       return;
     }
     if (outcome && typeof outcome.then === "function") {
+      primaryWidth.capture();
       inFlight.current = true;
       setBusy(true);
       void outcome.finally(() => {
@@ -48939,32 +48923,39 @@ function RecoverableError({
   const hasPrimary = typeof onRetry === "function";
   const hasSecondary = typeof onSecondary === "function" && Boolean(secondaryLabel);
   const primaryText = active ? t("Retrying…") : retryLabel || t("Retry");
+  const mark2 = (0, import_react9.createElement)("span", { className: "bt-rec-err-mark", "aria-hidden": true }, icon4 || (0, import_react9.createElement)(WarnIcon));
+  const copy2 = [
+    title ? (0, import_react9.createElement)("h3", { key: "title", className: "bt-rec-err-title" }, title) : null,
+    message ? (0, import_react9.createElement)("p", { key: "msg", className: "bt-rec-err-msg" }, message) : null,
+    hint ? (0, import_react9.createElement)("p", { key: "hint", className: "bt-rec-err-hint" }, hint) : null
+  ];
+  const actions = hasPrimary || hasSecondary ? (0, import_react9.createElement)(
+    "div",
+    { className: "bt-rec-err-actions" },
+    hasPrimary ? (0, import_react9.createElement)("button", {
+      ref: primaryWidth.ref,
+      type: "button",
+      className: "bt-rec-err-primary",
+      style: primaryWidth.style,
+      disabled: active,
+      onClick: handleRetry
+    }, primaryText) : null,
+    hasSecondary ? (0, import_react9.createElement)("button", {
+      type: "button",
+      className: "bt-rec-err-secondary",
+      onClick: onSecondary
+    }, secondaryLabel) : null
+  ) : null;
   return (0, import_react9.createElement)(
     "section",
     {
-      className: ["bt-set-card", "bt-rec-err", className].filter(Boolean).join(" "),
+      className: ["bt-rec-err", compact2 ? "bt-rec-err-inline" : "", className].filter(Boolean).join(" "),
       role: "alert",
       "aria-live": "polite"
     },
-    (0, import_react9.createElement)("span", { className: "bt-rec-err-mark", "aria-hidden": true }, icon4 || (0, import_react9.createElement)(WarningTriangleIcon)),
-    title ? (0, import_react9.createElement)("h3", { className: "bt-rec-err-title" }, title) : null,
-    message ? (0, import_react9.createElement)("p", { className: "bt-rec-err-msg" }, message) : null,
-    hint ? (0, import_react9.createElement)("p", { className: "bt-rec-err-hint" }, hint) : null,
-    hasPrimary || hasSecondary ? (0, import_react9.createElement)(
-      "div",
-      { className: "bt-rec-err-actions" },
-      hasPrimary ? (0, import_react9.createElement)("button", {
-        type: "button",
-        className: "bt-rec-err-primary",
-        disabled: active,
-        onClick: handleRetry
-      }, primaryText) : null,
-      hasSecondary ? (0, import_react9.createElement)("button", {
-        type: "button",
-        className: "bt-rec-err-secondary",
-        onClick: onSecondary
-      }, secondaryLabel) : null
-    ) : null
+    mark2,
+    compact2 ? (0, import_react9.createElement)("div", { className: "bt-rec-err-copy" }, copy2) : copy2,
+    actions
   );
 }
 function EmptyState({ children, className = "" }) {
@@ -49004,13 +48995,17 @@ var CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
-:where(.bt-rec-err){width:100%;max-width:448px;margin:24px auto;padding:28px 24px;box-sizing:border-box;align-items:center;text-align:center;gap:8px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
-.bt-set-card.bt-rec-err>*+*{border-top:0}
+:where(.bt-rec-err){display:flex;flex-direction:column;width:100%;max-width:448px;margin:24px auto;padding:28px 24px;box-sizing:border-box;align-items:center;text-align:center;gap:8px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card)}
+:where(.bt-rec-err-inline){max-width:none;margin:0;padding:12px 16px;flex-direction:row;align-items:center;justify-content:space-between;text-align:left;gap:12px}
+:where(.bt-rec-err-copy){flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 :where(.bt-rec-err-mark){display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin-bottom:4px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink-2);flex:none}
+:where(.bt-rec-err-inline .bt-rec-err-mark){width:32px;height:32px;margin-bottom:0}
 :where(.bt-rec-err-title){margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
+:where(.bt-rec-err-inline .bt-rec-err-title){font-size:13px;line-height:18px}
 :where(.bt-rec-err-msg){margin:0;font-size:13px;line-height:20px;color:var(--bt-danger);max-width:100%;overflow-wrap:anywhere}
 :where(.bt-rec-err-hint){margin:2px 0 0;font-size:12px;line-height:17px;color:var(--bt-ink-3)}
 :where(.bt-rec-err-actions){display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:12px}
+:where(.bt-rec-err-inline .bt-rec-err-actions){margin-top:0;flex:none}
 :where(.bt-rec-err-primary){display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 16px;border:0;border-radius:8px;background:var(--bt-user);color:var(--bt-user-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .15s ease}
 :where(.bt-rec-err-primary:hover:not(:disabled)){opacity:.88}
 :where(.bt-rec-err-primary:disabled){opacity:.55;cursor:default}
@@ -74459,8 +74454,8 @@ function History({ owner, actions, undo, now: now3 }) {
   const reloading = (0, import_react52.useRef)(false);
   const load = (0, import_react52.useCallback)(async (before) => {
     try {
-      setLoadError("");
       const page = await actions.memoryHistory(owner.id, before);
+      setLoadError("");
       setRows((prev) => before === void 0 ? page.rows : [...prev ?? [], ...page.rows]);
       setMore(page.more);
     } catch (failure) {
@@ -74475,8 +74470,6 @@ function History({ owner, actions, undo, now: now3 }) {
     if (reloading.current) return;
     reloading.current = true;
     try {
-      setRows(null);
-      setMore(null);
       await load();
     } finally {
       reloading.current = false;
@@ -74545,7 +74538,6 @@ function useMemoryView(id, actions) {
     clearTimeout(timer3.current);
     const ticket = ++latest.current;
     inFlight.current = true;
-    setError("");
     try {
       const next = await actions.memoryView(id, flags);
       if (!alive.current || ticket !== latest.current) return;
@@ -102309,10 +102301,11 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
     if (inFlight.current) return void 0;
     inFlight.current = true;
     const ticket = ++loads.current;
-    setError("");
-    setView(null);
     return translated(actions.providers()).then((next) => {
-      if (live2.current && ticket === loads.current) setView(next);
+      if (live2.current && ticket === loads.current) {
+        setError("");
+        setView(next);
+      }
     }, (failure) => {
       if (live2.current && ticket === loads.current) setError(failure.message);
     }).finally(() => {
@@ -102401,10 +102394,11 @@ function AddChooser({ actions }) {
     if (inFlight.current) return void 0;
     inFlight.current = true;
     const ticket = ++loads.current;
-    setError("");
-    setView(null);
     return translated(actions.providers()).then((next) => {
-      if (live2.current && ticket === loads.current) setView(next);
+      if (live2.current && ticket === loads.current) {
+        setError("");
+        setView(next);
+      }
     }, (failure) => {
       if (live2.current && ticket === loads.current) setError(failure.message);
     }).finally(() => {
@@ -102655,7 +102649,6 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const retryLoad = () => {
     if (loadingDetail.current) return void 0;
-    setLoadError("");
     return load(true);
   };
   (0, import_react101.useEffect)(() => {
@@ -102682,14 +102675,16 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return next;
     });
   };
-  if (loadError) {
-    return (0, import_react101.createElement)("div", { className: "bt-pv-page" }, (0, import_react101.createElement)(RecoverableError, {
-      title: t("Could not load provider"),
-      message: loadError,
-      onRetry: retryLoad
-    }));
+  if (detail === null || draft === null) {
+    if (loadError) {
+      return (0, import_react101.createElement)("div", { className: "bt-pv-page" }, (0, import_react101.createElement)(RecoverableError, {
+        title: t("Could not load provider"),
+        message: loadError,
+        onRetry: retryLoad
+      }));
+    }
+    return (0, import_react101.createElement)("div", { className: "bt-pv-page" }, (0, import_react101.createElement)(Skeleton2, { rows: 4 }));
   }
-  if (detail === null || draft === null) return (0, import_react101.createElement)("div", { className: "bt-pv-page" }, (0, import_react101.createElement)(Skeleton2, { rows: 4 }));
   const writable = detail.writable !== false;
   const isChatGPT = detail.auth === "chatgpt";
   const isXaiPlan = detail.auth === "xai-plan";
@@ -102936,6 +102931,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
   return (0, import_react101.createElement)(
     "div",
     { ref: page, className: "bt-pv-page", "data-tour": "provider-page" },
+    loadError ? (0, import_react101.createElement)(RecoverableError, {
+      title: t("Could not load provider"),
+      message: loadError,
+      onRetry: retryLoad,
+      compact: true
+    }) : null,
     (0, import_react101.createElement)(Hero, { detail, draft, kind, roster }),
     isChatGPT && actions.chatgpt && kind !== "custom" ? (0, import_react101.createElement)(ChatGPTSettings, { actions, apply: apply2, provider: !detail.isNew ? { ...detail, models: detail.models?.served ?? [] } : void 0 }) : null,
     isXaiPlan && actions.xaiPlan && kind !== "custom" ? (0, import_react101.createElement)(XaiPlanSettings, { actions, apply: apply2, provider: !detail.isNew ? { ...detail, models: detail.models?.served ?? [] } : void 0 }) : null,
@@ -105998,7 +105999,6 @@ function UsagePage({ roster, actions, focusId }) {
     };
     retryRef.current = () => {
       if (inFlight || stopped) return void 0;
-      setError("");
       return load();
     };
     const onVisibility2 = () => {

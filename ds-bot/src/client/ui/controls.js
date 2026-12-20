@@ -3,7 +3,7 @@
 // `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
 // `Segmented` so business pages import all standard controls from one place.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { CloseIcon, SearchIcon } from '../icons.js'
+import { CloseIcon, SearchIcon, WarnIcon } from '../icons.js'
 import { t } from '../i18n.js'
 import { Segmented } from '../motion.js'
 import { SelectMenu } from '../select-menu.js'
@@ -231,23 +231,10 @@ export function StatusAlert({ error = '', notice = '', className = '' }) {
   }, error || notice)
 }
 
-function WarningTriangleIcon() {
-  return h('svg', {
-    viewBox: '0 0 20 20',
-    width: 18,
-    height: 18,
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.6,
-    strokeLinecap: 'round',
-    strokeLinejoin: 'round',
-    'aria-hidden': true,
-  },
-  h('path', { d: 'M8.57 3.45 2.18 14.5a1.65 1.65 0 0 0 1.43 2.48h12.78a1.65 1.65 0 0 0 1.43-2.48L11.43 3.45a1.65 1.65 0 0 0-2.86 0Z' }),
-  h('path', { d: 'M10 8v3.5' }),
-  h('circle', { cx: 10, cy: 14.2, r: 0.7, fill: 'currentColor', stroke: 'none' }))
-}
-
+// Shared recoverable error surface. Async `onRetry` callers should keep the error
+// state mounted until the retry promise settles so the button shows `Retrying…` with
+// a width-locked label (via `useStableBusyWidth`) and deduplicates rapid clicks.
+// Synchronous `onRetry` callers (such as `PageBoundary`) remount immediately.
 export function RecoverableError({
   title = '',
   message = '',
@@ -258,6 +245,7 @@ export function RecoverableError({
   retrying = false,
   secondaryLabel = '',
   onSecondary = null,
+  compact = false,
   className = '',
 }) {
   const [busy, setBusy] = useState(false)
@@ -268,6 +256,7 @@ export function RecoverableError({
     return () => { alive.current = false }
   }, [])
   const active = Boolean(retrying) || busy
+  const primaryWidth = useStableBusyWidth(active)
   const handleRetry = () => {
     if (typeof onRetry !== 'function' || active || inFlight.current) return
     let outcome
@@ -277,6 +266,7 @@ export function RecoverableError({
       return
     }
     if (outcome && typeof outcome.then === 'function') {
+      primaryWidth.capture()
       inFlight.current = true
       setBusy(true)
       void outcome.finally(() => {
@@ -288,21 +278,20 @@ export function RecoverableError({
   const hasPrimary = typeof onRetry === 'function'
   const hasSecondary = typeof onSecondary === 'function' && Boolean(secondaryLabel)
   const primaryText = active ? t('Retrying…') : (retryLabel || t('Retry'))
-  return h('section', {
-    className: ['bt-set-card', 'bt-rec-err', className].filter(Boolean).join(' '),
-    role: 'alert',
-    'aria-live': 'polite',
-  },
-  h('span', { className: 'bt-rec-err-mark', 'aria-hidden': true }, icon || h(WarningTriangleIcon)),
-  title ? h('h3', { className: 'bt-rec-err-title' }, title) : null,
-  message ? h('p', { className: 'bt-rec-err-msg' }, message) : null,
-  hint ? h('p', { className: 'bt-rec-err-hint' }, hint) : null,
-  (hasPrimary || hasSecondary)
+  const mark = h('span', { className: 'bt-rec-err-mark', 'aria-hidden': true }, icon || h(WarnIcon))
+  const copy = [
+    title ? h('h3', { key: 'title', className: 'bt-rec-err-title' }, title) : null,
+    message ? h('p', { key: 'msg', className: 'bt-rec-err-msg' }, message) : null,
+    hint ? h('p', { key: 'hint', className: 'bt-rec-err-hint' }, hint) : null,
+  ]
+  const actions = (hasPrimary || hasSecondary)
     ? h('div', { className: 'bt-rec-err-actions' },
         hasPrimary
           ? h('button', {
+              ref: primaryWidth.ref,
               type: 'button',
               className: 'bt-rec-err-primary',
+              style: primaryWidth.style,
               disabled: active,
               onClick: handleRetry,
             }, primaryText)
@@ -314,7 +303,15 @@ export function RecoverableError({
               onClick: onSecondary,
             }, secondaryLabel)
           : null)
-    : null)
+    : null
+  return h('section', {
+    className: ['bt-rec-err', compact ? 'bt-rec-err-inline' : '', className].filter(Boolean).join(' '),
+    role: 'alert',
+    'aria-live': 'polite',
+  },
+  mark,
+  compact ? h('div', { className: 'bt-rec-err-copy' }, copy) : copy,
+  actions)
 }
 
 export function EmptyState({ children, className = '' }) {
@@ -353,13 +350,17 @@ export const CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
-:where(.bt-rec-err){width:100%;max-width:448px;margin:24px auto;padding:28px 24px;box-sizing:border-box;align-items:center;text-align:center;gap:8px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
-.bt-set-card.bt-rec-err>*+*{border-top:0}
+:where(.bt-rec-err){display:flex;flex-direction:column;width:100%;max-width:448px;margin:24px auto;padding:28px 24px;box-sizing:border-box;align-items:center;text-align:center;gap:8px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card)}
+:where(.bt-rec-err-inline){max-width:none;margin:0;padding:12px 16px;flex-direction:row;align-items:center;justify-content:space-between;text-align:left;gap:12px}
+:where(.bt-rec-err-copy){flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 :where(.bt-rec-err-mark){display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin-bottom:4px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink-2);flex:none}
+:where(.bt-rec-err-inline .bt-rec-err-mark){width:32px;height:32px;margin-bottom:0}
 :where(.bt-rec-err-title){margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
+:where(.bt-rec-err-inline .bt-rec-err-title){font-size:13px;line-height:18px}
 :where(.bt-rec-err-msg){margin:0;font-size:13px;line-height:20px;color:var(--bt-danger);max-width:100%;overflow-wrap:anywhere}
 :where(.bt-rec-err-hint){margin:2px 0 0;font-size:12px;line-height:17px;color:var(--bt-ink-3)}
 :where(.bt-rec-err-actions){display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:12px}
+:where(.bt-rec-err-inline .bt-rec-err-actions){margin-top:0;flex:none}
 :where(.bt-rec-err-primary){display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 16px;border:0;border-radius:8px;background:var(--bt-user);color:var(--bt-user-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .15s ease}
 :where(.bt-rec-err-primary:hover:not(:disabled)){opacity:.88}
 :where(.bt-rec-err-primary:disabled){opacity:.55;cursor:default}

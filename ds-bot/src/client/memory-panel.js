@@ -254,8 +254,8 @@ export function History({ owner, actions, undo, now }) {
   const reloading = useRef(false)
   const load = useCallback(async (before) => {
     try {
-      setLoadError('')
       const page = await actions.memoryHistory(owner.id, before)
+      setLoadError('')
       setRows(prev => (before === undefined ? page.rows : [...(prev ?? []), ...page.rows]))
       setMore(page.more)
     } catch (failure) {
@@ -268,8 +268,6 @@ export function History({ owner, actions, undo, now }) {
     if (reloading.current) return
     reloading.current = true
     try {
-      setRows(null)
-      setMore(null)
       await load()
     } finally {
       reloading.current = false
@@ -326,7 +324,6 @@ function useMemoryView(id, actions) {
     clearTimeout(timer.current)
     const ticket = ++latest.current
     inFlight.current = true
-    setError('')
     try {
       const next = await actions.memoryView(id, flags)
       if (!alive.current || ticket !== latest.current) return

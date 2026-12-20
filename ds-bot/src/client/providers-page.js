@@ -290,10 +290,11 @@ export function ProvidersPage({ actions, roster, Section }) {
     if (inFlight.current) return undefined
     inFlight.current = true
     const ticket = ++loads.current
-    setError('')
-    setView(null)
     return translated(actions.providers()).then((next) => {
-      if (live.current && ticket === loads.current) setView(next)
+      if (live.current && ticket === loads.current) {
+        setError('')
+        setView(next)
+      }
     }, (failure) => {
       if (live.current && ticket === loads.current) setError(failure.message)
     }).finally(() => {
@@ -374,10 +375,11 @@ function AddChooser({ actions }) {
     if (inFlight.current) return undefined
     inFlight.current = true
     const ticket = ++loads.current
-    setError('')
-    setView(null)
     return translated(actions.providers()).then((next) => {
-      if (live.current && ticket === loads.current) setView(next)
+      if (live.current && ticket === loads.current) {
+        setError('')
+        setView(next)
+      }
     }, (failure) => {
       if (live.current && ticket === loads.current) setError(failure.message)
     }).finally(() => {
@@ -593,7 +595,6 @@ function ProviderEditor({ kind, id, actions, roster }) {
   }
   const retryLoad = () => {
     if (loadingDetail.current) return undefined
-    setLoadError('')
     return load(true)
   }
   useEffect(() => { void load(true) }, [])
@@ -620,14 +621,16 @@ function ProviderEditor({ kind, id, actions, roster }) {
     })
   }
 
-  if (loadError) {
-    return h('div', { className: 'bt-pv-page' }, h(RecoverableError, {
-      title: t('Could not load provider'),
-      message: loadError,
-      onRetry: retryLoad,
-    }))
+  if (detail === null || draft === null) {
+    if (loadError) {
+      return h('div', { className: 'bt-pv-page' }, h(RecoverableError, {
+        title: t('Could not load provider'),
+        message: loadError,
+        onRetry: retryLoad,
+      }))
+    }
+    return h('div', { className: 'bt-pv-page' }, h(Skeleton, { rows: 4 }))
   }
-  if (detail === null || draft === null) return h('div', { className: 'bt-pv-page' }, h(Skeleton, { rows: 4 }))
 
   const writable = detail.writable !== false
   const isChatGPT = detail.auth === 'chatgpt'
@@ -867,6 +870,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
     onEnter: () => { if (dirty) void save() },
   }) : null
   return h('div', { ref: page, className: 'bt-pv-page', 'data-tour': 'provider-page' },
+    loadError ? h(RecoverableError, {
+      title: t('Could not load provider'),
+      message: loadError,
+      onRetry: retryLoad,
+      compact: true,
+    }) : null,
     h(Hero, { detail, draft, kind, roster }),
     isChatGPT && actions.chatgpt && kind !== 'custom'
       ? h(ChatGPTSettings, { actions, apply, provider: !detail.isNew ? { ...detail, models: detail.models?.served ?? [] } : undefined }) : null,

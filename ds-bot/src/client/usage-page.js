@@ -703,7 +703,6 @@ export function UsagePage({ roster, actions, focusId }) {
     }
     retryRef.current = () => {
       if (inFlight || stopped) return undefined
-      setError('')
       return load()
     }
     const onVisibility = () => {

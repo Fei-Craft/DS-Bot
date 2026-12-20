@@ -137,9 +137,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const reconnectRef = useRef<() => void>(() => {})
   const feedHandlers = useRef(new Set<FeedHandler>())
   const hostRef = useRef(computer.hostDeviceId)
+  const hostKeyRef = useRef(computer.hostKey)
   const switched = hostRef.current !== computer.hostDeviceId
+  const rekeyed = !switched && hostKeyRef.current !== computer.hostKey
   if (switched) {
     hostRef.current = computer.hostDeviceId
+    hostKeyRef.current = computer.hostKey
     void clientRef.current?.close()
     clientRef.current = undefined
     revision.current = -1
@@ -161,6 +164,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setAuthError(null)
     setPairingRejected(false)
     setHello(null)
+  } else if (rekeyed) {
+    hostKeyRef.current = computer.hostKey
+    setError(null)
+    setAuthError(null)
+    setPairingRejected(false)
   }
   const onFeed = useCallback((handler: FeedHandler) => {
     feedHandlers.current.add(handler)
@@ -516,6 +524,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         activeClient = client
         clientRef.current = client
+        rejectedPairing = false
+        setPairingRejected(false)
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
 
@@ -735,10 +745,6 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           clearTimeout(timer)
         } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
-          if (!intentionalBgClose) {
-            rejectedPairing = false
-            setPairingRejected(false)
-          }
           connecting = false
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
@@ -909,9 +915,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     team: switched ? null : team,
     online: switched ? false : online,
     linked: switched ? false : linked,
-    error: switched ? null : error,
-    authError: switched ? null : authError,
-    pairingRejected: switched ? false : pairingRejected,
+    error: switched || rekeyed ? null : error,
+    authError: switched || rekeyed ? null : authError,
+    pairingRejected: switched || rekeyed ? false : pairingRejected,
     call,
     callBinary,
     supportsBinary: switched ? false : supportsBinary,

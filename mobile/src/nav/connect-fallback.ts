@@ -13,6 +13,7 @@ export interface ConnectFallbackView {
 
 const DEFAULT_CONNECTING = 'Connecting…'
 const DEFAULT_PAIRING_REJECTED = 'The computer did not accept this phone. Show a new QR code on the computer and scan it again.'
+const DEFAULT_AUTH_EXPIRED = 'Your DS Bot session expired. Sign in again.'
 
 export function resolveConnectFallback(
   { error, authError, pairingRejected }: ConnectFallbackInput,
@@ -30,7 +31,7 @@ export function resolveConnectFallback(
     return {
       loading: false,
       tone: 'danger',
-      message: error ?? translate(DEFAULT_CONNECTING),
+      message: error ?? translate(DEFAULT_AUTH_EXPIRED),
       primaryAction: 'signin',
     }
   }

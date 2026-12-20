@@ -2091,10 +2091,23 @@ test('useTeamLink sets pairingRejected on NOT_PAIRED and PAIRING_REJECTED, halts
     assert.equal(h.render().pairingRejected, false)
     assert.equal(h.render().online, true)
 
-    // Switching computers after another rejection resets pairingRejected immediately.
+    // Re-pairing the same computer (same hostDeviceId/server, new hostKey) clears pairingRejected
+    // immediately and starts a fresh dial with the new hostKey.
     shouldReject = true
-    const switched = h.render({ server: 'wss://b', hostDeviceId: 'h2', hostKey: 'k2', name: 'Other Mac' })
-    assert.equal(switched.pairingRejected, false)
+    const computer2 = { server: 'wss://b', hostDeviceId: 'h2', hostKey: 'k2', name: 'Other Mac' }
+    const beforeRepair = h.render(computer2)
+    assert.equal(beforeRepair.pairingRejected, false)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(h.render(computer2).pairingRejected, true)
+
+    shouldReject = false
+    const computer2Repaired = { server: 'wss://b', hostDeviceId: 'h2', hostKey: 'k2-repaired', name: 'Other Mac' }
+    const repaired = h.render(computer2Repaired)
+    assert.equal(repaired.pairingRejected, false, 're-pairing with a new hostKey must clear pairingRejected immediately')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal((h.openArgs.at(-1)?.[0] as { hostKey?: string } | undefined)?.hostKey, 'k2-repaired')
+    assert.equal(h.render(computer2Repaired).online, true)
+    assert.equal(h.render(computer2Repaired).pairingRejected, false)
   }
 })
 

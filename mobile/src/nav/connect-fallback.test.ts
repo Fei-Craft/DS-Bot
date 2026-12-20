@@ -38,6 +38,17 @@ test('resolveConnectFallback hides spinner and offers Sign in on authError', () 
   assert.equal(state.primaryAction, 'signin')
 })
 
+test('resolveConnectFallback uses auth-expired default copy when authError is set and error is null', () => {
+  const state = resolveConnectFallback(
+    { error: null, authError: 'ACCOUNT_AUTH_EXPIRED', pairingRejected: false },
+    key => `[i18n] ${key}`,
+  )
+  assert.equal(state.loading, false)
+  assert.equal(state.tone, 'danger')
+  assert.equal(state.primaryAction, 'signin')
+  assert.equal(state.message, '[i18n] Your DS Bot session expired. Sign in again.')
+})
+
 test('resolveConnectFallback shows spinner and muted copy during normal connect', () => {
   const state = resolveConnectFallback({
     error: null,
