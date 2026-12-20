@@ -96,6 +96,11 @@ export function install(rt) {
     }
     state.dispatchErrorListeners.clear()
     state.workSettledListeners.clear()
+    for (const flight of state.inFlightColdObservations.values()) {
+      flight.done = true
+      try { flight.controller.abort() } catch {}
+    }
+    state.inFlightColdObservations.clear()
   }, 'ds-bot: dsh adapter')
 
   Object.assign(rt, {

@@ -51,5 +51,10 @@ export function createDshAdapterState() {
     currentReconcileIntervalMs: SCHEDULER_RECONCILE_INTERVAL_MS,
     dispatchErrorListeners: new Map(),
     adoptionChains: new Map(),
+    // Single-flight coalescing for cold `sessionQuery.observeSession` reads. DSH's
+    // `SessionObservationReader` has a small LRU cache (5 entries) and does not coalesce
+    // concurrent cold misses; sharing an in-flight read avoids parallel full-log parses of
+    // the same cold `.jsonl` file while still honoring each caller's independent AbortSignal.
+    inFlightColdObservations: new Map(), // sessionId -> { query, controller, waiters, done, promise }
   }
 }
