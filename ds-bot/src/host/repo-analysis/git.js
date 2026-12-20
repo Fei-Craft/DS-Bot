@@ -32,9 +32,11 @@ function subcommandOf(args) {
 }
 
 // Configuration a repository's own .git/config, or the user's global config, could set that
-// would start another program, read outside files (mailmap), or change what the analysis
-// parses: signature verification (which runs gpg.program), coloured output, merge diffs,
-// and mailmap resolution. They are turned off on every call, whatever the config says.
+// would start another program, read outside files (mailmap, diff.orderFile, attributes,
+// excludes), or change what the analysis parses: signature verification (which runs
+// gpg.program), coloured output, merge diffs, and mailmap resolution. They are turned off
+// on every call, whatever the config says.
+const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const HARDENING = [
   '-c', 'log.showSignature=false',
   '-c', 'color.ui=false',
@@ -42,6 +44,9 @@ const HARDENING = [
   '-c', 'mailmap.file=',
   '-c', 'mailmap.blob=',
   '-c', 'log.mailmap=false',
+  '-c', `diff.orderFile=${NULL_DEVICE}`,
+  '-c', 'core.attributesFile=',
+  '-c', 'core.excludesFile=',
 ];
 
 /** The argument vector every call runs, hardening included. */

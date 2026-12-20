@@ -460,13 +460,16 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
   }
 
   // Verify `.git/config` and `config.worktree` `[include]` / `[includeIf]` targets transitively
-  // BEFORE spawning any git process. Every include target (including conditional includes) must
-  // resolve strictly inside `scope` and pass POSIX trust checks; malformed config fails closed.
-  async function configIncludesInside(configReal, scope, signal, cfgState) {
+  // BEFORE spawning any git process. Rejects symlinks on config / included files (and symlinked
+  // intermediate dirs on relative includes) so Git's logical `cf->path` resolution cannot diverge
+  // from realpath, and validates relative includes against both logical and canonical base dirs.
+  async function configIncludesInside(configPath, configReal, scope, signal, cfgState) {
     if (signal?.aborted) throw abortedError()
-    const key = foldKey(configReal)
+    const key = `${foldKey(configPath)}\0${foldKey(configReal)}`
     if (cfgState.visited.has(key)) return true
     if (cfgState.depth > GIT_CONFIG_INCLUDE_DEPTH_MAX || cfgState.count >= GIT_CONFIG_INCLUDE_COUNT_MAX) return false
+    const lst = await lstat(configPath).catch(() => undefined)
+    if (!isTrustedPosixStat(lst) || lst.isSymbolicLink() || !lst.isFile()) return false
     const st = await stat(configReal).catch(() => undefined)
     if (!isTrustedPosixStat(st) || !st.isFile() || st.size > GIT_CONFIG_BYTES_MAX) return false
     if (!(await readable(configReal, scope))) return false
@@ -481,7 +484,10 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
     }
     const includes = parseGitConfigIncludes(text)
     if (includes === null) return false
-    const baseDir = dirname(configReal)
+    const logicalBase = dirname(configPath)
+    const realBase = dirname(configReal)
+    const bases = foldKey(logicalBase) === foldKey(realBase) ? [realBase] : [logicalBase, realBase]
+
     for (const rawTarget of includes) {
       if (signal?.aborted) throw abortedError()
       let expanded = rawTarget
@@ -489,21 +495,34 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
         if (rawTarget !== '~' && !rawTarget.startsWith('~/') && !rawTarget.startsWith('~\\')) return false
         expanded = rawTarget === '~' ? homedir() : join(homedir(), rawTarget.slice(2))
       }
-      const resolvedPath = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded)
-      cfgState.extraPaths?.push({ path: resolvedPath, required: false })
-      const check = await lstatIfPresent(resolvedPath)
-      if (!check.present) {
-        const { resolved, existing } = await realBeyondLocal(resolvedPath)
-        if (existing === undefined || !(await readable(resolved, scope))) return false
-        if (!(await trustedAncestorsInScope(existing, scope))) return false
-        continue
+      const absTarget = isAbsolute(expanded)
+      const candidates = absTarget ? [expanded] : bases.map(base => resolve(base, expanded))
+      for (const resolvedPath of candidates) {
+        if (signal?.aborted) throw abortedError()
+        cfgState.extraPaths?.push({ path: resolvedPath, required: false })
+        const check = await lstatIfPresent(resolvedPath)
+        if (!check.present) {
+          const { resolved, existing } = await realBeyondLocal(resolvedPath)
+          if (existing === undefined || !(await readable(resolved, scope))) return false
+          if (!(await trustedAncestorsInScope(existing, scope))) return false
+          continue
+        }
+        if (!isTrustedPosixStat(check.info) || check.info.isSymbolicLink() || !check.info.isFile()) return false
+        const targetReal = await entryReadable(resolvedPath, scope)
+        if (targetReal === undefined) return false
+        if (!absTarget && foldKey(resolvedPath) !== foldKey(targetReal)) return false
+        if (foldKey(targetReal) !== foldKey(resolvedPath)) {
+          cfgState.extraPaths?.push({ path: targetReal, required: true })
+        }
+        const nextState = {
+          visited: cfgState.visited,
+          depth: cfgState.depth + 1,
+          count: cfgState.count,
+          extraPaths: cfgState.extraPaths,
+        }
+        if (!(await configIncludesInside(resolvedPath, targetReal, scope, signal, nextState))) return false
+        cfgState.count = nextState.count
       }
-      if (!isTrustedPosixStat(check.info)) return false
-      const targetReal = await entryReadable(resolvedPath, scope)
-      if (targetReal === undefined) return false
-      const nextState = { visited: cfgState.visited, depth: cfgState.depth + 1, count: cfgState.count }
-      if (!(await configIncludesInside(targetReal, scope, signal, nextState))) return false
-      cfgState.count = nextState.count
     }
     return true
   }
@@ -647,8 +666,13 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
     for (const cfgName of ['config', 'config.worktree']) {
       const cfgReal = resolved.get(cfgName)
       if (cfgReal === undefined) continue
+      const cfgPath = join(dirReal, cfgName)
+      const cfgCheck = await lstatIfPresent(cfgPath)
+      if (!cfgCheck.present || !isTrustedPosixStat(cfgCheck.info) || cfgCheck.info.isSymbolicLink() || !cfgCheck.info.isFile()) {
+        return false
+      }
       const cfgState = { visited: new Set(), depth: 0, count: 0, extraPaths }
-      if (!(await configIncludesInside(cfgReal, scope, signal, cfgState))) return false
+      if (!(await configIncludesInside(cfgPath, cfgReal, scope, signal, cfgState))) return false
     }
 
     for (const dirName of ['refs', 'reftable', 'info']) {

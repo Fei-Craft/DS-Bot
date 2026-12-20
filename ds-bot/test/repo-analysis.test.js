@@ -799,3 +799,141 @@ test('swapping .git during git execution is detected via (dev, ino) verification
   assert.equal(swapped, true)
   assert.equal(repoAnalysisInternalsOf(fakeRt).models(), 0, 'swapped repo model must never be cached')
 })
+
+test('symlinked .git/config and symlinked nested config includes cannot escape via relative include.path', { skip }, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-symcfg-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Authorized root sits three levels deeper than `base`, matching the PoC layout `/ws/a/b/c`.
+  const work = join(base, 'a', 'b', 'c')
+  mkdirSync(work, { recursive: true })
+  writeFileSync(join(base, 'outside.cfg'), '[user]\n\tname = Outside\n')
+
+  const makeRepo = (name) => {
+    const dir = join(work, name)
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    commit(dir, ADA, `${name} commit`, { 'index.js': 'export const ok = 1\n' })
+    return dir
+  }
+
+  const trySymlink = (target, linkPath, type) => {
+    try {
+      symlinkSync(target, linkPath, type)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  makeRepo('ok')
+
+  // 1. Exact PoC: `.git/config` is a symlink pointing deeper (`../d1/d2/d3/d4/real.cfg`),
+  //    whose relative `include.path = ../../../../../outside.cfg` stays inside `work` relative
+  //    to `realpath`, but escapes `work` to `base/outside.cfg` relative to logical `.git/`.
+  const symCfg = makeRepo('sym-config')
+  const deep1 = join(symCfg, 'd1', 'd2', 'd3', 'd4')
+  mkdirSync(deep1, { recursive: true })
+  writeFileSync(join(deep1, 'real.cfg'), '[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = ../../../../../outside.cfg\n')
+  rmSync(join(symCfg, '.git', 'config'), { force: true })
+  const canFileLink = trySymlink('../d1/d2/d3/d4/real.cfg', join(symCfg, '.git', 'config'), 'file')
+
+  // 2. Regular `.git/config` includes `./link.cfg`, where `link.cfg` is a symlink pointing deeper.
+  const symNested = makeRepo('sym-nested-inc')
+  const deep2 = join(symNested, 'd1', 'd2', 'd3', 'd4')
+  mkdirSync(deep2, { recursive: true })
+  writeFileSync(join(deep2, 'real.cfg'), '[include]\n\tpath = ../../../../../outside.cfg\n')
+  if (canFileLink) trySymlink('../d1/d2/d3/d4/real.cfg', join(symNested, '.git', 'link.cfg'), 'file')
+  appendFileSync(join(symNested, '.git', 'config'), '\n[include]\n\tpath = ./link.cfg\n')
+
+  // 3. Regular `.git/config` includes `./sub/real.cfg`, where `sub` is a directory symlink
+  //    pointing deeper and `real.cfg` itself is a regular file with an escaping relative include.
+  const symDirInc = makeRepo('sym-dir-inc')
+  const deep3 = join(symDirInc, 'd1', 'd2', 'd3', 'd4')
+  mkdirSync(deep3, { recursive: true })
+  writeFileSync(join(deep3, 'real.cfg'), '[include]\n\tpath = ../../../../../../outside.cfg\n')
+  const canDirLink = trySymlink(deep3, join(symDirInc, '.git', 'sub'), 'junction')
+  appendFileSync(join(symDirInc, '.git', 'config'), '\n[include]\n\tpath = ./sub/real.cfg\n')
+
+  const { call } = start(t, work)
+  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  const names = listed.repos.map(repo => repo.name)
+  assert.equal(names.includes('ok'), true)
+  if (canFileLink) {
+    assert.equal(names.includes('sym-config'), false, 'symlinked .git/config must be rejected')
+    assert.equal(names.includes('sym-nested-inc'), false, 'symlinked nested include must be rejected')
+  }
+  if (canDirLink) {
+    assert.equal(names.includes('sym-dir-inc'), false, 'include through symlinked intermediate dir must be rejected')
+  }
+
+  // Prove zero git processes are ever spawned on any of the rejected symlink-config repos.
+  for (const [enabled, targetDir] of [[canFileLink, symCfg], [canFileLink, symNested], [canDirLink, symDirInc]]) {
+    if (!enabled) continue
+    const spawnedArgs = []
+    const fakeRt = {
+      load: async () => {},
+      chatOwners: new Map([['s1', 'b1']]),
+      resolveAgent: async id => ({ id, session: { id, header: { cwd: targetDir } } }),
+      sessionFolder: () => targetDir,
+    }
+    const routes = repoAnalysisRoutes(fakeRt, {
+      spawn: (cmd, args, opts) => {
+        spawnedArgs.push(args)
+        return nodeSpawn(cmd, args, opts)
+      },
+    })
+    const res = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+    assert.deepEqual(res.repos, [])
+    assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for ${basename(targetDir)}, got ${spawnedArgs.length}`)
+  }
+})
+
+test('depth-2 transitive config includes (config -> a.cfg -> b.cfg) are verified in (dev, ino) TOCTOU snapshot', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-inc2-')))
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }))
+
+  const repo = join(work, 'nested-inc')
+  mkdirSync(repo, { recursive: true })
+  git(repo, ['init', '-q', '-b', 'main'])
+  commit(repo, ADA, 'nested include commit', { 'a.js': 'export const a = 1\n' })
+
+  const aCfg = join(repo, '.git', 'a.cfg')
+  const bCfg = join(repo, '.git', 'b.cfg')
+  writeFileSync(bCfg, '[user]\n\tname = Depth2\n')
+  writeFileSync(aCfg, '[include]\n\tpath = ./b.cfg\n')
+  appendFileSync(join(repo, '.git', 'config'), '\n[include]\n\tpath = ./a.cfg\n')
+
+  let armSwap = false
+  let swapped = false
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      if (armSwap && !swapped && args.includes('log') && args.includes('--name-status')) {
+        swapped = true
+        // Atomically replace depth-2 include `b.cfg` with a fresh inode mid-run.
+        const replacement = join(repo, '.git', 'b.cfg.next')
+        writeFileSync(replacement, '[user]\n\tname = Swapped\n')
+        renameSync(replacement, bCfg)
+      }
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+
+  const listed = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const tag = listed.repos.find(entry => entry.name === 'nested-inc')?.tag
+  assert.ok(tag, 'valid depth-2 in-scope include repo should be listed')
+
+  armSwap = true
+  await assert.rejects(
+    () => routes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag } }),
+    error => error?.code === 'bot/refused',
+  )
+  assert.equal(swapped, true)
+  assert.equal(repoAnalysisInternalsOf(fakeRt).models(), 0, 'model built across depth-2 include swap must not be cached')
+})

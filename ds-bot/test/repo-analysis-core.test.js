@@ -53,7 +53,8 @@ after(() => {
 
 test('every git call carries the hardening options', () => {
   const argv = gitArgv(['-C', '/repo', 'log', '--name-status', 'HEAD'])
-  assert.deepEqual(argv.slice(0, 13), [
+  const nullDev = process.platform === 'win32' ? 'NUL' : '/dev/null'
+  assert.deepEqual(argv.slice(0, 19), [
     '--no-optional-locks',
     '-c', 'log.showSignature=false',
     '-c', 'color.ui=false',
@@ -61,8 +62,11 @@ test('every git call carries the hardening options', () => {
     '-c', 'mailmap.file=',
     '-c', 'mailmap.blob=',
     '-c', 'log.mailmap=false',
+    '-c', `diff.orderFile=${nullDev}`,
+    '-c', 'core.attributesFile=',
+    '-c', 'core.excludesFile=',
   ])
-  assert.deepEqual(argv.slice(13), ['-C', '/repo', 'log', '--name-status', 'HEAD'])
+  assert.deepEqual(argv.slice(19), ['-C', '/repo', 'log', '--name-status', 'HEAD'])
 })
 
 test('the child environment drops every spelling of a scrubbed or fixed name', () => {
@@ -565,6 +569,9 @@ test('buildModel ignores untrusted repo mailmap.file config and symlinked .mailm
   git(dir, ['init', '-q', '-b', 'main'])
   commit(dir, 'initial commit', { 'a.js': 'export const a = 1\n' })
   execFileSync('git', ['-C', dir, 'config', '--local', 'mailmap.file', extMailmap], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'config', '--local', 'diff.orderFile', join(ext, 'nonexistent-orderfile')], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'config', '--local', 'core.attributesFile', join(ext, 'nonexistent-attrs')], { stdio: 'pipe' })
+  execFileSync('git', ['-C', dir, 'config', '--local', 'core.excludesFile', join(ext, 'nonexistent-excludes')], { stdio: 'pipe' })
   try { symlinkSync(extMailmap, join(dir, '.mailmap'), 'file') } catch {}
 
   const runner = createGitRunner()
