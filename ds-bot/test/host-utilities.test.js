@@ -104,6 +104,35 @@ describe('process-start consolidation', () => {
       undefined,
     )
     assert.equal(timeoutCalls, 1)
+
+    // ENOENT on absolute SystemRoot powershell.exe falls back to bare powershell.exe.
+    const prevSystemRoot = process.env.SystemRoot
+    process.env.SystemRoot = 'C:\\Windows'
+    try {
+      const tried = []
+      assert.equal(
+        processStartDefault('win32', 1234, {
+          winNative: () => WIN_NATIVE_UNAVAILABLE,
+          execFile: (candidate) => {
+            tried.push(candidate)
+            if (tried.length === 1) {
+              const err = new Error('missing')
+              err.code = 'ENOENT'
+              throw err
+            }
+            return '133500000000000002\r\n'
+          },
+        }),
+        'win:133500000000000002',
+      )
+      assert.deepEqual(tried, [
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        'powershell.exe',
+      ])
+    } finally {
+      if (prevSystemRoot === undefined) delete process.env.SystemRoot
+      else process.env.SystemRoot = prevSystemRoot
+    }
   })
 })
 
