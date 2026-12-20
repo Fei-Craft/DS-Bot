@@ -7091,7 +7091,7 @@ export function install(rt) {
     workSettledListeners.clear()
     for (const flight of inFlightColdObservations.values()) {
       flight.done = true
-      try { flight.controller.abort() } catch {}
+      try { flight.controller.abort() } catch { /* best-effort abort during disposal */ }
     }
     inFlightColdObservations.clear()
   }, 'ds-bot: dsh adapter')
@@ -7119,7 +7119,7 @@ export function install(rt) {
         if (flight.waiters <= 0 && !flight.done) {
           flight.done = true
           if (inFlightColdObservations.get(sessionId) === flight) inFlightColdObservations.delete(sessionId)
-          try { flight.controller.abort(signal?.reason) } catch {}
+          try { flight.controller.abort(signal?.reason) } catch { /* best-effort abort when waiters release */ }
         }
       }
       const onAbort = signal ? () => {
@@ -7196,7 +7196,7 @@ export function install(rt) {
               if (inFlightColdObservations.get(sessionId) === currentFlight) {
                 inFlightColdObservations.delete(sessionId)
               }
-              try { obs?.[Symbol.dispose]?.() } catch {}
+              try { obs?.[Symbol.dispose]?.() } catch { /* best-effort observer disposal */ }
             }
           })()
         }
