@@ -744,7 +744,7 @@ export function QuotaHoverRow({
       if (!isNode(target)) return
       if (popRef.current?.contains?.(target) || anchorRef.current?.contains?.(target)) return
       const overlay = typeof target.closest === 'function'
-        ? target.closest('.bt-set-palette-layer, .bt-tour-layer, .bt-menu, [aria-modal="true"], [role="alertdialog"]')
+        ? target.closest('.bt-tour-layer, .bt-menu, [aria-modal="true"], [role="alertdialog"]')
         : null
       if (overlay && !overlay.contains?.(anchorRef.current)) closeNow()
     }

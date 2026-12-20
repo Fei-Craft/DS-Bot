@@ -476,7 +476,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
 })
 
 test('AppearancePage preset and default accent swatches cancel pending debounced custom accent', async () => {
-  const code = await loadClientBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadClientBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   const icon = () => null
@@ -520,7 +520,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
         setPrefs: patch => { saved.push(patch); return Promise.resolve() },
         folders: () => Promise.resolve({ team: '/tmp/work' }),
       }
-      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page: 'appearance', id: null, roster, actions, useUpdate: sel => sel({}),
       }))
       const colorInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'color')[0]
@@ -1022,12 +1022,33 @@ test('a full-window pane carries its caption drag as a real child (#3627)', asyn
   assert.match(strip.body, /height:var\(--bt-caption-band\)/, 'it is exactly the caption band')
   assert.match(strip.body, /position:absolute/)
 
-  // The pane itself must not carry the drag: that form loses to the host rule and is invisible.
+  // The pane itself must not carry the drag: that form loses to the host rule and is invisible,
+  // and an app-region on its ::before is not collected either. Pane rules spell the element as
+  // `:is(.bt-pane,.bt-panel)`, so they end with `)` (or `::before`), not with `.bt-pane`: look at
+  // the subject of each selector (its last compound) instead of the string's ending. Only a
+  // child such as `.bt-caption-drag` may declare the drag.
+  const splitSelectors = (selector) => {
+    const out = []
+    let depth = 0
+    let start = 0
+    for (let i = 0; i < selector.length; i += 1) {
+      if (selector[i] === '(') depth += 1
+      else if (selector[i] === ')') depth = Math.max(0, depth - 1)
+      else if (selector[i] === ',' && depth === 0) { out.push(selector.slice(start, i).trim()); start = i + 1 }
+    }
+    out.push(selector.slice(start).trim())
+    return out
+  }
+  const paneSubject = /(?:^|[^-\w])\.bt-(?:pane|panel)(?![\w-])\)?\s*(?:::?[\w-]+(?:\([^)]*\))?)*$/
+  const paneRules = rules.filter(rule => splitSelectors(rule.selector).some(part => paneSubject.test(part)))
+  assert.ok(paneRules.length > 0, 'the pane has rules to check')
   assert.ok(
-    !rules.some(rule => (rule.selector.endsWith('.bt-pane') || rule.selector.endsWith('.bt-panel'))
-      && /app-region:drag/.test(rule.body)),
+    !paneRules.some(rule => /(?:-webkit-)?app-region\s*:\s*drag/.test(rule.body)),
     'the pane itself stays free of app-region:drag',
   )
+  const paneBefore = paneRules.find(rule => splitSelectors(rule.selector).some(part => part.endsWith('::before')))
+  assert.ok(paneBefore, 'the caption band ::before rule exists')
+  assert.doesNotMatch(paneBefore.body, /(?:-webkit-)?app-region\s*:\s*drag/, 'the ::before is not a drag area')
   // Leaving releases the band so it cannot swallow clicks on what is underneath.
   assert.ok(
     rules.some(rule => rule.selector.includes('[data-leaving]') && rule.selector.endsWith('.bt-caption-drag')

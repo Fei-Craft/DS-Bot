@@ -4,7 +4,7 @@
 
 **Website: [dsbot.app](https://dsbot.app)** · English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
-![version](https://img.shields.io/badge/version-v0.4.13-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
+![version](https://img.shields.io/badge/version-v0.4.15-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
 DS Bot is an open-source project built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), available as a standalone desktop app or as a DSH plugin. It turns DSH into a team of long-lived bots that you create, talk to and work with.
 
@@ -49,7 +49,7 @@ See [`docker/README.md`](docker/README.md).
 
 The easiest way to set up other bots and group chats is to just talk to your Main Bot.
 
-**Settings** opens on an **Overview** console showing items that need attention, your team, last 7 days' usage, and quick cards for every area. Press `⌘K` / `Ctrl+K` (or use the top search bar) to jump straight to any setting, bot, group chat, or model. **General** switches between **General** and **Shortcuts** tabs, while other multi-section domains scroll as one page with top anchors:
+**Settings** opens as one input: say what you want to change in your own words, see every change listed, and apply or undo them together. The button beside it opens every page under the same input, starting on an **Overview** of items that need attention, your team, and last 7 days' usage. Press `⌘K` / `Ctrl+K` to return to the input from any page and go straight to a setting, bot, group chat, or model. **General** switches between **General** and **Shortcuts** tabs, while other multi-section domains scroll as one page with top anchors:
 
 - **Account**: DS Bot Cloud Account and DSH account
 - **General** & **Appearance** (General · Shortcuts; live preview, 8 UI languages, themes, layout and motion)
@@ -70,7 +70,7 @@ In the standalone desktop app, you can sign in to a **ChatGPT** or **SpaceXSI** 
 
 Each bot is a long-lived identity with one continuous conversation—no session lists or manual session switching. When context fills up, DS Bot condenses or rolls to a fresh part automatically while earlier history stays readable and searchable. Each bot keeps its own saved profile (model, thinking level, instructions, working folder and permission preset), separate from the host's DSH profile.
 
-Type `/new-part` when a bot is idle to start a clean context without a handoff note (in a group chat, `/new-part` resets all idle members or `/new-part @Bot` targets specific ones; chat history, group notice, shared to-dos, scheduled tasks, and long-term memory stay intact). `/new-part` is not offered in IM or the mobile app. All other messages to a bot continue its active conversation; assign unrelated work to separate bots or groups.
+Type `/new-part` when a bot is idle to start a clean context without a handoff note (in a group chat, `/new-part` resets all idle members or `/new-part @Bot` targets specific ones; chat history, group notice, shared to-dos, scheduled tasks, and long-term memory stay intact). `/new-part` is not offered in IM. In the phone app, type `/new-part` in a Bot's own chat, or Start a new part in Bot details; a group's `/new-part` is run from the computer. All other messages to a bot continue its active conversation; assign unrelated work to separate bots or groups.
 
 Each bot can have its own working folder, extra folders, and permission preset—just tell it when to switch folders. Slow shell commands move to native background jobs automatically, new messages queue or steer cleanly while a bot is busy, and you can delegate parallel work across multiple bots or type `/side` to ask a side question. Bots also maintain long-term memory, render interactive charts/tables/forms in replies, run scheduled tasks (`/scheduled-task` opens a chat's tasks), and can be organized into collapsible sidebar sections.
 
@@ -120,9 +120,9 @@ All bots share your desktop, so only one bot can hold an app or the foreground p
 
 ### Connectors, capabilities and plugins
 
-- **Settings → Connect → Connectors**: Connect GitHub, X, Gmail, QQ Mail, 163 and other mailboxes, and remote MCP servers (OAuth browser sign-in or static headers/keys), or import configs from Claude Desktop, Cursor and VS Code. Credentials stay in encrypted/protected secrets (`Settings → Tools → Secrets`, including optional 1Password CLI integration), and outbound emails require confirmation by default.
+- **Settings → Extensions → Connectors**: Connect GitHub, X, Gmail, QQ Mail, 163 and other mailboxes, and remote MCP servers (OAuth browser sign-in or static headers/keys), or import configs from Claude Desktop, Cursor and VS Code. Credentials stay in encrypted/protected secrets (`Settings → Tools → Secrets`, including optional 1Password CLI integration), and outbound emails require confirmation by default.
 - **Settings → Tools → Capabilities**: Manage shared MCP servers, skills and packs for the team. Each bot can set an item to **Always on** (loaded every turn), **In catalog** (listed in a compact index and loaded on demand via `use_pack` / `drop_pack`), or **Off**. Local commands added by a bot require your approval before they run.
-- **Settings → Plugins**: Manage built-in plugins (such as Bot Browser), browse the plugin catalog, and enable UI or theme extensions. See [`docs/plugin-development.md`](docs/plugin-development.md).
+- **Settings → Extensions → Plugins**: Manage built-in plugins (such as Bot Browser), browse the plugin catalog, and enable UI or theme extensions. See [`docs/plugin-development.md`](docs/plugin-development.md).
 - **Optional code-mode executor (experimental)**: Opt into `ds-bot/code-mode` by setting `config.codeMode.enabled: true` on the active profile's `bot` row (`cordis.patch.yml`) and restarting. See [`docs/plans/2026-12-09-code-mode-v2.md`](docs/plans/2026-12-09-code-mode-v2.md).
 
 ### Web search & DeepSeek services

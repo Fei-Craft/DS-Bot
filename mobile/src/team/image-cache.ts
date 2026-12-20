@@ -91,11 +91,16 @@ export function bytesToImageUri(bytes: Uint8Array, mime: string): { uri: string;
   return { uri: `data:${mime};base64,${b64}`, objectUrl: false, bytes: b64.length }
 }
 
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const raw = atob(base64)
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
+  return bytes
+}
+
 export function base64ToImageUri(base64: string, mime: string): { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } {
   if (canUseBlobUrls()) {
-    const raw = atob(base64)
-    const bytes = new Uint8Array(raw.length)
-    for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
+    const bytes = base64ToBytes(base64)
     const blob = new Blob([bytes], { type: mime })
     const uri = URL.createObjectURL(blob)
     return { uri, objectUrl: true, bytes: bytes.byteLength, blob }
@@ -402,7 +407,7 @@ export function fetchMarkdownImage(
       const svg = rawBinary instanceof Uint8Array
         ? new TextDecoder().decode(rawBinary)
         : typeof meta.bytes === 'string' && meta.bytes !== ''
-          ? decodeURIComponent(escape(atob(meta.bytes)))
+          ? new TextDecoder().decode(base64ToBytes(meta.bytes))
           : undefined
       if (svg === undefined) return null
       const entry: CachedImage = { svg, mime, rev: meta.rev, isPreview: false, bytes: svg.length, objectUrl: false, at: Date.now() }
