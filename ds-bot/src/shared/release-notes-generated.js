@@ -1,6 +1,64 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.14",
+    "date": "2026-12-19",
+    "notes": {
+      "zh": {
+        "items": [
+          "内置浏览器成为默认 Bot 浏览器，支持侧栏多标签预览文件与网页",
+          "升级创建 Bot 表单，支持直接填写工作区、标签与说明并将引擎和模型放一起",
+          "手机端新增实时灵动岛、@ 提及与 / 指令选择，优化切换模型与群权限",
+          "大幅优化超长历史群聊加载、唤醒与发送速度，修复启动卡顿和内存暴涨",
+          "损坏会话支持页面引导一键恢复，修复电脑操控步骤与关闭思考开关问题",
+          "修复定时检查脚本报错、偶发发送卡死、切聊丢消息与长会话漏回复问题",
+          "修复插件退出死锁、内置连接器启用、网络连接稳定性与 Windows 自动更新"
+        ],
+        "intro": "内置浏览器、创建体验与手机灵动岛升级，多项卡顿与稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Made the built-in browser the default Bot Browser with tabbed sidebar file previews",
+          "Upgraded Create Bot with workspace, label, and instructions fields alongside the model picker",
+          "Added mobile Dynamic Island, @ mentions, / command pickers, and smoother model switching",
+          "Sped up long group chat loading, wakeup, and sending, fixing startup stalls and memory spikes",
+          "Added guided recovery for corrupt sessions, clearer Computer Use steps, and reasoning toggle fixes",
+          "Fixed scheduled check script failures, stuck sends, lost messages on chat switch, and missed replies",
+          "Fixed plugin unload deadlocks, connector sign-in layout, network stability, and Windows auto-updates"
+        ],
+        "intro": "Upgraded Bot Browser, Bot creation, and mobile Dynamic Island, plus major stability fixes."
+      }
+    }
+  },
+  {
+    "version": "0.4.13",
+    "date": "2026-12-15",
+    "notes": {
+      "zh": {
+        "items": [
+          "设置页搜索支持直达具体设置项，跳转后自动高亮定位",
+          "在飞书等聊天工具中发送表格时排版更清晰完整",
+          "修复任务投递中断后长期显示运行中无法结束的问题",
+          "修复跨 Bot 投递地址失效时误发到主私聊窗口的问题",
+          "修复重启后历史会话找不到原工作文件夹的问题",
+          "优化云端登录状态刷新，减少偶发登录报错"
+        ],
+        "intro": "设置搜索更精准，修复表格展示、任务卡住与历史目录问题。"
+      },
+      "en": {
+        "items": [
+          "Settings search now jumps directly to individual options with a highlight",
+          "Tables sent to Feishu and other IM channels now render cleanly",
+          "Fixed delegated tasks staying stuck in a running state after a failed delivery",
+          "Fixed cross-Bot messages falling back to the main DM when a target address is stale",
+          "Fixed older chats losing track of their original working folder after a restart",
+          "Improved cloud sign-in token refresh to reduce transient login errors"
+        ],
+        "intro": "Smarter Settings search, clearer IM tables, and stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.12",
     "date": "2026-12-12",
     "notes": {

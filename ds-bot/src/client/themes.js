@@ -177,7 +177,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
   return {
     '--bt-ink': tokens.ink, '--bt-ink-2': tokens.ink2, '--bt-ink-3': tokens.ink3,
     '--bt-bubble': tokens.bubble, '--bt-sidebar': `var(--bt-skin-sidebar, ${tokens.sidebar})`,
-    '--bt-main': `var(--bt-skin-main, ${tokens.main})`, '--bt-card': `var(--bt-skin-card, ${tokens.card})`,
+    '--bt-main': `var(--bt-skin-main, ${tokens.main})`, '--bt-solid-main': tokens.main, '--bt-card': `var(--bt-skin-card, ${tokens.card})`,
     '--bt-line': tokens.line, '--bt-line-2': tokens.line2,
     '--bt-hover': tokens.hover, '--bt-active': tokens.active,
     '--bt-accent': tokens.accent, '--bt-accent-ink': tokens.accentInk,

@@ -132,11 +132,11 @@ test('side panels and panes do not double-offset Windows caption buttons horizon
   assert.doesNotMatch(appCss, /\.bt-panel \.bt-ptabs\{[^}]*padding-right:/)
   assert.doesNotMatch(appCss, /\.bt-pane :is\(\.bt-to,\.bt-create-head\)\{[^}]*padding-right:/)
   // Strip-less drawer top rows breathe cleanly inside the unified 52px top band,
-  // Windows keeps a hairline separating the OS caption band from the panel toolbar below,
+  // Windows keeps a hairline below the OS caption band except in the strip-less details view,
   // and macOS panels reach the window's top edge with no dead caption band.
   assert.equal(CAPTION_HEIGHT, 52)
   assert.match(stylesJs, /:is\(\.bt-drawer-top,\.bt-subhead\)\[data-window-drag\]\{padding-top:11px\}/)
-  assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.bt-panel::before\{border-bottom:\.5px solid var\(--bt-line\);box-sizing:border-box\}/)
+  assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.bt-panel:is\(:not\(\[data-view=details\]\),:has\(>\.bt-ptabs\)\)::before\{border-bottom:\.5px solid var\(--bt-line\);box-sizing:border-box\}/)
   assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel\{--bt-caption-band:0px;padding-top:0\}/)
   assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel::before\{display:none\}/)
   assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel\[data-overlay\]>\.bt-ptabs,html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel\[data-overlay\]>\.bt-panel-view>:is\(\.bt-drawer-top,\.bt-subhead\)\{padding-left:calc\(var\(--bt-caption-start,76px\) \+ 12px\)\}/)

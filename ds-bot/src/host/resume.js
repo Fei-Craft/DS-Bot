@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isWorkTool, SOURCE_KIND, STEER_CUT } from './constants.js'
+import { secretWaitTargetOf } from './coordination-db.js'
 import { textOf } from './text.js'
 import { isActiveTask } from './threads.js'
 import { terminalWorkResultText } from './work-result.js'
@@ -196,6 +197,51 @@ export function install(rt) {
   let migratedLegacy = false
   let disposed = false
   rt.ctx?.effect?.(() => () => { disposed = true }, 'ds-bot: resume lifecycle')
+
+  // DSH 0.3.0 ships an optional `@deepseek-ai/dsh-session-auto-resume` bundle that
+  // watches every non-subagent session. DS Bot owns startup resumption for all Bot
+  // and group sessions, so dismiss any undecided or settled team session IDs surfaced
+  // by `sessionAutoResume` to prevent duplicate recovery cards when users enable that
+  // bundle. Never pass `queued` items to `decide()`: upstream ignores `queued` in
+  // `dismiss` while republishing a fresh view, which would spin the watcher forever.
+  rt.ctx?.inject?.(['sessionAutoResume'], (scope) => {
+    const autoResume = scope.sessionAutoResume
+    if (typeof autoResume?.watch !== 'function' || typeof autoResume?.decide !== 'function') return
+    scope.effect(() => {
+      const ac = new AbortController()
+      const attempted = new Map()
+      void (async () => {
+        try {
+          for await (const view of autoResume.watch(ac.signal)) {
+            if (disposed || ac.signal.aborted) break
+            const items = Array.isArray(view?.items) ? view.items : []
+            const present = new Set()
+            const teamIds = []
+            for (const item of items) {
+              const status = item?.status
+              if (status !== 'awaiting-decision' && status !== 'resumed' && status !== 'failed') continue
+              const sid = item.sessionId
+              if (typeof sid !== 'string' || sid === '') continue
+              if (rt.isBotSession?.(sid) !== true && rt.isTeamSession?.(sid) !== true) continue
+              present.add(sid)
+              if (attempted.get(sid) === status) continue
+              attempted.set(sid, status)
+              teamIds.push(sid)
+            }
+            for (const sid of attempted.keys()) {
+              if (!present.has(sid)) attempted.delete(sid)
+            }
+            if (teamIds.length > 0) {
+              try { autoResume.decide({ resume: [], dismiss: teamIds }) } catch {}
+            }
+          }
+        } catch {
+          // Stream ends on abort or service reload.
+        }
+      })()
+      return () => { ac.abort() }
+    }, 'ds-bot: dismiss team sessions from dsh-session-auto-resume')
+  })
 
   // An "empty work shell" is a work row that carries nothing: no goal, no inbox content
   // (real delegations always land their initial request in the child's inbox inside the
@@ -1228,7 +1274,16 @@ export function install(rt) {
             busySessionIds.add(sid)
           }
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds })
+        const pendingSecretTargetIds = new Set()
+        for (const requests of Object.values(rt.state.secretRequests ?? {})) {
+          if (!Array.isArray(requests)) continue
+          for (const req of requests) {
+            if (!req || (req.status !== 'pending' && req.answerPending !== true)) continue
+            const target = secretWaitTargetOf(req)
+            if (target !== undefined) pendingSecretTargetIds.add(target.targetId)
+          }
+        }
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
@@ -1250,6 +1305,12 @@ export function install(rt) {
 
   const notePendingDelivery = (sessionId, entry) => {
     if (typeof sessionId !== 'string' || sessionId === '' || !entry?.exchangeId) return
+    const previousSessionId = pendingDirectIndex.get(entry.exchangeId)
+    if (previousSessionId !== undefined && previousSessionId !== sessionId) {
+      const previous = pendingDirectBySession.get(previousSessionId)
+      previous?.delete(entry.exchangeId)
+      if (previous !== undefined && previous.size === 0) pendingDirectBySession.delete(previousSessionId)
+    }
     let map = pendingDirectBySession.get(sessionId)
     if (map === undefined) pendingDirectBySession.set(sessionId, map = new Map())
     map.set(entry.exchangeId, entry)
@@ -1278,6 +1339,20 @@ export function install(rt) {
       if (map.size === 0) pendingDirectBySession.delete(sessionId)
     }
   }
+
+  const forgetSessionDeliveries = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const map = pendingDirectBySession.get(sessionId)
+    if (map === undefined) return
+    pendingDirectBySession.delete(sessionId)
+    for (const exchangeId of map.keys()) {
+      if (pendingDirectIndex.get(exchangeId) === sessionId) pendingDirectIndex.delete(exchangeId)
+    }
+  }
+
+  rt.onSessionReleased?.((sessionId, { reason } = {}) => {
+    if (reason !== 'idle-unload') forgetSessionDeliveries(sessionId)
+  })
 
   // Compatibility helpers backed by `rt.coordDb` + process-local pending direct deliveries (zero `inflight.json`).
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
