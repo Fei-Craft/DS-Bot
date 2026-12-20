@@ -30,7 +30,7 @@ async function readEntry(path, expected) {
   }
 }
 
-export async function previewPluginDirectory(path, signal) {
+export async function previewPluginDirectory(path, signal, onMcp) {
   if (typeof path !== 'string' || !isAbsolute(path) || /^[/\\]{2}/.test(path)
     || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw new Error('Choose a local plugin directory')
   const root = resolve(path)
@@ -72,5 +72,5 @@ export async function previewPluginDirectory(path, signal) {
 
   if (!(await lstat(root)).isDirectory()) throw new Error('Choose a directory without links')
   await walk(root, '', 0)
-  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories) }
+  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp) }
 }

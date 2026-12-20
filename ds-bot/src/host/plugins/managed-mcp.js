@@ -1,0 +1,193 @@
+import { Context } from '@deepseek-ai/cordis'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { validateHeaderValue } from 'node:http'
+import { createGateway } from '../connectors/gateway.js'
+import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
+import { createMcpClientLoader } from '../mcp-client-loader.js'
+import { assertBindingField, resolveManagedMcp } from './managed-mcp-config.js'
+
+const denied = () => new Error('Managed MCP unavailable or authorization expired')
+const text = value => typeof value === 'string' && value.trim() !== ''
+
+// The SDK inherits stderr. Keep server diagnostics out of host logs and forward EOF on disposal.
+const launch = `
+  const names = JSON.parse(process.argv[1])
+  const env = Object.fromEntries(names.map(key => [key, process.env[key]]))
+  const child = require('node:child_process').spawn(process.argv[2], process.argv.slice(3), {
+    env,
+    stdio: ['pipe', 'inherit', 'ignore'], shell: false,
+  })
+  child.on('error', () => process.exit(1))
+  child.on('exit', () => process.exit())
+  child.stdin.on('error', () => {})
+  process.on('SIGTERM', () => child.kill('SIGKILL'))
+  process.stdin.pipe(child.stdin)
+  process.stdin.on('end', () => child.kill('SIGKILL'))
+`
+
+async function targetOf(config) {
+  if (config.transport === 'streamable-http') return config.url
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(config.command)) hash.update(chunk)
+  return JSON.stringify([config.command, hash.digest('hex'), config.cwd, config.env.PLUGIN_DATA])
+}
+
+// Only host-selected references cross this boundary. Neither preview nor grants contain values.
+export async function describeManagedMcp(store, component, dataDirectory, binding) {
+  const resolved = await store.resolveComponent(component)
+  if (!resolved) throw denied()
+  const config = await resolveManagedMcp(resolved, dataDirectory)
+  if (binding) {
+    if (Object.keys(binding).some(key => !['kind', 'id', 'field', 'purpose'].includes(key))) throw denied()
+    if (!['secret', 'connector'].includes(binding.kind) || !text(binding.id) || !text(binding.purpose)) throw denied()
+    assertBindingField(config, binding.field)
+  }
+  const purpose = binding ? JSON.stringify([binding.kind, binding.id, binding.field, binding.purpose]) : 'anonymous'
+  return { component, revision: resolved.revision, generation: resolved.generation, target: await targetOf(config), purpose }
+}
+
+function privateRegistry() {
+  const context = new Context()
+  const tools = new Map()
+  let resources
+  context.provide('tools')
+  context.set('tools', { register(tool) {
+    tools.set(tool.name, tool)
+    return () => tools.delete(tool.name)
+  } })
+  context.provide('mcpResources')
+  context.set('mcpResources', { register(_, service) { resources = service } })
+  return { context, tools, resource: (query, exec) => resources.request(query, exec) }
+}
+
+// F owns the revocation signal, subject isolation and the existing action approval guard.
+// facts() must synchronously resolve live session policy, including the actual recipient.
+export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, load = createMcpClientLoader(ctx) }) {
+  return async function connect(input, signal) {
+    const { request, binding, dataDirectory } = structuredClone(input)
+    const controller = new AbortController()
+    const registry = privateRegistry()
+    signal.throwIfAborted()
+    let gateway, fiber, closing, value, boundFields
+    function release() {
+      if (!closing) {
+        signal.removeEventListener('abort', release)
+        controller.abort()
+        if (boundFields) delete boundFields[binding.field]
+        value = undefined
+        closing = Promise.allSettled([gateway?.close(), fiber?.dispose()]).then(results => {
+          if (results.some(result => result.status === 'rejected')) throw denied()
+        })
+        closing.catch(() => {})
+      }
+      return closing
+    }
+    signal.addEventListener('abort', release, { once: true })
+    async function check(operation) {
+      signal.throwIfAborted()
+      controller.signal.throwIfAborted()
+      const original = { ...request, operation }
+      const resolved = await store.resolveComponent(request.component, signal)
+      if (!resolved) throw denied()
+      const config = await resolveManagedMcp(resolved, dataDirectory)
+      const target = await targetOf(config)
+      const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
+      if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw denied()
+      const { session, enabled, terminated, subject, isolated } = facts()
+      const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
+        operation, target, purpose: request.purpose, subject, enabled, terminated }
+      if (isolated !== true || session.intent !== 'execute' || !record.grants.some(grant =>
+        decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')) throw denied()
+      signal.throwIfAborted()
+      controller.signal.throwIfAborted()
+      return config
+    }
+    async function authorize(operation, payload) {
+      await check(operation)
+      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), controller.signal) !== true) throw denied()
+      return check(operation)
+    }
+    async function run(operation, payload, execute) {
+      try {
+        const snapshot = structuredClone(payload)
+        await authorize(operation, snapshot)
+        const result = await execute(snapshot, { signal: controller.signal })
+        await check(operation)
+        if (value) JSON.stringify(result, (key, part) => {
+          if (key.includes(value) || (typeof part === 'string' && part.includes(value))) throw denied()
+          return part
+        })
+        return result
+      } catch {
+        await release()
+        throw denied()
+      }
+    }
+    try {
+      if (request.operation !== 'connect') throw denied()
+      const summary = await describeManagedMcp(store, request.component, dataDirectory, binding)
+      if (summary.purpose !== request.purpose) throw denied()
+      const initial = await authorize('connect')
+      const client = await load()
+      controller.signal.throwIfAborted()
+      const serverName = 'managed'
+      if (initial.transport === 'streamable-http') {
+        gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
+          readOnly: () => facts().session.readOnly,
+          beforeForward: async (url, path) => {
+            if (path !== '/' || url !== initial.url) throw denied()
+            await check('connect')
+          } })
+        await gateway.listen()
+        if (controller.signal.aborted) {
+          await gateway.close()
+          throw denied()
+        }
+      }
+      await check('connect')
+      if (binding) {
+        value = await credential(structuredClone(binding), structuredClone(request), controller.signal)
+        if (!text(value) || value.includes('\0')) throw denied()
+      }
+      const config = await check('connect')
+      if (binding) assertBindingField(config, binding.field)
+      if (gateway) {
+        if (binding) {
+          validateHeaderValue(binding.field, value)
+          boundFields = initial.headers
+          boundFields[binding.field] = value
+        }
+        config.url = gateway.urlFor(serverName)
+        config.headers = gateway.headers()
+      } else {
+        if (binding) {
+          boundFields = config.env
+          boundFields[binding.field] = value
+        }
+        const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
+        delete config.declared
+        config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
+        config.command = process.execPath
+      }
+      const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
+        failOnStartupError: true, startupTimeoutMs: 15000 })
+      fiber = registry.context.plugin(client, options)
+      await fiber.await()
+      await check('connect')
+      return {
+        release,
+        listTools: () => run('tools/list', {}, () => Array.from(registry.tools.values(), tool => ({
+          name: tool.name.slice('mcp__managed__'.length), description: tool.description, inputSchema: structuredClone(tool.parameters),
+        }))),
+        listResources: cursor => run('resources/list', { method: 'resources/list', cursor }, registry.resource),
+        call: (name, args) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
+          registry.tools.get('mcp__managed__' + name).execute(body, exec)) : Promise.reject(denied()),
+        read: uri => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource) : Promise.reject(denied()),
+      }
+    } catch {
+      await release()
+      throw denied()
+    }
+  }
+}
