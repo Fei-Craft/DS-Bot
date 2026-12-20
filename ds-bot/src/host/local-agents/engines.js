@@ -59,7 +59,7 @@ const CLIS = {
     },
   },
   'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], quota: { probe: probeClaudeQuota }, signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
-  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], quota: { probe: probeCodexQuota }, signedIn: { args: ['login', 'status'] } },
+  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], quota: { probe: probeCodexQuota }, signedIn: { args: ['login', 'status'], codexCustomProvider: true } },
   'cursor-cli': {
     name: 'Cursor CLI', kind: 'acp', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login',
     // Verified against cursor-agent 2026.11.11's getAuthFilePath(): with
@@ -154,7 +154,10 @@ const CLIS = {
   // GROK_HOME isolates an account's whole Grok home (auth.json, sessions, leader
   // state); GROK_AUTH_PATH is a single-file escape hatch, so profiles must not
   // override it (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
-  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
+  // Grok delegates sessions to a shared external leader daemon (~/.grok/leader.sock
+  // or a per-profile leader.sock) that is not isolated per Bot session, so shell
+  // secret env injection is disabled.
+  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], supportsSecretEnv: false, quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
   // One route over two installs: Kimi Code 2.x reads KIMI_CODE_HOME then ~/.kimi-code, and
   // Kimi CLI 1.x keeps its login in KIMI_SHARE_DIR (~/.kimi). See probeKimiAuth.
   'kimi-cli': {
@@ -175,11 +178,17 @@ const CLIS = {
     name: 'Qoder CLI', kind: 'acp', command: 'qodercli', commands: ['qodercli', 'qoder', ...QODER_CN_COMMANDS], args: ['--acp'], version: ['--version'], signIn: 'qodercli',
     signInBy: Object.fromEntries(QODER_CN_COMMANDS.map(command => [command, 'qoderclicn'])),
     signedInBy: Object.fromEntries(QODER_CN_COMMANDS.map(command => [command, QODER_CN_SIGN_IN])),
+    // The international install keeps its login in ~/.qoder/.auth/user. The CN
+    // commands above keep strictly preferring their own ~/.qoder-cn store through
+    // signedInBy, so neither edition ever reads the other's credential.
+    signedIn: { file: ['.qoder', '.auth', 'user'] },
   },
   'minimax-code': { name: 'MiniMax Code', kind: 'acp', command: 'mcode', args: ['acp'], version: ['--version'], signIn: 'mcode' },
   'glm-cli': { name: 'GLM Agent', kind: 'acp', command: 'glm-acp-agent', args: [], version: ['--version'], signIn: 'glm-acp-agent --setup' },
   'kiro-cli': { name: 'Kiro CLI', kind: 'acp', command: 'kiro-cli', args: ['acp'], version: ['--version'], signIn: 'kiro-cli login' },
-  'factory-droid': { name: 'Factory Droid', kind: 'acp', command: 'droid', args: ['exec', '--output-format', 'acp-daemon'], version: ['--version'], signIn: 'droid' },
+  // Factory Droid runs via `acp-daemon`, which delegates execution to an external
+  // daemon not isolated per Bot session; fail closed on shell secret env injection.
+  'factory-droid': { name: 'Factory Droid', kind: 'acp', command: 'droid', args: ['exec', '--output-format', 'acp-daemon'], version: ['--version'], signIn: 'droid', supportsSecretEnv: false },
   'auggie': { name: 'Auggie CLI', kind: 'acp', command: 'auggie', args: ['--acp'], version: ['--version'], signIn: 'auggie login' },
   'mistral-vibe': { name: 'Mistral Vibe', kind: 'acp', command: 'vibe-acp', args: [], version: ['--version'], signIn: 'vibe' },
   'junie': { name: 'Junie', kind: 'acp', command: 'junie', args: ['--acp=true'], version: ['--version'], signIn: 'junie' },
@@ -189,7 +198,30 @@ const CLIS = {
 // route -> engine, e.g. 'local-codex-cli'. `id` is the CLI's name without the prefix.
 export const ENGINES = Object.fromEntries(Object.entries(CLIS).map(([id, spec]) => [`${ROUTE_PREFIX}${id}`, { ...spec, id }]))
 
-const executableCommand = path => typeof path === 'string' ? win32.basename(path).replace(/\.(cmd|exe|bat|com)$/i, '') : undefined
+// Whether an engine can isolate per-session DS Bot Secrets ($DSH_SECRET_*) in a
+// dedicated child process environment without leaking them to sibling sessions.
+// An engine spec may opt out with `supportsSecretEnv: false` when its shell runs
+// inside an externally shared daemon process.
+export function supportsSecretEnv(spec) {
+  if (spec === undefined || spec === null) return false
+  if (spec.supportsSecretEnv === false) return false
+  return spec.kind === 'codex' || spec.kind === 'claude' || spec.kind === 'acp'
+}
+
+// Lookup keys (`signedInBy`, `signInBy`) are lowercase command names. Only a
+// real Windows host resolves executables case-insensitively, so the command key
+// is case-folded strictly when `platform === 'win32'` — never guessed from the
+// file extension. A POSIX file legitimately named `QODERCLICN.CMD` is not the CN
+// command, while on Windows the same shim spelling must hit the CN entries
+// instead of falling back to the international probe. The extension is still
+// stripped the same way on every platform so a `.cmd`/`.exe` shim resolves to
+// its command name.
+const executableCommand = (path, platform = process.platform) => {
+  if (typeof path !== 'string') return undefined
+  const base = (platform === 'win32' ? win32 : posix).basename(path)
+  const name = base.replace(/\.(cmd|exe|bat|com)$/i, '')
+  return platform === 'win32' ? name.toLowerCase() : name
+}
 
 function hasControlChars(value) {
   for (let i = 0; i < value.length; i += 1) {
@@ -213,7 +245,7 @@ function quotePowerShellSingle(value) {
 // Isolated profile specs include their config directory environment variable so the user
 // signs into that profile instead of the default global account.
 export function signInFor(spec, path, { platform = process.platform } = {}) {
-  let base = spec?.signInBy?.[executableCommand(path)] ?? spec?.signIn
+  let base = spec?.signInBy?.[executableCommand(path, platform)] ?? spec?.signIn
   if (!base || (typeof path === 'string' && hasControlChars(path))) return undefined
   if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
@@ -234,7 +266,7 @@ export function signInFor(spec, path, { platform = process.platform } = {}) {
   return base
 }
 
-export const signedInFor = (spec, path) => spec?.signedInBy?.[executableCommand(path)] ?? spec?.signedIn
+export const signedInFor = (spec, path, { platform = process.platform } = {}) => spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
 
 export const CUSTOM_PREFIX = `${ROUTE_PREFIX}acp-`
 
@@ -735,7 +767,16 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
   if (ENGINES[route] !== undefined) return ENGINES[route]
   if (route.startsWith(CUSTOM_PREFIX)) {
     const entry = custom.find(agent => agent.id === route.slice(CUSTOM_PREFIX.length))
-    if (entry !== undefined) return { name: entry.name, kind: 'acp', command: entry.command, args: entry.args ?? [], custom: true }
+    if (entry !== undefined) {
+      return {
+        name: entry.name,
+        kind: 'acp',
+        command: entry.command,
+        args: entry.args ?? [],
+        custom: true,
+        ...(entry.supportsSecretEnv === false ? { supportsSecretEnv: false } : {}),
+      }
+    }
   }
   const split = splitProfileRoute(route)
   if (split !== null) {
@@ -807,11 +848,12 @@ export const isLocalAgentRoute = route => typeof route === 'string' && (ENGINES[
 
 // A custom agent the user typed: a bare command name, an absolute path or
 // ~/path; args without NUL or newlines (they would smuggle extra arguments).
-export function validateCustom({ name, command, args }) {
+export function validateCustom({ name, command, args, supportsSecretEnv: secretEnvFlag }) {
   const clean = {
     name: String(name ?? '').trim().slice(0, 40),
     command: String(command ?? '').trim(),
     args: (Array.isArray(args) ? args : String(args ?? '').split(' ')).map(arg => String(arg).trim()).filter(Boolean),
+    ...(secretEnvFlag === false ? { supportsSecretEnv: false } : {}),
   }
   if (clean.name === '') throw new Error('Name is required')
   if (clean.command === '' || /[\s]/.test(clean.command) || !(clean.command.startsWith('/') || clean.command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(clean.command) || /^[\w.-]+$/.test(clean.command))) {

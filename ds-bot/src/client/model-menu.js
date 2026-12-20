@@ -767,12 +767,12 @@ function setupChoices(actions) {
 
 // The shell's own DeepSeek sign-in dialog, borrowed from its account plugin: the
 // plugin's model sign-in entry renders here with the plugin's own operations.
-export function DeepSeekSignIn({ useUi, actions }) {
+export function DeepSeekSignIn({ useUi, actions, ...standardProps }) {
   const open = useUi(state => state.signIn)
   const [shown, leaving] = useLinger(open, 160)
   const entry = shown ? actions.signInEntry?.() : null
   if (!entry) return null
-  return h(SignInHost, { key: shown, entry, actions, leaving })
+  return h(SignInHost, { key: shown, entry, actions, leaving, standardProps })
 }
 
 function makeSourceHook(source) {
@@ -781,11 +781,21 @@ function makeSourceHook(source) {
   }
 }
 
-function SignInHost({ entry, actions, leaving = false }) {
+const useFallbackSignInTheme = (sel) => {
+  const id = typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light'
+  const snap = { active: { id, colorScheme: id }, preference: id }
+  return typeof sel === 'function' ? sel(snap) : snap
+}
+
+function SignInHost({ entry, actions, leaving = false, standardProps = {} }) {
   const [ops] = useState(() => entry.inject?.() ?? {})
   const close = () => actions.closeSignIn()
-  const [hooks] = useState(() => ({ useAccount: makeSourceHook(ops.hooks.account), useTheme: makeSourceHook(ops.hooks.theme) }))
+  const [hooks] = useState(() => ({
+    ...(ops.hooks?.account ? { useAccount: makeSourceHook(ops.hooks.account) } : {}),
+    useTheme: ops.hooks?.theme ? makeSourceHook(ops.hooks.theme) : (standardProps.useTheme ?? useFallbackSignInTheme),
+  }))
   return h(entry.component, {
+    ...standardProps,
     ...ops,
     ...hooks,
     leaving,
@@ -804,9 +814,9 @@ export const MODEL_CSS = `
 .bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-model-trigger[data-missing] .bt-model-provider{color:var(--bt-danger)}
-.bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);font-size:13px;font-weight:450;outline:none}
+.bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);font-size:13px;font-weight:450;outline:none}
 :is(.bt-drawer-model,.bt-field) .bt-model-trigger[data-wide]{width:100%;max-width:100%}
-.bt-model-trigger[data-wide]:hover,.bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-active)}
+.bt-model-trigger[data-wide]:hover,.bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-model-trigger[data-wide]:focus-visible{outline:none;border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-model-trigger[data-wide] .bt-model-copy{flex-direction:row;align-items:center;gap:6px;flex:1}
 .bt-model-trigger[data-wide] .bt-model-name{font-weight:450}

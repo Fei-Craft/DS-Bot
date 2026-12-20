@@ -573,10 +573,13 @@ export class CodexEngine {
     }
   }
 
-  async prompt(thread, blocks, { signal, effort, onDispatch } = {}) {
+  async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch } = {}) {
     await this.waitForInterrupt(thread, signal)
     const peer = await this.ensure()
     signal?.throwIfAborted()
+    if (thread.dead === true || thread.forgotten === true) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     thread.awaitingFirstPrompt = false
     const startReleased = Promise.withResolvers()
     const start = { aborted: false, promise: undefined, waitPromise: undefined, release: () => startReleased.resolve() }
@@ -589,7 +592,14 @@ export class CodexEngine {
       input: codexInput(blocks),
       // The app-server takes the level per turn and keeps it for the next ones.
       ...(effort === undefined ? {} : { effort }),
-    }, { timeout: 0, onSent: onDispatch })
+    }, {
+      timeout: 0,
+      onBeforeSend,
+      onSent: onDispatch === undefined ? undefined : () => {
+        if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true) return
+        onDispatch()
+      },
+    })
     const handled = req.then((reply) => {
       const isCurrent = thread.pendingStart === start
       if (isCurrent) thread.pendingStart = undefined
@@ -750,6 +760,15 @@ export class CodexEngine {
       return thread.pendingInterrupt?.promise
     }
     return this.cancelTurnId(thread, turnId)
+  }
+
+  hasPendingCancel(thread) {
+    return thread !== undefined && (
+      thread.pendingInterrupt !== undefined
+      || thread.interruptFailed === true
+      || thread.pendingStart?.aborted === true
+      || thread.compactionCancel !== undefined
+    )
   }
 
   // The adapter stopped reading this thread: a later open starts a new queue, or
