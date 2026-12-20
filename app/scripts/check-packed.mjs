@@ -6,7 +6,7 @@
 // The executable defaults to the one that `npm run pack` or `npm run dist` writes into dist-pack/.
 import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -311,6 +311,128 @@ function checkComputerUse(app) {
       console.log('check-packed: the Cua Driver loads from ' + sdk + ' and lists ' + tools.length + ' tools')
     })().then(() => process.exit(process.exitCode ?? 0), error => { console.error(error); process.exit(1) })
   `, 60_000)
+}
+
+const PRIMARY_RUNTIME_SEAL_IMPORTS = [
+  'import os, sys',
+  'expected_root = os.path.realpath(sys.argv[1])',
+  'actual_prefix = os.path.realpath(sys.prefix)',
+  'if not (actual_prefix == expected_root or actual_prefix.startswith(expected_root + os.sep)):',
+  '  raise RuntimeError(f"unexpected sys.prefix={actual_prefix} outside {expected_root}")',
+  'import json, csv, hashlib, docx, pptx, openpyxl, pandas, lxml, PIL, xlsxwriter, dateutil, six, et_xmlfile, typing_extensions',
+].join('\n')
+
+function snapshotPrimaryRuntime(rootDir) {
+  const entries = new Map()
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = join(directory, entry.name)
+      const stat = lstatSync(full, { bigint: true })
+      const kind = stat.isDirectory() ? 'd' : stat.isSymbolicLink() ? 'l' : 'f'
+      entries.set(relative(rootDir, full), `${kind}:${String(stat.size)}:${String(stat.mtimeNs)}:${String(stat.ino)}`)
+      if (stat.isDirectory()) walk(full)
+    }
+  }
+  walk(rootDir)
+  return entries
+}
+
+// Importing stdlib and Office packages with the bundled Python (without -B or
+// PYTHONDONTWRITEBYTECODE) must neither create nor modify anything inside primary-runtime,
+// otherwise macOS codesign reports "a sealed resource is missing or invalid" (#2352).
+function verifyPrimaryRuntimeSeal(app, options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    cwd = tmpdir(),
+    imports = PRIMARY_RUNTIME_SEAL_IMPORTS,
+    allowMissing = false,
+    spawnSyncImpl = spawnSync,
+    log = console.log,
+  } = options
+  const resources = platform === 'darwin' ? resolve(app, '..', '..', 'Resources') : join(dirname(app), 'resources')
+  const runtimeRoot = join(resources, 'primary-runtime')
+  const pythonRel = join('dependencies', 'python', ...(platform === 'win32' ? ['python.exe'] : ['bin', 'python3']))
+  const pythonPath = join(runtimeRoot, pythonRel)
+  if (!existsSync(runtimeRoot) || !existsSync(pythonPath)) {
+    if (allowMissing) return { skipped: true, checkedEntries: 0, codesignVerified: false }
+    const missing = !existsSync(runtimeRoot) ? runtimeRoot : pythonPath
+    throw new Error(`primary-runtime seal check failed: missing ${missing}`)
+  }
+  if (lstatSync(runtimeRoot).isSymbolicLink()) {
+    throw new Error(`primary-runtime seal check failed: runtime root must not be a symlink (${runtimeRoot})`)
+  }
+  // Run the write-enabled Python probe against a disposable copy of primary-runtime
+  // so a failing check never mutates an installed signed app bundle in place.
+  const probeTmp = mkdtempSync(join(tmpdir(), 'ds-bot-runtime-seal-'))
+  const probeRoot = join(probeTmp, 'primary-runtime')
+  const probePython = join(probeRoot, pythonRel)
+  let checkedEntries = 0
+  try {
+    cpSync(runtimeRoot, probeRoot, { recursive: true, verbatimSymlinks: true })
+    // Verify BOTH the disposable root (inside probeTmp) and the probe interpreter
+    // (inside probeRoot) stay strictly contained so symlinks can never escape to
+    // mutate the signed bundle or probe host Python.
+    const realProbeTmp = realpathSync(probeTmp)
+    const realProbeRoot = realpathSync(probeRoot)
+    const relRoot = relative(realProbeTmp, realProbeRoot)
+    if (relRoot === '' || relRoot.startsWith('..') || isAbsolute(relRoot)) {
+      throw new Error(`primary-runtime seal check failed: disposable copy resolves outside temp dir (${realProbeRoot})`)
+    }
+    const realProbePython = realpathSync(probePython)
+    const relPython = relative(realProbeRoot, realProbePython)
+    if (relPython === '' || relPython.startsWith('..') || isAbsolute(relPython)) {
+      throw new Error(`primary-runtime seal check failed: bundled Python resolves outside disposable copy (${realProbePython})`)
+    }
+    const before = snapshotPrimaryRuntime(probeRoot)
+    checkedEntries = before.size
+    const cleanEnv = Object.fromEntries(
+      Object.entries(env).filter(([key]) => !/^(?:PYTHONDONTWRITEBYTECODE|PYTHONPYCACHEPREFIX|PYTHONHOME|PYTHONPATH)$/iu.test(key)),
+    )
+    // Pass `-I` (isolated mode: ignores user site-packages and PYTHON* env vars)
+    // WITHOUT `-B` across optimization levels 0, 1 (-O), and 2 (-OO), so Python
+    // still tries to write `.pyc` / `.opt-1.pyc` / `.opt-2.pyc` if any bundled
+    // bytecode is missing or stale and cannot be masked by host user-site packages.
+    for (const flags of [['-I'], ['-I', '-O'], ['-I', '-OO']]) {
+      const pythonResult = spawnSyncImpl(probePython, [...flags, '-c', imports, realProbeRoot], {
+        cwd,
+        env: cleanEnv,
+        encoding: 'utf8',
+        timeout: 120_000,
+      })
+      if (pythonResult.error || pythonResult.status !== 0) {
+        throw new Error(`bundled Python import check (${flags.join(' ')}) failed (exit ${String(pythonResult.status)}, signal ${String(pythonResult.signal)}): ${pythonResult.error?.message ?? ''}\n${pythonResult.stderr ?? ''}`)
+      }
+    }
+    const after = snapshotPrimaryRuntime(probeRoot)
+    const added = [...after.keys()].filter(path => !before.has(path)).sort()
+    const removed = [...before.keys()].filter(path => !after.has(path)).sort()
+    const modified = [...after.keys()].filter(path => before.has(path) && before.get(path) !== after.get(path)).sort()
+    if (added.length > 0 || removed.length > 0 || modified.length > 0) {
+      const sample = (label, list) => (list.length === 0 ? null : `${label} (${String(list.length)}): ${list.slice(0, 10).join(', ')}`)
+      const summary = [sample('added', added), sample('removed', removed), sample('modified', modified)].filter(Boolean).join('; ')
+      throw new Error(`primary-runtime mutated during bundled Python imports (ensure prepare-runtime precompiled .pyc on the target platform/arch): ${summary}`)
+    }
+  } finally {
+    rmSync(probeTmp, { recursive: true, force: true, maxRetries: 5 })
+  }
+  let codesignVerified = false
+  if (platform === 'darwin') {
+    const appPath = resolve(app, '..', '..', '..')
+    const codesignResult = spawnSyncImpl('codesign', ['--verify', '--deep', '--strict', appPath], {
+      encoding: 'utf8',
+      timeout: 120_000,
+    })
+    if (codesignResult.error?.code === 'ENOENT') {
+      codesignVerified = false
+    } else if (codesignResult.error || codesignResult.status !== 0) {
+      throw new Error(`macOS codesign verification failed after bundled Python imports (exit ${String(codesignResult.status)}): ${codesignResult.error?.message ?? codesignResult.stderr ?? ''}`)
+    } else {
+      codesignVerified = true
+    }
+  }
+  log(`check-packed: primary-runtime stayed immutable across ${String(checkedEntries)} entries after Python imports${codesignVerified ? ' and macOS codesign passed' : ''}`)
+  return { skipped: false, checkedEntries, codesignVerified }
 }
 
 function startMock() {
@@ -665,6 +787,7 @@ try {
   checkSharp(packedApp)
   checkOffice(packedApp)
   checkPlaywright(packedApp)
+  verifyPrimaryRuntimeSeal(packedApp, { cwd: work })
   if (process.platform === 'win32') checkComputerUse(packedApp)
   const modelUrl = await startMock()
   const port = await freePort()
