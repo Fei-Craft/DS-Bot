@@ -3,13 +3,14 @@ import { syncBuiltinESMExports } from 'node:module'
 import { dirname } from 'node:path'
 
 // Refuse only renames into this directory, leaving the host's other writes alone.
-export function busyRename(t, directory, failures = 1, error = Object.assign(new Error('file is busy'), { code: 'EPERM' })) {
+export function busyRename(t, directory, failures = 1, error = Object.assign(new Error('file is busy'), { code: 'EPERM' }), onAttempt) {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   const rename = fs.renameSync
   let attempts = 0
   const patch = t.mock.method(fs, 'renameSync', (from, to) => {
     if (dirname(to) === directory) {
       attempts += 1
+      onAttempt?.(attempts)
       if (attempts <= failures) throw error
     }
     return rename(from, to)
