@@ -1073,15 +1073,14 @@ export function install(rt) {
   const cancelApprovals = (sessionId, turnOrOptions) => {
     const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
     const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
+    if (scopedIds !== undefined && scopedIds.size === 0) return false
     let cancelled = false
-    if (scopedIds === undefined || scopedIds.size > 0) {
-      for (const [id, entry] of pending) {
-        if (scopedIds !== undefined && !scopedIds.has(id)) continue
-        if (!entry.lineageSessionIds.includes(sessionId)) continue
-        if (turn !== undefined && (entry.sessionId !== sessionId || entry.activityTurn !== turn)) continue
-        entry.cancel()
-        cancelled = true
-      }
+    for (const [id, entry] of pending) {
+      if (scopedIds !== undefined && !scopedIds.has(id)) continue
+      if (!entry.lineageSessionIds.includes(sessionId)) continue
+      if (turn !== undefined && (entry.sessionId !== sessionId || entry.activityTurn !== turn)) continue
+      entry.cancel()
+      cancelled = true
     }
     for (const source of [...approvalSources]) {
       if (source.cancelApprovals?.(sessionId, turnOrOptions) === true) cancelled = true

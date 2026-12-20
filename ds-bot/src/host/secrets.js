@@ -631,7 +631,13 @@ export function install(rt) {
     }
   }
   const secretsChanged = () => {
-    for (const listener of [...secretsChangedListeners]) listener()
+    for (const listener of [...secretsChangedListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        rt.warn?.('ds-bot: secretsChanged listener failed: %s', error?.message ?? error)
+      }
+    }
   }
 
   const notify = ({ declare = true } = {}) => {

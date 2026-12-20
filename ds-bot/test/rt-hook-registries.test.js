@@ -415,3 +415,69 @@ test('browser-plugins.js drops browser profile on bot deletion without wrapping 
   assert.equal(hooks.length, 1)
   assert.equal(hooks[0].opts?.after, true, 'browser-plugins.js must register a post-delete cleanup hook')
 })
+
+test('secretsChanged isolates throwing listeners, cancelApprovals respects empty scopedIds, and refresh honors rt.readOnly overrides', async (t) => {
+  const home = makeTempDir('ds-bot-review-followups-')
+  const state = seedTeamState()
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+
+  const warnings = []
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const rt = {
+    ctx,
+    config: { home, diagnosticsFile: false, github: false },
+    dshHome: home,
+    home,
+    statePath: join(home, 'state.json'),
+    teamTools: [],
+    onBotDelete: () => () => {},
+    warn: (...args) => warnings.push(args),
+  }
+  installStore(rt)
+  installSecrets(rt)
+  installApprovals(rt)
+
+  // 1. secretsChanged isolates synchronous errors from one listener so subsequent listeners still run.
+  let secondListenerCalled = 0
+  const offThrow = rt.onSecretsChanged(() => { throw new Error('boom') })
+  const offSecond = rt.onSecretsChanged(() => { secondListenerCalled += 1 })
+  rt.secretsChanged()
+  assert.equal(secondListenerCalled, 1, 'subsequent secretsChanged listeners must run even if an earlier listener throws')
+  assert.ok(warnings.some(args => String(args[0]).includes('secretsChanged listener failed')), 'throwing secretsChanged listener must log a warning')
+  offThrow()
+  offSecond()
+
+  // 2. cancelApprovals short-circuits on empty scopedIds without invoking approvalSources.
+  let sourceCancelCalls = 0
+  const offSource = rt.registerApprovalSource({
+    waitsForApproval: () => true,
+    cancelApprovals: () => {
+      sourceCancelCalls += 1
+      return true
+    },
+  })
+  assert.equal(rt.cancelApprovals('chief', { approvalIds: new Set() }), false)
+  assert.equal(sourceCancelCalls, 0, 'empty scopedIds must not invoke approval sources')
+  assert.equal(rt.cancelApprovals('chief', { approvalIds: new Set(['ask-1']) }), true)
+  assert.equal(sourceCancelCalls, 1)
+  offSource()
+
+  // 3. store.refresh honors rt.readOnly overrides when computing tookOver for onRefresh hooks.
+  await rt.load()
+  const refreshEvents = []
+  const offRefresh = rt.onRefresh((info) => { refreshEvents.push(info) })
+  let readOnlyChecks = 0
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => {
+    readOnlyChecks += 1
+    // First call (before refreshCore) reports read-only; subsequent call (after refreshCore) reports writable.
+    return readOnlyChecks === 1 ? 'locked by another host' : undefined
+  }
+  await rt.refresh()
+  rt.readOnly = origReadOnly
+  offRefresh()
+  assert.equal(refreshEvents.length, 1)
+  assert.deepEqual(refreshEvents[0], { wasWritable: false, writable: true, tookOver: true })
+})
+

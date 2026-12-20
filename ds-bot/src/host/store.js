@@ -1296,9 +1296,10 @@ export function install(rt) {
   }
 
   const refresh = async () => {
-    const wasWritable = readOnly() === undefined
+    const readOnlyState = () => (typeof rt.readOnly === 'function' ? rt.readOnly() : readOnly())
+    const wasWritable = readOnlyState() === undefined
     await refreshCore()
-    const isWritable = readOnly() === undefined
+    const isWritable = readOnlyState() === undefined
     const tookOver = !wasWritable && isWritable
     for (const hook of [...refreshHooks]) {
       await hook({ wasWritable, writable: isWritable, tookOver })
