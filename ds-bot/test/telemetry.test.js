@@ -115,6 +115,15 @@ function makeRt(home, opts = {}) {
   }
 }
 
+async function waitFor(check, message = 'condition timed out', timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail(message)
+}
+
 test('sends nothing before noticeAccepted, then sends valid daily payload accepted by worker validator', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-tel-'))
   const now = Date.parse('2026-11-25T10:00:00Z')
@@ -126,8 +135,7 @@ test('sends nothing before noticeAccepted, then sends valid daily payload accept
 
     // Accepting notice with usage=true sends one daily summary.
     await env.rt.telemetry.update({ noticeAccepted: true, usage: true, errors: false })
-    // Give async maybeSendDaily a tick to settle.
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => env.sent.length >= 1, 'expected initial daily telemetry payload')
     assert.equal(env.sent.length, 1)
 
     const payload = env.sent[0]
@@ -616,7 +624,7 @@ test('error opt-out aborts only error sends and leaves an in-flight daily ping a
     dailyResponse.resolve({ ok: true, status: 204 })
     assert.equal(await sending, false)
     await updating
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => env.rt.telemetry.status().lastPingDay === '2026-11-25', 'expected daily telemetry ping to complete')
     assert.equal(env.rt.telemetry.status().lastPingDay, '2026-11-25')
     assert.equal(env.rt.telemetry.status().recentSent.some(item => item.payload.type === 'daily'), true)
     assert.equal(env.rt.telemetry.status().recentSent.some(item => item.payload.type === 'error'), false)
@@ -879,7 +887,7 @@ test('real createRuntime wires every host view into a schema-valid daily payload
 
   // Re-accepting updates noticeVersion and triggers a real daily payload using real host views.
   await rt.telemetry.update({ noticeAccepted: true, usage: true })
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await waitFor(() => sent.length >= 1, 'expected daily telemetry payload after re-accepting notice')
   assert.equal(rt.telemetry.shouldPromptNotice(), false)
   assert.equal(sent.length, 1)
   const payload = sent[0]
@@ -944,7 +952,7 @@ test('diagnostics warn forwards Error.name to telemetry while preserving schema-
   const err = new TypeError("Cannot read properties of null (reading 'startsWith')")
   err.code = 'gateway/internal'
   rt.warn('ds-bot: state check failed: %s', err)
-  await new Promise(resolve => setTimeout(resolve, 30))
+  await waitFor(() => sent.some(item => item.type === 'error'), 'expected error telemetry report')
 
   const report = sent.find(item => item.type === 'error')
   assert.ok(report, 'expected error telemetry report')
@@ -956,7 +964,7 @@ test('diagnostics warn forwards Error.name to telemetry while preserving schema-
   // API-source internal failures also preserve Error.name even when error.code is omitted.
   const apiErr = new RangeError('out of bounds')
   rt.noteFailure({ source: 'api', text: `state: ${apiErr.message}`, errorName: apiErr.name, code: apiErr.name, stack: apiErr.stack })
-  await new Promise(resolve => setTimeout(resolve, 30))
+  await waitFor(() => sent.some(item => item.type === 'error' && item.error_name === 'RangeError'), 'expected RangeError telemetry report from api noteFailure')
   const apiReport = sent.find(item => item.type === 'error' && item.error_name === 'RangeError')
   assert.ok(apiReport, 'expected RangeError telemetry report from api noteFailure')
   assert.equal(apiReport.error_code, undefined)
@@ -1077,7 +1085,7 @@ test('re-enabling usage or errors while an earlier revocation awaits slow settin
   })
   try {
     await env.rt.telemetry.update({ noticeAccepted: true, usage: true, errors: true })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => env.sent.filter(payload => payload.type === 'daily').length >= 1, 'expected initial daily ping')
     assert.equal(env.sent.filter(payload => payload.type === 'daily').length, 1)
 
     // Move to the next day so a fresh daily ping is eligible.
@@ -1089,7 +1097,7 @@ test('re-enabling usage or errors while an earlier revocation awaits slow settin
 
     // ...and the user immediately re-enables both channels before settings.mutate finishes.
     await env.rt.telemetry.update({ usage: true, errors: true })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => env.sent.filter(payload => payload.type === 'daily').length >= 2, 're-enabling usage must not stay suppressed by the superseded revocation')
     assert.equal(env.sent.filter(payload => payload.type === 'daily').length, 2, 're-enabling usage must not stay suppressed by the superseded revocation')
     assert.equal(
       await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', code: 'ENOENT', where: 'turns', stack: 'at f (/x/ds-bot/src/host/turns.js:1:1)' }),

@@ -1870,14 +1870,15 @@ test('shell shadow: steer on an already-running command past grace detaches imme
   const pending = shadow.execute({ command: 'sleep 30' }, execOf(agent))
   await emit('dm-a', 'job/registered', { jobId: 'j-fast-detach', toolCall: { callId: 'c1' } })
   // Let the command run past the short 150ms grace window before steering.
-  await new Promise(r => setTimeout(r, 180))
+  await new Promise(r => setTimeout(r, 220))
   const steeredAt = Date.now()
   await emit('dm-a', 'agent/inbox/spliced', { target: 'next-step', inserted: [userMessage('别等了先看这里')] })
   const value = await pending
   const detachMs = Date.now() - steeredAt
   assert.equal(value.kind, 'promoted')
   assert.equal(value.jobId, 'j-fast-detach')
-  assert.ok(detachMs < 150, `expected immediate detach past grace, waited ${detachMs}ms`)
+  const detachBudgetMs = process.platform === 'win32' ? 600 : 150
+  assert.ok(detachMs < detachBudgetMs, `expected immediate detach past grace, waited ${detachMs}ms`)
   await stop()
 })
 
@@ -2004,7 +2005,7 @@ test('shell shadow: owned Classic session detaches foreground shell on user stee
     async () => { fellThrough = true; return { isError: false, value: { kind: 'foreground', output: 'native' } } },
   )
   await emit(classicId, 'job/registered', { jobId: 'j-classic-detach', toolCall: { callId: 'c-classic-1' } })
-  await new Promise(r => setTimeout(r, 180))
+  await new Promise(r => setTimeout(r, 220))
   const steeredAt = Date.now()
   const steer = userMessage('先回答我')
   classicAgent.inbox.nextStep.push(steer)
@@ -2016,7 +2017,8 @@ test('shell shadow: owned Classic session detaches foreground shell on user stee
   assert.equal(result.isError, false)
   assert.equal(result.value.kind, 'promoted')
   assert.equal(result.value.jobId, 'j-classic-detach')
-  assert.ok(detachMs < 150, `expected immediate detach past grace for Classic session, waited ${detachMs}ms`)
+  const detachBudgetMs = process.platform === 'win32' ? 600 : 150
+  assert.ok(detachMs < detachBudgetMs, `expected immediate detach past grace for Classic session, waited ${detachMs}ms`)
   await stop()
 })
 

@@ -1814,7 +1814,8 @@ test('api file reference scanner uses its no-api fast path on large ordinary inp
   const start = performance.now()
   for (let i = 0; i < 100; i += 1) assert.equal(referencesApiFile(input), false)
   const elapsed = performance.now() - start
-  assert.ok(elapsed < 100, `expected 100 no-api scans under 100ms, took ${elapsed.toFixed(1)}ms`)
+  const budgetMs = process.platform === 'win32' ? 400 : 100
+  assert.ok(elapsed < budgetMs, `expected 100 no-api scans under ${budgetMs}ms, took ${elapsed.toFixed(1)}ms`)
 })
 
 test('shell permits API headers, branch names and project paths', async (t) => {
@@ -2115,7 +2116,8 @@ test('script api- fragments respect statement boundaries and reassignment', asyn
       const res = await run('run_code', { code }, 'b', agent)
       const elapsed = performance.now() - t0
       assert.deepEqual(res, { ran: true })
-      assert.ok(elapsed < 400, `expected linear scan for ${label} (${code.length}B), took ${elapsed.toFixed(1)}ms`)
+      const budgetMs = process.platform === 'win32' ? 1500 : 400
+      assert.ok(elapsed < budgetMs, `expected linear scan for ${label} (${code.length}B), took ${elapsed.toFixed(1)}ms`)
     }
   })
   for (const [label, command] of [

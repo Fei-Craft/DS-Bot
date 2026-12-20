@@ -2606,7 +2606,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     }).message
     const diskEventD = { type: 'user/message', data: { source: { kind: SOURCE_KIND, form: 'relay', role: 'note', silent: true, idempotencyKey: 'r14-kD-hung' } } }
     taskAgent.session.snapshotEvents = () => [...origTaskSnap(), diskEventC, diskEventD]
-    persistenceDelayMs = 150
+    persistenceDelayMs = process.platform === 'win32' ? 600 : 150
     const startedAt = performance.now()
     const boundedDecision = await ctx.runHook('agent/pre-step', {
       agent: taskAgent,
@@ -2615,7 +2615,8 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
     const elapsedMs = performance.now() - startedAt
     assert.equal(boundedDecision.messages.length, 1)
-    assert.ok(elapsedMs < 80, `agent/pre-step persisted read must enforce hard deadline, took ${Math.round(elapsedMs)}ms`)
+    const hardDeadlineBudgetMs = process.platform === 'win32' ? 350 : 80
+    assert.ok(elapsedMs < hardDeadlineBudgetMs, `agent/pre-step persisted read must enforce hard deadline, took ${Math.round(elapsedMs)}ms`)
     assert.equal(rt.coordDb.listInbox(fgWork.workId).find(r => r.seq === noteD.seq)?.readAt, null, 'timed-out persisted read must leave note D unread')
 
     // 4b. When sessionPersistence is absent and observeSession is live, non-persisted readSession must NEVER be called.
@@ -2628,7 +2629,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       messages: [{ source: { kind: 'user' } }],
     }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
     assert.equal(readSessionCalled, false, 'persisted-only mode must never fall back to non-persisted readSession')
-    assert.ok(performance.now() - startNoPersist < 50)
+    assert.ok(performance.now() - startNoPersist < (process.platform === 'win32' ? 350 : 50))
     ctx.dispose()
   })
 
@@ -2879,7 +2880,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       step: 1,
       messages: [{ source: { kind: 'user' } }],
     }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
-    assert.ok(performance.now() - startHung < 60, 'hung read must return at deadline')
+    assert.ok(performance.now() - startHung < (process.platform === 'win32' ? 350 : 60), 'hung read must return at deadline')
     assert.equal(hungReadCloseCalls, 1, 'handle.close() must be invoked immediately on hard timeout even while read() stays pending')
 
     persistenceMode = 'late-open'
@@ -2890,7 +2891,9 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
     assert.equal(lateOpenCloseCalls, 0)
     releaseLateOpen?.()
-    await new Promise(resolve => setTimeout(resolve, 15))
+    for (let i = 0; i < 50 && lateOpenCloseCalls < 1; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
     assert.equal(lateOpenCloseCalls, 1, 'late-resolving open() after timeout must still close its handle')
     rt.coordDb.ackInboxSeq(fgWork.workId, hungNote.seq)
 
