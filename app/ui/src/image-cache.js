@@ -142,7 +142,14 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     get size() { return entries.size },
     has(key) { return entries.has(key) },
     peek(key) { return entries.get(key)?.url ?? null },
-    peekRev(key) { return entries.get(key)?.rev ?? null },
+    peekRev(key, url = null) {
+      const entry = entries.get(key)
+      if (url !== null) {
+        if (entry && entry.url === url) return entry.rev ?? null
+        return getDeferred(url, key)?.rev ?? null
+      }
+      return entry?.rev ?? null
+    },
     get(key) {
       const entry = entries.get(key)
       if (!entry) return null
