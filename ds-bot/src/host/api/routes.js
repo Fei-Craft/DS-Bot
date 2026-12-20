@@ -1501,14 +1501,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
     // ride out with the first event or the 20 s keepalive.
     res.flushHeaders?.()
     const authorized = () => principal?.isCurrent?.() !== false && (isAuthorized ? isAuthorized() : true)
-    let stream
-    const keepalive = setInterval(() => {
-      if (!authorized()) { stream.client.close(); return }
-      if (stream.pacer.isReplaying()) return
-      stream.pacer.writeRaw(': keepalive\n\n')
-    }, SSE_KEEPALIVE_MS)
-    keepalive.unref?.()
-    stream = createSseStreamLifecycle({
+    let keepalive
+    const { pacer, ender, client, cleanup, dead, isCleaned } = createSseStreamLifecycle({
       res,
       req,
       lease,
@@ -1520,14 +1514,24 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       shutdownFrame: 'event: shutdown\ndata: {"reason":"server_shutdown"}\n\n',
       onStateChange: isAuthorized ? rt.onSaved : undefined,
       onCleanup: () => {
-        clearInterval(keepalive)
+        if (keepalive !== undefined) {
+          clearInterval(keepalive)
+          keepalive = undefined
+        }
         for (const close of closers) {
           try { close() } catch { /* one failing closer must not leak the rest */ }
         }
         closers.clear()
       },
     })
-    const { pacer, ender, client, cleanup, dead, isCleaned } = stream
+    if (!isCleaned()) {
+      keepalive = setInterval(() => {
+        if (!authorized()) { client.close(); return }
+        if (pacer.isReplaying()) return
+        pacer.writeRaw(': keepalive\n\n')
+      }, SSE_KEEPALIVE_MS)
+      keepalive.unref?.()
+    }
     const writeEvent = (event, data, id, opts) => {
       if (!authorized()) { client.close(); return }
       if (dead()) { cleanup(); return }
