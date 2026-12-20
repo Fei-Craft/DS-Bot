@@ -386,20 +386,19 @@ export function install(rt) {
     }
   }
 
-  // A deleted Bot leaves no browser state behind: close its session and drop the profile dir.
-  if (typeof rt.deleteBot === 'function') {
-    const originalDelete = rt.deleteBot.bind(rt)
-    rt.deleteBot = async (id) => {
-      const result = await originalDelete(id)
-      const activeHandle = rt.plugins?.getActiveMount?.('slot:browser')?.handle
-      if (typeof activeHandle?.drop === 'function') {
-        await activeHandle.drop(id).catch(() => {})
-      } else if (typeof activeMounted?.drop === 'function') {
-        await activeMounted.drop(id).catch(() => {})
-      } else {
-        await rm(join(profileRoot, String(id)), { recursive: true, force: true }).catch(() => {})
-      }
-      return result
+  // A deleted Bot leaves no browser state behind: close its session and drop the profile dir
+  // after roster.deleteBot finishes stopping turns and archiving sessions.
+  const offBotDelete = rt.onBotDelete?.(async (id) => {
+    const activeHandle = rt.plugins?.getActiveMount?.('slot:browser')?.handle
+    if (typeof activeHandle?.drop === 'function') {
+      await activeHandle.drop(id).catch(() => {})
+    } else if (typeof activeMounted?.drop === 'function') {
+      await activeMounted.drop(id).catch(() => {})
+    } else {
+      await rm(join(profileRoot, String(id)), { recursive: true, force: true }).catch(() => {})
     }
-  }
+  }, { after: true })
+  rt.ctx?.effect?.(() => () => {
+    offBotDelete?.()
+  }, 'ds-bot: browser plugins cleanup')
 }

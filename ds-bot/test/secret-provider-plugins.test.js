@@ -538,13 +538,18 @@ test('lock synchronously clears transient values, cuts in-flight resolution, and
   }
   const dispose = rt.secrets.registerProvider(driver)
   t.after(dispose)
+  const notifiedValues = []
+  const off = rt.onSecretsChanged(() => { notifiedValues.push(rt.secretValue('FAKE_TOTP')) })
+  t.after(off)
 
   const first = await rt.resolveExternalForBot('m1')
   assert.deepEqual(first, { resolved: 1, failed: 0, errors: {} })
   assert.equal(rt.secretValue('FAKE_TOTP'), 'code-1')
+  assert.deepEqual(notifiedValues, ['code-1'])
 
   const lockPromise = rt.secrets.secretProviderLock({ providerId: 'fakevault' }, { trusted: true })
   assert.equal(rt.secretValue('FAKE_TOTP'), undefined, 'lock clears the transient cache before the CLI returns')
+  assert.deepEqual(notifiedValues, ['code-1', undefined])
   assert.equal(rt.redactSecrets('code-1'), '[secret:FAKE_TOTP]')
   lockGate.resolve()
   const locked = await lockPromise
