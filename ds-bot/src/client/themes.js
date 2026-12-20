@@ -1,5 +1,5 @@
-import { isHex } from './inks.js'
-import { SHAPES, markupCache, maskCache, bumpShapeRevision } from './characters.js'
+import { isHex } from '../shared/inks.js'
+import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/characters.js'
 import { createSource } from './sources.js'
 import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.js'
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
@@ -184,6 +184,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
     '--bt-user': tokens.user, '--bt-user-ink': tokens.userInk,
     '--bt-tag-bg': tokens.tagBg, '--bt-tag-ink': tokens.tagInk,
     '--bt-warn': tokens.warn,
+    '--bt-danger-ink': tokens.dangerInk,
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
