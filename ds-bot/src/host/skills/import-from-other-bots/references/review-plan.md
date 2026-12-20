@@ -32,12 +32,12 @@ Memory itself refuses entries that look like keys (`bot_remember` / `bot_recall`
 
 Call these before proposing writes. Use their schemas and refusals. This is the idempotency check: a second run of the same export must skip facts that are already stored.
 
-- For each memory item, classify its destination below before deduplicating. Query `bot_recall` with that explicit `scope` and check the returned location against the intended resident file or topic. A match in another scope or placement is context, not a duplicate.
+- For each memory item, classify its destination below before deduplicating. Query `bot_recall` with that explicit `scope` and check the returned location against the intended resident file or topic. A match in another scope is context, not a duplicate. An exact match in another file in the same scope is a placement conflict: show its existing location and offer to keep it there or, if a supported move is available, move it with explicit approval. If the user wants a move that isn't supported, leave the row pending.
 - `list_bots` before creating or rewriting a Bot.
 - `list_capabilities` (and `name` when you need skill text) before saving a skill.
 - `list_connectors` for catalog names, connection status, and per-Bot access.
 - In your own chat, `list_secrets` for credential **names** already stored. Never print a value.
-- Before offering schedules for selection, compare title, prompt, and recurrence (including time zone) at the intended destination. Use `schedule_list` and, if needed, `schedule_view` in your own chat; for group schedules the tools do not show, ask the user to verify in **Settings → Scheduled tasks**. Skip exact matches and flag changes to existing schedules separately from new creates. If the destination cannot be checked, leave the row pending.
+- Before offering schedules for selection, compare title, prompt, and recurrence (including time zone) at the intended destination where visible. In your own chat, use `schedule_list` and, if needed, `schedule_view`. Skip confirmed exact matches and flag changes to existing schedules separately from new creates. If a current-group reminder matches the title and prompt but you cannot inspect its recurrence, label it **possible duplicate**, say what you could not verify, and ask the user to choose skip or create. Don't require a recurrence check in Settings.
 
 Private Bot memory is that Bot's and the user's. Do not read or copy it for another Bot.
 
@@ -60,7 +60,7 @@ Do not put incidental project details into resident `MEMORY.md`.
 | Recurring tasks and reminders | List only until the user picks rows. Then `schedule_create` (own chat) or `group_schedule_create` (current group), only if those tools are in the catalog | Neither create tool accepts a pause flag; do not create-then-pause |
 | Tool / connector / MCP / hook names | Reconnect list only: `request_connector` / `request_secret` when the user asks | Do **not** enable connectors, MCP servers, or hooks on your own |
 
-Mark each row: import, skip (already present), or ask. “Ask” covers name clashes, group or team memory, creating a Bot versus updating one, active instructions, and every scheduled task.
+Mark each row: import, skip (already present), or ask. “Ask” covers name clashes, memory placement conflicts, group or team memory, creating a Bot versus updating one, active instructions, and every scheduled task.
 
 ## 5. Show the plan, then wait
 

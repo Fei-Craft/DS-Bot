@@ -244,8 +244,25 @@ test('imports require complete JSON and deduplicate at the approved destination'
   assert.match(review, /bot_recall` with that explicit `scope` and check the returned location/)
   assert.match(write, /the same line in the approved scope and resident file or topic/)
   assert.match(review, /Before offering schedules for selection, compare title, prompt, and recurrence/)
-  assert.match(review, /group schedules the tools do not show, ask the user to verify in \*\*Settings → Scheduled tasks\*\*/)
   assert.match(write, /Skip exact matches \(including paused ones\); do not create a second task/)
+})
+
+test('same-scope matches in a different memory file require a placement decision', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /A match in another scope is context, not a duplicate/)
+  assert.match(review, /An exact match in another file in the same scope is a placement conflict: show its existing location/)
+  assert.match(review, /keep it there or, if a supported move is available, move it with explicit approval/)
+  assert.match(review, /If the user wants a move that isn't supported, leave the row pending/)
+  assert.match(write, /Do not delete and re-add the fact to move it/)
+})
+
+test('possible duplicate group reminders require a skip or create choice without a Settings check', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /matches the title and prompt but you cannot inspect its recurrence, label it \*\*possible duplicate\*\*/)
+  assert.match(review, /ask the user to choose skip or create\. Don't require a recurrence check in Settings/)
+  assert.match(write, /create only if the user explicitly chose create for that row; otherwise skip it/)
 })
 
 test('import skill docs name only real tools and never the old memory names', () => {
