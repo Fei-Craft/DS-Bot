@@ -245,6 +245,8 @@ export interface HostRuntime {
   /** @owner src/host/secrets.js */
   canUseSecret: any
   /** @owner src/host/capabilities.js */
+  capabilitiesReady: any
+  /** @owner src/host/capabilities.js */
   capabilitiesStateSaved: any
   /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
   capabilityDelete: any
