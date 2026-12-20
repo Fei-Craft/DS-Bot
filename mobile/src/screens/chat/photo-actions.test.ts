@@ -291,6 +291,15 @@ function mountViewer() {
   const bar = actions.slice(actions.indexOf('function PhotoActions('), actions.indexOf('\nconst styles ='))
   const saved: unknown[] = []
   const shared: unknown[] = []
+  const scrolls: { x: number; y: number; animated: boolean }[] = []
+  let viewportWidth = 400
+  let scrollRef: { current: unknown } | undefined
+  let sawScrollView = false
+  const scrollView = {
+    scrollTo: (opts: { x: number; y: number; animated: boolean }) => {
+      scrolls.push({ x: opts.x, y: opts.y, animated: opts.animated })
+    },
+  }
   const originalImageCache = new Map<string, CachedImage>()
   const previewImageCache = new Map<string, CachedImage>()
   const stores = new Map<string, ComponentStore>()
@@ -344,7 +353,14 @@ function mountViewer() {
   const renderNode = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(renderNode)
     if (!isElement(node)) return node
-    if (typeof node.type !== 'function') return { type: node.type, props: node.props, children: node.children.map(renderNode) }
+    if (typeof node.type !== 'function') {
+      if (node.type === 'ScrollView' && node.props.ref && typeof node.props.ref === 'object' && 'current' in node.props.ref) {
+        node.props.ref.current = scrollView
+        scrollRef = node.props.ref
+        sawScrollView = true
+      }
+      return { type: node.type, props: node.props, children: node.children.map(renderNode) }
+    }
     const name = (node.type as { name: string }).name
     const instanceKey = node.props.key !== undefined ? `${name}#${String(node.props.key)}` : name
     activeStoreKeys.add(instanceKey)
@@ -356,6 +372,7 @@ function mountViewer() {
     const pending = current.pending
     current = before
     const rendered = renderNode(out)
+    if (name === 'PhotoViewer' && !sawScrollView && scrollRef !== undefined) scrollRef.current = null
     if (!frozen) for (const run of pending.splice(0)) run()
     return rendered
   }
@@ -372,7 +389,7 @@ function mountViewer() {
     Image: 'Image',
     ActivityIndicator: 'ActivityIndicator',
     Text: 'Text',
-    Dimensions: { get: () => ({ width: 400 }) },
+    useWindowDimensions: () => ({ width: viewportWidth, height: 800, scale: 1, fontScale: 1 }),
     useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
     useTeam: () => ({ call: () => new Promise(() => {}), callBinary: undefined }),
     Haptics: { notificationAsync: async () => {}, NotificationFeedbackType: { Success: 'success', Error: 'error' } },
@@ -395,11 +412,14 @@ function mountViewer() {
   return {
     saved,
     shared,
+    scrolls,
+    setWidth: (next: number) => { viewportWidth = next },
     originals: originalImageCache,
     previews: previewImageCache,
     // `commit: false` is the frame the viewer shows before this render's effects run.
     frame: (open: unknown, commit = true) => {
       frozen = !commit
+      sawScrollView = false
       activeStoreKeys = new Set<string>()
       const tree = renderNode(createElement(screen.PhotoViewer, { open, onClose: () => {} }))
       if (!frozen) {
@@ -458,4 +478,85 @@ test('opening the viewer on a photo acts on that photo from its first frame and 
   // it keeps its preview, as a page that is not open does.
   const shown = pressablesOf(second).flatMap(node => node.children).filter(isElement).filter(node => node.type === 'Image')
   assert.deepEqual(shown.map(node => node.props.source.uri), ['data:image/png;base64,PREVIEW-A', 'data:image/jpeg;base64,BBB'])
+})
+
+const C = { attachmentId: 'c', name: 'third.png' }
+
+test('opening on a non-zero photo scrolls programmatically once per open session and preserves user swipes', () => {
+  const viewer = mountViewer()
+  const openSecond = { sessionId: 's1', refs: [A, B, C], index: 1 }
+  const first = viewer.frame(openSecond)
+  const scroll = pressablesOf(first).find(node => node.type === 'ScrollView')!
+  assert.deepEqual(plain(scroll.props.contentOffset), { x: 400, y: 0 })
+  assert.deepEqual(viewer.scrolls, [])
+
+  // Initial layout aligns the Android pager to open.index; a subsequent content-size event does not repeat it.
+  scroll.props.onLayout({ nativeEvent: { layout: { width: 400 } } })
+  scroll.props.onContentSizeChange(1200, 800)
+  assert.deepEqual(viewer.scrolls, [{ x: 400, y: 0, animated: false }])
+
+  // Swiping to the third photo and receiving later layout/content-size events must not snap back to open.index.
+  scroll.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } })
+  const swiped = viewer.frame(openSecond)
+  assert.ok(textsOf(swiped).includes('3 / 3'))
+  const scrollAfterSwipe = pressablesOf(swiped).find(node => node.type === 'ScrollView')!
+  scrollAfterSwipe.props.onLayout({ nativeEvent: { layout: { width: 400 } } })
+  scrollAfterSwipe.props.onContentSizeChange(1200, 800)
+  assert.deepEqual(viewer.scrolls, [{ x: 400, y: 0, animated: false }])
+
+  // Closing and rapidly re-opening on another photo resets the alignment ref for the new session.
+  viewer.frame(null)
+  const reopenThird = { sessionId: 's1', refs: [A, B, C], index: 2 }
+  const reopened = viewer.frame(reopenThird)
+  const reopenedScroll = pressablesOf(reopened).find(node => node.type === 'ScrollView')!
+  reopenedScroll.props.onContentSizeChange(1200, 800)
+  assert.deepEqual(viewer.scrolls, [
+    { x: 400, y: 0, animated: false },
+    { x: 800, y: 0, animated: false },
+  ])
+})
+
+test('resizing the viewport realigns the active photo and skips non-positive widths', () => {
+  const viewer = mountViewer()
+  viewer.setWidth(0)
+  const openSecond = { sessionId: 's1', refs: [A, B, C], index: 1 }
+  const zeroTree = viewer.frame(openSecond)
+  const zeroScroll = pressablesOf(zeroTree).find(node => node.type === 'ScrollView')!
+  zeroScroll.props.onLayout({ nativeEvent: { layout: { width: 0 } } })
+  zeroScroll.props.onContentSizeChange(0, 0)
+  zeroScroll.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } })
+  assert.deepEqual(viewer.scrolls, [])
+  assert.ok(textsOf(viewer.frame(openSecond)).includes('2 / 3'))
+
+  // Once layout reports a positive width, the viewer aligns to open.index.
+  viewer.setWidth(400)
+  const readyTree = viewer.frame(openSecond)
+  assert.deepEqual(viewer.scrolls, [{ x: 400, y: 0, animated: false }])
+
+  // Swipe to the third photo, then rotate/resize the window: the pager must realign to `at * newWidth`.
+  const readyScroll = pressablesOf(readyTree).find(node => node.type === 'ScrollView')!
+  readyScroll.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } })
+  assert.ok(textsOf(viewer.frame(openSecond)).includes('3 / 3'))
+
+  viewer.setWidth(800)
+  const resized = viewer.frame(openSecond)
+  assert.deepEqual(viewer.scrolls, [
+    { x: 400, y: 0, animated: false },
+    { x: 1600, y: 0, animated: false },
+  ])
+  const pages = pressablesOf(resized).filter(node => node.type === 'Pressable' && node.props.style?.flex === 1)
+  assert.deepEqual(pages.map(node => node.props.style.width), [800, 800, 800])
+})
+
+test('momentum scroll offsets clamp to valid page bounds', () => {
+  const viewer = mountViewer()
+  const openFirst = { sessionId: 's1', refs: [A, B], index: 0 }
+  const initial = viewer.frame(openFirst)
+  const scroll = pressablesOf(initial).find(node => node.type === 'ScrollView')!
+
+  scroll.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: -300 } } })
+  assert.ok(textsOf(viewer.frame(openFirst)).includes('1 / 2'))
+
+  scroll.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 9999 } } })
+  assert.ok(textsOf(viewer.frame(openFirst)).includes('2 / 2'))
 })
