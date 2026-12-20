@@ -12,6 +12,8 @@
 export interface StreamingFrame {
   sessionId?: string
   attemptId?: string
+  turn?: number
+  step?: number
   phase?: string
   text?: string
 }
@@ -20,6 +22,7 @@ export interface StreamingStore {
   feed(event: string, data?: StreamingFrame): void
   subscribeText(listener: () => void): () => void
   subscribeActive(listener: () => void): () => void
+  getAddress(): Pick<StreamingFrame, 'turn' | 'step'> | undefined
   getSnapshot(): string
   getActive(): boolean
   clear(): void
@@ -27,7 +30,7 @@ export interface StreamingStore {
 
 export function createStreamingStore(sessionId: string): StreamingStore {
   // Each attempt is its own reply part; the saved message shows them as separate bubbles.
-  const attempts = new Map<string, string>()
+  const attempts = new Map<string, { text: string; address?: Pick<StreamingFrame, 'turn' | 'step'> }>()
   const textListeners = new Set<() => void>()
   const activeListeners = new Set<() => void>()
   let text = ''
@@ -40,7 +43,7 @@ export function createStreamingStore(sessionId: string): StreamingStore {
     if (next) for (const listener of textListeners) listener()
   }
 
-  const join = () => [...attempts.values()].filter(part => part !== '').join('\n\n')
+  const join = () => [...attempts.values()].map(part => part.text).filter(Boolean).join('\n\n')
 
   return {
     feed(event, data) {
@@ -53,9 +56,13 @@ export function createStreamingStore(sessionId: string): StreamingStore {
       }
       if (event !== 'stream' || data?.sessionId !== sessionId || typeof data.attemptId !== 'string') return
       const attemptId = data.attemptId
-      if (data.phase === 'start') attempts.set(attemptId, '')
-      else if (typeof data.text === 'string') attempts.set(attemptId, (attempts.get(attemptId) ?? '') + data.text)
-      else if (data.phase === 'end') attempts.delete(attemptId)
+      if (data.phase === 'start') {
+        attempts.set(attemptId, { text: '', address: { turn: data.turn, step: data.step } })
+      } else if (typeof data.text === 'string') {
+        const attempt = attempts.get(attemptId)
+        if (attempt) attempt.text += data.text
+        else attempts.set(attemptId, { text: data.text })
+      } else if (data.phase === 'end') attempts.delete(attemptId)
       else return
       const next = join()
       const changed = next !== text
@@ -82,6 +89,13 @@ export function createStreamingStore(sessionId: string): StreamingStore {
     subscribeActive(listener) {
       activeListeners.add(listener)
       return () => { activeListeners.delete(listener) }
+    },
+    getAddress() {
+      // The text channel ignores empty attempts, so they cannot change the
+      // identity of a visible reply without a corresponding text notification.
+      if (attempts.size === 1) return attempts.values().next().value?.address
+      const visible = [...attempts.values()].filter(part => part.text !== '')
+      return visible.length === 1 ? visible[0].address : undefined
     },
     getSnapshot: () => text,
     getActive: () => active,

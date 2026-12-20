@@ -778,3 +778,28 @@ test('HTTP feed stamps per-seq block ordinal on multi-block messages including i
     ],
   )
 })
+
+test('stream starts and reconnects identify the same reply step as the saved card', async t => {
+  const { ctx, call, stop, routes } = start()
+  t.after(stop)
+  await call('state')
+  const connect = async () => {
+    const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed')))
+    assert.equal((await next()).event, 'hello')
+    return next
+  }
+  const next = await connect()
+  const agent = { id: 'm1c' }
+  const address = { turn: 8, step: 3 }
+  ctx.listeners.get('agent/assistant-stream').at(-1)({ agent, frame: { type: 'start', attemptId: 'a', ...address } })
+  const expected = { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'a', phase: 'start', ...address } }
+  assert.deepEqual(await next(), expected)
+  const replay = await connect()
+  assert.deepEqual(await replay(), expected)
+  const event = botMessage('card', 10, address.turn)
+  event.data.step = address.step
+  ctx.listeners.get('session/event').at(-2)(agent, event)
+  const { data } = await next()
+  assert.equal(data.item.turn, address.turn)
+  assert.equal(data.item.step, address.step)
+})

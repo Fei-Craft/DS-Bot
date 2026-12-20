@@ -1,0 +1,55 @@
+import { checkShownView, compileDeepUiLang, inputDefault, viewInputs } from '../../../../ds-bot/src/deep-view/core-lite.js'
+
+type Address = { turn?: number; step?: number; block?: number }
+
+// Feed attempts disappear when a saved row replaces the streaming row. Only
+// transfer edits when the host identified one unambiguous step in this chat.
+export function fenceAddress(item: Address, rowKey?: string): string | undefined {
+  if (Number.isInteger(item.turn) && Number.isInteger(item.step)) {
+    const block = item.block ?? Number(rowKey?.match(/#(\d+)$/)?.[1] ?? 0)
+    return JSON.stringify([item.turn, item.step, block])
+  }
+  return rowKey
+}
+
+export function compileMobileDeepViewFence(raw: string, streaming: boolean, owner: object) {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('{')) {
+    try {
+      const payload = JSON.parse(trimmed)
+      const checked = Object.hasOwn(payload, 'view') ? checkShownView(payload.title, payload.view) : checkShownView(undefined, payload)
+      return 'error' in checked ? null : checked
+    } catch {
+      return null
+    }
+  }
+  const compiled = compileDeepUiLang(raw, !streaming, owner)
+  return compiled.state === 'invalid' ? null : compiled.shown ?? null
+}
+
+// Keep only edits. New defaults and formula bindings can arrive after the
+// first usable control. Reject edits for a repurposed id or changed domain.
+export type FenceEdits = Map<string, { signature: string; value: unknown }>
+export function fenceInputs(root: unknown, edits: FenceEdits) {
+  const values = new Map<string, unknown>()
+  const signatures = new Map<string, string>()
+  for (const node of viewInputs(root)) {
+    const { id, type, label, min, max, step, unit, options, multi, allowCustom, maxLength, readOnly } = node
+    const signature = JSON.stringify([type, label, min, max, step, unit, options, multi, allowCustom, maxLength, readOnly])
+    const saved = edits.get(id)
+    signatures.set(id, signature)
+    values.set(id, saved?.signature === signature ? saved.value : inputDefault(node))
+  }
+  return {
+    values,
+    update(change: (prev: Map<string, unknown>) => Map<string, unknown>) {
+      const next = new Map(edits)
+      for (const [id, value] of change(values)) {
+        const signature = signatures.get(id)
+        if (signature !== undefined && !Object.is(values.get(id), value)) next.set(id, { signature, value })
+      }
+      return next
+    },
+  }
+}

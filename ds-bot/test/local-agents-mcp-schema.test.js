@@ -358,3 +358,18 @@ test('LocalAgentAdapter.ensureMcp wires spec.mcpSchemaBudget into LoopbackMcp (#
     await adapter.dispose()
   }
 })
+
+test('show_view gets space before optional tools without evicting coordination or exceeding the budget', () => {
+  const tools = [
+    makeSizedTool('delegate_work', 300),
+    ...Array.from({ length: 18 }, (_, i) => makeSizedTool(`helper_${i}`, 250)),
+    makeSizedTool('show_view', 2400),
+  ]
+  for (const budget of [5200, 2800]) {
+    const { tools: direct, deferred } = packMcpTools(tools, { schemaBudget: budget })
+    assert.ok(direct.some(tool => tool.name === 'delegate_work'))
+    assert.equal(direct.some(tool => tool.name === 'show_view'), budget === 5200)
+    assert.equal(deferred.some(tool => tool.name === 'show_view'), budget === 2800)
+    assert.ok(Buffer.byteLength(JSON.stringify(direct)) <= budget)
+  }
+})

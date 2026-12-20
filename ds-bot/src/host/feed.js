@@ -306,8 +306,15 @@ export function install(rt) {
       pruneWriting(now)
       const botId = rt.chatOwners.get(agent.id)
       if (botId === undefined || (state.exchangeTurns[agent.id] ?? []).includes(frame.turn)) return
-      writing.set(frame.attemptId, { botId, sessionId: agent.id, text: '', updatedAt: now })
-      publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start' })
+      // A saved reply has turn/step, but no transient stream attempt ID. Include
+      // the same address on start and replay so local card edits survive the handoff.
+      const target = { botId, sessionId: agent.id }
+      if (Number.isInteger(frame.turn) && Number.isInteger(frame.step)) {
+        target.turn = frame.turn
+        target.step = frame.step
+      }
+      writing.set(frame.attemptId, { ...target, text: '', updatedAt: now })
+      publish('stream', { ...target, attemptId: frame.attemptId, phase: 'start' })
       return
     }
     const target = writing.get(frame.attemptId)

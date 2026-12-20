@@ -90,6 +90,8 @@ const DEFAULT_CORE_TOOLS = [
   'group_schedule_create',
   'schedule_create',
   'schedule_list',
+  // Keep a view callable when it fits after coordination and approval tools.
+  'show_view',
 ]
 
 // Several CLIs refuse schemas with unions, refs or const, so every schema is

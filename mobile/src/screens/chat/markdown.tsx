@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Clipboard from 'expo-clipboard'
 import Svg, { Defs, LinearGradient, Rect, Stop, SvgXml } from 'react-native-svg'
 import { lexer, type Token, type Tokens } from 'marked'
-import { checkShownView, compileDeepUiLang } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import { compileMobileDeepViewFence } from './deep-view-fence.ts'
 import { isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../../../../ds-bot/src/deep-view/fence-languages.js'
 import { useTeam } from '../../team/context.tsx'
 import { fetchMarkdownImage, markdownImageCache, photoFromCachedImage, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
@@ -23,27 +23,10 @@ import {
 
 // Registered by `view.tsx` at load time so Markdown fences render through the canonical
 // `ViewCard` (`DeepViewCard`) without a circular import between `markdown.tsx` and `view.tsx`.
-type DeepViewFenceRenderProps = { title?: string; root: unknown; p: Palette; sessionId?: string }
+type DeepViewFenceRenderProps = { title?: string; root: unknown; p: Palette; sessionId?: string; fenceKey?: string }
 let renderDeepViewFenceCard: ((props: DeepViewFenceRenderProps) => React.ReactNode) | null = null
 export function registerDeepViewFenceRenderer(renderer: ((props: DeepViewFenceRenderProps) => React.ReactNode) | null) {
   renderDeepViewFenceCard = renderer
-}
-
-function compileMobileDeepViewFence(raw: string): { title: string; view: unknown } | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  if (trimmed.startsWith('{')) {
-    try {
-      const payload = JSON.parse(trimmed) as Record<string, unknown> | null
-      const hasView = payload !== null && typeof payload === 'object' && !Array.isArray(payload) && Object.hasOwn(payload, 'view')
-      const checked = checkShownView(hasView ? payload.title : undefined, hasView ? payload.view : payload)
-      return 'error' in checked ? null : { title: checked.title, view: checked.view }
-    } catch {
-      return null
-    }
-  }
-  const compiled = compileDeepUiLang(raw, true)
-  return compiled.state === 'complete' ? compiled.shown : null
 }
 
 // Markdown in Bot text: the marked lexer walks the block tokens; each block maps
@@ -81,8 +64,8 @@ export function tint(color: string, alpha: number): string {
 
 interface Ink { text: string; muted: string; line: string; fill: string; bg: string }
 
-export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 25, sessionId, botId }: {
-  text: string; p: Palette; textColor: string; bg?: string; fontSize?: number; lineHeight?: number; sessionId?: string; botId?: string
+export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 25, sessionId, botId, replyKey, streaming }: {
+  text: string; p: Palette; textColor: string; bg?: string; fontSize?: number; lineHeight?: number; sessionId?: string; botId?: string; replyKey?: string; streaming?: boolean
 }) {
   const blocks = tokensOf(text).filter(token => token.type !== 'space')
   const ink: Ink = { text: textColor, muted: tint(textColor, 0.48), line: tint(textColor, 0.14), fill: tint(textColor, 0.07), bg: bg ?? p.bubble }
@@ -90,7 +73,7 @@ export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 2
     <View>
       {blocks.map((token, index) => (
         <Block key={index} token={token} p={p} ink={ink} textColor={textColor} fs={fontSize} lh={lineHeight}
-          sessionId={sessionId} botId={botId} listDepth={0} first={index === 0} last={index === blocks.length - 1} />
+          sessionId={sessionId} botId={botId} fenceKey={replyKey && JSON.stringify([replyKey, index])} streaming={streaming} listDepth={0} first={index === 0} last={index === blocks.length - 1} />
       ))}
     </View>
   )
@@ -108,10 +91,11 @@ function tokenPlainText(tokens?: Token[]): string {
   return out
 }
 
-function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth = 0, first = false, last = false }: {
+function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, fenceKey, streaming = false, listDepth = 0, first = false, last = false }: {
   token: Token; p: Palette; ink: Ink; textColor: string; fs: number; lh: number
-  sessionId?: string; botId?: string; listDepth?: number; first?: boolean; last?: boolean
+  sessionId?: string; botId?: string; fenceKey?: string; streaming?: boolean; listDepth?: number; first?: boolean; last?: boolean
 }) {
+  const parser = useRef({})
   const base = { color: textColor, fontSize: fs, lineHeight: lh }
   const top = (gap: number) => (first ? 0 : gap)
   const bottom = (gap: number) => (last ? 0 : gap)
@@ -151,14 +135,15 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth =
         )
       }
       if (isDeepViewFenceLanguage(lang) && renderDeepViewFenceCard !== null) {
-        const shown = compileMobileDeepViewFence(code.text)
+        const shown = compileMobileDeepViewFence(code.text, streaming, parser.current)
         if (shown !== null) {
           return (
             <View style={{ marginTop: top(6), marginBottom: bottom(6) }}>
-              {renderDeepViewFenceCard({ title: shown.title || undefined, root: shown.view, p, sessionId })}
+              {renderDeepViewFenceCard({ title: shown.title || undefined, root: shown.view, p, sessionId, fenceKey })}
             </View>
           )
         }
+        if (streaming) return <Text style={[typeScale.caption, { color: p.ink3 }]}>…</Text>
       }
       return (
         <View style={{ backgroundColor: ink.fill, borderRadius: radius.input, marginTop: top(6), marginBottom: bottom(6), borderWidth: 1, borderColor: ink.line, overflow: 'hidden' }}>
@@ -183,7 +168,7 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth =
                 <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                   {info.tokens.map((inner, bi) => (
                     <Block key={bi} token={inner} p={p} ink={ink} textColor={textColor} fs={fs} lh={lh}
-                      sessionId={sessionId} botId={botId} listDepth={listDepth + 1} first={bi === 0} last={bi === info.tokens.length - 1} />
+                      sessionId={sessionId} botId={botId} streaming={streaming} fenceKey={fenceKey && `${fenceKey}/l${index}/${bi}`} listDepth={listDepth + 1} first={bi === 0} last={bi === info.tokens.length - 1} />
                   ))}
                 </View>
               </View>
@@ -198,7 +183,7 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth =
         <View style={{ borderLeftWidth: 3, borderLeftColor: ink.line, paddingLeft: 10, marginTop: top(6), marginBottom: bottom(6) }}>
           {innerTokens.map((inner, index) => (
             <Block key={index} token={inner} p={p} ink={ink} textColor={textColor} fs={fs} lh={lh}
-              sessionId={sessionId} botId={botId} listDepth={listDepth} first={index === 0} last={index === innerTokens.length - 1} />
+              sessionId={sessionId} botId={botId} streaming={streaming} fenceKey={fenceKey && `${fenceKey}/q${index}`} listDepth={listDepth} first={index === 0} last={index === innerTokens.length - 1} />
           ))}
         </View>
       )
