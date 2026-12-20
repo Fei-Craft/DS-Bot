@@ -2769,7 +2769,7 @@ export function createRunCoordinator(rt, auth) {
       }
       delete state.views[action.sessionId]
       try {
-        await rt.ensureCapabilities(action.sessionId)
+        await rt.ensureCapabilities(action.sessionId, { visible: true })
         const agent = await rt.resolveAgent(action.sessionId)
         agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }))
         await ctx.sessions.flush(agent.session)

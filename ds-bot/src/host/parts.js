@@ -45,6 +45,7 @@ import {
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
+import { isRelayToolCall } from './room-message.js'
 import { serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
@@ -7477,8 +7478,9 @@ export function install(rt) {
       }
       if (event.type === 'tool/call') {
         // A group_relay call's result is paired back to it by call id — the tool
-        // name is on the call, never on the result.
-        if (event.data?.name === 'group_relay') relayCalls.add(event.data?.callId)
+        // name is on the call, never on the result. In PTC sessions, group relays
+        // run via synthesized `run_code` wrappers matched by `isRelayToolCall`.
+        if (isRelayToolCall(event)) relayCalls.add(event.data?.callId)
         // Hidden turns and refused calls never showed a display card. Closed cards
         // stay at the call that asked them, including in a hidden Bot-to-Bot turn.
         const named = event.data?.name
@@ -7836,7 +7838,7 @@ export function install(rt) {
       if (turn === undefined || !visibleAt(turn, eventIndex)) continue
       if (event.type === 'tool/call') {
         const name = event.data?.name
-        if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || name === 'group_relay') continue
+        if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || isRelayToolCall(event)) continue
         const list = byTurn.get(turn) ?? byTurn.set(turn, []).get(turn)
         list.push({ callId: event.data?.callId ?? null, name, label: toolLabel(name) ?? null })
         continue
@@ -8463,6 +8465,9 @@ export function install(rt) {
         }
         return
       }
+      // Carry the verified revision onto the pending snapshot so a synchronous
+      // shutdown flush after this point preserves it instead of dropping revision.
+      pendingEntry.revision = resolvedRevision
       const payload = JSON.stringify({
         ...snapshot,
         ...(typeof resolvedRevision === 'string' && resolvedRevision !== '' ? { revision: resolvedRevision } : {}),
@@ -8480,8 +8485,15 @@ export function install(rt) {
         tempMayExist = true
         await writeTailTemp(temp, payload, checkChild)
         // replaceFile runs checkChild with no await before every rename attempt, Windows retries included.
-        await replaceFile(temp, target, checkChild, { sync: true })
-        tempMayExist = false
+        // Clear tempMayExist and pendingTailSnapshots synchronously inside onReplaced so no
+        // microtask gap remains between renameSync and a concurrent disposeChatTails().
+        await replaceFile(temp, target, checkChild, {
+          sync: true,
+          onReplaced: () => {
+            tempMayExist = false
+            if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+          },
+        })
       } catch (error) {
         // Remove our temp only while chat-tails is still the directory it was made in.
         if (tempMayExist && error?.code !== 'EEXIST' && guard?.isSame() && holdsTailLease(lease, `tail:${botId}`)) {
@@ -10016,10 +10028,10 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       }
-      const explicitMissing = resolveError?.code === 'session/not-found'
-        || resolveError?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
-        || resolveError?.name === 'SessionPersistenceNotFoundError'
-      let missing = explicitMissing
+      const isExplicitMissingError = error => error?.code === 'session/not-found'
+        || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+        || error?.name === 'SessionPersistenceNotFoundError'
+      let missing = isExplicitMissingError(resolveError)
       if (!missing && isMissingSessionError(resolveError)) {
         // Message-only missing match (e.g. codeless startup error mentioning "session"
         // and "not found"): verify via passive read-only lookup before replacing.
@@ -10027,16 +10039,21 @@ export function install(rt) {
         const persistence = serviceOf(ctx, 'sessionPersistence')
         if (typeof controller?.events === 'function') {
           try {
-            await controller.events({ address: { kind: 'session', sessionId: lostId }, maxMessages: 1 })
+            await controller.events({ address: { kind: 'session', sessionId: lostId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
             missing = false
+            rt.clearCorruptSession?.(lostId)
           } catch (probeError) {
             missing = isMissingSessionError(probeError)
           }
         } else if (typeof persistence?.stat === 'function') {
-          const stat = await persistence.stat(lostId).catch(() => undefined)
-          missing = stat === undefined
+          try {
+            const stat = await persistence.stat(lostId)
+            missing = stat === undefined
+          } catch (statError) {
+            missing = statError?.code === 'ENOENT' || isExplicitMissingError(statError)
+          }
         } else {
-          missing = true
+          missing = false
         }
       }
       let sourceCorrupt = false
@@ -10049,7 +10066,8 @@ export function install(rt) {
           // A message-only match without an explicit DSH corruption code/name must never
           // trust a cached `unverified`/`unknown` quarantine entry that `resolveAgent`
           // itself may have synthesized for this same startup failure. Require either
-          // concrete structural corruption or an independent passive log read check.
+          // concrete structural corruption or an independent passive log read that
+          // explicitly confirms DSH corruption (even when no local log path is available).
           const isStructuralCorrupt = rec => rec !== undefined
             && (rec.status === 'repairable' || rec.status === 'unrepairable' || rec.status === 'parse-error')
           const existing = rt.corruptSessionOf?.(lostId)
@@ -10057,7 +10075,7 @@ export function install(rt) {
             sourceCorrupt = true
           } else {
             const confirmed = await rt.inspectCorruptSession?.(lostId, { bypassCache: true })
-            sourceCorrupt = confirmed !== undefined && confirmed.status !== 'unknown'
+            sourceCorrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
           }
         }
         if (!sourceCorrupt) throw resolveError

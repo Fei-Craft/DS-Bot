@@ -2920,8 +2920,8 @@ test('outside-workspace read, media streaming, and reveal work while fencing pro
   mkdirSync(extraDir, { recursive: true })
   const extraClip = join(extraDir, 'clip.mp4')
   writeFileSync(extraClip, mp4Bytes)
-  const realExtraDir = realpathSync(extraDir)
-  const realExtraClip = realpathSync(extraClip)
+  const realExtraDir = realpathSync.native(extraDir)
+  const realExtraClip = realpathSync.native(extraClip)
   const { rt: protectedWithExtraRt } = createRuntime(join(base, 'separate-team'), {
     dshHome,
     config: { ownWindow: true },

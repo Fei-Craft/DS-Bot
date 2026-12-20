@@ -95,11 +95,13 @@ test('roomTitle localizes only the host-generated You prefix', () => {
 
 test('workPhrase and weekdayShort localize tool activity and schedule weekdays', () => {
   setLang('zh')
+  assert.equal(workPhrase({ tool: 'capabilities' }), '正在准备工具')
   assert.equal(workPhrase({ tool: 'run_shell_command', target: 'npm test' }), '运行命令 · npm test')
   assert.equal(weekdayShort(1), '一')
   assert.equal(weekdayShort(7), '日')
 
   setLang('en')
+  assert.equal(workPhrase({ tool: 'capabilities' }), 'Preparing tools')
   assert.equal(workPhrase({ tool: 'run_shell_command', target: 'npm test' }), 'Running shell commands · npm test')
   assert.equal(weekdayShort(1), 'Mon')
   assert.equal(weekdayShort(7), 'Sun')

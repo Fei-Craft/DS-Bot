@@ -17,6 +17,7 @@ import {
   buildSessionRecoveryCommands,
   isCorruptSessionError,
 } from '../src/shared/session-corruption.js'
+import { isCorruptSessionError as isRepairCorruptSessionError } from '../src/host/session-log-repair.js'
 import { SessionRecoveryCard, SessionRecoveryTail } from '../src/client/session-recovery-card.js'
 import { TAIL_ORDER, defineRequestKinds, makeTailContext, probeSessionRecovery, visibleKinds } from '../src/client/request-registry.js'
 import { SESSION_ROUTE } from '../src/host/session-follow.js'
@@ -670,11 +671,13 @@ test('recover-session replaces a corrupt Bot foreground session with a fresh cha
 })
 
 test('recover-session refuses to replace a usable foreground session on unrelated errors mentioning corrupt text', async (t) => {
-  assert.equal(isCorruptSessionError(Object.assign(new Error('token cache is corrupt'), { code: 'EACCES' })), false)
-  assert.equal(isCorruptSessionError(Object.assign(new Error('plugin state is corrupt'), { code: 'bot/custom' })), false)
-  assert.equal(isCorruptSessionError({ code: 'gateway/internal', message: 'stored log is corrupt: SessionFormatError: bad frame' }), true)
-  assert.equal(isCorruptSessionError({ code: 'SESSION_QUERY_CORRUPT_SESSION', message: 'stored session "s1" is corrupt: SessionFormatError: bad frame' }), true)
-  assert.equal(isCorruptSessionError({ code: 'SESSION_QUERY_CORRUPT_SESSION' }), false)
+  for (const check of [isCorruptSessionError, isRepairCorruptSessionError]) {
+    assert.equal(check(Object.assign(new Error('token cache is corrupt'), { code: 'EACCES' })), false)
+    assert.equal(check(Object.assign(new Error('plugin state is corrupt'), { code: 'bot/custom' })), false)
+    assert.equal(check({ code: 'gateway/internal', message: 'stored log is corrupt: SessionFormatError: bad frame' }), true)
+    assert.equal(check({ code: 'SESSION_QUERY_CORRUPT_SESSION', message: 'stored session "s1" is corrupt: SessionFormatError: bad frame' }), true)
+    assert.equal(check({ code: 'SESSION_QUERY_CORRUPT_SESSION' }), false)
+  }
 
   const home = mkdtempSync(join(tmpdir(), 'dsb-4148-recover-guard-'))
   let ctx
@@ -713,6 +716,8 @@ test('recover-session refuses to replace a usable foreground session on unrelate
 
   let createdSeq = 0
   let resolveMode = 'eacces'
+  let eventsMode = 'ok'
+  const seenSignals = []
   const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
   ctx = fakeContext()
   ctx.workspaceRegistry = {
@@ -727,7 +732,21 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   }
   ctx.sessionController = {
     create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
-    events: async () => ({ cursor: 1, records: [], hasMore: false }),
+    events: async (_req, signal) => {
+      seenSignals.push(signal)
+      if (eventsMode === 'message-only-corrupt') {
+        throw new Error('startup plugin threw SessionFormatError while booting')
+      }
+      if (eventsMode === 'eacces-corrupt') {
+        throw Object.assign(new Error('cache is corrupt'), { code: 'EACCES' })
+      }
+      if (eventsMode === 'timeout') {
+        const err = new Error('The operation was aborted due to timeout')
+        err.name = 'TimeoutError'
+        throw err
+      }
+      return { cursor: 1, records: [], hasMore: false }
+    },
     resolveAgent: async (id) => {
       if (resolveMode === 'eacces') {
         return { error: Object.assign(new Error('cache is corrupt'), { code: 'EACCES' }) }
@@ -765,7 +784,9 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   const rt = apply(ctx, { home })
   await rt.load()
 
-  // 1) Explicit unrelated code with "is corrupt" text must NOT replace the foreground session.
+  // 1) Explicit unrelated code with "is corrupt" text must NOT replace the foreground session,
+  //    even when events() also rejects with the same unrelated code.
+  eventsMode = 'eacces-corrupt'
   const eaccesRes = await rt.channelCall('recover-session', { botId: 'm1' })
   assert.equal(eaccesRes.ok, false)
   assert.equal(createdSeq, 0)
@@ -773,6 +794,7 @@ test('recover-session refuses to replace a usable foreground session on unrelate
 
   // 2) Codeless message-only "is corrupt" error without quarantine or log-inspection proof must NOT replace.
   resolveMode = 'codeless-unrelated'
+  eventsMode = 'ok'
   const codelessRes = await rt.channelCall('recover-session', { botId: 'm1' })
   assert.equal(codelessRes.ok, false)
   assert.equal(createdSeq, 0)
@@ -781,22 +803,48 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   // 3) Valid log + non-persistence startup error whose text hits SessionFormatError fallback
   //    must NOT treat the self-generated `unverified` quarantine record as independent proof.
   resolveMode = 'startup-format-text'
+  eventsMode = 'ok'
   const startupRes = await rt.channelCall('recover-session', { botId: 'm1' })
   assert.equal(startupRes.ok, false)
   assert.equal(createdSeq, 0, 'startup error on a readable log must never replace the foreground session')
   assert.equal(rt.chatOf('m1'), 's-healthy-bot')
   assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'passive events success must clear the false unverified quarantine')
+  assert.ok(seenSignals.at(-1) instanceof AbortSignal, 'inspectCorruptSession events probe must pass an AbortSignal')
+
+  // 3a) Same message-only corrupt text thrown by BOTH resolveAgent and events() on a structurally
+  //     valid log must still refuse to replace the foreground session.
+  eventsMode = 'message-only-corrupt'
+  const bothMsgRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(bothMsgRes.ok, false)
+  assert.equal(createdSeq, 0, 'non-explicit message-only corrupt probe error on valid log must not replace')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
 
   // 3b) Valid log + codeless startup error matching loose `session ... not found` text
-  //     must NOT bypass protection via the missing-session branch.
+  //     must NOT bypass protection via the missing-session branch, and probe success must
+  //     clear any stale quarantine record while passing an AbortSignal timeout.
   resolveMode = 'startup-missing-text'
+  eventsMode = 'ok'
+  await rt.noteCorruptSession('s-healthy-bot', new Error('stale startup error'))
+  assert.ok(rt.corruptSessionOf('s-healthy-bot'), 'precondition: stale quarantine seeded')
+  const signalsBefore = seenSignals.length
   const startupMissingRes = await rt.channelCall('recover-session', { botId: 'm1' })
   assert.equal(startupMissingRes.ok, false)
   assert.equal(createdSeq, 0, 'startup error matching loose missing regex must never replace a readable session')
   assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+  assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'successful missing probe must clear stale quarantine')
+  assert.equal(seenSignals.length, signalsBefore + 1)
+  assert.ok(seenSignals.at(-1) instanceof AbortSignal, 'missing events probe must pass an AbortSignal')
+
+  // 3c) Timeout from the missing events probe must fail conservatively without replacing.
+  eventsMode = 'timeout'
+  const timeoutRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(timeoutRes.ok, false)
+  assert.equal(createdSeq, 0, 'missing probe timeout must not replace the foreground session')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
 
   // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
+  eventsMode = 'ok'
   const origSave = rt.save
   rt.save = async () => { throw new Error('disk state is corrupt') }
   try {
@@ -807,6 +855,214 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   } finally {
     rt.save = origSave
   }
+})
+
+test('recover-session recovers pathless corrupt session confirmed by events while refusing cached unknown alone', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-pathless-corrupt-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: {
+        id: 'm1',
+        sessionId: 's-pathless-corrupt',
+        name: 'Chief',
+        createdAt: 1,
+      },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let createdSeq = 0
+  let eventsMode = 'ok'
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    events: async () => {
+      if (eventsMode === 'corrupt-code') {
+        throw Object.assign(new Error('stored session "s-pathless-corrupt" is corrupt'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
+      }
+      if (eventsMode === 'message-only-corrupt') {
+        throw new Error('startup plugin threw SessionFormatError while booting')
+      }
+      return { cursor: 1, records: [], hasMore: false }
+    },
+    resolveAgent: async (id) => {
+      if (id === 's-pathless-corrupt') {
+        // Real DSH session-controller wraps SESSION_QUERY_CORRUPT_SESSION into gateway/internal.
+        return { error: Object.assign(new Error('stored session "s-pathless-corrupt" is corrupt'), { code: 'gateway/internal' }) }
+      }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+  ctx.sessionPersistence = {
+    stat: async () => {
+      const err = new Error('corrupt persisted session metadata')
+      err.name = 'SessionPersistenceCorruptionError'
+      throw err
+    },
+  }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+
+  // Seed a cached pathless `unknown` quarantine record.
+  const cached = await rt.noteCorruptSession('s-pathless-corrupt', new Error('previous pathless failure'))
+  assert.equal(cached?.status, 'unknown')
+
+  // Cached `unknown` alone with healthy events must NOT replace the session.
+  const healthyProbeRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(healthyProbeRes.ok, false)
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('m1'), 's-pathless-corrupt')
+
+  // Cached `unknown` + non-explicit message-only events failure must NOT replace.
+  await rt.noteCorruptSession('s-pathless-corrupt', new Error('previous pathless failure'))
+  eventsMode = 'message-only-corrupt'
+  const weakProbeRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(weakProbeRes.ok, false)
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('m1'), 's-pathless-corrupt')
+
+  // Pathless explicit SESSION_QUERY_CORRUPT_SESSION from passive events MUST recover.
+  eventsMode = 'corrupt-code'
+  const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(recovered.ok, true)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+  assert.equal(rt.corruptSessionOf('s-pathless-corrupt'), undefined)
+})
+
+test('recover-session stat fallback without events does not treat stat failures or missing APIs as missing', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-stat-fallback-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: {
+        id: 'm1',
+        sessionId: 's-stat-fallback',
+        name: 'Chief',
+        createdAt: 1,
+      },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let createdSeq = 0
+  let statMode = 'eacces'
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    // Intentionally omit `events` to exercise the fallback path.
+    resolveAgent: async (id) => {
+      if (id === 's-stat-fallback') {
+        return { error: new Error('Session startup failed: plugin not found') }
+      }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+  ctx.sessionPersistence = {
+    stat: async () => {
+      if (statMode === 'eacces') throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+      if (statMode === 'not-found-err') {
+        const err = new Error('missing session')
+        err.name = 'SessionPersistenceNotFoundError'
+        throw err
+      }
+      return undefined
+    },
+  }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+
+  // Stat failure (EACCES) must NOT replace the foreground session.
+  const eaccesRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(eaccesRes.ok, false)
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('m1'), 's-stat-fallback')
+
+  // Neither events nor stat available must NOT promote a codeless message match to missing.
+  const origPersistence = ctx.sessionPersistence
+  ctx.sessionPersistence = undefined
+  try {
+    const noApiRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(noApiRes.ok, false)
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('m1'), 's-stat-fallback')
+  } finally {
+    ctx.sessionPersistence = origPersistence
+  }
+
+  // Explicit not-found error from stat MUST allow recovery.
+  statMode = 'not-found-err'
+  const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(recovered.ok, true)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
 })
 
 test('SessionRecoveryCard ignores stale clipboard copy resolution after switching sessions', async (t) => {

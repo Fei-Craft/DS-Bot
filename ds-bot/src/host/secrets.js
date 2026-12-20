@@ -10,7 +10,7 @@ import { approveEscalation, ESCALATION_TARGETS, validateEscalationArgs } from '@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { VAULT_SHELL_TOOL } from './constants.js'
-import { TERMINAL_WORK_STATUSES } from './coordination-db.js'
+import { secretWaitTargetOf, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
@@ -1013,14 +1013,33 @@ export function install(rt) {
     }
   }
 
-  const cancelCoordSecretWait = (requestId, why = 'superseded') => {
+  const listMatchingOpenSecretWaits = (db, target, botId) => {
+    if (!target) return []
+    if (!target.hasExplicitId && (typeof botId !== 'string' || botId === '')) return []
+    const waits = db.listWaits({ kind: 'secret', status: 'open', targetId: target.targetId, limit: null })
+    if (target.hasExplicitId) return waits
+    return waits.filter(wait => db.getWork(wait.workId)?.botId === botId)
+  }
+
+  const cancelCoordSecretWait = (request, why = 'superseded', botId) => {
     const db = existingWritableCoordDb()
-    if (!db || !requestId) return
+    const target = secretWaitTargetOf(request)
+    if (!db || !target) return
     try {
-      const wait = db.listWaits({ kind: 'secret', status: 'open', targetId: `secret:${requestId}`, limit: 1 })[0]
-      if (wait !== undefined) {
-        db.resolveWait({ waitId: wait.waitId, status: 'cancelled', resolution: { requestId, reason: why }, wake: false })
-      }
+      db.transaction(() => {
+        const waits = listMatchingOpenSecretWaits(db, target, botId)
+        for (const wait of waits) {
+          db.resolveWait({
+            waitId: wait.waitId,
+            status: 'cancelled',
+            resolution: {
+              ...(target.hasExplicitId ? { requestId: target.key } : { name: target.key }),
+              reason: why,
+            },
+            wake: false,
+          })
+        }
+      })
     } catch { /* best-effort */ }
   }
 
@@ -1083,7 +1102,7 @@ export function install(rt) {
       && (wait === undefined || (work && !TERMINAL_WORK_STATUSES.has(work.status)))) return false
     settle(botId, request, 'canceled')
     delete request.answerPending
-    cancelCoordSecretWait(request.id, 'group_work_gone')
+    cancelCoordSecretWait(request, 'group_work_gone', botId)
     return true
   }
 
@@ -1196,14 +1215,14 @@ export function install(rt) {
     if (rt.botOf(botId) === undefined) return
     if (request?.roomId !== undefined) return deliverGroupAnswer(botId, request)
     const db = existingWritableCoordDb()
-    let wait
+    const target = secretWaitTargetOf(request)
     let delivered = false
     try {
       await rt.deliver({
         toId: botId,
         role: 'secret',
         text,
-        ...(request?.id ? { idempotencyKey: `secret:${request.id}` } : {}),
+        ...(target?.hasExplicitId ? { idempotencyKey: target.targetId } : {}),
         ...(request?.callId ? { callId: request.callId } : {}),
         ...(request?.rootCallId ? { rootCallId: request.rootCallId } : {}),
       })
@@ -1211,53 +1230,64 @@ export function install(rt) {
     } catch (error) {
       rt.warn('ds-bot: secret note to %s failed: %s', botId, error)
     }
-    if (!db || !request?.id) return
-    let wokeWorkId
+    if (!db || !target) return
+    const wokeWorkIds = new Set()
     try {
-      wait = db.listWaits({ kind: 'secret', status: 'open', targetId: `secret:${request.id}`, limit: 1 })[0]
-      if (wait !== undefined) {
+      db.transaction(() => {
+        const waits = listMatchingOpenSecretWaits(db, target, botId)
+        if (waits.length === 0) return
+        const foregroundWorkId = db.getForegroundWork(botId)?.workId
+        const answerWait = (foregroundWorkId !== undefined
+          ? waits.find(wait => wait.workId === foregroundWorkId)
+          : undefined) ?? waits[0]
         const renderedText = `[Secret card]\n${text}`
-        db.transaction(() => {
+        // A migrated request may block more than one work, but has only one answer.
+        for (const wait of waits) {
+          const isAnswerWait = wait === answerWait
+          const shouldWake = isAnswerWait
+            ? !delivered
+            : db.listInbox(wait.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
           const res = db.resolveWait({
             waitId: wait.waitId,
             status: status === 'canceled' ? 'cancelled' : 'resolved',
             resolution: {
-              requestId: request.id,
+              ...(target.hasExplicitId ? { requestId: target.key } : {}),
               name: request.name,
               status: status ?? request.status,
               ...(request.scope !== undefined ? { scope: request.scope } : {}),
             },
-            inboxMessage: {
+            inboxMessage: !isAnswerWait ? undefined : {
               kind: 'answer',
               senderAddress: 'user',
-              dedupKey: `secret:${request.id}`,
+              ...(target.hasExplicitId ? { dedupKey: target.targetId } : {}),
               bodyPreview: renderedText,
               payload: {
                 text,
                 renderedText,
                 role: 'secret',
                 secretName: request.name,
-                requestId: request.id,
+                ...(target.hasExplicitId ? { requestId: target.key } : {}),
                 status: status ?? request.status,
                 ...(request.callId ? { callId: request.callId } : {}),
                 ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
               },
             },
-            wake: !delivered,
+            wake: shouldWake,
           })
           if (delivered && res?.message?.seq !== undefined) {
             db.ackInboxSeq(wait.workId, res.message.seq)
           }
-          if (!delivered && res?.workWoken === true) {
-            wokeWorkId = wait.workId
+          if (res?.workWoken === true) {
+            wokeWorkIds.add(wait.workId)
           }
-        })
-      }
+        }
+      })
     } catch (error) {
-      rt.warn?.('ds-bot: resolving secret wait %s failed: %s', request.id, error?.message ?? error)
+      rt.warn?.('ds-bot: resolving secret wait %s failed: %s', target.key, error?.message ?? error)
+      return
     }
-    if (wokeWorkId !== undefined) {
-      void Promise.resolve(rt.kickScheduler?.({ botId, workId: wokeWorkId })).catch(() => {})
+    for (const workId of wokeWorkIds) {
+      void Promise.resolve(rt.kickScheduler?.({ botId, workId })).catch(() => {})
     }
   }
   const shellSecretEnvStatus = (botId, { group = false } = {}) => {
@@ -1307,7 +1337,7 @@ export function install(rt) {
         || (request.status !== 'pending' && request.answerPending !== true)) continue
       settle(botId, request, 'canceled')
       delete request.answerPending
-      cancelCoordSecretWait(request.id, 'group_session_removed')
+      cancelCoordSecretWait(request, 'group_session_removed', botId)
     }
   }
 
@@ -1345,7 +1375,7 @@ export function install(rt) {
       settle(botId, request, 'canceled')
       request.closedByStop = true
       delete request.answerPending
-      cancelCoordSecretWait(request.id, 'group_work_stopped')
+      cancelCoordSecretWait(request, 'group_work_stopped', botId)
       canceled = true
     }
     return canceled
@@ -2292,7 +2322,7 @@ export function install(rt) {
           && (roomId === undefined ? request.roomId === undefined : request.sessionId === id)) {
           request.status = 'canceled'
           request.settledAt = now
-          cancelCoordSecretWait(request.id, 'superseded')
+          cancelCoordSecretWait(request, 'superseded', bot.id)
         }
       }
       const entry = {

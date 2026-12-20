@@ -9,6 +9,7 @@
 import {
   buildSessionRecoveryCommands,
   isCorruptSessionError,
+  isExplicitCorruptSessionError,
 } from '../shared/session-corruption.js'
 import {
   extractRawLogPath,
@@ -19,6 +20,7 @@ import { serviceOf } from './services.js'
 
 const GUIDANCE_MARKER = 'ds-bot repair-session'
 const SESSION_ID_RE = /^[\w-]{1,128}$/
+const RECOVERY_PROBE_TIMEOUT_MS = 4_000
 const UNVERIFIED_REASON = 'Structural check found no known pattern, but DeepSeek Harness could not open this session. Run the strict check command offline to inspect the exact format error.'
 
 function buildGuidance({ logPath, status, repairable, violationSummary, checkCommand, repairCommand }) {
@@ -231,13 +233,20 @@ export function install(rt) {
     const controller = serviceOf(ctx, 'sessionController')
     if (typeof controller?.events === 'function') {
       try {
-        await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 })
+        await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(RECOVERY_PROBE_TIMEOUT_MS))
         if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
         return undefined
       } catch (probeError) {
         if (disposed || generationOf(sessionId) !== gen) return undefined
-        if (probeError?.code !== 'SESSION_QUERY_CORRUPT_SESSION' && !isCorruptSessionError(probeError)) return undefined
-        return inspectAndRecord(sessionId, probeError, { publish: true })
+        const explicitDshCorrupt = probeError?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+          || isExplicitCorruptSessionError(probeError)
+        if (!explicitDshCorrupt && !isCorruptSessionError(probeError)) return undefined
+        const record = await inspectAndRecord(sessionId, probeError, { publish: true })
+        // Keep live DSH corruption confirmation separate from cached structural status
+        // so callers never trust a cached `unknown` quarantine record on its own.
+        return record !== undefined && explicitDshCorrupt
+          ? { ...record, confirmedByDsh: true }
+          : record
       }
     }
 

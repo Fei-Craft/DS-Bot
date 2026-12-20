@@ -348,13 +348,48 @@ export function install(rt) {
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
       const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
-      return [
+      const lines = [
         'Bots:',
         ...bots.map(bot => botLine(bot, self, byName)),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
-      ].join('\n')
+      ]
+      if (rt.isMain(self) && !args.bot && !args.group && (state.sections ?? []).length > 0) {
+        const counts = rt.sectionEntryCounts?.() ?? new Map()
+        lines.push('', 'Sidebar sections:')
+        for (const section of state.sections ?? []) {
+          const count = counts.get(section.id) ?? 0
+          lines.push(`- "${section.name}" [${section.id}] — ${count} ${count === 1 ? 'entry' : 'entries'}${count === 0 ? ' (empty)' : ''}`)
+        }
+      }
+      return lines.join('\n')
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_section',
+    description: 'Main Bot only. Delete one empty sidebar section by its exact id from the Sidebar sections list in list_bots. It never moves or deletes entries; use the sidebar menu to ungroup a section that still has entries.',
+    parameters: {
+      section_id: { type: 'string', required: true, description: 'Exact section id in brackets after its name in the Sidebar sections list' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete sidebar sections.'
+      try {
+        const deleted = await rt.deleteEmptySection(args.section_id, { actorId: self })
+        return `Deleted empty sidebar section "${deleted.name}" [${deleted.id}].`
+      } catch (error) {
+        if (error?.code === 'SECTION_UNKNOWN') return error.message
+        if (error?.code === 'SECTION_FORBIDDEN') return error.message
+        if (error?.code === 'SECTION_NOT_EMPTY') {
+          const count = error.count ?? rt.sectionEntryCounts?.().get(args.section_id) ?? 0
+          return `Not deleted: section [${args.section_id}] still has ${count} ${count === 1 ? 'entry' : 'entries'}. Move its entries out first, or use the sidebar menu's Ungroup section to dissolve it.`
+        }
+        throw error
+      }
     },
   }))
 
@@ -2298,6 +2333,7 @@ export function install(rt) {
   let suppressMutationNotify = false
   let reapplyScheduled = false
   let externalToolsChanged = false
+  let externalToolsEpoch = 0
   const selfToolOpFrames = []
 
   // Cordis FiberState.DISPOSED = 4, FiberState.UNLOADING = 5 (const enum inlined as numbers).
@@ -2526,6 +2562,7 @@ export function install(rt) {
     }
     held.added?.delete(name)
     held.unlisted?.delete(name)
+    held.pluginExactChecked = undefined
     if (typeof dispose === 'function') {
       try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
     }
@@ -2545,6 +2582,7 @@ export function install(rt) {
       for (const lift of held.pluginLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.pluginLifts = []
       held.pluginDenied = new Set()
+      held.pluginExactChecked = undefined
       for (const dispose of held.disposers) {
         try { runSelfToolOp(() => dispose()) } catch (error) { rt.warn('ds-bot: a scoped tool of %s was not removed: %s', id, error) }
       }
@@ -3001,11 +3039,15 @@ export function install(rt) {
             }
           }
         }
-        if (scopedChanged) servedReader?.invalidate()
+        if (scopedChanged) {
+          held.pluginExactChecked = undefined
+          servedReader?.invalidate()
+        }
       }
 
       if (typeof agent.ctx?.tools?.restrict !== 'function') return false
       if (prefixes.length === 0 && exact.length === 0) {
+        held.pluginExactChecked = undefined
         if ((held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return false
         const prevLifts = held.pluginLifts ?? []
         const hadDenied = (held.pluginDenied?.size ?? 0) > 0
@@ -3015,6 +3057,13 @@ export function install(rt) {
         servedReader?.invalidate()
         return prevLifts.length > 0 || hadDenied
       }
+      const exactKey = prefixes.length === 0 ? [...exact].sort().join('\0') : undefined
+      if (exactKey !== undefined
+        && held.pluginExactChecked?.key === exactKey
+        && held.pluginExactChecked.epoch === externalToolsEpoch) {
+        return false
+      }
+      if (exactKey === undefined) held.pluginExactChecked = undefined
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // they are applied blind (a name nothing serves fails without effect),
@@ -3048,7 +3097,12 @@ export function install(rt) {
         }
       }
       const before = held.pluginDenied ?? new Set()
-      if (deny.size === before.size && [...deny].every(name => before.has(name))) return false
+      if (deny.size === before.size && [...deny].every(name => before.has(name))) {
+        if (exactKey !== undefined && rawServed !== undefined) {
+          held.pluginExactChecked = { key: exactKey, epoch: externalToolsEpoch }
+        }
+        return false
+      }
 
       const prevLifts = held.pluginLifts ?? []
       held.pluginLifts = []
@@ -3056,6 +3110,9 @@ export function install(rt) {
       for (const lift of prevLifts) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
 
       if (deny.size === 0) {
+        if (exactKey !== undefined && rawServed !== undefined) {
+          held.pluginExactChecked = { key: exactKey, epoch: externalToolsEpoch }
+        }
         if (prevLifts.length > 0) servedReader?.invalidate()
         return prevLifts.length > 0 || before.size > 0
       }
@@ -3075,6 +3132,9 @@ export function install(rt) {
         }
       }
       held.pluginDenied = applied
+      if (exactKey !== undefined && rawServed !== undefined) {
+        held.pluginExactChecked = { key: exactKey, epoch: externalToolsEpoch }
+      }
       if (prevLifts.length > 0) servedReader?.invalidate()
       else if (applied.size > 0) servedReader?.removeDenied(applied)
       return didLiftDenied(before, applied)
@@ -3223,8 +3283,9 @@ export function install(rt) {
         maskHiddenTools(agent, held, served, servedReader)
       })
     }
-    run('task tool mask', () => maskTaskGlobalTools(agent, held, servedReader))
+    const taskLifted = run('task tool mask', () => maskTaskGlobalTools(agent, held, servedReader))
     const connectorLifted = run('connector mask', () => maskConnectorTools(agent, held, servedReader))
+    if (taskLifted || connectorLifted) held.pluginExactChecked = undefined
     const pluginLifted = run('plugin mask', () => maskPluginTools(agent, held, servedReader))
     // If a later mask lifted a restriction, an earlier mask may not have seen the
     // tool while it was hidden. Re-run earlier masks once on this same agent so
@@ -3351,6 +3412,7 @@ export function install(rt) {
     // credit above. If a mask pass is in flight, mark dirty and let that pass
     // loop until clean so already-visited Bots still see the new tool. Otherwise
     // coalesce into one microtask; flushPendingToolMasks closes the window.
+    externalToolsEpoch += 1
     if (reapplying) {
       externalToolsChanged = true
       reapplyQueued = true

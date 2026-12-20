@@ -899,6 +899,47 @@ test('an approval line keeps its duration apart from the cut text, and the rail 
   assert.equal(fake.title, 'Lead\nWaiting for your answer · 1h 5m\nWaiting for Coder to hand back')
 })
 
+test('DM capabilities preparation marks sidebar, header, and details avatars working before running flips true', () => {
+  const bot = { id: 'b1', sessionId: 'b1-p2', name: 'Worker', createdAt: 1 }
+  const work = { bots: { b1: { since: START - 2_000, tool: 'capabilities' } }, waiting: {}, rooms: {}, approvals: [] }
+  const activity = { b1: 'working' }
+  const statusMap = new Map([['b1-p2', { running: false }]])
+
+  const sidebar = renderSidebar({ bots: [bot], work, activity, statusMap })
+  const [row] = walk(sidebar, node => node.props?.['data-bot-id'] === 'b1' && classes(node).includes('bt-row'))
+  const [sidebarMark] = walk(row, node => node.props?.['data-state'] !== undefined)
+  const [preview] = walk(row, node => classes(node).includes('bt-row-preview'))
+  assert.equal(sidebarMark?.props?.['data-state'], 'working', 'sidebar avatar must animate working during DM preparation')
+  assert.equal(textOf(preview), 'Preparing tools…', 'sidebar row must show localized Preparing tools line')
+
+  const roster = { bots: [bot], rooms: [], byId: { b1: bot, 'b1-p2': bot }, roomsById: {}, exchangeTurns: {}, mainBotId: null, mainBotIds: [] }
+  const commonHooks = {
+    roster,
+    actions: { ...noopActions, beginVisit() {}, endVisit() {}, toggleDetails() {}, closeOverlay() {} },
+    useRoster: select => select(roster),
+    useSessions: select => select({ ids: [], byId: {} }),
+    useSessionStatus: select => select(statusMap),
+    useActivity: select => select(activity),
+    useWork: select => select(work),
+    useMemoryNews: select => select({}),
+    useTurnClock: select => select({}),
+    useUi: select => select({ visits: {} }),
+    useLive: select => select({}),
+    useCards: select => select({}),
+    useBrowserHolds: select => select({}),
+    useBrowserTabs: select => select({}),
+    useBrowserPages: select => select({}),
+    useComputer: select => select({ asks: {}, holds: {} }),
+  }
+  const header = expand(react.createElement(HeaderPill, { sessionId: 'b1-p2', ...commonHooks }))
+  const [headerMark] = walk(header, node => node.props?.['data-state'] !== undefined)
+  assert.equal(headerMark?.props?.['data-state'], 'working', 'header pill avatar must reflect working during DM preparation')
+
+  const drawer = expand(react.createElement(DetailsDrawer, { sessionId: 'b1-p2', ...commonHooks }))
+  const [drawerMark] = walk(drawer, node => node.props?.['data-state'] !== undefined)
+  assert.equal(drawerMark?.props?.['data-state'], 'working', 'details drawer avatar must reflect working during DM preparation')
+})
+
 test('a Bot row shows its role beside the name and in the accessible label, and a Bot without a role shows neither', () => {
   const rowOf = bot => walk(renderSidebar({ bots: [bot] }), node => node.props?.['data-bot-id'] === bot.id && classes(node).includes('bt-row'))[0]
   const tagsOf = row => walk(row, node => classes(node).includes('bt-tag'))

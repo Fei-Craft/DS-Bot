@@ -1683,6 +1683,34 @@ export function install(rt) {
     else next[id] = value
     activity = next
   }
+  // Active pre-turn preparation per session (e.g. cold MCP tool startup before
+  // message injection). Reference-counted so concurrent waiters keep status visible
+  // in existing work/activity views until the last one settles, pushing a live feed
+  // update on state transitions because desktop clients do not poll live views.
+  /** @type {Map<string, {count:number, since:number}>} */
+  const preparing = new Map()
+  const beginPreparing = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return () => {}
+    let entry = preparing.get(sessionId)
+    let changed = false
+    if (entry === undefined) {
+      entry = { count: 0, since: Date.now() }
+      preparing.set(sessionId, entry)
+      changed = true
+    }
+    entry.count += 1
+    if (changed) rt.notifyLive?.()
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      entry.count -= 1
+      if (entry.count <= 0 && preparing.get(sessionId) === entry) {
+        preparing.delete(sessionId)
+        rt.notifyLive?.()
+      }
+    }
+  }
   // A line naming one of DS Bot's own team tools counts nothing here: its real
   // tool call is what DSH already tracks (shared with the adapter's own skip).
   const LOCAL_READ_TOOL = /^(?:read|view|cat|search|grep|glob|ls|find|list|fetch|browse|web_?search|web_?fetch|notebookread)\b/i
@@ -1877,6 +1905,7 @@ export function install(rt) {
     const text = `${deletedName} was deleted before it could answer your message.`
     const cancelReason = `${deletedName} was deleted before this work finished.`
     const waiting = new Map()
+    let clearedPreparing = false
     for (const id of sessionIds) {
       rt.abortRoomWaiters?.(id, { left: true })
       await stopSubagents(id)
@@ -1898,8 +1927,10 @@ export function install(rt) {
       stoppedToolJobSessions.delete(id)
       stoppedJobIdsBySession.delete(id)
       subagentJobParents.delete(id)
+      if (preparing.delete(id)) clearedPreparing = true
       setActivity(id, undefined)
     }
+    if (clearedPreparing) rt.notifyLive?.()
     // Stop all non-terminal SQLite works owned by this deleted Bot so parent callers wake immediately.
     const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const ownedExecutions = []
@@ -1983,9 +2014,19 @@ export function install(rt) {
 
   const activityView = () => {
     const merged = {}
+    const dmActive = new Set()
+    for (const [id, entry] of live) {
+      if (entry.turn === undefined || rt.groupOwners.has(id) || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
+      const botId = rt.chatOwners.get(id) ?? id
+      dmActive.add(botId)
+    }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
-      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) merged[rt.chatOwners.get(id) ?? id] = value
+      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+        const botId = rt.chatOwners.get(id) ?? id
+        merged[botId] = value
+        dmActive.add(botId)
+      }
     }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
@@ -2000,8 +2041,20 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs?.() ?? []) {
       if (isQuietEngineSwitch(job)) continue
-      if (job.roomId === undefined) merged[job.botId] = 'thinking'
-      else merged[job.botId ?? job.roomId] ??= 'thinking'
+      if (job.roomId === undefined) {
+        merged[job.botId] = 'thinking'
+        if (job.botId !== undefined) dmActive.add(job.botId)
+      } else {
+        merged[job.botId ?? job.roomId] ??= 'thinking'
+      }
+    }
+    for (const id of preparing.keys()) {
+      if (rt.taskOwners?.has(id)) continue
+      const owner = rt.groupOwners.get(id)
+      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      if (owner === undefined && !dmActive.has(botId)) merged[botId] = 'working'
+      else merged[botId] ??= 'working'
     }
     // Only answerable foreground DM approvals alert the Bot's own mascot; group approvals
     // live on the group row/island (#1623) and background task approvals live in the task deck.
@@ -2060,6 +2113,19 @@ export function install(rt) {
       if (job.roomId === undefined) bots[job.botId] = work
       else bots[job.botId] ??= work
     }
+    for (const [id, prep] of preparing) {
+      if (rt.taskOwners?.has(id)) continue
+      const owner = rt.groupOwners.get(id)
+      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      const existing = bots[botId]
+      if (existing !== undefined && (owner !== undefined || existing.roomId === undefined)) continue
+      bots[botId] = {
+        since: prep.since,
+        tool: 'capabilities',
+        ...(owner ? { roomId: owner.roomId } : {}),
+      }
+    }
     return bots
   }
 
@@ -2104,6 +2170,16 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs?.() ?? []) {
       if (job.roomId !== undefined && !isQuietEngineSwitch(job)) add(job.roomId, job.botId, { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.engine === true ? { engine: true } : {}), ...(job.botId === undefined ? { self: true } : {}) })
+    }
+    for (const [id, prep] of preparing) {
+      const owner = rt.groupOwners.get(id)
+      if (owner !== undefined) {
+        add(owner.roomId, owner.botId, {
+          since: prep.since,
+          tool: 'capabilities',
+          ...(prep.note ? { note: prep.note } : {}),
+        })
+      }
     }
     return rooms
   }
@@ -4236,6 +4312,7 @@ export function install(rt) {
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
     roomJobTurns.delete(sessionId)
+    if (preparing.delete(sessionId)) rt.notifyLive?.()
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     clearRunawayGuard(sessionId)
   }
@@ -4247,5 +4324,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }
