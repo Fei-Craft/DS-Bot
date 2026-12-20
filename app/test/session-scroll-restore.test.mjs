@@ -14,6 +14,7 @@ const entry = `
   import { Transcript, getCachedScrollPosition } from './chat-transcript.js'
   import './composer.css'
   import './app.css'
+  import './sidebar-slots.css'
   import './composer-classic.css'
   import './message-parity.css'
   import 'virtual:ds-bot-eager.css'
@@ -97,20 +98,21 @@ const entry = `
   const renderCurrent = () => {
     if (!currentProps) return
     const style = hidden ? { display: 'none' } : undefined
-    root.render(h('main', { className: 'dsb-main', style },
-      h('div', { className: 'dsb-chat' }, h(Transcript, {
-        ...currentProps,
-        scrollerRef,
-        hooks,
-        feed,
-        pending: [],
-        transcriptPending: [],
-      }))))
+    root.render(h('main', { className: 'dsb-main' },
+      h('div', { className: 'dsb-conversation-seat', style },
+        h('div', { className: 'dsb-chat' }, h(Transcript, {
+          ...currentProps,
+          scrollerRef,
+          hooks,
+          feed,
+          pending: [],
+          transcriptPending: [],
+        })))))
   }
   window.setHidden = value => {
     hidden = Boolean(value)
-    const main = document.querySelector('.dsb-main')
-    if (main) main.style.display = hidden ? 'none' : ''
+    const seat = document.querySelector('.dsb-conversation-seat')
+    if (seat) seat.style.display = hidden ? 'none' : ''
   }
   window.deliverPaged = (records, options = {}) => {
     const pageSize = Math.max(1, options.pageSize ?? 40)
@@ -821,4 +823,57 @@ test('PR #3859 R3: switching session during anchor paging stops further pages fo
   await page.waitForTimeout(400)
   const calls = await page.evaluate(() => window.pageCalls.length)
   assert.equal(calls, 1, `switch must stop further anchor paging for the old session, got ${calls} requests`)
+})
+
+test('PR #3859 R4: hiding the conversation seat before switching preserves the cached scroll position and anchor', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const saved = await leaveChat(page, prompts, 3000, 'event:45')
+  assert.ok(saved.messageId)
+  await openChat(page, 'A')
+  await deliver(page, prompts)
+  const restored = await position(page, saved.messageId)
+  assert.ok(!restored.following && Math.abs(restored.top - saved.top) <= 2
+    && restored.y !== null && Math.abs(restored.y - saved.y) <= 2, JSON.stringify({ saved, restored }))
+
+  // Simulate the conversation seat hidden by an open side panel before switching sessions.
+  await page.evaluate(() => window.setHidden(true))
+  await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight === 0)
+  await openChat(page, 'B')
+  await page.waitForTimeout(100)
+  await openChat(page, 'A', false, { hidden: false })
+  await deliver(page, prompts)
+  const after = await position(page, saved.messageId)
+  assert.ok(!after.following && Math.abs(after.top - saved.top) <= 2
+    && after.y !== null && Math.abs(after.y - saved.y) <= 2,
+    `hidden seat switch must preserve A cache, expected top ${saved.top} y ${saved.y}, got ${JSON.stringify(after)}`)
+})
+
+test('PR #3859 R4: a non-wheel upward scroll during anchor paging cancels the restore and stops issuing pages', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const mixed = historyOf(70, 'text', turn => turn > 60 ? 'tall-code' : 'text')
+  await leaveChat(page, mixed, end => Math.round(end * 0.1), 'event:197', 'A', { sweep: true })
+
+  await openChat(page, 'A')
+  await page.evaluate(() => window.setHoldPages(true))
+  await page.evaluate(data => window.deliverPaged(data, { tail: 40, pageSize: 40 }), mixed)
+  await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.heldPageCount()), 1)
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.min(1200, node.scrollHeight - node.clientHeight)
+  })
+  await page.waitForTimeout(100)
+  // Move up without a wheel event (scrollbar drag / non-wheel gesture), then dispatch scroll.
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.max(0, node.scrollTop - 300)
+    node.dispatchEvent(new Event('scroll'))
+  })
+  await page.waitForTimeout(100)
+  await page.evaluate(() => window.setHoldPages(false))
+  await page.waitForTimeout(400)
+  const calls = await page.evaluate(() => window.pageCalls.length)
+  assert.equal(calls, 1, `scrollbar drag must stop further anchor paging, got ${calls} requests`)
 })

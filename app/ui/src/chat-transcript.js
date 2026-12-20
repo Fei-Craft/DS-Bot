@@ -920,6 +920,8 @@ export const Transcript = memo(function Transcript({
     return () => {
       const node = scrollerRef.current
       if (!activeSessionId || !node) return
+      // A hidden conversation seat reports scrollTop 0; never overwrite the last visible cache with it.
+      if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
       // Don't overwrite a pending restore that never got a chance to apply (e.g. switched away while still loading).
       if (pendingRestoreRef.current?.sessionId === activeSessionId) return
       const atBottom = follow.current
@@ -1223,6 +1225,7 @@ export const Transcript = memo(function Transcript({
   const onScroll = () => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
+    if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
     const top = node.scrollTop ?? 0
     const delta = top - lastScrollTopRef.current
     const prevEnd = lastScrollEndRef.current
@@ -1242,6 +1245,7 @@ export const Transcript = memo(function Transcript({
     if (delta < -0.5 && end >= prevEnd - 1 && dist > 1) {
       smoothScrollRef.current = null
       userBrokeFollowRef.current = true
+      if (pendingRestoreRef.current?.sessionId === activeSessionId) pendingRestoreRef.current = null
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
