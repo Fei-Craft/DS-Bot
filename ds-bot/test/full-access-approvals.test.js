@@ -29,8 +29,9 @@ import { fakeAttachments, fakeContext } from './fake-ctx.js'
 // window that is generous on a fast machine is already exhausted before the
 // pause can engage. Congested non-Windows CI runners (observed on
 // ubuntu-latest Node 22, where cm-direct-1 still flaked with the same
-// signature at scale 1) sit between the two, so CI gets a gentler scale
-// while local development keeps the fast timings. The window, the holds,
+// signature at scale 1) sit between the two, so CI gets an 8x scale while
+// local development uses a smaller 4x scale to stay fast without flaking
+// on busy machines. The window, the holds,
 // and the settle margins scale together so every ratio the contracts
 // depend on stays identical.
 const CM_TIMING_SCALE = process.platform === 'win32' ? 15 : process.env.CI ? 8 : 4

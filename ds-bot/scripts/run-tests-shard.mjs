@@ -105,11 +105,16 @@ export function discoverTopLevelTests(testDir = join(PLUGIN_ROOT, 'test')) {
   return entries
 }
 
+function parseNumericFlag(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return Number.NaN
+  return Number(raw)
+}
+
 export function parseCliArgs(argv, env = process.env) {
   let shardRaw = env.TEST_SHARD || ''
   let concurrency = DEFAULT_CONCURRENCY
-  let timeoutMs = env.TEST_SHARD_TIMEOUT_MS ? Number(env.TEST_SHARD_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS
-  let retries = env.TEST_SHARD_RETRIES ? Number(env.TEST_SHARD_RETRIES) : DEFAULT_RETRIES
+  let timeoutMs = env.TEST_SHARD_TIMEOUT_MS ? parseNumericFlag(env.TEST_SHARD_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS
+  let retries = env.TEST_SHARD_RETRIES ? parseNumericFlag(env.TEST_SHARD_RETRIES) : DEFAULT_RETRIES
   let listOnly = false
   const extraArgs = []
 
@@ -126,17 +131,17 @@ export function parseCliArgs(argv, env = process.env) {
     } else if (arg.startsWith('--shard=')) {
       shardRaw = arg.slice('--shard='.length)
     } else if (arg === '--concurrency') {
-      concurrency = Number(argv[++i])
+      concurrency = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--concurrency=')) {
-      concurrency = Number(arg.slice('--concurrency='.length))
+      concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
     } else if (arg === '--timeout') {
-      timeoutMs = Number(argv[++i])
+      timeoutMs = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--timeout=')) {
-      timeoutMs = Number(arg.slice('--timeout='.length))
+      timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
     } else if (arg === '--retries') {
-      retries = Number(argv[++i])
+      retries = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--retries=')) {
-      retries = Number(arg.slice('--retries='.length))
+      retries = parseNumericFlag(arg.slice('--retries='.length))
     } else {
       throw new Error(`Unknown option: ${arg}`)
     }

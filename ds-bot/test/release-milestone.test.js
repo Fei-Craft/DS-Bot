@@ -2021,7 +2021,12 @@ describe('Windows test shard runner', () => {
 
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', '-1'], {}), /retries/i)
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', 'abc'], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries='], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', ''], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', '   '], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries'], {}), /retries/i)
     assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout', '0'], {}), /timeout/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout='], {}), /timeout/i)
   })
 
   it('retries only failing files sequentially, logs a flake warning on recovery, and still fails on persistent errors', () => {
