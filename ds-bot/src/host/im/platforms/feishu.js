@@ -12,6 +12,9 @@ import { retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const TEXT_LIMIT = 4000
+// The shared outbound reply caps all files in one reply at 20 MiB; Feishu's
+// own upload endpoint accepts up to 30 MiB per file.
+const FILE_MAX_BYTES = 20 * 1024 * 1024
 const SOCKET_TIMEOUT = 30_000
 const PARTS_TTL_MS = 30_000
 const PARTS_MAX = 500
@@ -149,6 +152,7 @@ export const decodeFrame = (buffer) => {
 
 export default {
   id: 'feishu',
+  fileMaxBytes: FILE_MAX_BYTES,
 
   async check(fields, env) {
     const { token } = await tenantToken(fields, env)
@@ -585,6 +589,46 @@ export default {
       },
     })
 
+    const uploadMedia = async (path, form, keyField, label) => {
+      const { status, headers, json } = await fetchWithDeadline(
+        env.fetch,
+        `${apiBase(env, fields)}${path}`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${await freshToken()}` },
+          body: form,
+          signal: stopping.signal,
+        },
+        async (upload, deadlineSignal) => {
+          let parsed
+          try {
+            parsed = await readJson(upload, { allowInvalid: true, signal: deadlineSignal })
+          } catch (error) {
+            // A non-2xx is a definite refusal decided by the status line;
+            // an unreadable error body must not mask it as a retryable
+            // transport failure — and the upload is idempotent anyway.
+            if (!upload.ok) {
+              const failure = apiError(upload, undefined, `Feishu ${label} upload answered ${upload.status}`)
+              failure.cause = error
+              throw failure
+            }
+            throw error
+          }
+          return {
+            status: upload.status,
+            headers: upload.headers,
+            json: parsed.value && typeof parsed.value === 'object' ? parsed.value : {},
+          }
+        },
+        fetchTimeoutOf(env, 30_000),
+      )
+      const key = String(json?.data?.[keyField] ?? '')
+      if (status < 200 || status >= 300 || (json.code !== undefined && json.code !== 0) || key === '') {
+        throw apiError({ ok: status >= 200 && status < 300, status, headers }, json, `Feishu ${label} upload answered ${status}`)
+      }
+      return key
+    }
+
     return {
       send: async (chat, { text, buttons }) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
@@ -621,47 +665,41 @@ export default {
           // The image upload posts nothing into any chat, so a timeout here is
           // safely retryable — the unknown-delivery classification belongs to
           // the message POST below alone.
-          const { status: uploadStatus, headers: uploadHeaders, json } = await fetchWithDeadline(
-            env.fetch,
-            `${apiBase(env, fields)}/open-apis/im/v1/images`,
-            {
-              method: 'POST',
-              headers: { authorization: `Bearer ${await freshToken()}` },
-              body: form,
-              signal: stopping.signal,
-            },
-            async (upload, deadlineSignal) => {
-              let parsed
-              try {
-                parsed = await readJson(upload, { allowInvalid: true, signal: deadlineSignal })
-              } catch (error) {
-                // A non-2xx is a definite refusal decided by the status line;
-                // an unreadable error body must not mask it as a retryable
-                // transport failure — and the upload is idempotent anyway.
-                if (!upload.ok) {
-                  const failure = apiError(upload, undefined, `Feishu image upload answered ${upload.status}`)
-                  failure.cause = error
-                  throw failure
-                }
-                throw error
-              }
-              return {
-                status: upload.status,
-                headers: upload.headers,
-                json: parsed.value && typeof parsed.value === 'object' ? parsed.value : {},
-              }
-            },
-            fetchTimeoutOf(env, 30_000),
-          )
-          const imageKey = String(json?.data?.image_key ?? '')
-          if (uploadStatus < 200 || uploadStatus >= 300 || (json.code !== undefined && json.code !== 0) || imageKey === '') {
-            throw apiError({ ok: uploadStatus >= 200 && uploadStatus < 300, status: uploadStatus, headers: uploadHeaders }, json, `Feishu image upload answered ${uploadStatus}`)
-          }
+          const imageKey = await uploadMedia('/open-apis/im/v1/images', form, 'image_key', 'image')
           const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
             body: {
               receive_id: chat.key,
               msg_type: 'image',
               content: JSON.stringify({ image_key: imageKey }),
+            },
+            delivery: true,
+          })
+          return { messageId: String(sent?.data?.message_id ?? '') }
+        } catch (error) {
+          if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
+          throw error
+        }
+      },
+      sendFile: async (chat, file) => {
+        const bytes = Buffer.isBuffer(file?.data) ? file.data : Buffer.from(file?.data ?? [])
+        if (bytes.byteLength === 0) throw Object.assign(new Error('Empty file'), { permanent: true })
+        if (bytes.byteLength > FILE_MAX_BYTES) throw Object.assign(new Error('File too large for Feishu'), { permanent: true })
+        if (stopped || stopping.signal.aborted) throw stoppedError()
+        try {
+          const name = file.name || 'file'
+          const form = new FormData()
+          form.append('file_type', 'stream')
+          form.append('file_name', name)
+          form.append('file', new Blob([bytes], { type: file.mediaType || 'application/octet-stream' }), name)
+          // The file upload posts nothing into any chat, so a timeout here is
+          // safely retryable — the unknown-delivery classification belongs to
+          // the message POST below alone.
+          const fileKey = await uploadMedia('/open-apis/im/v1/files', form, 'file_key', 'file')
+          const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
+            body: {
+              receive_id: chat.key,
+              msg_type: 'file',
+              content: JSON.stringify({ file_key: fileKey }),
             },
             delivery: true,
           })
