@@ -634,6 +634,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setBotCapability: (botId, name, attached, mode = 'always') => after(call('bot-capability', { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call('plugins-list', { refresh }),
     pluginsCatalogRefresh: () => call('plugins-catalog-refresh', {}),
+    pluginsPreview: path => call('plugins-preview', { path }),
+    pluginsInstallManaged: body => call('plugins-install-managed', body),
     pluginsInstall: body => after(call('plugins-install', body)),
     pluginsToggle: (id, enabled) => after(call('plugins-toggle', { id, enabled })),
     pluginsRemove: id => after(call('plugins-remove', { id })),

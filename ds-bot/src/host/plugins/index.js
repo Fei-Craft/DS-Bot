@@ -24,6 +24,9 @@ import {
   validateRegistryUrl,
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
+import { BUILTIN_CAPABILITIES } from '../catalog-skills.js'
+import { createManagedInstallStore } from './managed-install.js'
+import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -289,6 +292,34 @@ export function install(rt) {
       state.plugins.managedBundles = {}
     }
     return state.plugins
+  }
+
+  function managedStore(lease) {
+    return createManagedInstallStore({
+      root: join(rt.home, 'managed-plugins'),
+      assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
+      occupied() {
+        const names = []
+        for (const [owner, items] of [['builtin', BUILTIN_CAPABILITIES], ['manual', state.capabilities?.items]]) {
+          for (const [id, item] of Object.entries(items ?? {})) names.push({ type: item?.kind, id, owner })
+        }
+        const store = pluginStore()
+        for (const entries of [store.custom, store.snapshots, peekCatalog().entries]) {
+          for (const entry of Object.values(entries)) {
+            if (entry.install?.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
+          }
+        }
+        return names
+      },
+    })
+  }
+
+  async function managedView() {
+    const records = await managedStore().list()
+    return records.map(({ sourceId, packageId, version, fingerprint, components }) => ({
+      sourceId, packageId, version, fingerprint,
+      components: components.map(({ type, id, shortName, conflict }) => ({ type, id, shortName, conflict })),
+    }))
   }
 
   const catalogManager = createCatalogManager({
@@ -3541,6 +3572,10 @@ function oversizedConsentMessage(hashError) {
         offline: catalogSnapshot.offline,
         errors: catalogSnapshot.errors,
       },
+      managed: await managedView().catch(() => {
+        rt.warn?.('ds-bot: could not read the managed plugin registry')
+        return []
+      }),
       sources: store.sources.map(s => ({ ...s })),
       slots: {
         browser: {
@@ -4709,6 +4744,15 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'install-managed': {
+        await rt.load()
+        ensureWritable()
+        const store = managedStore(rt.teamWriteLease())
+        await store.install({ path: body.path, fingerprint: body.fingerprint }, signal)
+        return { managed: await managedView() }
+      }
+      case 'preview':
+        return { preview: await previewPluginDirectory(body.path, signal) }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })

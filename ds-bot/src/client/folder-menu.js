@@ -116,6 +116,7 @@ export function FolderMenu({
   extraDirs = [],
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
+  pickerLabel = '',
   team = false,
   multiple = false,
   actions,
@@ -208,7 +209,7 @@ export function FolderMenu({
 
   const menuSel = activeRef.current || leaving ? draftSel : committedSel
   const multi = allowMultiple && multiMode
-  const fallback = group ? t("Each Bot's own folder") : t('Team workspace')
+  const fallback = pickerLabel || (group ? t("Each Bot's own folder") : t('Team workspace'))
   const menuUsingDefault = !menuSel.workDir
   const defaultChecked = multi
     ? (menuUsingDefault || (Boolean(teamPath) && menuSel.extraDirs.includes(teamPath)))
@@ -636,14 +637,14 @@ export function FolderMenu({
     h('button', {
       ref: button, type: 'button', className: 'bt-model-trigger bt-folder-trigger', 'data-wide': wide || undefined,
       'aria-haspopup': 'menu', 'aria-expanded': isOpen,
-      'aria-label': team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: triggerName }),
+      'aria-label': pickerLabel || (team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: triggerName })),
       title: triggerTitle, onClick: toggle, disabled,
     },
     h('span', { className: 'bt-model-copy' },
       h('span', { className: 'bt-model-name' }, triggerName),
       triggerSub ? h('span', { className: 'bt-model-provider' }, triggerSub) : null),
     h(Caret)),
-    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': team ? t('Team workspace') : t('Working folder'), style: shownPlace, 'data-leaving': leaving || undefined },
+    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': pickerLabel || (team ? t('Team workspace') : t('Working folder')), style: shownPlace, 'data-leaving': leaving || undefined },
       shownView,
       problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), portalRef?.current ?? document.body) : null)
 }

@@ -2637,6 +2637,22 @@ var init_zh = __esm({
       "Tool prefixes": "工具前缀",
       "Plugin registries": "插件收录仓库",
       "Official registry": "官方收录仓库",
+      "Preview local plugin": "预览本地插件",
+      "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
+      "Confirm installation": "确认安装",
+      "Managed plugins": "受管插件",
+      "Not authorized": "未授权",
+      "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
+      "Schema version": "架构版本",
+      "Fingerprint": "指纹",
+      "Skipped unsupported hooks.json": "已跳过暂不支持的 hooks.json",
+      "No usable components": "没有可用组件",
+      "Missing plugin.json": "缺少 plugin.json",
+      "Missing or invalid plugin.json": "plugin.json 缺失或无效",
+      "Unsupported plugin.json schema": "不支持此 plugin.json 架构",
+      "Skipped invalid mcp.json": "已跳过无效的 mcp.json",
+      "Skipped mismatched mcp.json schema": "已跳过架构不匹配的 mcp.json",
+      "Invalid skills directory": "技能目录无效",
       "Registry name": "仓库名称",
       "Add source": "添加来源",
       "Copied command": "已复制命令",
@@ -7090,6 +7106,22 @@ var init_ja = __esm({
       "Tool prefixes": "ツール プレフィックス",
       "Plugin registries": "プラグイン レジストリ",
       "Official registry": "公式レジストリ",
+      "Preview local plugin": "ローカルプラグインをプレビュー",
+      "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
+      "Confirm installation": "インストールを確定",
+      "Managed plugins": "管理対象のプラグイン",
+      "Not authorized": "未承認",
+      "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
+      "Schema version": "スキーマのバージョン",
+      "Fingerprint": "フィンガープリント",
+      "Skipped unsupported hooks.json": "未対応の hooks.json をスキップしました",
+      "No usable components": "使用可能なコンポーネントがありません",
+      "Missing plugin.json": "plugin.json がありません",
+      "Missing or invalid plugin.json": "plugin.json がないか無効です",
+      "Unsupported plugin.json schema": "未対応の plugin.json スキーマです",
+      "Skipped invalid mcp.json": "無効な mcp.json をスキップしました",
+      "Skipped mismatched mcp.json schema": "スキーマが一致しない mcp.json をスキップしました",
+      "Invalid skills directory": "スキルディレクトリが無効です",
       "Registry name": "レジストリ名",
       "Add source": "ソースを追加",
       "Copied command": "コマンドをコピーしました",
@@ -11814,6 +11846,22 @@ var init_ko = __esm({
       "Tool prefixes": "도구 접두사",
       "Plugin registries": "플러그인 레지스트리",
       "Official registry": "공식 레지스트리",
+      "Preview local plugin": "로컬 플러그인 미리보기",
+      "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
+      "Confirm installation": "설치 확인",
+      "Managed plugins": "관리형 플러그인",
+      "Not authorized": "권한 미부여",
+      "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
+      "Schema version": "스키마 버전",
+      "Fingerprint": "지문",
+      "Skipped unsupported hooks.json": "지원하지 않는 hooks.json을 건너뛰었습니다",
+      "No usable components": "사용 가능한 구성 요소가 없습니다",
+      "Missing plugin.json": "plugin.json이 없습니다",
+      "Missing or invalid plugin.json": "plugin.json이 없거나 잘못되었습니다",
+      "Unsupported plugin.json schema": "지원하지 않는 plugin.json 스키마입니다",
+      "Skipped invalid mcp.json": "잘못된 mcp.json을 건너뛰었습니다",
+      "Skipped mismatched mcp.json schema": "스키마가 일치하지 않는 mcp.json을 건너뛰었습니다",
+      "Invalid skills directory": "스킬 디렉터리가 잘못되었습니다",
       "Registry name": "레지스트리 이름",
       "Add source": "소스 추가",
       "Copied command": "명령이 복사되었습니다",
@@ -16539,6 +16587,22 @@ var init_es = __esm({
       "Tool prefixes": "Prefijos de herramientas",
       "Plugin registries": "Registros de plugins",
       "Official registry": "Registro oficial",
+      "Preview local plugin": "Vista previa del plugin local",
+      "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
+      "Confirm installation": "Confirmar instalación",
+      "Managed plugins": "Plugins administrados",
+      "Not authorized": "Sin autorización",
+      "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
+      "Schema version": "Versión del esquema",
+      "Fingerprint": "Huella digital",
+      "Skipped unsupported hooks.json": "Se omitió hooks.json porque no es compatible",
+      "No usable components": "No hay componentes utilizables",
+      "Missing plugin.json": "Falta plugin.json",
+      "Missing or invalid plugin.json": "Falta plugin.json o no es válido",
+      "Unsupported plugin.json schema": "Esquema de plugin.json no compatible",
+      "Skipped invalid mcp.json": "Se omitió el archivo mcp.json no válido",
+      "Skipped mismatched mcp.json schema": "Se omitió mcp.json por discrepancia de esquema",
+      "Invalid skills directory": "Directorio de habilidades no válido",
       "Registry name": "Nombre del registro",
       "Add source": "Añadir origen",
       "Copied command": "Comando copiado",
@@ -21220,6 +21284,22 @@ var init_fr = __esm({
       "Tool prefixes": "Préfixes d’outils",
       "Plugin registries": "Registres d’extensions",
       "Official registry": "Registre officiel",
+      "Preview local plugin": "Aperçu du plugin local",
+      "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
+      "Confirm installation": "Confirmer l’installation",
+      "Managed plugins": "Plugins gérés",
+      "Not authorized": "Non autorisé",
+      "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
+      "Schema version": "Version du schéma",
+      "Fingerprint": "Empreinte",
+      "Skipped unsupported hooks.json": "Fichier hooks.json ignoré car non pris en charge",
+      "No usable components": "Aucun composant utilisable",
+      "Missing plugin.json": "Fichier plugin.json manquant",
+      "Missing or invalid plugin.json": "Fichier plugin.json manquant ou invalide",
+      "Unsupported plugin.json schema": "Schéma de plugin.json non pris en charge",
+      "Skipped invalid mcp.json": "Fichier mcp.json invalide ignoré",
+      "Skipped mismatched mcp.json schema": "Fichier mcp.json ignoré car le schéma ne correspond pas",
+      "Invalid skills directory": "Dossier de compétences invalide",
       "Registry name": "Nom du registre",
       "Add source": "Ajouter une source",
       "Copied command": "Commande copiée",
@@ -25944,6 +26024,22 @@ var init_de = __esm({
       "Tool prefixes": "Tool-Präfixe",
       "Plugin registries": "Plugin-Register",
       "Official registry": "Offizielles Register",
+      "Preview local plugin": "Lokales Plugin anzeigen",
+      "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
+      "Confirm installation": "Installation bestätigen",
+      "Managed plugins": "Verwaltete Plugins",
+      "Not authorized": "Nicht autorisiert",
+      "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
+      "Schema version": "Schemaversion",
+      "Fingerprint": "Fingerabdruck",
+      "Skipped unsupported hooks.json": "Nicht unterstützte hooks.json übersprungen",
+      "No usable components": "Keine nutzbaren Komponenten",
+      "Missing plugin.json": "plugin.json fehlt",
+      "Missing or invalid plugin.json": "plugin.json fehlt oder ist ungültig",
+      "Unsupported plugin.json schema": "Nicht unterstütztes plugin.json-Schema",
+      "Skipped invalid mcp.json": "Ungültige mcp.json übersprungen",
+      "Skipped mismatched mcp.json schema": "mcp.json wegen abweichendem Schema übersprungen",
+      "Invalid skills directory": "Ungültiges Skills-Verzeichnis",
       "Registry name": "Registername",
       "Add source": "Quelle hinzufügen",
       "Copied command": "Befehl kopiert",
@@ -41123,6 +41219,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
+    pluginsPreview: (path2) => call2("plugins-preview", { path: path2 }),
+    pluginsInstallManaged: (body) => call2("plugins-install-managed", body),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),
@@ -72024,6 +72122,7 @@ function FolderMenu({
   extraDirs = [],
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
+  pickerLabel = "",
   team = false,
   multiple = false,
   actions,
@@ -72105,7 +72204,7 @@ function FolderMenu({
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
-  const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
+  const fallback = pickerLabel || (group ? t("Each Bot's own folder") : t("Team workspace"));
   const menuUsingDefault = !menuSel.workDir;
   const defaultChecked = multi ? menuUsingDefault || Boolean(teamPath) && menuSel.extraDirs.includes(teamPath) : menuUsingDefault;
   const menuExtraCount = menuSel.extraDirs.length;
@@ -72598,7 +72697,7 @@ function FolderMenu({
         "data-wide": wide || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
-        "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
+        "aria-label": pickerLabel || (team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName })),
         title: triggerTitle,
         onClick: toggle,
         disabled
@@ -72613,7 +72712,7 @@ function FolderMenu({
     ),
     shownPlace ? (0, import_react_dom10.createPortal)((0, import_react48.createElement)(
       "div",
-      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
+      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": pickerLabel || (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react48.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
     ), portalRef?.current ?? document.body) : null
@@ -97033,7 +97132,51 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
     ) : null
   );
 }
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
+  const { preview, error } = result;
+  const field = (label, value) => (0, import_react94.createElement)(Row4, { label }, (0, import_react94.createElement)("code", { className: "bt-plg-code" }, value));
+  return (0, import_react94.createElement)(
+    Subview3,
+    {
+      title: t("Preview local plugin"),
+      onBack,
+      end: (0, import_react94.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onBack }, t("Cancel"))
+    },
+    error ? (0, import_react94.createElement)(StatusAlert, { error }) : !preview ? (0, import_react94.createElement)("p", { role: "status" }, t("Loading…")) : [
+      (0, import_react94.createElement)(
+        Section2,
+        { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
+        field(t("Source"), preview.sourceCandidate),
+        field(t("Plugin name"), preview.name),
+        field(t("Schema version"), preview.schemaVersion),
+        field(t("Fingerprint"), preview.fingerprint)
+      ),
+      ...preview.components.map((component) => (0, import_react94.createElement)(
+        Section2,
+        {
+          key: component.type + ":" + component.id,
+          title: component.type === "skill" ? t("Skill") : t("MCP server")
+        },
+        field(t("Name"), component.id),
+        component.transport ? field(t("Transport"), component.transport) : null,
+        component.program ? field(t("Command"), component.program) : null,
+        component.target ? field(t("URL"), component.target) : null,
+        field(t("Dependencies"), component.dependencies.join(", ") || t("None"))
+      )),
+      (0, import_react94.createElement)(
+        Section2,
+        { key: "diagnostics", title: t("Diagnostics") },
+        (0, import_react94.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
+      ),
+      onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
+        key: "install",
+        start: t("Installation grants no permissions and runs no code."),
+        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : t("Confirm installation") }]
+      })
+    ]
+  );
+}
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react94.useState)("dsh");
   const [name, setName] = (0, import_react94.useState)("");
   const [slot, setSlot] = (0, import_react94.useState)("");
@@ -97049,6 +97192,39 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = (0, import_react94.useState)("");
   const [localError, setLocalError] = (0, import_react94.useState)("");
   const disabled = readOnly || busy || !view;
+  const pickerActions = (0, import_react94.useMemo)(() => ({
+    folders: actions.folders,
+    folderList: actions.folderList,
+    folderPick: actions.folderPick
+  }), [actions.folders, actions.folderList, actions.folderPick]);
+  const [result, setResult] = (0, import_react94.useState)(null);
+  const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
+  const previewFolder = async (path2) => {
+    const pending = { path: path2 };
+    setResult(pending);
+    try {
+      const response = await actions.pluginsPreview(path2);
+      setResult((current2) => current2 === pending ? response : current2);
+    } catch (error) {
+      setResult((current2) => current2 === pending ? showError(error) : current2);
+    }
+  };
+  if (result) return (0, import_react94.createElement)(LocalPluginPreview, {
+    result,
+    busy,
+    Section: Section2,
+    Row: Row4,
+    onBack: () => setResult(null),
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+      if (disabled) return;
+      const { sourceCandidate, fingerprint } = result.preview;
+      try {
+        await onInstallManaged({ path: sourceCandidate, fingerprint });
+      } catch (error) {
+        setResult((current2) => current2 === result ? showError(error) : current2);
+      }
+    } : null
+  });
   const submitCustom = async (event) => {
     event.preventDefault();
     if (disabled) return;
@@ -97125,6 +97301,22 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react94.createElement)("span", null, pluginErrorText(localError))
     ) : null,
+    actions.pluginsPreview && (0, import_react94.createElement)(
+      Section2,
+      { title: t("Preview local plugin") },
+      (0, import_react94.createElement)(
+        Row4,
+        { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+        (0, import_react94.createElement)(FolderMenu, {
+          actions: pickerActions,
+          disabled,
+          team: true,
+          pickerLabel: t("Choose a folder…"),
+          onPick: previewFolder,
+          run: (task) => task.catch((error) => setResult(showError(error)))
+        })
+      )
+    ),
     (0, import_react94.createElement)(
       Section2,
       { title: t("Install or add a plugin") },
@@ -97589,12 +97781,19 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       banners,
       (0, import_react94.createElement)(AddCustomSection, {
         key: "add-custom",
+        actions,
         view,
         busy: busyId !== null,
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body)),
         onInstallDirect: (body) => runInstall(body, "custom"),
+        onInstallManaged: async (body) => {
+          await exec("managed", actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
+            onError: () => true
+          });
+          setSubview("installed");
+        },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body)),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -97613,6 +97812,21 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react94.createElement)(
         Subview3,
         { title: t("Installed"), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? (0, import_react94.createElement)(
+          Section2,
+          { title: t("Managed plugins") },
+          view.managed.map((pkg) => (0, import_react94.createElement)(Row4, {
+            key: pkg.sourceId,
+            stack: true,
+            label: [pkg.packageId, pkg.version, t("Not authorized")].filter(Boolean).join(" · "),
+            hint: pkg.sourceId
+          }, pkg.components.map((component) => (0, import_react94.createElement)(
+            "div",
+            { key: component.type + ":" + component.id },
+            [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
+            component.conflict ? (0, import_react94.createElement)(StatusAlert, { error: pluginErrorText(component.conflict) }) : null
+          ))))
+        ) : null,
         installedBrowser.length > 0 ? (0, import_react94.createElement)(
           "section",
           { className: "bt-plg-section" },
@@ -97716,7 +97930,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         }, t("Engine plugins"), (0, import_react94.createElement)(ChevronRightIcon)) : null,
         (0, import_react94.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview("installed")
         }),
         (0, import_react94.createElement)("button", {
@@ -97828,7 +98042,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }))
         )
       ) : null,
-      !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0 ? (0, import_react94.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
+      !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0 && !(category === "all" && view?.managed?.length) ? (0, import_react94.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
     ],
     engineDiagnostics
   );

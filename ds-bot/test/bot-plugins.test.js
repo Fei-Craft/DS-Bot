@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -51,6 +51,90 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
   }
   return { ctx, rt, call, stop, home }
 }
+
+test('local Agent Plugins preview returns a summary without accessing execution services', async t => {
+  const network = t.mock.fn(() => { throw new Error('unexpected network') })
+  const { rt, call, stop, home } = startRuntime({ config: { pluginFetch: network } })
+  t.after(stop)
+  await rt.load()
+  const { ChildProcess } = await import('node:child_process')
+  const path = join(realpathSync(home), 'example')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.1.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'example' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: {
+      local: { type: 'stdio', command: 'example-cli', env: { VALUE: '$DSH_SECRET_EXAMPLE' } },
+      remote: { type: 'streamable-http', url: 'https://example.org/mcp' },
+    },
+  }))
+  writeFileSync(join(path, 'hooks.json'), 'ignored')
+  network.mock.resetCalls()
+  const forbidden = () => { throw new Error('unexpected side effect') }
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden)]
+  const before = JSON.stringify(rt.state.plugins)
+  const result = await call('plugins-preview', { path })
+  assert.equal(result.ok, true, result.error?.message)
+  const { preview } = result.value
+  assert.deepEqual(preview.components.map(c => c.id), ['local', 'remote'])
+  assert.doesNotMatch(JSON.stringify(preview), /DSH_SECRET/)
+  assert.equal(JSON.stringify(rt.state.plugins), before)
+  const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
+  assert.equal(remote.error.code, 'bot/refused')
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+})
+
+test('managed install is local, lease-bound and separate from native consent and manual capabilities', async t => {
+  const { rt, call, stop, home } = startRuntime()
+  t.after(stop)
+  await rt.load()
+  const path = join(realpathSync(home), 'candidate')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.0.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: { existing: { type: 'stdio', command: 'never-start' }, fresh: { type: 'stdio', command: 'never-start' } },
+  }))
+  rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
+  const before = structuredClone(rt.state.capabilities)
+  const { preview } = (await call('plugins-preview', { path })).value
+  const payload = { path, fingerprint: preview.fingerprint, sourceId: 'forged', grants: ['all'] }
+  const endpoint = 'plugins-install-managed'
+  assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
+  const lease = t.mock.method(rt, 'teamWriteLease', () => undefined)
+  assert.equal((await call(endpoint, payload)).ok, false)
+  lease.mock.restore()
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [])
+  const { ChildProcess } = await import('node:child_process')
+  const forbidden = () => { throw new Error('Unexpected execution during install') }
+  const guards = [t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden)]
+  const result = await call(endpoint, payload)
+  assert.equal(result.ok, true, result.error?.message)
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+  const [record] = result.value.managed
+  assert.notEqual(record.sourceId, 'forged')
+  assert.equal(record.packageId, 'sample')
+  assert.ok(record.components.find(c => c.id === 'existing').conflict)
+  assert.ok(!record.components.find(c => c.id === 'fresh').conflict)
+  assert.equal(JSON.stringify(record).includes('never-start'), false)
+  assert.equal(Object.hasOwn(record, 'grants'), false)
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [record])
+  assert.deepEqual(rt.state.capabilities, before)
+  assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
+  const index = join(home, 'managed-plugins', 'index.json')
+  writeFileSync(index, '{broken')
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.value.managed, [])
+  assert.equal((await call(endpoint, payload)).ok, false)
+  assert.equal(readFileSync(index, 'utf8'), '{broken')
+})
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
