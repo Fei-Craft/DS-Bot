@@ -402,6 +402,38 @@ test('ModelsEditor: editing draft.baseURL, draft.api, or draft.key resets asking
   unmount()
 })
 
+test('ModelsEditor: switching detail.id with identical draft fields resets asking and drops stale discover', async () => {
+  const { ModelsEditor, h, render, unmount } = createHarness()
+  const req1 = deferred()
+  let detail = modelDetail
+  const draft = { baseURL: 'https://same.example', api: 'openai-completions', key: 'same-key', models: [{ id: 'm0' }] }
+  const el = () => h(ModelsEditor, {
+    detail,
+    draft,
+    update() {},
+    disabled: false,
+    discover: () => req1.promise,
+  })
+
+  let tree = render(el())
+  const fetchBtn = () => findAll(tree, n => n.type === 'button' && textOf(n).match(/Fetch models|Asking/))[0]
+
+  fetchBtn().props.onClick()
+  tree = render(el())
+  assert.equal(fetchBtn().props.disabled, true)
+
+  // Switch provider instance without changing baseURL/api/key.
+  detail = { ...modelDetail, id: 'custom-2' }
+  tree = render(el())
+  assert.equal(fetchBtn().props.disabled, false)
+
+  req1.resolve([{ id: 'stale-other-provider-model' }])
+  await flush()
+  tree = render(el())
+  assert.doesNotMatch(textOf(tree), /stale-other-provider-model/)
+  unmount()
+})
+
 test('ModelsEditor: unmounting before pending discover settles causes zero state updates', async () => {
   const { ModelsEditor, h, render, unmount, getStateUpdates, resetStateUpdates } = createHarness()
   const pending = deferred()

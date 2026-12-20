@@ -522,7 +522,7 @@ export function ModelsEditor({
     setAskError('')
     setAskSource(null)
     setPicker(null)
-  }, [draft.baseURL, draft.api, draft.key])
+  }, [detail.id, draft.baseURL, draft.api, draft.key])
   const order = view.rows.map(row => row.id).join('\u0000')
   useFlip(list, order, '[data-flip]:not([data-dragging])')
   useMorph(box, picker === null ? 'list' : 'picker')
