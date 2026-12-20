@@ -51,6 +51,9 @@
     "test": "node --test src/team/*.test.ts src/nav/*.test.ts src/screens/chat/*.test.ts src/ui/*.test.ts src/ui/avatar/*.test.ts plugins/*.test.js",
     "ios:archive": "sh scripts/ios-archive.sh"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "private": true,
   "license": "Apache-2.0"
 }

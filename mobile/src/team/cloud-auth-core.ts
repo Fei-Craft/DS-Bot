@@ -158,14 +158,13 @@ async function fetchJsonWithTimeout<T>(
     if (upstream.aborted) controller.abort()
     else upstream.addEventListener('abort', onUpstreamAbort, { once: true })
   }
-  let timer: (ReturnType<typeof setTimeout> & { unref?: () => void }) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const timeoutPromise = timeoutMs > 0
     ? new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         controller?.abort()
         reject(new Error('Request timed out'))
-      }, timeoutMs) as ReturnType<typeof setTimeout> & { unref?: () => void }
-      timer.unref?.()
+      }, timeoutMs)
     })
     : null
   const work = (async () => {

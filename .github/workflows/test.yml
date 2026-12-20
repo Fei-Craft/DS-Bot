@@ -572,11 +572,15 @@ jobs:
       - run: npm test
 
   mobile:
-    name: Mobile app typecheck
+    name: Mobile app typecheck · Node ${{ matrix.node-version }}
     needs: changes
     if: needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
     defaults:
       run:
         shell: bash
@@ -587,7 +591,7 @@ jobs:
           ref: ${{ needs.changes.outputs.checkout_ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             mobile/package-lock.json
