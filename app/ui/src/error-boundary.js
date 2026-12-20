@@ -186,42 +186,8 @@ export class CardErrorBoundary extends ChatErrorBoundary {
  * take down the surrounding composer or chat pane. Resets automatically when `resetKey`
  * changes.
  */
-export class SilentErrorBoundary extends Component {
-  constructor(props) {
-    super(props)
-    this.state = { failed: false, resetKey: props?.resetKey }
-  }
-
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  static getDerivedStateFromProps(props, state) {
-    if (!state || props?.resetKey === state.resetKey) return null
-    return { failed: false, resetKey: props?.resetKey }
-  }
-
-  componentDidCatch(error, info) {
-    const name = this.props?.name || 'inline-controls'
-    console.error(`ds-bot: ${name} failed`, error, info?.componentStack ?? '')
-    try {
-      noteClientError?.(`ui:${name}`, error)
-    } catch { /* diagnostics must never crash recovery */ }
-    try {
-      this.props?.actions?.telemetryClientError?.({
-        errorName: typeof error?.name === 'string' ? error.name : 'Error',
-        errorCode: typeof error?.code === 'string' ? error.code : undefined,
-        where: `ui.${name}`,
-        stack: typeof error?.stack === 'string' ? error.stack : undefined,
-      })
-    } catch { /* telemetry must never crash recovery */ }
-    try {
-      this.props?.onError?.(error, info)
-    } catch { /* caller callback must never crash recovery */ }
-  }
-
+export class SilentErrorBoundary extends ChatErrorBoundary {
   render() {
-    if (this.state.failed) return this.props?.fallback ?? null
-    return this.props.children
+    return this.state.failed ? (this.props?.fallback ?? null) : this.props.children
   }
 }

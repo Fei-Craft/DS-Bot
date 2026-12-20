@@ -20,15 +20,36 @@ export function BotControls({
   openModelRef,
   openPermissionRef,
   openFolderRef,
+  pendingPickerRef,
   onSelectDone,
+  fieldRef,
   onReady,
 }) {
-  const onReadyRef = useRef(onReady)
-  onReadyRef.current = onReady
+  const flushStateRef = useRef({ onReady, disabled, modelDisabled })
+  flushStateRef.current = { onReady, disabled, modelDisabled }
   useEffect(() => {
     if (!bot) return
-    onReadyRef.current?.()
-  }, [bot?.id])
+    const { onReady: readyCb, disabled: ctrlDisabled, modelDisabled: mdlDisabled } = flushStateRef.current
+    readyCb?.()
+    const kind = pendingPickerRef?.current
+    if (!kind) return
+    pendingPickerRef.current = null
+    if (kind === 'model') {
+      if (!mdlDisabled) openModelRef?.current?.()
+    } else if (!ctrlDisabled) {
+      (kind === 'permission' ? openPermissionRef : openFolderRef)?.current?.()
+    }
+  }, [bot?.id, pendingPickerRef, openModelRef, openPermissionRef, openFolderRef])
+
+  const handleAfterPick = useCallback(() => {
+    if (typeof onSelectDone === 'function') {
+      onSelectDone()
+      return
+    }
+    const focus = () => { fieldRef?.current?.focus?.({ preventScroll: true }) }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
+    else focus()
+  }, [onSelectDone, fieldRef])
 
   const run = useCallback(task => Promise.resolve(task).then(
     () => true,
@@ -55,7 +76,7 @@ export function BotControls({
       attention: waitingForModel && !modelDisabled,
       unsetLabel: waitingForModel ? t('Pick a model') : undefined,
       openRef: openModelRef,
-      onAfterPick: onSelectDone,
+      onAfterPick: handleAfterPick,
     }),
     hasPermissions ? h(PermissionPicker, {
       catalog: permissions,
@@ -65,7 +86,7 @@ export function BotControls({
       align: 'left',
       disabled,
       openRef: openPermissionRef,
-      onAfterPick: onSelectDone,
+      onAfterPick: handleAfterPick,
       onPick: permission => run(actions.updateBot(bot.id, { permission })),
     }) : null,
     h(WorkingFolders, {
@@ -79,7 +100,7 @@ export function BotControls({
       run,
       disabled,
       openRef: openFolderRef,
-      onAfterPick: onSelectDone,
+      onAfterPick: handleAfterPick,
       onChange: patch => run(actions.updateBot(bot.id, patch)),
     }))
 }

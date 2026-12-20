@@ -31,3 +31,5 @@ const loadUpload = () => {
 }
 
 export const uploadAttachment = async (...args) => (await loadUpload()).uploadAttachment(...args)
+export const stageSingleAttachment = async (...args) => (await loadUpload()).stageSingleAttachment(...args)
+export const stageAttachmentItems = async (...args) => (await loadUpload()).stageAttachmentItems(...args)

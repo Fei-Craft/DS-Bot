@@ -29,7 +29,6 @@ import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-car
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
-import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { BotControls } from './bot-controls.js'
@@ -64,6 +63,9 @@ import { DesktopQueueDock } from './queue-dock.js'
 import { CardErrorBoundary, SilentErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
+import { stageAttachmentItems, stageSingleAttachment } from './upload.js'
+
+export { stageAttachmentItems, stageSingleAttachment }
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const IMAGE_MIME_BY_EXT = Object.freeze({
@@ -289,114 +291,6 @@ function makeUploadAbortError() {
   return err
 }
 
-function markPreSendFailure(error) {
-  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
-  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
-  try {
-    error.phase = DELIVERY_PHASE.NOT_DELIVERED
-    return error
-  } catch {
-    return Object.assign(new Error(error.message ?? String(error)), {
-      ...(error.code !== undefined ? { code: error.code } : {}),
-      ...(error.status !== undefined ? { status: error.status } : {}),
-      ...(error.transport !== undefined ? { transport: error.transport } : {}),
-      ...(error.details !== undefined ? { details: error.details } : {}),
-      cause: error,
-      phase: DELIVERY_PHASE.NOT_DELIVERED,
-    })
-  }
-}
-
-export async function stageSingleAttachment(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}) {
-  if (signal?.aborted) throw makeUploadAbortError()
-  if (typeof actions?.uploadAttachment === 'function') {
-    onProgress?.(5)
-    try {
-      const staged = await actions.uploadAttachment(item.file, {
-        isImage: item.isImage,
-        mediaType: item.mediaType,
-        name: item.name,
-        sessionId,
-        ...(idempotencyKey ? { idempotencyKey } : {}),
-        onProgress,
-        signal,
-      })
-      if (signal?.aborted) throw makeUploadAbortError()
-      onProgress?.(100)
-      return staged.id
-    } catch (error) {
-      if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-      if (error?.code !== 'bot/upload-unavailable') throw markPreSendFailure(error)
-      // Older hosts without POST /api/bot/upload fall back cleanly to base64 JSON RPC.
-    }
-  }
-  onProgress?.(20)
-  try {
-    const base64 = await fileToBase64(item.file, signal)
-    if (signal?.aborted) throw makeUploadAbortError()
-    onProgress?.(65)
-    if (item.isImage) {
-      const staged = await (typeof actions?.stageImage === 'function'
-        ? actions.stageImage(item.mediaType, base64, item.name, signal)
-        : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }, signal))
-      if (signal?.aborted) throw makeUploadAbortError()
-      onProgress?.(100)
-      return staged.id
-    }
-    const staged = await (typeof actions?.stageFile === 'function'
-      ? actions.stageFile(item.name, base64, item.mediaType, signal)
-      : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }, signal))
-    if (signal?.aborted) throw makeUploadAbortError()
-    onProgress?.(100)
-    return staged.id
-  } catch (error) {
-    if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-    throw markPreSendFailure(error)
-  }
-}
-
-export async function stageAttachmentItems(items, actions, { forceReupload = false, pendingUploads = null, limits = null, sessionId = '' } = {}) {
-  if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  const maxBatch = limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
-  const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
-  if (batchCost > maxBatch) {
-    throw markPreSendFailure(new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) })))
-  }
-  const imageItems = items.filter(item => item.isImage)
-  if (Number.isFinite(limits?.maxImagesPerMessage) && imageItems.length > limits.maxImagesPerMessage) {
-    throw markPreSendFailure(new Error(t('Too many images (max {count})', { count: limits.maxImagesPerMessage })))
-  }
-  if (Number.isFinite(limits?.maxMessageImageBytes)) {
-    const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
-    if (totalImgBytes > limits.maxMessageImageBytes) {
-      throw markPreSendFailure(new Error(t('Images too large (max {size} total)', { size: fileSizeText(limits.maxMessageImageBytes) })))
-    }
-  }
-  const images = []
-  const files = []
-  const stagedById = new Map()
-  let hadPreStaged = false
-  for (const item of items) {
-    let stagedId = !forceReupload && typeof item.stagedId === 'string' && item.stagedId !== '' ? item.stagedId : null
-    if (stagedId) hadPreStaged = true
-    if (!stagedId && !forceReupload && pendingUploads?.has?.(item.id)) {
-      try {
-        stagedId = await pendingUploads.get(item.id)
-        if (stagedId) hadPreStaged = true
-      } catch {
-        stagedId = null
-      }
-    }
-    if (!stagedId) {
-      stagedId = await stageSingleAttachment(item, actions, { sessionId })
-    }
-    if (stagedId && item?.id) stagedById.set(item.id, stagedId)
-    if (item.isImage) images.push(stagedId)
-    else files.push(stagedId)
-  }
-  return { images, files, hadPreStaged, stagedById }
-}
-
 export function bytesToBase64(bytes) {
   if (typeof globalThis.btoa === 'function') {
     const CHUNK = 0x2000
@@ -408,38 +302,6 @@ export function bytesToBase64(bytes) {
   }
   if (typeof globalThis.Buffer === 'function') {
     return globalThis.Buffer.from(bytes).toString('base64')
-  }
-  return ''
-}
-
-async function fileToBase64(file, signal) {
-  if (signal?.aborted) throw makeUploadAbortError()
-  if (typeof file?.arrayBuffer === 'function') {
-    const buf = await file.arrayBuffer()
-    if (signal?.aborted) throw makeUploadAbortError()
-    return bytesToBase64(new Uint8Array(buf))
-  }
-  if (typeof globalThis.FileReader === 'function') {
-    return new Promise((resolve, reject) => {
-      const reader = new globalThis.FileReader()
-      const onAbort = () => {
-        try { reader.abort() } catch {}
-        reject(makeUploadAbortError())
-      }
-      signal?.addEventListener?.('abort', onAbort, { once: true })
-      reader.onload = () => {
-        signal?.removeEventListener?.('abort', onAbort)
-        if (signal?.aborted) { reject(makeUploadAbortError()); return }
-        const result = String(reader.result ?? '')
-        const comma = result.indexOf(',')
-        resolve(comma >= 0 ? result.slice(comma + 1) : result)
-      }
-      reader.onerror = () => {
-        signal?.removeEventListener?.('abort', onAbort)
-        reject(reader.error ?? new Error(t('Failed to read file')))
-      }
-      reader.readAsDataURL(file)
-    })
   }
   return ''
 }
@@ -735,10 +597,6 @@ export const Composer = memo(function Composer({
   const openPermissionRef = useRef(undefined)
   const openFolderRef = useRef(undefined)
   const pendingBotPickerRef = useRef(null)
-  const botModelDisabledRef = useRef(botModelDisabled)
-  botModelDisabledRef.current = botModelDisabled
-  const botControlsDisabledRef = useRef(botControlsDisabled)
-  botControlsDisabledRef.current = botControlsDisabled
   useEffect(() => {
     pendingBotPickerRef.current = null
   }, [sessionId, showBotFooter])
@@ -1926,75 +1784,31 @@ export const Composer = memo(function Composer({
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
 
-  const focusComposerField = useCallback(() => {
-    const focus = () => { field.current?.focus?.({ preventScroll: true }) }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
-    else focus()
-  }, [])
-
-  const flushPendingBotPicker = useCallback(() => {
-    const pending = pendingBotPickerRef.current
-    if (!pending) return
-    pendingBotPickerRef.current = null
-    if (pending === 'model') {
-      if (!botModelDisabledRef.current) openModelRef.current?.()
-    } else if (pending === 'permission') {
-      if (!botControlsDisabledRef.current) openPermissionRef.current?.()
-    } else if (pending === 'folder') {
-      if (!botControlsDisabledRef.current) openFolderRef.current?.()
-    }
-  }, [])
-
-  const openModelPicker = useCallback(() => {
-    if (isAgentChat ? disabled : botModelDisabled) return
-    if (typeof openModelRef.current === 'function') {
+  const openPicker = useCallback((kind) => {
+    const isModel = kind === 'model'
+    const isPerm = kind === 'permission'
+    const locked = isAgentChat ? disabled : (isModel ? botModelDisabled : botControlsDisabled)
+    if (locked) return
+    const ref = isModel ? openModelRef : isPerm ? openPermissionRef : openFolderRef
+    if (typeof ref.current === 'function') {
       pendingBotPickerRef.current = null
-      openModelRef.current()
+      ref.current()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact, [data-bot-controls] .bt-model-trigger-compact')
+    const selector = isModel
+      ? '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact, [data-bot-controls] .bt-model-trigger-compact'
+      : isPerm
+        ? '[data-classic-controls] .dsb-perm-btn, [data-bot-controls] .bt-perm-trigger'
+        : '[data-bot-controls] .bt-folder-trigger'
+    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.(selector)
     if (triggerBtn) {
       pendingBotPickerRef.current = null
       triggerBtn.focus?.()
       triggerBtn.click?.()
       return
     }
-    if (showBotFooter) pendingBotPickerRef.current = 'model'
-  }, [isAgentChat, disabled, botModelDisabled, showBotFooter])
-
-  const openPermissionPicker = useCallback(() => {
-    if (isAgentChat ? disabled : botControlsDisabled) return
-    if (typeof openPermissionRef.current === 'function') {
-      pendingBotPickerRef.current = null
-      openPermissionRef.current()
-      return
-    }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn, [data-bot-controls] .bt-perm-trigger')
-    if (triggerBtn) {
-      pendingBotPickerRef.current = null
-      triggerBtn.focus?.()
-      triggerBtn.click?.()
-      return
-    }
-    if (showBotFooter) pendingBotPickerRef.current = 'permission'
-  }, [isAgentChat, disabled, botControlsDisabled, showBotFooter])
-
-  const openFolderPicker = useCallback(() => {
-    if (botControlsDisabled) return
-    if (typeof openFolderRef.current === 'function') {
-      pendingBotPickerRef.current = null
-      openFolderRef.current()
-      return
-    }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-bot-controls] .bt-folder-trigger')
-    if (triggerBtn) {
-      pendingBotPickerRef.current = null
-      triggerBtn.focus?.()
-      triggerBtn.click?.()
-      return
-    }
-    if (showBotFooter) pendingBotPickerRef.current = 'folder'
-  }, [botControlsDisabled, showBotFooter])
+    if (showBotFooter) pendingBotPickerRef.current = kind
+  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -2082,13 +1896,13 @@ export const Composer = memo(function Composer({
       actions,
       classicCatalog,
       onRunCommand: line => { void runClassicCommand(line) },
-      onOpenModel: isAgentChat || canOpenBotControls ? openModelPicker : null,
+      onOpenModel: isAgentChat || canOpenBotControls ? () => openPicker('model') : null,
       onAttachFile: isAgentChat ? openFilePicker : null,
-      onOpenPermission: isAgentChat || canOpenBotControls ? openPermissionPicker : null,
-      onOpenFolder: canOpenBotControls ? openFolderPicker : null,
+      onOpenPermission: isAgentChat || canOpenBotControls ? () => openPicker('permission') : null,
+      onOpenFolder: canOpenBotControls ? () => openPicker('folder') : null,
       onOpenFeedback: isAgentChat ? openSessionFeedback : null,
     })
-    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, canOpenBotControls, openModelPicker, openFilePicker, openPermissionPicker, openFolderPicker, openSessionFeedback])
+    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, canOpenBotControls, openPicker, openFilePicker, openSessionFeedback])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   const menuOpenRef = useRef(false)
   menuOpenRef.current = menuItems.length > 0
@@ -2305,9 +2119,9 @@ export const Composer = memo(function Composer({
           roster: rosterRef.current,
           sessionId: originSessionId,
           actions,
-          onOpenModel: canOpenBotControls ? openModelPicker : null,
-          onOpenPermission: canOpenBotControls ? openPermissionPicker : null,
-          onOpenFolder: canOpenBotControls ? openFolderPicker : null,
+          onOpenModel: canOpenBotControls ? () => openPicker('model') : null,
+          onOpenPermission: canOpenBotControls ? () => openPicker('permission') : null,
+          onOpenFolder: canOpenBotControls ? () => openPicker('folder') : null,
         })
           .find(cmd => cmd.kind !== 'insert'
             && typeof cmd.run === 'function'
@@ -2349,7 +2163,7 @@ export const Composer = memo(function Composer({
           }
           if (lowerToken === 'model' || rawToken === '模型') {
             clearDraft()
-            openModelPicker()
+            openPicker('model')
             return
           }
           if (lowerToken === 'file' || rawToken === '文件') {
@@ -2390,7 +2204,7 @@ export const Composer = memo(function Composer({
                 setText('')
                 setCaret(0)
                 if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-                openPermissionPicker()
+                openPicker('permission')
                 return
               }
               if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
@@ -3212,6 +3026,11 @@ export const Composer = memo(function Composer({
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
+  const composerPlus = !isAgentChat
+    ? h('div', { className: 'dsb-composer-tools' },
+      h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions }))
+    : null
+
   return h('div', { className: 'dsb-composer-wrap' },
     h(FailedSendBar, {
       items: failedSends,
@@ -3278,56 +3097,50 @@ export const Composer = memo(function Composer({
       onClose: () => { if (!sessionFeedbackBusy) { setSessionFeedbackOpen(false); setSessionFeedbackError('') } },
       onSubmit: data => { void submitSessionFeedback(data) },
     }) : null,
-    isAgentChat
+    isAgentChat || showBotFooter
       ? h(Fragment, null,
         inputField,
-        h('div', { className: 'dsb-classic-footer' },
-          h('div', { className: 'dsb-classic-footer-left' },
-            h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
-            h(ClassicControls, {
-              sessionId,
-              controls: classicControls,
-              roster,
-              actions,
-              disabled,
-              openModelRef,
-              openPermissionRef,
-              onCompact: () => runClassicCommand('/compact'),
-              onUpdated: setClassicControls,
-            })),
-          trailingControls))
-      : showBotFooter
-        ? h(Fragment, null,
-          inputField,
-          h('div', { className: 'dsb-classic-footer dsb-bot-footer' },
-            h('div', { className: 'dsb-classic-footer-left dsb-bot-footer-left' },
-              h('div', { className: 'dsb-composer-tools' },
-                h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
-              h(SilentErrorBoundary, {
+        h('div', { className: showBotFooter ? 'dsb-classic-footer dsb-bot-footer' : 'dsb-classic-footer' },
+          h('div', { className: showBotFooter ? 'dsb-classic-footer-left dsb-bot-footer-left' : 'dsb-classic-footer-left' },
+            isAgentChat
+              ? h('div', { className: 'dsb-composer-tools' },
+                h(AgentComposerPlus, { disabled, fileInput, actions }))
+              : composerPlus,
+            isAgentChat
+              ? h(ClassicControls, {
+                sessionId,
+                controls: classicControls,
+                roster,
+                actions,
+                disabled,
+                openModelRef,
+                openPermissionRef,
+                onCompact: () => runClassicCommand('/compact'),
+                onUpdated: setClassicControls,
+              })
+              : h(SilentErrorBoundary, {
                 name: 'bot-controls',
                 resetKey: bot?.id ?? sessionId,
                 actions,
               },
-                h(BotControls, {
-                  bot,
-                  roster,
-                  actions,
-                  disabled: botControlsDisabled,
-                  modelDisabled: botModelDisabled,
-                  waitingForModel: isWaitingForModel,
-                  openModelRef,
-                  openPermissionRef,
-                  openFolderRef,
-                  onSelectDone: focusComposerField,
-                  onReady: flushPendingBotPicker,
-                }))),
-            trailingControls))
-        : h(Fragment, null,
-          h('div', { className: 'dsb-composer-tools' },
-            h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
-          inputField,
-          trailingControls)))
+              h(BotControls, {
+                bot,
+                roster,
+                actions,
+                disabled: botControlsDisabled,
+                modelDisabled: botModelDisabled,
+                waitingForModel: isWaitingForModel,
+                openModelRef,
+                openPermissionRef,
+                openFolderRef,
+                pendingPickerRef: pendingBotPickerRef,
+                fieldRef: field,
+              }))),
+          trailingControls))
+      : h(Fragment, null,
+        composerPlus,
+        inputField,
+        trailingControls)))
 })
 
 // Bottom area (Member status line, Queue Dock, and Composer). All business cards live
