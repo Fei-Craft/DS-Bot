@@ -2224,7 +2224,7 @@ export function SessionTranscript({
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
       const nextWidth = scroller.clientWidth || 0
-      const widthChanged = lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
+      const widthChanged = nextWidth > 0 && lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
       if (nextWidth > 0) lastObservedWidthRef.current = nextWidth
       reconcileAnchorDrift()
       if (!isLiveFollowingRef.current || widthChanged) measureFlowRowsRef.current?.()
@@ -2390,7 +2390,7 @@ export function SessionTranscript({
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
   const rawMountedCount = tailWindow.sessionId === sessionId ? tailWindow.count : TAIL_MOUNT_SIZE
-  const hydrated = virtualActive || forceFullMount || rawMountedCount === Infinity || (totalCommitted > 0 && totalCommitted <= TAIL_MOUNT_THRESHOLD)
+  const hydrated = virtualActive || forceFullMount || !following || rawMountedCount === Infinity || (totalCommitted > 0 && totalCommitted <= TAIL_MOUNT_THRESHOLD)
   const mountedCount = hydrated ? Infinity : rawMountedCount
   const deferHead = !virtualActive
     && !hydrated
@@ -2410,6 +2410,7 @@ export function SessionTranscript({
       pendingShrinkKeysRef.current.clear()
       return
     }
+    if (scroller.clientWidth === 0 || scroller.clientHeight === 0) return
     const width = scroller.clientWidth || 0
     const bucket = measuredHeightsRef.current
     const map = bucket.map

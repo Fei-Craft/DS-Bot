@@ -972,9 +972,17 @@ export const Transcript = memo(function Transcript({
 
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
   const contentLoading = isRoom ? roomChat.view.loading : dmChat.loading
+  const contentMatches = isRoom
+    ? (Boolean(room?.id) && roomChat.view.sessionId === room.id)
+    : (dmChat.displaySessionId === viewedSessionId)
+  const contentLoadingRef = useRef(contentLoading)
+  contentLoadingRef.current = contentLoading
   const restorePosition = useCallback(node => {
     const target = pendingRestoreRef.current
     if (!target || target.sessionId !== activeSessionId) return false
+    // Wait until the target session's DOM is mounted, visible, and not truncated by tail-first
+    // head deferral before applying or clearing `pendingRestoreRef`.
+    if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return true
     const end = scrollEnd(node)
     if (!contentLoading || end >= target.scrollTop) {
       node.scrollTop = Math.max(0, Math.min(target.scrollTop, end))
@@ -984,7 +992,9 @@ export const Transcript = memo(function Transcript({
       pendingRestoreRef.current = null
     }
     return true
-  }, [activeSessionId, contentLoading])
+  }, [activeSessionId, contentLoading, contentMatches])
+  const restorePositionRef = useRef(restorePosition)
+  restorePositionRef.current = restorePosition
   useLayoutEffect(() => {
     const prev = tailActivityRef.current
     const sessionOrSendChanged = prev !== null && (
@@ -1071,8 +1081,11 @@ export const Transcript = memo(function Transcript({
         }
         lastScrollEndRef.current = end
         lastScrollTopRef.current = top
-        if (pendingRestoreRef.current !== null) return
-        if (end === 0 || (!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
+        if (pendingRestoreRef.current !== null) {
+          if (node.clientHeight > 0 && !dmVisibleRef.current.preparing) restorePositionRef.current?.(node)
+          return
+        }
+        if ((end === 0 && !contentLoadingRef.current && !userBrokeFollowRef.current) || (!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
           if (end === 0) pinTail(node, end)
           userBrokeFollowRef.current = false
           suppressColumnPinRef.current = end > 0 && dist > 1
@@ -1407,7 +1420,7 @@ export const Transcript = memo(function Transcript({
   const syncScrollAfterHydration = useCallback((virtualActive = false) => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return false
-    if (virtualActive && restorePosition(node)) return true
+    if (!deferHeadRef.current && restorePosition(node)) return true
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
       noteScrollTop(node)
