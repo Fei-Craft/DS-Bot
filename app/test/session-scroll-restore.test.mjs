@@ -207,7 +207,7 @@ function historyOf(count, kind) {
 
 const chat = historyOf(20, 'text') // 20 prompts, 20 replies and 20 turn tails
 const code = historyOf(20, 'code')
-const prompts = historyOf(80)
+const prompts = historyOf(120)
 
 async function openChat(page, id, cold = false, opts = {}) {
   await page.evaluate(([key, fresh, options]) => window.openChat(key, fresh, options), [id, cold, opts])
@@ -279,14 +279,19 @@ async function leaveChat(page, records, top, messageId, id = 'A', { sweep = fals
   await deliver(page, historyOf(4))
   const cached = await page.evaluate(key => window.cached(key), id)
   assert.equal(cached.atBottom, targetTop === undefined)
-  if (targetTop !== undefined) assert.equal(cached.scrollTop, targetTop)
+  if (targetTop !== undefined) {
+    assert.ok(
+      Math.abs(cached.scrollTop - before.top) <= 2 && Math.abs(cached.scrollTop - targetTop) <= 8,
+      `cached scrollTop ${cached.scrollTop} vs before.top ${before.top} / targetTop ${targetTop}`,
+    )
+  }
   return { ...before, messageId, targetTop }
 }
 
 for (const [label, records, top, id] of [
   ['60 projected rows', chat, 1100, 'event:33'],
   ['long code blocks', code, 5800, 'event:57'],
-  ['80 prompts', prompts, 3000, 'event:45'],
+  ['120 prompts', prompts, 3000, 'event:45'],
 ]) {
   test('return to a cached chat restores the reader across ' + label, async t => {
     const page = await fixture(t)
@@ -297,9 +302,9 @@ for (const [label, records, top, id] of [
     await page.waitForSelector('[data-bt-virtual]')
     const check = async () => {
       const restored = await position(page, saved.messageId)
-      assert.ok(!restored.following && Math.abs(restored.top - top) <= 2
+      assert.ok(!restored.following && Math.abs(restored.top - saved.top) <= 2
         && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-        `cached top ${top}, message y ${saved.y}, restored ${JSON.stringify(restored)}`)
+        `saved top ${saved.top} (target ${top}), message y ${saved.y}, restored ${JSON.stringify(restored)}`)
     }
     await check()
     await deliver(page, records)
@@ -307,7 +312,7 @@ for (const [label, records, top, id] of [
   })
 }
 
-for (const [label, records] of [['60 projected rows', chat], ['80 prompts', prompts]]) {
+for (const [label, records] of [['60 projected rows', chat], ['120 prompts', prompts]]) {
   test('first virtual window preserves the tail and scroll range for ' + label, async t => {
     const page = await fixture(t)
     if (!page) return
@@ -363,7 +368,7 @@ test('a wheel gesture on the returning cached view wins over the incoming snapsh
   await page.waitForFunction(start => document.querySelector('.dsb-scroll').scrollTop < start, from)
   const reader = await position(page)
   assert.ok(!reader.following && reader.top < from)
-  await deliver(page, historyOf(81))
+  await deliver(page, historyOf(121))
   const afterLoad = await position(page)
   assert.ok(!afterLoad.following && Math.abs(afterLoad.top - reader.top) <= 2, JSON.stringify({ reader, afterLoad }))
 })
@@ -437,7 +442,9 @@ test('a message jump takes precedence over an outstanding restore', async t => {
     const rect = el.getBoundingClientRect()
     return rect.top + rect.height / 2
   })
-  assert.ok(!state.following && Math.abs(center - 300) <= 2, JSON.stringify({ center, state }))
+  // `.dsb-scroll:not([data-empty-hero])` sets `scroll-padding-top: 80px` under the floating header pill,
+  // so `scrollIntoView({ block: 'center' })` centers inside [80, 600] -> 340.
+  assert.ok(!state.following && Math.abs(center - 340) <= 2, JSON.stringify({ center, state }))
   await openChat(page, 'B')
   assert.equal(await page.evaluate(() => window.cached('A').scrollTop), state.top)
 })

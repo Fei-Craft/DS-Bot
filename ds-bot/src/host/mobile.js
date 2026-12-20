@@ -15,6 +15,7 @@ import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
+import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
@@ -239,6 +240,31 @@ export function isUnreadableHistoryPartError(error, signal, sessionId) {
   }
 
   return typeof error.name === 'string' && UNREADABLE_HISTORY_NAMES.has(error.name)
+}
+
+// A Session folder is only worth trusting as an image root when it is a nonblank
+// absolute path: an empty string would skip every folder fallback, and a blank or
+// relative one would resolve against the host process's own working directory.
+const validFolder = dir => (typeof dir === 'string' && dir.trim() !== '' && isAbsolute(dir) ? dir : undefined)
+
+// A Session's working folder without waking or resuming the Agent: live memory
+// first, then cold on-disk state, so archived segments keep resolving to the
+// folder they actually ran in. `resolveAgent` resumes dormant Agents and
+// refuses archived segments outright, so it is only the compatibility fallback
+// for minimal test stubs that omit `readSessionFolder`; when `readSessionFolder`
+// exists its answer (including `undefined`, invalid values, or errors) is final
+// and never falls back.
+const readFolderForSession = async (rt, sessionId) => {
+  if (typeof rt.readSessionFolder === 'function') {
+    try { return validFolder(await rt.readSessionFolder(sessionId)) } catch { return undefined }
+  }
+  if (typeof rt.resolveAgent !== 'function') return undefined
+  try {
+    const agent = await rt.resolveAgent(sessionId)
+    return validFolder(rt.sessionFolder?.(agent?.session))
+  } catch {
+    return undefined
+  }
 }
 
 const liveThroughSeqOf = (agent) => {
@@ -475,7 +501,7 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
       }
       continue
     }
-    if (event.type === 'tool/call' && event.data?.name === 'group_relay') {
+    if (isRelayToolCall(event)) {
       relays.set(event.data.callId, items.length)
       continue
     }
@@ -572,8 +598,16 @@ export function install(rt) {
     if (id === undefined) return
     const room = rt.roomOf(id)
     if (room !== undefined) {
-      // A round starts or ends.
-      if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'user/message') roomChanged(room.id)
+      // A round starts or ends, or a user message enters/leaves the room's pending inbox.
+      if (
+        event.type === 'tool/call'
+        || event.type === 'tool/result'
+        || event.type === 'user/message'
+        || (event.type === 'agent/inbox/spliced' && (
+          (Array.isArray(event.data?.inserted) && event.data.inserted.some(m => m?.source?.kind === 'user'))
+          || (Number.isInteger(event.data?.removedCount) && event.data.removedCount > 0)
+        ))
+      ) roomChanged(room.id)
       return
     }
     if (event.type !== 'assistant/message') return
@@ -735,6 +769,46 @@ export function install(rt) {
       }
       return items
     }
+    const collectPendingInboxItems = () => {
+      if (cursor !== undefined || index !== parts.length - 1 || !headAgent?.inbox) return []
+      const lanes = [
+        ...(Array.isArray(headAgent.inbox.nextStep) ? headAgent.inbox.nextStep : []),
+        ...(Array.isArray(headAgent.inbox.nextTurn) ? headAgent.inbox.nextTurn : []),
+      ]
+      if (lanes.length === 0) return []
+      const out = []
+      const seenKeys = new Set()
+      for (let i = 0; i < lanes.length; i += 1) {
+        const raw = lanes[i]
+        if (raw?.source?.kind !== 'user') continue
+        const inboxId = typeof raw.id === 'string' && raw.id !== '' ? raw.id : undefined
+        const requestId = typeof raw.source?.rpcId === 'string' && raw.source.rpcId.trim() !== '' ? raw.source.rpcId.trim() : ''
+        if (rt.isRoomIdentityCancelled?.(room.id, { inboxId, rpcId: requestId || undefined }) === true) continue
+        const dedupeKey = requestId !== '' ? `rpc:${requestId}` : (inboxId ? `id:${inboxId}` : `idx:${i}`)
+        if (seenKeys.has(dedupeKey)) continue
+        seenKeys.add(dedupeKey)
+        const projected = rt.projectPendingMessage?.(headPart.sessionId, raw) ?? raw
+        const content = Array.isArray(projected?.content) ? projected.content : []
+        const imageBlocks = content.filter(block => block?.type === 'image' && block.attachment !== undefined)
+        const imageRefs = imageBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, mime: mediaOf(block.attachment), name: block.attachment.name }))
+        const fileBlocks = content.filter(block => block?.type === 'file' && block.attachment !== undefined)
+        const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
+        const rawTime = raw.time ?? raw.createdAt ?? raw.enqueuedAt
+        out.push({
+          id: `inbox:${inboxId ?? (requestId || i)}`,
+          kind: 'user',
+          text: textOf(content),
+          ...(requestId !== '' ? { requestId } : {}),
+          ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
+          ...(fileBlocks.length > 0 ? { fileRefs } : {}),
+          time: Number.isFinite(rawTime) ? rawTime : null,
+          live: true,
+        })
+      }
+      return stampPartSession(out, headPart.sessionId)
+    }
+    const pendingInboxItems = collectPendingInboxItems()
+    const pendingInboxSig = pendingInboxItems.map(item => `${item.id}:${item.requestId ?? ''}`).join('\0')
     const makeTip = (openCounts) => ({
       boot,
       sessionId: headPart.sessionId,
@@ -743,6 +817,7 @@ export function install(rt) {
       roomSeq: currentRoomSeq,
       ledgerGen: currentLedgerGen,
       openCounts,
+      ...(pendingInboxSig !== '' ? { pendingInboxSig } : {}),
     })
 
     // Incremental fast path: strictly an optimization (fail-closed to a full page on any doubt).
@@ -759,6 +834,8 @@ export function install(rt) {
       after !== null
       && body.steps !== true
       && index === parts.length - 1
+      && pendingInboxSig === ''
+      && (after.pendingInboxSig ?? '') === ''
       && after.boot === boot
       && after.sessionId === headPart.sessionId
       && after.part === index
@@ -789,6 +866,7 @@ export function install(rt) {
           return {
             roomId: room.id,
             items: [],
+            pendingInbox: [],
             incremental: true,
             tip: makeTip(nextOpenCounts),
             running: running.length > 0,
@@ -830,6 +908,7 @@ export function install(rt) {
               return {
                 roomId: room.id,
                 items: dedupeRoomUserItems(deltaItems),
+                pendingInbox: [],
                 incremental: true,
                 tip: makeTip(nextOpenCounts),
                 running: running.length > 0,
@@ -944,10 +1023,26 @@ export function install(rt) {
       curBeforeSeq = nextCursor.beforeSeq
     }
 
+    const dedupedItems = dedupeRoomUserItems(items)
+    let remainingPendingInbox = []
+    if (cursor === undefined && pendingInboxItems.length > 0) {
+      const committedRequestIds = new Set()
+      for (const item of dedupedItems) {
+        if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
+          committedRequestIds.add(item.requestId.trim())
+        }
+      }
+      remainingPendingInbox = pendingInboxItems.filter(item => !(
+        typeof item.requestId === 'string'
+        && item.requestId.trim() !== ''
+        && committedRequestIds.has(item.requestId.trim())
+      ))
+    }
+
     return {
       roomId: room.id,
-      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)) } : {}),
-      items: dedupeRoomUserItems(items),
+      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)), pendingInbox: remainingPendingInbox } : {}),
+      items: dedupedItems,
       cursor: nextCursor,
       running: running.length > 0,
       speaking,
@@ -1407,6 +1502,9 @@ export function install(rt) {
             if (info?.isFile() !== true) throw unavailable()
             if (chunked) {
               const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+              if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
+                return projectDownload({ unchanged: true, name: file.name || nameOf(file.path), mime: mimeOf(file.path), size: info.size, version })
+              }
               if (body.version !== undefined && body.version !== version) throw unavailable()
               if (offset > info.size) throw unavailable()
               const handle = await open(realPath ?? file.path, 'r')
@@ -1468,16 +1566,7 @@ export function install(rt) {
     ['.svg', 'image/svg+xml'],
   ])
 
-  function isRelayCall(event) {
-    if (event.type !== 'tool/call') return false
-    if (event.data?.name === 'group_relay') return true
-    if (event.data?.name !== 'run_code') return false
-    let args
-    try { args = JSON.parse(event.data.arguments) } catch { return false }
-    // Only the code that returns the relay itself can vouch for its result.
-    return typeof args?.code === 'string'
-      && /^return await tools\.group_relay\(\{(?: roundId: "[\da-f-]+" )?\}\)$/.test(args.code)
-  }
+  const isRelayCall = event => isRelayToolCall(event)
 
   async function roomHasImageReply(roomId, sessionId, botId, path, memberSession) {
     if (!memberSession && !rt.partsOf(undefined, roomId).some(part => part.sessionId === sessionId)) return false
@@ -1560,9 +1649,7 @@ export function install(rt) {
       : (sessionId === botId && pastOwner === undefined && !rt.chatOwners.has(sessionId)
         ? rt.chatOf(botId) ?? sessionId
         : sessionId)
-    const baseDir = await (rt.readSessionFolder !== undefined
-      ? rt.readSessionFolder(targetSessionId).catch(() => undefined)
-      : rt.resolveAgent(targetSessionId).then(agent => rt.sessionFolder?.(agent?.session), () => undefined))
+    const baseDir = await readFolderForSession(rt, targetSessionId)
       ?? rt.workDirOf?.({ botId, roomId: room?.id }) ?? rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
     if (!baseDir) throw Object.assign(new Error('Workspace unavailable'), { code: 'bot/not-found' })
     const realBase = await (rt.realBeyond?.(baseDir) ?? rt.real(baseDir))
@@ -1666,9 +1753,7 @@ export function install(rt) {
           ] : []),
         ])
         for (const partSessionId of partIds) {
-          const partDir = await (rt.readSessionFolder !== undefined
-            ? rt.readSessionFolder(partSessionId).catch(() => undefined)
-            : rt.resolveAgent(partSessionId).then(agent => rt.sessionFolder?.(agent?.session), () => undefined))
+          const partDir = await readFolderForSession(rt, partSessionId)
           if (partDir) {
             const realPartDir = await rt.real(partDir)
             const rooted = await rootedAccessPath(cleanPath, partDir, realPartDir)
@@ -1685,8 +1770,14 @@ export function install(rt) {
     // Same private-Bot and sensitive-directory fences as outbound-files.js: a
     // shared workspace can still hold a nested folder of a private Bot, and its
     // images must not reach other readers. In a group chat the image is read on
-    // behalf of every reader, not of its author, so no Bot is `self` there.
-    const self = room !== undefined ? undefined : authorId ?? botId
+    // behalf of every reader, not of its author, so no Bot is `self` there — and
+    // that holds for archived parts of a deleted group and for group task Sessions
+    // too, whose room is already gone or never directly resolvable.
+    const isGroup = room !== undefined
+      || groupOwner?.roomId !== undefined
+      || pastOwner?.roomId !== undefined
+      || rt.taskOwners?.get(sessionId)?.roomId !== undefined
+    const self = isGroup ? undefined : authorId ?? botId
     const privateOwnerOf = typeof rt.privateOwnerOf === 'function'
       ? async (target, base) => rt.privateOwnerOf(target, { self, base })
       : async () => undefined
