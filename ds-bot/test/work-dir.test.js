@@ -253,12 +253,16 @@ test('a working folder is a full path to a folder outside the DeepSeek Harness d
 })
 
 test('a new Bot with a folder starts its Session there; others start in the team workspace', async (t) => {
-  const { call, created, project, state, stop } = await start()
+  const { call, created, project, root, state, stop } = await start()
   t.after(stop)
-  const made = (await call('create-bot', { name: 'Builder', workDir: project })).value
+  const extra = join(root, 'shared')
+  mkdirSync(extra, { recursive: true })
+  const made = (await call('create-bot', { name: 'Builder', workDir: project, extraDirs: [extra] })).value
   assert.equal(made.workDir, project)
+  assert.deepEqual(made.extraDirs, [extra])
   assert.deepEqual(created.at(-1), { cwd: project })
   assert.equal(state().bots[made.id].workDir, project)
+  assert.deepEqual(state().bots[made.id].extraDirs, [extra])
   await call('create-bot', { name: 'Plain' })
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
   // A copy works in the same folder.
