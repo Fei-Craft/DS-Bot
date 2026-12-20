@@ -483,6 +483,8 @@ export function setLang(lang: 'system' | 'zh' | 'en'): void { langOverride = lan
 export function getLang(): 'system' | 'zh' | 'en' { return langOverride }
 export function resolvedLang(): 'zh' | 'en' { return isZh() ? 'zh' : 'en' }
 
+export type TranslateFn = (key: string, params?: Record<string, string | number>) => string
+
 export function t(key: string, params?: Record<string, string | number>): string {
   let text = key
   const zh = isZh()

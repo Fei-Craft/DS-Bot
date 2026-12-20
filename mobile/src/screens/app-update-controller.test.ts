@@ -33,7 +33,7 @@ const sampleRelease = {
   apkUrl: 'https://example.com/app.apk',
   downloadUrls: ['https://example.com/app.apk'],
   apkName: 'app.apk',
-  sha256: '0123456789abcdef0123456789abcdef',
+  sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   size: 20 * 1024 * 1024,
   notes: '',
   releasePageUrl: 'https://example.com/releases/v1.1.0',
@@ -81,7 +81,7 @@ test('deriveAppUpdateView computes status labels, tones, SHA display, and primar
     phase: 'ready',
     hasUpdate: true,
     release: sampleRelease,
-    cached: { sha256: 'fedcba9876543210' },
+    cached: { sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210' },
     canInstall: false,
   }), translate)
   assert.equal(readyNeedsPerm.statusLabel, 'Ready to install')

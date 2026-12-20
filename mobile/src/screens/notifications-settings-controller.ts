@@ -1,7 +1,8 @@
 import type { BackgroundDeliveryMode } from '../team/notifications.ts'
 import type { BackgroundStatus, IosNotificationPermission, UnifiedPushDistributor } from '../team/notifications-native.ts'
+import type { TranslateFn } from '../ui/i18n.ts'
 
-export type TranslateFn = (key: string) => string
+export type { TranslateFn }
 
 export interface PermissionRequestState {
   isAndroid: boolean

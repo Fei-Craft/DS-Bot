@@ -1,18 +1,14 @@
-import { formatMegabytes, type AndroidReleaseInfo, type UpdateChannel } from '../team/app-update.ts'
-import type { AppUpdatePhase } from '../team/app-update-store.ts'
+import { formatMegabytes, type UpdateChannel } from '../team/app-update.ts'
+import type { AppUpdateState } from '../team/app-update-store.ts'
+import type { TranslateFn } from '../ui/i18n.ts'
 
-export type TranslateFn = (key: string, params?: Record<string, string | number>) => string
+export type { TranslateFn }
 
-export interface AppUpdateSnapshot {
-  currentVersion: string
-  channel: UpdateChannel
-  phase: AppUpdatePhase
-  release: AndroidReleaseInfo | null
+export type AppUpdateSnapshot = Pick<
+  AppUpdateState,
+  'currentVersion' | 'channel' | 'phase' | 'release' | 'bytesWritten' | 'totalBytes' | 'progress' | 'canInstall'
+> & {
   cached: { sha256?: string | null } | null
-  bytesWritten: number
-  totalBytes: number
-  progress: number
-  canInstall: boolean
   hasUpdate: boolean
 }
 
