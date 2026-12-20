@@ -1031,6 +1031,179 @@ test('SessionTranscript runtime virtualization reconciles drift on topChanged=fa
     const totalHeightAfterClear = scroller.scrollHeight
     assert.equal(totalHeightWithPending - totalHeightAfterClear, 260, 'measureMountedSlice refuses to overwrite 320px with 60px while [data-bt-img-pending] is present, and updates once cleared')
 
+    // Test A: Verify capture-phase IMG load event re-measures committed rows even while live-following
+    // and that loadEarlier prepend shifts the window so previously visible rows stay mounted.
+    const prevFirstRowKey = flow.querySelector('[data-bt-vrow]')?.getAttribute('data-bt-vrow')
+    assert.ok(prevFirstRowKey, 'first committed row key present before prepend')
+    const makePrependedLog = (prependCount, existingCount) => {
+      const existing = makeLog(existingCount)
+      const baseSeq = existing.events[0].seq - prependCount
+      const records = []
+      for (let i = 0; i < prependCount; i += 1) {
+        const s = baseSeq + i
+        records.push({
+          type: 'event',
+          event: {
+            seq: s,
+            time: s * 1000,
+            type: 'user/message',
+            data: { source: { kind: 'user' }, content: [{ type: 'text', text: `Older row ${i}` }] },
+          },
+        })
+      }
+      for (const ev of existing.events) records.push({ type: 'event', event: ev })
+      return applyFrame(emptyLog(), {
+        type: 'snapshot',
+        header: { id: 'b1', cwd: '/repo' },
+        cursor: existing.cursor,
+        hasMore: false,
+        records,
+      }).log
+    }
+    scrollTop = 0
+    scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    runRafs()
+    await flushPassive()
+    const visibleElBefore = flow.querySelector('[data-bt-vrow]')
+    const visibleBeforePrepend = visibleElBefore?.getAttribute('data-bt-vrow')
+    assert.ok(visibleBeforePrepend, 'top row mounted before prepend')
+    const visibleTopBeforePrepend = visibleElBefore.getBoundingClientRect().top
+    const keepBeforePrepend = scroller.scrollHeight - scrollTop
+    pendingKeep = keepBeforePrepend
+    renderTranscript({ log: makePrependedLog(30, 82), following: false })
+    const visibleElAfterPrepend = flow.querySelector(`[data-bt-vrow="${visibleBeforePrepend}"]`)
+    assert.ok(
+      visibleElAfterPrepend,
+      'livePrependDelta keeps the previously visible row mounted on the exact prepend commit render',
+    )
+    assert.ok(
+      Math.abs(visibleElAfterPrepend.getBoundingClientRect().top - visibleTopBeforePrepend) <= 0.5,
+      `keep.current + livePrependDelta cancels unmeasured prepend estimate error on commit (${visibleTopBeforePrepend} -> ${visibleElAfterPrepend.getBoundingClientRect().top})`,
+    )
+    runRafs()
+    await flushPassive()
+    const visibleElAfterSync = flow.querySelector(`[data-bt-vrow="${visibleBeforePrepend}"]`)
+    assert.ok(
+      visibleElAfterSync,
+      'previously visible row remains mounted after post-prepend rAF sync',
+    )
+    assert.ok(
+      Math.abs(visibleElAfterSync.getBoundingClientRect().top - visibleTopBeforePrepend) <= 0.5,
+      `previously visible row stays anchored after post-prepend rAF sync (${visibleTopBeforePrepend} -> ${visibleElAfterSync.getBoundingClientRect().top})`,
+    )
+
+    // Verify capture-phase IMG load event re-measures committed rows even while live-following.
+    const liveLogBase = makeLog(82)
+    const liveLogStarted = applyFrame(liveLogBase, {
+      type: 'assistant-stream',
+      frame: { type: 'start', revision: 1, attemptId: 'att-live-1', turn: 999, step: 1 },
+    }).log
+    const liveLogBlock = applyFrame(liveLogStarted, {
+      type: 'assistant-stream',
+      frame: { type: 'chunk', revision: 2, attemptId: 'att-live-1', index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+    }).log
+    const liveLogWithWriting = applyFrame(liveLogBlock, {
+      type: 'assistant-stream',
+      frame: { type: 'chunk', revision: 3, attemptId: 'att-live-1', index: 1, chunk: { type: 'text-delta', index: 0, delta: 'Streaming...' } },
+    }).log
+    renderTranscript({ log: liveLogWithWriting, following: true })
+    runRafs()
+    await flushPassive()
+    const liveRows = [...flow.querySelectorAll('[data-bt-vrow]')]
+    const lastCommitted = liveRows[liveRows.length - 1]
+    const lastCommittedKey = lastCommitted?.getAttribute('data-bt-vrow')
+    assert.ok(lastCommittedKey, 'committed row present while live-following')
+    const imgEl = document.createElement('img')
+    lastCommitted.appendChild(imgEl)
+    const heightBeforeImgLoad = scroller.scrollHeight
+    rowHeights.set(lastCommittedKey, 480)
+    // Simulate a non-bubbling capture `load` event on an <img> inside `flow`.
+    imgEl.dispatchEvent({ type: 'load', bubbles: false })
+    runRafs()
+    await flushPassive()
+    assert.ok(
+      scroller.scrollHeight > heightBeforeImgLoad,
+      `capture IMG load event re-measures committed row while live-following (${heightBeforeImgLoad} -> ${scroller.scrollHeight})`,
+    )
+    imgEl.remove()
+    rowHeights.delete(lastCommittedKey)
+
+    // Verify sync() re-measures a deferred pending-shrink row on the next rAF even while
+    // live-following once `[data-bt-img-pending]` is removed without firing an IMG load event.
+    const pendMarker = document.createElement('span')
+    pendMarker.setAttribute('data-bt-img-pending', '')
+    const imgShrink = document.createElement('img')
+    rowHeights.set(lastCommittedKey, 520)
+    lastCommitted.appendChild(imgShrink)
+    imgShrink.dispatchEvent({ type: 'load', bubbles: false })
+    runRafs()
+    await flushPassive()
+    const tallBeforeShrink = scroller.scrollHeight
+    rowHeights.set(lastCommittedKey, 120)
+    // Defer shrink while marker is present (simulate live-follow image settle before React removes marker).
+    lastCommitted.appendChild(pendMarker)
+    imgShrink.dispatchEvent({ type: 'load', bubbles: false })
+    // Now simulate React removing `[data-bt-img-pending]` before the queued rAF `sync()` runs.
+    pendMarker.remove()
+    runRafs()
+    await flushPassive()
+    assert.ok(
+      scroller.scrollHeight < tallBeforeShrink,
+      `sync() re-measures pendingShrinkKeysRef row after [data-bt-img-pending] clears while live-following (${tallBeforeShrink} -> ${scroller.scrollHeight})`,
+    )
+    imgShrink.remove()
+    rowHeights.delete(lastCommittedKey)
+
+    // Verify unmounting a deferred pending-shrink row prunes it from `pendingShrinkKeysRef`
+    // so subsequent live-follow `sync()` frames keep skipping full `getBoundingClientRect()` scans.
+    const leakMarker = document.createElement('span')
+    leakMarker.setAttribute('data-bt-img-pending', '')
+    const leakImg = document.createElement('img')
+    rowHeights.set(lastCommittedKey, 520)
+    lastCommitted.appendChild(leakImg)
+    leakImg.dispatchEvent({ type: 'load', bubbles: false })
+    runRafs()
+    await flushPassive()
+    rowHeights.set(lastCommittedKey, 120)
+    lastCommitted.appendChild(leakMarker)
+    leakImg.dispatchEvent({ type: 'load', bubbles: false })
+    // Scroll to top (breaking tail-follow) to unmount `lastCommitted` and re-run measureMountedSlice on the top slice.
+    scrollTop = 0
+    renderTranscript({ log: liveLogWithWriting, following: false })
+    scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    runRafs()
+    await flushPassive()
+    assert.equal(
+      Boolean(flow.querySelector(`[data-bt-vrow="${lastCommittedKey}"]`)),
+      false,
+      'deferred row unmounts after scrolling to top',
+    )
+    leakMarker.remove()
+    leakImg.remove()
+    rowHeights.delete(lastCommittedKey)
+    // Return to live-following tail and confirm `onFlowResize` -> `sync()` skips row BCR scans.
+    scrollTop = Math.max(0, scroller.scrollHeight - 600)
+    renderTranscript({ log: liveLogWithWriting, following: true })
+    runRafs()
+    await flushPassive()
+    let vrowBcrCalls = 0
+    const prevBcr = elProto.getBoundingClientRect
+    elProto.getBoundingClientRect = function () {
+      if (this?.getAttribute?.('data-bt-vrow')) vrowBcrCalls += 1
+      return prevBcr.call(this)
+    }
+    try {
+      for (const cb of roCallbacks) cb()
+      runRafs()
+      assert.equal(
+        vrowBcrCalls,
+        0,
+        `unmounted deferred key must not trigger row getBoundingClientRect() scans on live-follow sync() (saw ${vrowBcrCalls})`,
+      )
+    } finally {
+      elProto.getBoundingClientRect = prevBcr
+    }
+
     const appCss = readFileSync(join(appDir, 'ui', 'src', 'app.css'), 'utf8')
     assert.match(appCss, /\.md_markdown img\{max-width:100%;height:auto;border-radius:6px\}/)
     assert.match(appCss, /\.dsb-uimg-btn\{[^}]*max-width:240px/)
@@ -1503,4 +1676,109 @@ test('computeVirtualOriginTop measures top spacer, visible vrow, or prefix fallb
   const appCss = readFileSync(join(appDir, 'ui', 'src', 'app.css'), 'utf8')
   assert.match(appCss, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child > \[data-bt-empty\]\)/)
   assert.match(appCss, /\.dsb-scroll\[data-bt-virtual\] \.bt-earlier :is\([^)]*\.bt-bubble[^)]*\)\{content-visibility:visible/)
+})
+
+test('createImageCache.peekRev strictly matches live entries or exact deferred URLs across generations', () => {
+  const revoked = []
+  const cache = createImageCache({ maxBytes: 100, revokeObjectURL: url => revoked.push(url) })
+  cache.set('k1', { url: 'blob:k1-v1', bytes: 60, isBlob: true, rev: 'rev-1' })
+  const release1 = cache.tryAcquire('k1', 'blob:k1-v1')
+  assert.ok(release1)
+  // Replace k1 with a newer generation while rev-1 stays deferred under active ref.
+  cache.set('k1', { url: 'blob:k1-v2', bytes: 60, isBlob: true, rev: 'rev-2' })
+  assert.equal(cache.peekRev('k1'), 'rev-2', 'no-url peekRev returns live entry rev')
+  assert.equal(cache.peekRev('k1', 'blob:k1-v2'), 'rev-2', 'exact-url peekRev returns live entry rev')
+  assert.equal(cache.peekRev('k1', 'blob:k1-v1'), 'rev-1', 'exact-url peekRev returns matching deferred rev even when newer live entry exists')
+  // Pin rev-2 then evict it via k2 so both generations sit in deferred simultaneously.
+  const release2 = cache.tryAcquire('k1', 'blob:k1-v2')
+  assert.ok(release2)
+  cache.set('k2', { url: 'blob:k2', bytes: 60, isBlob: true, rev: 'rev-k2' })
+  assert.equal(cache.has('k1'), false, 'k1 evicted from live LRU entries')
+  assert.equal(cache.peekRev('k1'), null, 'no-url peekRev never guesses across deferred generations')
+  assert.equal(cache.peekRev('k1', 'blob:k1-v1'), 'rev-1', 'rev-1 resolves by exact URL')
+  assert.equal(cache.peekRev('k1', 'blob:k1-v2'), 'rev-2', 'rev-2 resolves by exact URL')
+  release1()
+  assert.equal(cache.peekRev('k1', 'blob:k1-v1'), null, 'rev-1 clears once released')
+  assert.equal(cache.peekRev('k1', 'blob:k1-v2'), 'rev-2', 'rev-2 remains intact')
+  release2()
+  assert.equal(cache.peekRev('k1', 'blob:k1-v2'), null, 'rev-2 clears once released')
+  assert.deepEqual(revoked, ['blob:k1-v1', 'blob:k1-v2'])
+})
+
+test('WorkspaceImage preserves dimensions on same-rev revalidation and releases ref before deleting on error', async () => {
+  const prevCall = globalThis.__imgScrollCall
+  const prevRevoke = URL.revokeObjectURL
+  const cacheKey = 'md-img:s-ws-p2::img/chart.png'
+  const dataPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  try {
+    previewImageCache.clear()
+    imageSizeCache.clear()
+    const cachedUrl = `data:image/png;base64,${dataPng}`
+    previewImageCache.set(cacheKey, { url: cachedUrl, bytes: cachedUrl.length, isBlob: false, rev: 'v1' })
+    imageSizeCache.set(cacheKey, 640, 360)
+    // Host ignores knownRev and returns full bytes with the same revision 'v1'.
+    globalThis.__imgScrollCall = async () => ({ mime: 'image/png', bytes: dataPng, rev: 'v1' })
+    const m1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-p2' } },
+      h(MarkdownImage, { src: 'img/chart.png', alt: 'chart' })))
+    await flush()
+    assert.deepEqual(imageSizeCache.get(cacheKey), { width: 640, height: 360 }, 'same-rev revalidation keeps cached image dimensions')
+    m1.unmount()
+
+    // ToolImageThumb isolates imageSizeCache dimKey by sessionId.
+    const sharedId = 'shared-att-42'
+    imageSizeCache.set(`tool-img:sess-A:${sharedId}`, 800, 200)
+    imageSizeCache.set(`tool-img:sess-B:${sharedId}`, 200, 800)
+    const mA = mount(h(ToolImageThumb, {
+      attachment: { attachmentId: sharedId, previewUrl: cachedUrl },
+      sessionId: 'sess-A',
+      alt: 'A',
+    }))
+    const mB = mount(h(ToolImageThumb, {
+      attachment: { attachmentId: sharedId, previewUrl: cachedUrl },
+      sessionId: 'sess-B',
+      alt: 'B',
+    }))
+    await flush()
+    const styleA = mA.host.querySelector('img')?.style?.aspectRatio ?? ''
+    const styleB = mB.host.querySelector('img')?.style?.aspectRatio ?? ''
+    assert.notEqual(styleA, styleB, 'same attachmentId across different sessions uses distinct dimKeys')
+    assert.match(styleA, /800\s*\/\s*200/)
+    assert.match(styleB, /200\s*\/\s*800/)
+    mA.unmount()
+    mB.unmount()
+  } finally {
+    URL.revokeObjectURL = prevRevoke
+    globalThis.__imgScrollCall = prevCall
+    previewImageCache.clear()
+    imageSizeCache.clear()
+  }
+})
+
+test('WorkspaceImage onError drops its own cache ref immediately so deferred does not retain the blob URL', async () => {
+  const prevCall = globalThis.__imgScrollCall
+  const prevRevoke = URL.revokeObjectURL
+  const cacheKey = 'md-img:s-ws-err::img/bad.png'
+  const dataPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  try {
+    previewImageCache.clear()
+    imageSizeCache.clear()
+    const badUrl = `data:image/png;base64,${dataPng}`
+    previewImageCache.set(cacheKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'r-bad' })
+    globalThis.__imgScrollCall = async () => ({ unchanged: true })
+    const m = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-err' } },
+      h(MarkdownImage, { src: 'img/bad.png', alt: 'bad' })))
+    await flush()
+    assert.equal(previewImageCache.peekRev(cacheKey, badUrl), 'r-bad')
+    const img = m.host.querySelector('img')
+    assert.ok(img)
+    img.dispatchEvent({ type: 'error', bubbles: false })
+    assert.equal(previewImageCache.has(cacheKey), false, 'deleted from live cache on error')
+    assert.equal(previewImageCache.peekRev(cacheKey, badUrl), null, 'effect ref released before delete so deferred bucket is empty')
+    m.unmount()
+  } finally {
+    URL.revokeObjectURL = prevRevoke
+    globalThis.__imgScrollCall = prevCall
+    previewImageCache.clear()
+    imageSizeCache.clear()
+  }
 })
