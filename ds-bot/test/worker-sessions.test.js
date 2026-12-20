@@ -212,6 +212,30 @@ test('CJK receipts preserve a blocking question inside the byte budget', () => {
   assert.match(JSON.parse(envelope).summary, /^Which input\?/)
 })
 
+test('optional evidence skips out-of-root and protected writes without promoting or rejecting the report', async () => {
+  using workspace = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-root-'))
+  using outside = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-outside-'))
+  const workDir = workspace.path
+  for (const dir of [outside.path, workDir]) {
+    const file = join(dir, 'report.md')
+    const content = 'Final figures'
+    writeFileSync(file, content)
+    const turn = [
+      { type: 'tool/call', data: { name: 'write', callId: 'write', arguments: { file_path: file, content } } },
+      { type: 'tool/result', data: { message: { toolCallId: 'write' } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const inspect = check => workerReceipt(turn, { ...done, artifacts: file }, s => s, { workDir, check }, () => dir === workDir)
+    const report = await inspect()
+    assert.equal(report.status, 'reported')
+    assert.equal(report.summary, done.summary)
+    assert.equal(report.artifacts, file)
+    assert.equal(report.measured, undefined)
+    assert.equal(report.gap, undefined)
+    assert.equal((await inspect({ file })).status, 'needs_verification')
+  }
+})
+
 test('a count comes from the matching write and file, not the report, an old turn or a later overwrite', async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-count-'))
   const file = 'ids.txt'

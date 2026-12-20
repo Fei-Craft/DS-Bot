@@ -103,16 +103,17 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   let observed
   if (check && !['blocked', 'needs_input', 'failed'].includes(candidate?.status)) {
     const measured = await measureWrite(check, writes, workDir, isProtectedData).catch(() => undefined)
-    if (!measured) return {
+    // An inferred check is optional evidence, not a new requirement to read the file.
+    if (!measured && explicit) return {
       ...trail, status: 'needs_verification', summary: summary || 'No result was returned.', reported: true,
       gap: [clean(candidate?.gap), 'Could not verify the output against a successful write in this run.'].filter(Boolean).join(' '),
     }
-    const file = clean(measured.file)
-    observed = { ...measured, file }
-    if (explicit || conflictsWithWrite(summary, measured)) {
+    if (measured) observed = { ...measured, file: clean(measured.file) }
+    if (observed && (explicit || conflictsWithWrite(summary, observed))) {
+      const { file, bytes, lines, distinct } = observed
       return {
         ...trail, status: failures.length || candidate?.status === 'partial' || clean(candidate?.gap) ? 'partial' : 'completed',
-        summary: `${file}: ${measured.bytes} bytes, ${measured.lines} non-empty lines, ${measured.distinct} distinct non-empty lines.`,
+        summary: `${file}: ${bytes} bytes, ${lines} non-empty lines, ${distinct} distinct non-empty lines.`,
         artifacts: file, measured: observed, reported: false,
         ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
       }
