@@ -236,6 +236,18 @@ test('official ZIP imports inspect paths and types and stream only selected regu
   assert.match(review, /Stream only selected, regular `\.json` or `\.md` members by exact name; never extract the archive to disk/)
 })
 
+test('imports require complete JSON and deduplicate at the approved destination', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /verify it parses in full before reviewing it/)
+  assert.match(review, /Do not treat a partial read as the complete export/)
+  assert.match(review, /bot_recall` with that explicit `scope` and check the returned location/)
+  assert.match(write, /the same line in the approved scope and resident file or topic/)
+  assert.match(review, /Before offering schedules for selection, compare title, prompt, and recurrence/)
+  assert.match(review, /group schedules the tools do not show, ask the user to verify in \*\*Settings → Scheduled tasks\*\*/)
+  assert.match(write, /Skip exact matches \(including paused ones\); do not create a second task/)
+})
+
 test('import skill docs name only real tools and never the old memory names', () => {
   for (const filePath of skillFiles()) {
     const raw = readFileSync(filePath, 'utf8')
