@@ -17,7 +17,7 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 5. **Canonical UI carriers only (`ds-bot/src/client/ui/index.js`).** Compose UI from `DeepView`, `DynamicIsland`, `Dialog`, `Slider`, `PopoverMenu`, `HoverTip`, `controls.js`, `LAYER`, and `motion.js` springs—never invent parallel cards, raw controls, or composer status docks. Do not raise debt/allowlist baselines (`ui-architecture-guard`, `composer-slot-guard`, `style-debt`, `ui-standard-guards`, `PR merge guard`).
 6. **Git, PRs & scope.** Branch from `origin/dev`, target `dev` (never `main` or `dev/*`), keep human authorship only (never add AI as author or `Co-authored-by`), never edit `CHANGELOG.md` in feature PRs, fill `.github/pull_request_template.md` (`Agent:`, `Changelog`, `Fixes #`), skip `maintainer`/assigned issues, and close issues only with evidence. Read `docs/plans/` and `docs/vision.md` before changing decided behavior.
 
-7. **Pin GitHub Actions to full commit SHAs.** Every external `uses:` reference in `.github/workflows/*.{yml,yaml}` must pin to a 40-character commit SHA with a trailing `# vX.Y.Z` comment (local `./` workflow calls are allowed; enforced by `scripts/scan.mjs`, updated weekly by `.github/dependabot.yml`).
+7. **Pin GitHub Actions to full commit SHAs.** Every external `uses:` reference in `.github/workflows/*.{yml,yaml}` must pin to a 40-character commit SHA (or `@sha256:<64-hex>` for `docker://`), with a trailing `# vX.Y.Z` version comment recommended for readability (local `./` workflow calls are allowed; SHA/digest pinning is enforced by `scripts/scan.mjs`, updated weekly by `.github/dependabot.yml`).
 
 ## Verify every change
 

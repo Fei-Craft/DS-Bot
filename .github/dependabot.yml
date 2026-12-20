@@ -1,3 +1,7 @@
+# Weekly grouped updates for pinned GitHub Actions SHAs across .github/workflows/.
+# Note: when a weekly PR bumps actions used by .github/workflows/pr-merge-guard.yml
+# (protected by UI_GUARD_ENFORCEMENT_FILES), Evaluate merge guard will require a
+# maintainer to review the SHA diff and apply the `ui-slot-approved` label.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
