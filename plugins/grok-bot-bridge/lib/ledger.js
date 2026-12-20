@@ -124,10 +124,7 @@ async function writeTextAtomic(path, text, mode = 0o600) {
   }
 }
 
-// Atomic compare-and-create write. Publishes the complete file via temp + hard
-// link where supported (zero partial-write window), falling back to O_CREAT |
-// O_EXCL ('wx') on filesystems without hard links. Returns true when this
-// caller created the file, or false when the file already existed (EEXIST).
+// A hard link publishes the complete file without replacing a concurrent winner.
 async function writeTextExclusive(path, text, mode = 0o600) {
   const temp = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   try {
@@ -137,15 +134,6 @@ async function writeTextExclusive(path, text, mode = 0o600) {
       return true
     } catch (error) {
       if (error?.code === 'EEXIST') return false
-      if (error?.code === 'ENOTSUP' || error?.code === 'EXDEV' || error?.code === 'EPERM' || error?.code === 'EACCES') {
-        try {
-          await writeFile(path, text, { encoding: 'utf8', mode, flag: 'wx' })
-          return true
-        } catch (wxError) {
-          if (wxError?.code === 'EEXIST') return false
-          throw wxError
-        }
-      }
       throw error
     }
   } finally {
@@ -326,12 +314,23 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   const archiveDir = join(stateDir, 'archive')
   const requestsDir = join(stateDir, 'requests')
 
-  async function ensureDirs() {
+  async function ensureDirs({ verifyPublication = false } = {}) {
     await mkdir(stateDir, { recursive: true, mode: 0o700 })
     await mkdir(jobsDir, { recursive: true, mode: 0o700 })
     await mkdir(answersDir, { recursive: true, mode: 0o700 })
     await mkdir(archiveDir, { recursive: true, mode: 0o700 })
     await mkdir(requestsDir, { recursive: true, mode: 0o700 })
+    if (verifyPublication) {
+      for (const dir of [requestsDir, answersDir]) {
+        const probe = join(dir, `.publication-check-${randomBytes(16).toString('hex')}`)
+        try {
+          if (!await writeTextExclusive(probe, '')) throw new Error('publication check path already exists')
+          await rm(probe)
+        } catch (error) {
+          throw new Error('state directory must support atomic hard-link publication', { cause: error })
+        }
+      }
+    }
   }
 
   const jobPath = (jobId) => join(jobsDir, `${jobId}.json`)
@@ -364,7 +363,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
 
   // --- requestId idempotency records ---------------------------------------
   // requests/<sha256(requestId)>.json holds { requestId, contentDigest,
-  // jobId|null, createdAt }. The record is created exclusively (link / wx)
+  // jobId|null, createdAt }. The record is created exclusively
   // inside the request lock BEFORE the webhook POST, so a concurrent or
   // post-crash retry can never produce a second submission for the same
   // logical delegation.
@@ -575,14 +574,13 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   function applyReconciledAnswerMeta(job, meta) {
     job.status = meta.resolvedStatus
     job.finishedAt = meta.finishedAt
-    job.answerBytes = meta.existingBytes
     if (!meta.metadataValid) {
+      delete job.answerBytes
       job.error = 'reconciled half-committed answer with missing or mismatched commit metadata'
       pushEvent(job, 'answer_reconcile_metadata_missing', { bytes: meta.existingBytes })
-    } else if (meta.committedMode === 'failure') {
-      pushEvent(job, 'answer_failed_reconciled', { bytes: meta.existingBytes })
     } else {
-      pushEvent(job, 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+      job.answerBytes = meta.existingBytes
+      pushEvent(job, meta.committedMode === 'failure' ? 'answer_failed_reconciled' : 'answer_accepted_reconciled', { bytes: meta.existingBytes })
     }
   }
 

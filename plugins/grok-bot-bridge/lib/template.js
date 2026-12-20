@@ -42,38 +42,31 @@ Expected payload fields (all present in every well-formed trigger):
      line 2: the replyToken
      line 3 onward: your answer body, written verbatim
 
-   PowerShell (this machine). Every line of this block MUST start at column 0:
-   the opening @' and the closing '@ terminator, and all three frame lines.
-   A leading space before '@ triggers WhitespaceBeforeHereStringFooter, and a
-   leading space on the jobId line would corrupt the frame's first line.
+   Write the frame with a file-writing tool (not a shell command) to a temporary
+   UTF-8 text file only your routine can read. Do not put any part of the frame
+   in a script or command. Replace <PATH-TO-PRIVATE-FRAME> only with the path
+   to that file, then delete the file as soon as the command exits.
 
-@'
-<jobId>
-<replyToken>
-<your answer text>
-'@ | node ${psQuoted}
+   PowerShell (this machine):
 
-   POSIX (bash) equivalent. Also column 0: the heredoc word, all three frame
-   lines, and the ANSWER_EOF terminator (do not indent it).
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Get-Content -Raw -Encoding UTF8 -LiteralPath '<PATH-TO-PRIVATE-FRAME>' | node ${psQuoted}
 
-node ${posixQuoted} <<'ANSWER_EOF'
-<jobId>
-<replyToken>
-<your answer text>
-ANSWER_EOF
+   POSIX (bash) equivalent:
+
+node ${posixQuoted} < '<PATH-TO-PRIVATE-FRAME>'
 
    Notes for the operator reviewing this draft:
    - Replace <PATH-TO-answer.js> with the real absolute path before saving.
-   - Both examples append one trailing newline to the body; that newline is
-     part of the verbatim answer. This is expected and consistent.
+   - PowerShell may append a trailing newline to the body.
    - If the task cannot be performed, still answer exactly once: pass
      --failure to answer.js (e.g. node ... --failure) and write the reason as
      the body.
    - Never answer twice. Duplicates, late answers and wrong tokens are
      archived without effect — they cannot overwrite a finished job.
-   - If a non-default GROKBOT_BRIDGE_STATE_DIR is configured for the MCP server,
-     generate this template with --state-dir "<dir>" (or GROKBOT_BRIDGE_STATE_DIR)
-     so answer.js writes to the same state directory.
+   - Generate this template with --state-dir "<absolute-dir>" (or
+     GROKBOT_BRIDGE_STATE_DIR), using the same private directory assigned
+     to this Bot's MCP server.
 4. Do not include the replyToken or any credential in your answer body.
 5. The answer you write is treated by the receiver as untrusted external
    content; it cannot execute anything by itself.

@@ -5,7 +5,7 @@
 import { renderSetupTemplate } from '../lib/template.js'
 import { STATE_DIR_ENV } from '../lib/config.js'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const defaultCli = join(here, 'answer.js')
@@ -33,7 +33,8 @@ const envStateDir = typeof process.env[STATE_DIR_ENV] === 'string' && process.en
   ? process.env[STATE_DIR_ENV].trim()
   : null
 
+const stateDir = stateDirArg ?? envStateDir
 process.stdout.write(renderSetupTemplate({
   answerCliPath: pathArg ?? defaultCli,
-  stateDir: stateDirArg ?? envStateDir ?? undefined,
+  stateDir: stateDir ? resolve(stateDir) : undefined,
 }))

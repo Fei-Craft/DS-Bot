@@ -26,7 +26,7 @@ function log(message) {
 
 async function main() {
   const ledger = createLedger({ stateDir: config.stateDir, redact: (text) => redact(text, config) })
-  await ledger.ensureDirs()
+  await ledger.ensureDirs({ verifyPublication: true })
 
   if (config.testModeConflict) {
     log('REFUSING WORK: test mode coexists with production secrets — delegate will fail closed')

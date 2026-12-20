@@ -119,8 +119,13 @@ on-disk copy is always the full, untruncated body.
 
 ## State directory
 
-Default `~/.grokbot-bridge-mcp`, override with `GROKBOT_BRIDGE_STATE_DIR`
-(tests MUST use an isolated directory). Layout:
+Set `GROKBOT_BRIDGE_STATE_DIR` to a private directory dedicated to this Bot
+and its routine. Never share a state directory across Bots or webhook
+credentials: the directory is the ownership boundary for every job and
+answer. The MCP tools require this setting. Relative paths are resolved from
+the MCP server's working directory; provide the same absolute path to the
+routine setup command. Use a filesystem that supports hard links for atomic
+publication. Layout:
 
 ```
 jobs/<jobId>.json                 canonical record, atomically replaced
@@ -149,6 +154,7 @@ flood cannot grow the state dir without bound.
   "command": "node",
   "args": ["/path/to/plugins/grok-bot-bridge/server.js"],
   "env": {
+    "GROKBOT_BRIDGE_STATE_DIR": "/path/to/private/bot-specific-state",
     "DSH_SECRET_GROKBOT_WEBHOOK_URL": "$DSH_SECRET_GROKBOT_WEBHOOK_URL",
     "DSH_SECRET_GROKBOT_WEBHOOK_KEY": "$DSH_SECRET_GROKBOT_WEBHOOK_KEY"
   }
@@ -163,10 +169,12 @@ for production use — offline tests run with the explicit test-mode trio
 
 ## Routine setup
 
-`node cli/setup-template.js` prints the reviewable draft for the Grok Bot
+`node cli/setup-template.js --state-dir "/path/to/private/bot-specific-state"` prints the reviewable draft for the Grok Bot
 routine prompt: payload contract, stdin answer frame, one-shot rules. It
 contains no real URL, key or token. The operator reviews it before saving
-anything into Grok Bot.
+anything into Grok Bot. The routine writes the stdin frame to a private
+temporary UTF-8 file using a file-writing tool, submits it, and deletes the
+file afterward; it never interpolates the answer into shell source.
 
 ## What real webhook delivery looks like
 

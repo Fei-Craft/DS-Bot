@@ -50,6 +50,11 @@ export async function startFakeWebhook({ host = "127.0.0.1", port = 0 } = {}) {
           res.end("bad request");
           return;
         }
+        if (state.mode === "421") {
+          res.writeHead(421, { "content-type": "text/plain" });
+          res.end("misdirected request");
+          return;
+        }
         if (state.mode === "500" || (state.mode === "flaky" && state.flakyFails > 0)) {
           if (state.mode === "flaky") state.flakyFails -= 1;
           res.writeHead(500, { "content-type": "text/plain" });

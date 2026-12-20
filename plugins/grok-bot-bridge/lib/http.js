@@ -68,16 +68,26 @@ export async function postWebhook({
     : (text) => redactWithConfig(text, { webhookUrl: url, webhookKey: key })
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const fetchSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal
+  const bytes = Buffer.from(JSON.stringify(payload))
+  // Undici can replay a buffered body after HTTP 421 even with redirect: 'manual'.
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
   const init = {
     method: 'POST',
     redirect: 'manual',
+    duplex: 'half',
     headers: {
       'authorization': `Bearer ${key}`,
       'content-type': 'application/json',
+      'content-length': String(bytes.length),
       'accept': 'application/json',
       'user-agent': 'grok-bot-bridge-mcp/0.1.0',
     },
-    body: JSON.stringify(payload),
+    body,
     signal: fetchSignal,
   }
   let res

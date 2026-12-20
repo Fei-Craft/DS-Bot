@@ -414,9 +414,10 @@ test("per-job replyToken is redacted from webhook 500/400 error previews persist
       config: cfg,
       ledger,
       fetchImpl: async (_url, init) => {
-        const submitted = JSON.parse(init.body);
+        const body = await new Response(init.body).text();
+        const submitted = JSON.parse(body);
         capturedToken500 = submitted.replyToken;
-        return new Response(`echoed payload: ${init.body}`, { status: 500 });
+        return new Response(`echoed payload: ${body}`, { status: 500 });
       },
     });
     const view500 = await bridge500.callTool("delegate", {
@@ -435,9 +436,10 @@ test("per-job replyToken is redacted from webhook 500/400 error previews persist
       config: cfg,
       ledger,
       fetchImpl: async (_url, init) => {
-        const submitted = JSON.parse(init.body);
+        const body = await new Response(init.body).text();
+        const submitted = JSON.parse(body);
         capturedToken400 = submitted.replyToken;
-        return new Response(`bad payload: ${init.body} encoded=${encodeURIComponent(submitted.replyToken)}`, { status: 400 });
+        return new Response(`bad payload: ${body} encoded=${encodeURIComponent(submitted.replyToken)}`, { status: 400 });
       },
     });
     const view400 = await bridge400.callTool("delegate", {

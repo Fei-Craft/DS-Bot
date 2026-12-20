@@ -95,6 +95,18 @@ test("unknown resolves on a valid-token answer (cryptographic proof of receipt)"
   assert.equal(s.status, "completed");
 });
 
+test("HTTP 421 is not retried and settles the job as failed", async () => {
+  fake.state.mode = "421";
+  const before = fake.count();
+  try {
+    const view = await callOk(client, "delegate", nextArgs());
+    assert.equal(view.status, "failed");
+    assert.equal(fake.count() - before, 1);
+  } finally {
+    fake.state.mode = "ok";
+  }
+});
+
 test("deadline fold: past-deadline job becomes timed_out on read, answer archived not delivered", async () => {
   const { view, post } = await delegateAndCapture(client, fake, nextArgs());
   const file = path.join(stateDir, "jobs", `${view.jobId}.json`);

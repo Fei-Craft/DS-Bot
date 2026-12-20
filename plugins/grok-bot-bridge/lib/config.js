@@ -4,7 +4,7 @@
 // never written to disk and never logged. Everything in this module is pure
 // string validation: no DNS resolution and no network access happens here.
 import os from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 export const SECRET_URL_ENV = 'DSH_SECRET_GROKBOT_WEBHOOK_URL'
 export const SECRET_KEY_ENV = 'DSH_SECRET_GROKBOT_WEBHOOK_KEY'
@@ -311,9 +311,8 @@ export function loadConfig(env = process.env) {
     }
   }
 
-  const stateDir = typeof env[STATE_DIR_ENV] === 'string' && env[STATE_DIR_ENV].trim() !== ''
-    ? env[STATE_DIR_ENV].trim()
-    : DEFAULT_STATE_DIR
+  const configuredStateDir = typeof env[STATE_DIR_ENV] === 'string' ? env[STATE_DIR_ENV].trim() : ''
+  const stateDir = resolve(configuredStateDir || DEFAULT_STATE_DIR)
 
   const redactValues = [rawSecretKey, rawSecretUrl, rawTestKey, rawTestUrl].filter(v => v.length > 0)
 
@@ -325,6 +324,7 @@ export function loadConfig(env = process.env) {
     testMode,
     testModeConflict,
     stateDir,
+    stateDirConfigured: configuredStateDir !== '',
     problems,
     warnings,
     redactValues,

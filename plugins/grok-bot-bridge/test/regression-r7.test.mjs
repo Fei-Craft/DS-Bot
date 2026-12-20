@@ -1,7 +1,5 @@
 // Regression suite for setup template formatting and orphan archive bounds:
-//   1. Windows setup template: the PowerShell here-string terminator `'@` and the
-//      jobId / token / body lines must sit at column 0 so the snippet actually
-//      runs (a leading-space `'@` triggers WhitespaceBeforeHereStringFooter).
+//   1. Setup template submits UTF-8 answer frames without shell interpolation.
 //   2. Orphan archiving must be globally bounded: many distinct random job ids
 //      must not grow the archive without limit.
 import assert from "node:assert/strict";
@@ -39,7 +37,7 @@ after(async () => {
   fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-// ---------- 1. Windows template column-0 ----------
+// ---------- 1. Setup template delivery ----------
 
 function extractPowerShellBlock(template) {
   const lines = template.split("\n");
@@ -49,78 +47,60 @@ function extractPowerShellBlock(template) {
   return lines.slice(start + 1, end);
 }
 
-test("setup template: PowerShell here-string delimiters are at column 0", () => {
+test("setup template: PowerShell reads a UTF-8 frame from a file", () => {
   const tpl = renderSetupTemplate({ answerCliPath: ANSWER_CLI });
   const block = extractPowerShellBlock(tpl);
 
-  const openLine = block.find((l) => l.trim() === "@'");
-  assert.ok(openLine, "PowerShell here-string opening @' must exist");
-  assert.equal(openLine, "@'", `opening @' must start at column 0, got ${JSON.stringify(openLine)}`);
-
-  const closeLine = block.find((l) => l.startsWith("'@"));
-  assert.ok(closeLine, "PowerShell here-string terminator '@ must exist");
-  assert.ok(closeLine.startsWith("'@"), `terminator '@ must start at column 0, got ${JSON.stringify(closeLine)}`);
-  assert.match(closeLine, /\|\s*node\b/, "terminator line must pipe into node");
+  assert.ok(block.includes("$OutputEncoding = [System.Text.UTF8Encoding]::new($false)"));
+  assert.ok(block.some((line) => line.startsWith("Get-Content -Raw -Encoding UTF8 -LiteralPath '<PATH-TO-PRIVATE-FRAME>' | node ")));
 });
 
-test("setup template: jobId/token/body placeholder lines are at column 0 inside the PS block", () => {
+test("setup template: the answer frame is never substituted into shell source", () => {
   const tpl = renderSetupTemplate({ answerCliPath: ANSWER_CLI });
-  const block = extractPowerShellBlock(tpl);
-  for (const needle of ["<jobId>", "<replyToken>", "<your answer text>"]) {
-    const line = block.find((l) => l.includes(needle));
-    assert.ok(line, `PS block must contain ${needle}`);
-    assert.equal(line, needle, `placeholder ${needle} must sit alone at column 0, got ${JSON.stringify(line)}`);
-  }
+  assert.match(tpl, /Do not put any part of the frame\s+in a script or command/);
+  assert.doesNotMatch(tpl, /<jobId>|<replyToken>|<your answer text>/);
 });
 
-test("setup template: POSIX heredoc branch also keeps its payload lines at column 0", () => {
+test("setup template: POSIX redirects stdin from the frame file", () => {
   const tpl = renderSetupTemplate({ answerCliPath: ANSWER_CLI });
   const lines = tpl.split("\n");
   const start = lines.findIndex((l) => /POSIX \(bash\) equivalent/.test(l));
   assert.ok(start >= 0);
   const block = lines.slice(start + 1);
-  const term = block.find((l) => l.trim() === "ANSWER_EOF");
-  assert.ok(term, "heredoc terminator must exist");
-  assert.equal(term, "ANSWER_EOF", `heredoc terminator must be at column 0, got ${JSON.stringify(term)}`);
+  assert.ok(block.some((line) => line.startsWith("node ") && line.endsWith(" < '<PATH-TO-PRIVATE-FRAME>'")));
 });
 
-test("setup template: generated PowerShell snippet actually runs end-to-end (real job settles)", async () => {
-  if (process.platform !== "win32") {
-    assert.ok(true, "Windows-only execution check");
-    return;
-  }
-  const { view, post } = await delegateAndCapture(client, fake, {
-    requestId: "req-r7-tpl-0001",
-    target: "research",
-    prompt: "template exec",
-  });
-  const answer = "answer written through the PowerShell here-string 世界";
-  // Build the exact PowerShell the routine would run, at column 0.
-  const script = [
-    "@'",
-    view.jobId,
-    post.body.replyToken,
-    answer,
-    `'@ | node "${ANSWER_CLI}" --state-dir "${stateDir}"`,
-  ].join("\r\n") + "\r\n";
-  const scriptPath = path.join(stateDir, "r7-template.ps1");
-  fs.writeFileSync(scriptPath, script, "utf8");
-
+test("setup template: generated commands preserve UTF-8 answers end-to-end", async () => {
+  const windows = process.platform === "win32";
+  const template = renderSetupTemplate({ answerCliPath: ANSWER_CLI, stateDir });
+  const lines = windows
+    ? extractPowerShellBlock(template).filter((line) => /^\$OutputEncoding|^Get-Content/.test(line))
+    : template.split("\n").filter((line) => line.startsWith("node "));
   const { execFileSync } = await import("node:child_process");
-  let out = "";
-  try {
-    out = execFileSync("pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], { encoding: "utf8" });
-  } catch (e) {
-    assert.fail(`PowerShell here-string form failed to run: ${e.message}\n${e.stderr ?? ""}`);
+  for (const shell of windows ? ["powershell.exe", "pwsh"] : ["bash"]) {
+    const { view, post } = await delegateAndCapture(client, fake, {
+      requestId: `req-r7-tpl-${shell.replace(".", "-")}`,
+      target: "research",
+      prompt: "template exec",
+    });
+    const answer = "世界 🌍\nPlain text with quotes: ' and \"";
+    const framePath = path.join(stateDir, "r7-private-frame.txt");
+    const scriptPath = path.join(stateDir, windows ? "r7-template.ps1" : "r7-template.sh");
+    const frameLiteral = framePath.replace(/'/g, windows ? "''" : "'\\''");
+    fs.writeFileSync(framePath, `${view.jobId}\n${post.body.replyToken}\n${answer}`, { encoding: "utf8", mode: 0o600 });
+    const script = lines.join("\n").replace("<PATH-TO-PRIVATE-FRAME>", () => frameLiteral);
+    fs.writeFileSync(scriptPath, script + "\n", "utf8");
+    const args = windows ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath] : [scriptPath];
+    try {
+      assert.match(execFileSync(shell, args, { encoding: "utf8" }), /"ok":true/);
+    } finally {
+      fs.rmSync(framePath, { force: true });
+    }
+    const status = await client.callTool("status", { jobId: view.jobId });
+    assert.equal(JSON.parse(status.content[0].text).status, "completed");
+    const onDisk = fs.readFileSync(path.join(stateDir, "answers", `${view.jobId}.txt`), "utf8");
+    assert.equal(windows ? onDisk.replace(/\r?\n$/, "") : onDisk, answer);
   }
-  assert.match(out, /"ok":true/);
-
-  const status = await client.callTool("status", { jobId: view.jobId });
-  const s = JSON.parse(status.content[0].text);
-  assert.equal(s.status, "completed");
-  const onDisk = fs.readFileSync(path.join(stateDir, "answers", `${view.jobId}.txt`), "utf8");
-  // PS here-string adds a trailing CRLF before the pipe; body preserves it verbatim.
-  assert.ok(onDisk.startsWith(answer), `answer body must be preserved: ${JSON.stringify(onDisk.slice(0, 80))}`);
 });
 
 // ---------- 2. Orphan archive global bound ----------

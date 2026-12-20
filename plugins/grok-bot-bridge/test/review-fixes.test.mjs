@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { startFakeWebhook } from "./harness/fake-webhook.mjs";
 import {
   buildServerEnv,
@@ -143,8 +144,8 @@ test("config.js: longest-first redaction and IPv4-compatible / SIIT IPv6 rejecti
 test("template.js: PowerShell and POSIX paths use single-quoting safe against $ and quotes", () => {
   const tricky = "/tmp/o'neil/$HOME/`id`/answer.js";
   const tpl = renderSetupTemplate({ answerCliPath: tricky });
-  assert.ok(tpl.includes("'@ | node '/tmp/o''neil/$HOME/`id`/answer.js'"), "PowerShell line must double single quotes");
-  assert.ok(tpl.includes("node '/tmp/o'\\''neil/$HOME/`id`/answer.js' <<'ANSWER_EOF'"), "POSIX line must escape single quotes");
+  assert.ok(tpl.includes("| node '/tmp/o''neil/$HOME/`id`/answer.js'"), "PowerShell line must double single quotes");
+  assert.ok(tpl.includes("node '/tmp/o'\\''neil/$HOME/`id`/answer.js' < '<PATH-TO-PRIVATE-FRAME>'"), "POSIX line must escape single quotes");
 });
 
 test("mcp-stdio: drains in-flight delegate request on stdin EOF before exiting", async () => {
@@ -353,7 +354,7 @@ test("delegate: stale requestId lock reclaim race never double-reserves or doubl
     const postedJobIds = [];
     const fetchImpl = async (_url, init) => {
       postCount += 1;
-      postedJobIds.push(JSON.parse(init.body).jobId);
+      postedJobIds.push(JSON.parse(await new Response(init.body).text()).jobId);
       return new Response('{"success":true}', { status: 200, headers: { "content-type": "application/json" } });
     };
 
@@ -874,6 +875,8 @@ test("delegate: honors AbortSignal before POST (zero side effects) and mid-POST 
     await ledger.ensureDirs();
 
     let postCount = 0;
+    const midAbort = new AbortController();
+    let t0;
     const bridge = createBridge({
       config: cfg,
       ledger,
@@ -885,6 +888,8 @@ test("delegate: honors AbortSignal before POST (zero side effects) and mid-POST 
             e.name = "AbortError";
             reject(e);
           }, { once: true });
+          t0 = Date.now();
+          midAbort.abort();
         });
       },
     });
@@ -904,9 +909,6 @@ test("delegate: honors AbortSignal before POST (zero side effects) and mid-POST 
     assert.equal(await ledger.readRequestRaw("req-del-preabort-01"), null, "pre-cancelled delegate must leave no request record");
 
     // 2. Mid-POST abort: fetch aborts promptly and job settles to unknown on disk.
-    const midAbort = new AbortController();
-    setTimeout(() => midAbort.abort(), 60);
-    const t0 = Date.now();
     let caught = null;
     try {
       await bridge.callTool("delegate", {
@@ -1215,6 +1217,7 @@ test("half-committed answer with missing or mismatched commit metadata fails con
   const stateDir = mkStateDir();
   const ledger = createLedger({ stateDir });
   await ledger.ensureDirs();
+  const bridge = createBridge({ config: loadConfig({ GROKBOT_BRIDGE_STATE_DIR: stateDir }), ledger });
   try {
     // Missing .commit.json (legacy/corrupt half-commit)
     const jobMissing = "job_77778888999900001111222233330001";
@@ -1232,6 +1235,7 @@ test("half-committed answer with missing or mismatched commit metadata fails con
     const j1 = await ledger.getJob(jobMissing);
     assert.equal(j1.status, "failed", "missing commit metadata must fail conservatively, never default to completed");
     assert.match(j1.error ?? "", /commit metadata/i);
+    assert.equal((await bridge.callTool("result", { jobId: jobMissing })).content, undefined);
 
     // Mismatched sha256 in .commit.json
     const jobMismatch = "job_77778888999900001111222233330002";
@@ -1261,6 +1265,7 @@ test("half-committed answer with missing or mismatched commit metadata fails con
     assert.equal(resM2.disposition, "late");
     assert.equal(resM2.job.status, "failed", "mismatched commit digest must fail conservatively, never mark completed");
     assert.match(resM2.job.error ?? "", /commit metadata/i);
+    assert.equal((await bridge.callTool("result", { jobId: jobMismatch })).content, undefined);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
@@ -1314,22 +1319,81 @@ test("setup-template: embeds quoted --state-dir when configured via option, CLI 
     answerCliPath: "/tmp/answer.js",
     stateDir: "/tmp/o'neil/state",
   });
-  assert.ok(tpl.includes("'@ | node '/tmp/answer.js' --state-dir '/tmp/o''neil/state'"), "PowerShell line must include quoted --state-dir");
-  assert.ok(tpl.includes("node '/tmp/answer.js' --state-dir '/tmp/o'\\''neil/state' <<'ANSWER_EOF'"), "POSIX line must include quoted --state-dir");
+  assert.ok(tpl.includes("| node '/tmp/answer.js' --state-dir '/tmp/o''neil/state'"), "PowerShell line must include quoted --state-dir");
+  assert.ok(tpl.includes("node '/tmp/answer.js' --state-dir '/tmp/o'\\''neil/state' < '<PATH-TO-PRIVATE-FRAME>'"), "POSIX line must include quoted --state-dir");
 
   const setupCli = path.join(path.dirname(ANSWER_CLI), "setup-template.js");
-  const customDir = "/tmp/custom-grok-state-dir";
+  const customDir = "custom-grok-state-dir";
+  const absoluteDir = path.resolve(customDir);
   const rEnv = await runCli(process.execPath, [setupCli], {
     env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: customDir },
   });
   assert.equal(rEnv.code, 0, rEnv.stderr);
-  assert.ok(rEnv.stdout.includes(`--state-dir '${customDir}'`), "setup-template CLI must propagate GROKBOT_BRIDGE_STATE_DIR");
+  assert.ok(rEnv.stdout.includes(`--state-dir '${absoluteDir}'`), "setup-template CLI must propagate the absolute GROKBOT_BRIDGE_STATE_DIR");
 
   const rFlag = await runCli(process.execPath, [setupCli, "--state-dir", customDir], {
     env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: "" },
   });
   assert.equal(rFlag.code, 0, rFlag.stderr);
-  assert.ok(rFlag.stdout.includes(`--state-dir '${customDir}'`), "setup-template CLI must accept --state-dir flag");
+  assert.ok(rFlag.stdout.includes(`--state-dir '${absoluteDir}'`), "setup-template CLI must resolve the --state-dir flag");
+});
+
+test("MCP tools require a state directory explicitly assigned to the Bot", async () => {
+  const bridge = createBridge({ config: loadConfig({}), ledger: {} });
+  for (const name of ["delegate", "status", "wait", "result"]) {
+    await assert.rejects(bridge.callTool(name, {}), { code: "config_invalid", message: /GROKBOT_BRIDGE_STATE_DIR/ });
+  }
+});
+
+test("relative state paths give the answer CLI an absolute path across working directories", async () => {
+  const home = mkStateDir();
+  const stateDir = path.join(home, "bridge-state");
+  const routineDir = path.join(home, "routine");
+  fs.mkdirSync(routineDir);
+  const fake = await startFakeWebhook();
+  const relative = path.relative(process.cwd(), stateDir);
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir: relative });
+  const client = await startServer(env);
+  try {
+    const { view, post } = await delegateAndCapture(client, fake, {
+      requestId: "req-relative-state",
+      target: "research",
+      prompt: "resolve the state path",
+    });
+    assert.ok(view.answerCommand.includes(stateDir));
+    const r = await runCli(process.execPath, [ANSWER_CLI, "--state-dir", stateDir], {
+      cwd: routineDir,
+      input: `${view.jobId}\n${post.body.replyToken}\nanswer from another directory`,
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal((await callOk(client, "result", { jobId: view.jobId })).content, "answer from another directory");
+  } finally {
+    await client.close();
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("ledger refuses unsupported publication before use and leaves no partial answer", async (t) => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  const link = fs.promises.link;
+  const rejectAnswerLinks = t.mock.method(fs.promises, "link", async (from, to) => {
+    if (path.dirname(to) === path.join(stateDir, "answers")) {
+      throw Object.assign(new Error("hard links unsupported"), { code: "ENOTSUP" });
+    }
+    return link(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(ledger.ensureDirs({ verifyPublication: true }), /atomic hard-link publication/);
+    assert.deepEqual(fs.readdirSync(path.join(stateDir, "requests")), []);
+    assert.deepEqual(fs.readdirSync(path.join(stateDir, "answers")), []);
+  } finally {
+    rejectAnswerLinks.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 });
 
 // ---------- Round 4 P2: MCP initialize protocolVersion negotiation ----------
