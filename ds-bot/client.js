@@ -29949,12 +29949,29 @@ var init_read_page = __esm({
 });
 
 // src/client/copy.js
-var freshConversationLabel, freshConversationDescription, freshConversationRefusals, freshConversationOutcomes, queueSendNowLabel, queueSendNowTitle, queueSendNowError, composerSendQueuedPlaceholder;
+var freshConversationLabel, freshConversationDescription, queueSendNowLabel, queueSendNowTitle, queueSendNowError, composerSendQueuedPlaceholder;
 var init_copy = __esm({
   "src/client/copy.js"() {
     init_i18n();
     freshConversationLabel = () => t("Start fresh conversation");
     freshConversationDescription = (isGroup2 = false) => isGroup2 ? t("Start a fresh conversation for idle Bots here, or add @Bot") : t("Begin with a clean context; earlier messages stay searchable");
+    queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
+    queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
+    queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
+    composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
+      if (running) {
+        return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
+      }
+      return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
+    };
+  }
+});
+
+// src/client/new-part-copy.js
+var freshConversationRefusals, freshConversationOutcomes;
+var init_new_part_copy = __esm({
+  "src/client/new-part-copy.js"() {
+    init_i18n();
     freshConversationRefusals = {
       loading: () => t("DS Bot is still loading this chat."),
       attachments: () => t("Starting a fresh conversation does not take attachments."),
@@ -29999,15 +30016,6 @@ var init_copy = __esm({
       failed: (names2) => t("Could not start a fresh conversation for {names}", { names: names2 }),
       waitBusySingle: (name) => t("Wait for {name} to finish before starting a fresh conversation", { name }),
       waitBusyMany: (names2) => t("Wait for busy Bots to finish before starting a fresh conversation: {names}", { names: names2 })
-    };
-    queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
-    queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
-    queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
-    composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
-      if (running) {
-        return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
-      }
-      return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
     };
   }
 });
@@ -30359,6 +30367,7 @@ var init_new_part_model = __esm({
     init_text();
     init_i18n();
     init_copy();
+    init_new_part_copy();
     init_mentions();
     init_new_part_syntax();
     NEW_PART_SOURCE = "ds-bot-new-part";
