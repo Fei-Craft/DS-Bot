@@ -7,6 +7,8 @@
 
 /scripts/check-release-milestone.mjs @Fei2411
 /scripts/check-desktop-selectors.mjs @Fei2411
+/scripts/check-docs.mjs @Fei2411
+/scripts/check-pr-hygiene.mjs @Fei2411
 /ds-bot/scripts/ @Fei2411
 
 /ds-bot/test/composer-slot-allowlist.json @Fei2411
@@ -15,10 +17,13 @@
 /ds-bot/test/rt-contract-baseline.json @Fei2411
 
 /ds-bot/test/ui-architecture-guard.test.js @Fei2411
+/ds-bot/test/ui-standard-guards.test.js @Fei2411
 /ds-bot/test/composer-slot-guard.test.js @Fei2411
 /ds-bot/test/style-debt.test.js @Fei2411
 /ds-bot/test/rt-contract.test.js @Fei2411
 /ds-bot/test/host-cycles.test.js @Fei2411
+/ds-bot/test/repo-invariants.test.js @Fei2411
+/ds-bot/test/docs-hygiene.test.js @Fei2411
 /app/test/composer-slot-guard.test.mjs @Fei2411
 /app/test/ui-cycles.test.mjs @Fei2411
 /mobile/src/ui/architecture-guard.test.ts @Fei2411

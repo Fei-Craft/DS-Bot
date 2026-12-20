@@ -24,12 +24,12 @@ export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
 export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
 export const RT_CONTRACT_BASELINE_FILE = 'ds-bot/test/rt-contract-baseline.json'
 export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
-  // Guard scripts, shared AST parser/facts, guard tests, ownership rules,
-  // and guard workflows. Debt/allowlist/baseline JSONs have dedicated
-  // increase-only checks (`ui-slot-allowlist-expansion`, `ui-debt-increase`,
-  // `style-debt-increase`, `rt-contract-baseline-expansion`), so shrinking
-  // debt or baselines stays frictionless while weakening any guard still
-  // requires maintainer `ui-slot-approved`.
+  // Guard scripts, shared AST parser/facts, UI/repo/docs guard tests,
+  // ownership rules, and guard workflows. Debt/allowlist/baseline JSONs have
+  // dedicated increase-only checks (`ui-slot-allowlist-expansion`,
+  // `ui-debt-increase`, `style-debt-increase`, `rt-contract-baseline-expansion`),
+  // so shrinking debt or baselines stays frictionless while weakening any
+  // guard still requires maintainer `ui-slot-approved`.
   'ds-bot/scripts/ui-architecture-guard.mjs',
   'ds-bot/scripts/composer-slot-guard.mjs',
   'ds-bot/scripts/style-debt.mjs',
@@ -38,13 +38,18 @@ export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
   'ds-bot/scripts/lib/acorn.mjs',
   'ds-bot/scripts/lib/ast-facts.mjs',
   'ds-bot/test/ui-architecture-guard.test.js',
+  'ds-bot/test/ui-standard-guards.test.js',
   'ds-bot/test/composer-slot-guard.test.js',
   'ds-bot/test/style-debt.test.js',
   'ds-bot/test/rt-contract.test.js',
   'ds-bot/test/host-cycles.test.js',
+  'ds-bot/test/repo-invariants.test.js',
+  'ds-bot/test/docs-hygiene.test.js',
   'app/test/composer-slot-guard.test.mjs',
   'app/test/ui-cycles.test.mjs',
   'scripts/check-desktop-selectors.mjs',
+  'scripts/check-docs.mjs',
+  'scripts/check-pr-hygiene.mjs',
   'scripts/check-release-milestone.mjs',
   'mobile/src/ui/architecture-guard.test.ts',
   '.github/workflows/pr-merge-guard.yml',
