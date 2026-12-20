@@ -993,6 +993,16 @@ test("delegate: MCP notifications/cancelled aborts hanging POST promptly and set
 
 // ---------- Round 3 P1: half-committed answer crash reconciliation ----------
 
+function writeHalfCommittedAnswer(stateDir, jobId, body, mode = "success") {
+  const bytes = Buffer.byteLength(body, "utf8");
+  fs.writeFileSync(
+    path.join(stateDir, "answers", `${jobId}.commit.json`),
+    `${JSON.stringify({ jobId, mode, sha256: sha256hex(body), bytes, at: Date.now() }, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(path.join(stateDir, "answers", `${jobId}.txt`), body, "utf8");
+}
+
 test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadline without losing the result", async () => {
   const stateDir = mkStateDir();
   const cfg = loadConfig({
@@ -1005,8 +1015,8 @@ test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadlin
   await ledger.ensureDirs();
   const bridge = createBridge({ config: cfg, ledger });
   try {
-    // Subcase A: crash right after answers/<jobId>.txt is written while jobs/<jobId>.json is still waiting;
-    // retrying submitAnswer with the same body reconciles to completed (not late).
+    // Subcase A: crash right after answers/<jobId>.commit.json + .txt are written while jobs/<jobId>.json is still waiting;
+    // retrying submitAnswer with the same body & mode reconciles to completed (not late).
     const jobA = "job_44445555666677778888999900001111";
     const tokenHashA = sha256hex("tok-reconcile-a");
     const bodyA = "reconciled canonical answer A";
@@ -1019,7 +1029,7 @@ test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadlin
       requestId: "req-halfcommit-a01",
     });
     await ledger.settleSubmission(jobA, { outcome: "accepted", status: 200 });
-    fs.writeFileSync(path.join(stateDir, "answers", `${jobA}.txt`), bodyA, "utf8");
+    writeHalfCommittedAnswer(stateDir, jobA, bodyA, "success");
 
     const retryA = await ledger.submitAnswer({
       jobId: jobA,
@@ -1032,7 +1042,7 @@ test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadlin
     assert.equal(retryA.job.answerBytes, Buffer.byteLength(bodyA, "utf8"));
     assert.equal(await ledger.readAnswer(jobA), bodyA);
 
-    // Subcase B: crash after answers/<jobId>.txt is written, then deadline passes before anyone reads;
+    // Subcase B: crash after answers/<jobId>.commit.json + .txt are written, then deadline passes before anyone reads;
     // getJob()/sweepDeadline() must reconcile to completed (NOT timed_out) and result() returns the answer.
     const jobB = "job_44445555666677778888999900002222";
     const bodyB = "reconciled canonical answer B";
@@ -1044,7 +1054,7 @@ test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadlin
       deadlineAt: Date.now() - 1000,
       requestId: "req-halfcommit-b01",
     });
-    fs.writeFileSync(path.join(stateDir, "answers", `${jobB}.txt`), bodyB, "utf8");
+    writeHalfCommittedAnswer(stateDir, jobB, bodyB, "success");
 
     const reconciledB = await ledger.getJob(jobB);
     assert.equal(reconciledB.status, "completed", "sweepDeadline must reconcile an existing committed answer to completed, not timed_out");
@@ -1052,6 +1062,205 @@ test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadlin
     const resultB = await bridge.callTool("result", { jobId: jobB });
     assert.equal(resultB.status, "completed");
     assert.equal(resultB.content, bodyB);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 4 P1: half-committed --failure answers & missing metadata ----------
+
+test("half-committed --failure answer always reconciles to failed across status/wait/result, settle, invalid-token, and conflicting retries", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-failrecon01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+  await ledger.ensureDirs();
+  const bridge = createBridge({ config: cfg, ledger });
+  try {
+    const failureBody = "routine failed: upstream dependency unavailable";
+
+    // 1. status / wait / result recovery via sweepDeadline
+    const job1 = "job_66667777888899990000111122220001";
+    await ledger.createJob({
+      jobId: job1,
+      target: "research",
+      prompt: "fail sweep",
+      tokenHash: sha256hex("tok-f1"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-001",
+    });
+    await ledger.settleSubmission(job1, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job1, failureBody, "failure");
+
+    const s1 = await bridge.callTool("status", { jobId: job1 });
+    assert.equal(s1.status, "failed", "half-committed --failure must reconcile to failed, never completed");
+    const w1 = await bridge.callTool("wait", { jobId: job1, timeoutMs: 1000 });
+    assert.equal(w1.status, "failed");
+    assert.equal(w1.terminal, true);
+    const r1 = await bridge.callTool("result", { jobId: job1 });
+    assert.equal(r1.status, "failed");
+    assert.equal(r1.content, failureBody);
+
+    // 2. settleSubmission recovery
+    const job2 = "job_66667777888899990000111122220002";
+    await ledger.createJob({
+      jobId: job2,
+      target: "research",
+      prompt: "fail settle",
+      tokenHash: sha256hex("tok-f2"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-002",
+    });
+    writeHalfCommittedAnswer(stateDir, job2, failureBody, "failure");
+    const settled2 = await ledger.settleSubmission(job2, { outcome: "accepted", status: 200 });
+    assert.equal(settled2.status, "failed", "settleSubmission must reconcile half-committed --failure to failed");
+
+    // 3. Invalid-token probe recovery
+    const job3 = "job_66667777888899990000111122220003";
+    await ledger.createJob({
+      jobId: job3,
+      target: "research",
+      prompt: "fail invalid token",
+      tokenHash: sha256hex("tok-f3"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-003",
+    });
+    await ledger.settleSubmission(job3, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job3, failureBody, "failure");
+    const invalid3 = await ledger.submitAnswer({
+      jobId: job3,
+      providedTokenHash: sha256hex("wrong-token"),
+      body: "forged",
+      mode: "success",
+    });
+    assert.equal(invalid3.disposition, "invalid");
+    assert.equal(invalid3.job.status, "failed", "invalid-token probe must reconcile half-committed --failure to failed");
+
+    // 4. Conflicting-body retry recovery
+    const job4 = "job_66667777888899990000111122220004";
+    const tok4 = sha256hex("tok-f4");
+    await ledger.createJob({
+      jobId: job4,
+      target: "research",
+      prompt: "fail conflicting body",
+      tokenHash: tok4,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-004",
+    });
+    await ledger.settleSubmission(job4, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job4, failureBody, "failure");
+    const conflict4 = await ledger.submitAnswer({
+      jobId: job4,
+      providedTokenHash: tok4,
+      body: "different success body",
+      mode: "success",
+    });
+    assert.equal(conflict4.disposition, "late");
+    assert.equal(conflict4.job.status, "failed", "conflicting retry must reconcile half-committed --failure to failed");
+    assert.equal(await ledger.readAnswer(job4), failureBody);
+
+    // 5. Same body but conflicting mode (committed failure, retried as success)
+    const job5 = "job_66667777888899990000111122220005";
+    const tok5 = sha256hex("tok-f5");
+    await ledger.createJob({
+      jobId: job5,
+      target: "research",
+      prompt: "fail mode conflict",
+      tokenHash: tok5,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-005",
+    });
+    await ledger.settleSubmission(job5, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job5, failureBody, "failure");
+    const modeConflict5 = await ledger.submitAnswer({
+      jobId: job5,
+      providedTokenHash: tok5,
+      body: failureBody,
+      mode: "success",
+    });
+    assert.equal(modeConflict5.disposition, "late", "mode mismatch on retry must not be accepted as completed");
+    assert.equal(modeConflict5.job.status, "failed");
+
+    // 6. Exact matching --failure retry reconciles as accepted + failed
+    const job6 = "job_66667777888899990000111122220006";
+    const tok6 = sha256hex("tok-f6");
+    await ledger.createJob({
+      jobId: job6,
+      target: "research",
+      prompt: "fail matching retry",
+      tokenHash: tok6,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-006",
+    });
+    await ledger.settleSubmission(job6, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job6, failureBody, "failure");
+    const retry6 = await ledger.submitAnswer({
+      jobId: job6,
+      providedTokenHash: tok6,
+      body: failureBody,
+      mode: "failure",
+    });
+    assert.equal(retry6.disposition, "accepted");
+    assert.equal(retry6.job.status, "failed");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("half-committed answer with missing or mismatched commit metadata fails conservatively instead of marking completed", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    // Missing .commit.json (legacy/corrupt half-commit)
+    const jobMissing = "job_77778888999900001111222233330001";
+    await ledger.createJob({
+      jobId: jobMissing,
+      target: "research",
+      prompt: "missing meta",
+      tokenHash: sha256hex("tok-m1"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-missing-meta-01",
+    });
+    await ledger.settleSubmission(jobMissing, { outcome: "accepted", status: 200 });
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobMissing}.txt`), "orphan text without commit sidecar", "utf8");
+
+    const j1 = await ledger.getJob(jobMissing);
+    assert.equal(j1.status, "failed", "missing commit metadata must fail conservatively, never default to completed");
+    assert.match(j1.error ?? "", /commit metadata/i);
+
+    // Mismatched sha256 in .commit.json
+    const jobMismatch = "job_77778888999900001111222233330002";
+    const tokM2 = sha256hex("tok-m2");
+    await ledger.createJob({
+      jobId: jobMismatch,
+      target: "research",
+      prompt: "mismatched meta",
+      tokenHash: tokM2,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-mismatch-meta-2",
+    });
+    await ledger.settleSubmission(jobMismatch, { outcome: "accepted", status: 200 });
+    fs.writeFileSync(
+      path.join(stateDir, "answers", `${jobMismatch}.commit.json`),
+      `${JSON.stringify({ jobId: jobMismatch, mode: "success", sha256: "0".repeat(64), bytes: 4, at: Date.now() })}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobMismatch}.txt`), "body", "utf8");
+
+    const resM2 = await ledger.submitAnswer({
+      jobId: jobMismatch,
+      providedTokenHash: tokM2,
+      body: "body",
+      mode: "success",
+    });
+    assert.equal(resM2.disposition, "late");
+    assert.equal(resM2.job.status, "failed", "mismatched commit digest must fail conservatively, never mark completed");
+    assert.match(resM2.job.error ?? "", /commit metadata/i);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
@@ -1121,4 +1330,48 @@ test("setup-template: embeds quoted --state-dir when configured via option, CLI 
   });
   assert.equal(rFlag.code, 0, rFlag.stderr);
   assert.ok(rFlag.stdout.includes(`--state-dir '${customDir}'`), "setup-template CLI must accept --state-dir flag");
+});
+
+// ---------- Round 4 P2: MCP initialize protocolVersion negotiation ----------
+
+test("mcp initialize negotiates supported protocolVersion instead of echoing arbitrary client versions", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const requests = [
+      { id: 1, protocolVersion: "2024-11-05" },
+      { id: 2, protocolVersion: "2025-03-26" },
+      { id: 3, protocolVersion: "2025-06-18" },
+      { id: 4, protocolVersion: "2027-01-01" },
+      { id: 5, protocolVersion: "not-a-valid-version" },
+    ];
+    for (const r of requests) {
+      child.stdin.write(`${JSON.stringify({
+        jsonrpc: "2.0",
+        id: r.id,
+        method: "initialize",
+        params: { protocolVersion: r.protocolVersion, capabilities: {}, clientInfo: { name: "ver-test", version: "1" } },
+      })}\n`);
+    }
+    child.stdin.end();
+
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 0);
+    const msgs = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const byId = (id) => msgs.find((m) => m.id === id)?.result?.protocolVersion;
+
+    assert.equal(byId(1), "2024-11-05");
+    assert.equal(byId(2), "2025-03-26");
+    assert.equal(byId(3), "2025-06-18");
+    assert.equal(byId(4), "2025-06-18", "unsupported future protocolVersion must NOT be echoed verbatim");
+    assert.equal(byId(5), "2025-06-18", "junk protocolVersion must fall back to server's latest supported version");
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 });

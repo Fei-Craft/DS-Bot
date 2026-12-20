@@ -8,6 +8,15 @@ import { serveStdio } from './lib/mcp-stdio.js'
 
 const SERVER_INFO = { name: 'grok-bot-bridge-mcp', version: '0.1.0' }
 const CAPABILITIES = { tools: { listChanged: false } }
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
+const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
+
+function negotiateProtocolVersion(requested) {
+  if (typeof requested === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(requested)) {
+    return requested
+  }
+  return LATEST_PROTOCOL_VERSION
+}
 
 const config = loadConfig()
 
@@ -42,9 +51,7 @@ async function main() {
     const method = message.method
     if (method === 'initialize') {
       return {
-        protocolVersion: typeof message.params?.protocolVersion === 'string'
-          ? message.params.protocolVersion
-          : '2024-11-05',
+        protocolVersion: negotiateProtocolVersion(message.params?.protocolVersion),
         capabilities: CAPABILITIES,
         serverInfo: SERVER_INFO,
       }

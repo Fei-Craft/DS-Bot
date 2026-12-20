@@ -4,6 +4,7 @@
 //   jobs/<jobId>.json              one canonical record per job, atomically replaced
 //   jobs/<jobId>.lock/             generation-safe cross-process dir mutex
 //   answers/<jobId>.txt            the one accepted answer body (first write wins)
+//   answers/<jobId>.commit.json    durable commit metadata (mode/sha256) written before .txt
 //   archive/<jobId>-late-<n>.txt   answers that arrived after the job went terminal
 //   archive/<jobId>-invalid-<n>.json  forensic metadata of token-mismatch attempts
 //
@@ -336,6 +337,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   const jobPath = (jobId) => join(jobsDir, `${jobId}.json`)
   const lockPath = (jobId) => join(jobsDir, `${jobId}.lock`)
   const answerPath = (jobId) => join(answersDir, `${jobId}.txt`)
+  const answerCommitPath = (jobId) => join(answersDir, `${jobId}.commit.json`)
 
   function assertJobId(jobId) {
     if (!isValidJobId(jobId)) {
@@ -530,6 +532,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     const existingAnswer = await readAnswer(jobId)
     if (existingAnswer === null) return null
     const existingBytes = Buffer.byteLength(existingAnswer, 'utf8')
+    const actualSha256 = sha256hex(existingAnswer)
     let finishedAt = Date.now()
     try {
       const info = await stat(answerPath(jobId))
@@ -537,20 +540,61 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         finishedAt = Math.trunc(info.mtimeMs)
       }
     } catch { /* fallback to now */ }
-    return { existingAnswer, existingBytes, finishedAt }
+
+    let committedMode = null
+    let metadataValid = false
+    try {
+      const rawCommit = await retryTransientFs(() => readFile(answerCommitPath(jobId), 'utf8'))
+      const parsed = JSON.parse(rawCommit)
+      if (
+        parsed
+        && typeof parsed === 'object'
+        && parsed.jobId === jobId
+        && (parsed.mode === 'success' || parsed.mode === 'failure')
+        && parsed.bytes === existingBytes
+        && parsed.sha256 === actualSha256
+      ) {
+        committedMode = parsed.mode
+        metadataValid = true
+        if (typeof parsed.at === 'number' && Number.isFinite(parsed.at)) {
+          finishedAt = Math.trunc(parsed.at)
+        }
+      }
+    } catch { /* missing or unreadable commit sidecar — fail conservatively */ }
+
+    return {
+      existingAnswer,
+      existingBytes,
+      finishedAt,
+      committedMode,
+      metadataValid,
+      resolvedStatus: metadataValid && committedMode === 'success' ? 'completed' : 'failed',
+    }
+  }
+
+  function applyReconciledAnswerMeta(job, meta) {
+    job.status = meta.resolvedStatus
+    job.finishedAt = meta.finishedAt
+    job.answerBytes = meta.existingBytes
+    if (!meta.metadataValid) {
+      job.error = 'reconciled half-committed answer with missing or mismatched commit metadata'
+      pushEvent(job, 'answer_reconcile_metadata_missing', { bytes: meta.existingBytes })
+    } else if (meta.committedMode === 'failure') {
+      pushEvent(job, 'answer_failed_reconciled', { bytes: meta.existingBytes })
+    } else {
+      pushEvent(job, 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+    }
   }
 
   // Reconcile a half-committed answer (answers/<jobId>.txt was atomically
   // created after token validation, then the process crashed before writeJob).
-  // Preserves the first-write-wins answer on disk and transitions the job to
-  // terminal completed/failed without overwriting answers/<jobId>.txt.
-  async function reconcileCommittedAnswerInLock(job, { lock, expectedRevision, mode = 'success' }) {
+  // Preserves the first-write-wins answer on disk and restores its exact
+  // committed disposition (completed vs failed) from answers/<jobId>.commit.json,
+  // failing conservatively as 'failed' if commit metadata is missing/mismatched.
+  async function reconcileCommittedAnswerInLock(job, { lock, expectedRevision }) {
     const meta = await readCommittedAnswerMeta(job.jobId)
     if (meta === null) return null
-    job.status = mode === 'failure' ? 'failed' : 'completed'
-    job.finishedAt = meta.finishedAt
-    job.answerBytes = meta.existingBytes
-    pushEvent(job, mode === 'failure' ? 'answer_failed_reconciled' : 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+    applyReconciledAnswerMeta(job, meta)
     await writeJob(job, { lock, expectedRevision })
     return { job, existingAnswer: meta.existingAnswer, existingBytes: meta.existingBytes }
   }
@@ -701,12 +745,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       if (!match) {
         if (hasCommittedAnswer) {
           const meta = await readCommittedAnswerMeta(jobId)
-          if (meta !== null) {
-            job.status = 'completed'
-            job.finishedAt = meta.finishedAt
-            job.answerBytes = meta.existingBytes
-            pushEvent(job, 'answer_accepted_reconciled', { bytes: meta.existingBytes })
-          }
+          if (meta !== null) applyReconciledAnswerMeta(job, meta)
         } else if (ANSWERABLE_STATUSES.has(job.status) && typeof job.deadlineAt === 'number' && Date.now() >= job.deadlineAt) {
           job.status = 'timed_out'
           job.finishedAt = Date.now()
@@ -727,26 +766,23 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         return { disposition: 'invalid', job }
       }
 
+      const requestedMode = mode === 'failure' ? 'failure' : 'success'
+
       // Helper: reconcile a half-committed answer file already on disk while
-      // the canonical job record is still answerable. Preserves first-write-wins:
-      // an identical retry finishes the commit and returns 'accepted'; a
-      // conflicting body still reconciles the original answer to terminal and
-      // archives the second body as 'late'.
+      // the canonical job record is still answerable. Preserves first-write-wins
+      // AND the original committed disposition (success vs failure): an identical
+      // retry matching both body and mode finishes the commit and returns
+      // 'accepted'; a conflicting body, conflicting mode, or missing/mismatched
+      // commit metadata reconciles conservatively without overwriting .txt and
+      // archives the retry as 'late'.
       const reconcileAnswerRetry = async (targetJob, targetExpectedRev) => {
         const meta = await readCommittedAnswerMeta(jobId)
         if (meta === null) return null
-        if (meta.existingAnswer === body) {
-          targetJob.status = mode === 'failure' ? 'failed' : 'completed'
-          targetJob.finishedAt = meta.finishedAt
-          targetJob.answerBytes = meta.existingBytes
-          pushEvent(targetJob, mode === 'failure' ? 'answer_failed_reconciled' : 'answer_accepted_reconciled', { bytes: meta.existingBytes })
+        applyReconciledAnswerMeta(targetJob, meta)
+        if (meta.metadataValid && meta.existingAnswer === body && meta.committedMode === requestedMode) {
           await writeJob(targetJob, { lock, expectedRevision: targetExpectedRev })
           return { disposition: 'accepted', job: targetJob, reconciled: true }
         }
-        targetJob.status = 'completed'
-        targetJob.finishedAt = meta.finishedAt
-        targetJob.answerBytes = meta.existingBytes
-        pushEvent(targetJob, 'answer_accepted_reconciled', { bytes: meta.existingBytes })
         targetJob.lateAnswers += 1
         pushEvent(targetJob, 'late_answer_archived')
         await writeJob(targetJob, { lock, expectedRevision: targetExpectedRev })
@@ -780,11 +816,23 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         }
         return { disposition: 'late', job }
       }
-      const nextStatus = mode === 'failure' ? 'failed' : 'completed'
+      const nextStatus = requestedMode === 'failure' ? 'failed' : 'completed'
       // Re-verify lock ownership and canonical non-terminal revision right
-      // before creating answers/<jobId>.txt exclusively (first-write-wins at
-      // the OS filesystem level, impossible for a second writer to overwrite).
+      // before persisting the commit sidecar + creating answers/<jobId>.txt
+      // exclusively (first-write-wins at the OS filesystem level, impossible
+      // for a second writer to overwrite).
       await assertJobWritable(jobId, { lock, expectedRevision, nextJob: { ...job, status: nextStatus } })
+      if (existsSync(answerPath(jobId))) {
+        const reconciled = await reconcileAnswerRetry(job, expectedRevision)
+        if (reconciled !== null) return reconciled
+      }
+      const commitAt = Date.now()
+      lock.assertHeld()
+      await writeTextAtomic(
+        answerCommitPath(jobId),
+        `${JSON.stringify({ jobId, mode: requestedMode, sha256: sha256hex(body), bytes, at: commitAt }, null, 2)}\n`,
+      )
+      lock.assertHeld()
       const answerCreated = await writeTextExclusive(answerPath(jobId), body)
       if (!answerCreated) {
         const canonical = (await readJobRaw(jobId)) ?? job
@@ -806,9 +854,9 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         return { disposition: 'late', job: canonical }
       }
       job.status = nextStatus
-      job.finishedAt = Date.now()
+      job.finishedAt = commitAt
       job.answerBytes = bytes
-      pushEvent(job, mode === 'failure' ? 'answer_failed' : 'answer_accepted', { bytes })
+      pushEvent(job, requestedMode === 'failure' ? 'answer_failed' : 'answer_accepted', { bytes })
       await writeJob(job, { lock, expectedRevision })
       return { disposition: 'accepted', job }
     })
