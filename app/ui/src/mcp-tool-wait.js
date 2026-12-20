@@ -7,6 +7,9 @@ import { elapsedLabel, toolName as nameOfTool } from '../../../ds-bot/src/client
 
 const MCP_WAIT_MS = 120_000
 
+// Persist approval release times across transcript remounts/virtualization.
+const approvalResumedAt = new Map()
+
 export function phaseOf(block, fallback) {
   if (block?.kind === 'tool-result') return 'result'
   if (block?.phase === 'preparing' || block?.phase === 'start' || block?.phase === 'result') return block.phase
@@ -16,24 +19,43 @@ export function phaseOf(block, fallback) {
 export const isMcpToolCall = block => nameOfTool(block)?.startsWith('mcp__') === true
 
 export const isInterruptedMcpCall = block => isMcpToolCall(block) && phaseOf(block) === 'result'
-  && ['interrupted', 'ABORTED'].includes(block.error?.code)
+  && ['interrupted', 'ABORTED', 'TOOL_OUTCOME_UNKNOWN'].includes(block.error?.code)
 
 const NO_WORK = select => select({ approvals: [] })
 
-export function McpToolWait({ block, sessionId, useWork = NO_WORK }) {
+export function McpToolWait({ block, sessionId, botId = null, turn = undefined, useWork = NO_WORK }) {
   const name = nameOfTool(block)
   const interrupted = isInterruptedMcpCall(block)
   // The engine records tool/call before the approval gate, so the call is not with the
   // service while the user decides. The clock starts when the approval clears.
-  const held = useWork(work => (work.approvals ?? []).some(entry => entry.sessionId === sessionId && entry.tool === name))
-  const [resumedAt, setResumedAt] = useState(0)
+  const callId = block?.callId ?? block?.toolCallId ?? null
+  const callTurn = typeof block?.turn === 'number' ? block.turn : turn
+  const approvalKey = [sessionId ?? '', botId ?? '', callId ?? name ?? '', typeof callTurn === 'number' ? callTurn : ''].join('|')
+  const held = useWork(work => (work.approvals ?? []).some(entry => {
+    if (!entry || entry.answerable === false || entry.roomId || entry.taskId) return false
+    if (entry.sessionId && entry.sessionId !== sessionId) return false
+    if (entry.callId) {
+      if (!callId || entry.callId !== callId) return false
+      if (entry.botId && entry.botId !== botId) return false
+      if (typeof entry.callTurn === 'number' && typeof callTurn === 'number' && entry.callTurn !== callTurn) return false
+      return entry.tool === name
+    }
+    // Older approval records had no callId; retain the session+tool fallback.
+    if (entry.botId && entry.botId !== botId) return false
+    return entry.tool === name
+  }))
+  const [resumedAt, setResumedAt] = useState(() => approvalResumedAt.get(approvalKey) ?? 0)
   const [wasHeld, setWasHeld] = useState(held)
   if (held !== wasHeld) {
     setWasHeld(held)
-    if (!held) setResumedAt(Date.now())
+    if (!held) {
+      const at = Date.now()
+      approvalResumedAt.set(approvalKey, at)
+      setResumedAt(at)
+    }
   }
   const pending = phaseOf(block) === 'start' && Number.isFinite(block.time)
-  const start = pending ? Math.max(block.time, resumedAt) : null
+  const start = pending ? Math.max(block.time, resumedAt, approvalResumedAt.get(approvalKey) ?? 0) : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (start === null || held) return undefined
