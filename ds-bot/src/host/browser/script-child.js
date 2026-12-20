@@ -1,20 +1,31 @@
-// The child process side of browser_exec. The script runs in a fresh vm context that
-// has only the JavaScript built-ins: no process, require, import(), fetch or timers of
-// this realm. This realm does have Node, so no object of it may ever reach the script:
-// the context gets only the two functions `call` and `finish`, they take and hand back
-// strings and null only, and they never throw, because an exception would carry this
-// realm's constructors back into the script. The prelude keeps its own copies of the
-// built-ins it uses, so a script that rewrites JSON or String cannot feed the bridge
-// something else. It is a process and not a worker thread because a worker that runs
-// out of heap in one large allocation aborts the whole host; this process only ends
-// itself, and the host can kill it when the script never returns.
-import vm from 'node:vm'
+// The child process side of browser_exec. The script runs inside a QuickJS WASM
+// runtime that has only the JavaScript built-ins: no V8 host realm, process, require,
+// module loader, fetch, or host timers. No host Node objects can ever reach the guest:
+// the guest prelude only receives a minimal bridge whose functions accept and return
+// strings/null and guest callbacks. The prelude keeps its own copies of the built-ins
+// it uses, so a script that rewrites JSON, String, Array, or Promise cannot subvert
+// the bridge. It is a separate process (and spawned under Node --permission) so the
+// host can kill a non-yielding script and an OOM only ends this worker.
+import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
+import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
+
+const HEAP_LIMIT_BYTES = 128 * 1024 * 1024
+const STACK_LIMIT_BYTES = 1024 * 1024
+const MEM_CHECK_INTERVAL_MS = 10
+const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
+
+const quickjsPromise = newQuickJSWASMModuleFromVariant(variant)
 
 const PRELUDE = `'use strict';
-(function (call, finish, scheduleTimer, cancelTimer, namesJson, body) {
+(function (bridge, namesJson, body) {
+  for (const name of ['SharedArrayBuffer', 'process', 'fs', 'fetch', 'Bun', 'Deno', 'WebAssembly']) {
+    try { delete globalThis[name] } catch {}
+  }
+  const { call, finish, scheduleTimer, cancelTimer } = bridge
   const { parse, stringify } = JSON
   const toText = String
   const PromiseOf = Promise
+  const PromiseThen = PromiseOf.prototype.then
   const ErrorOf = Error
   const SetOf = Set
   const ArrayPush = Array.prototype.push
@@ -23,12 +34,18 @@ const PRELUDE = `'use strict';
   const SetAdd = SetOf.prototype.add
   const SetDelete = SetOf.prototype.delete
   const names = parse(namesJson)
-  // No stack hook: V8 would hand it call sites of whatever is on the stack.
+  // Lock stack hooks so user scripts cannot install custom stack formatters.
   Object.defineProperty(ErrorOf, 'prepareStackTrace', { value: undefined, writable: false, configurable: false })
-  // Frames would show this process's file paths; the script has no use for them.
   Object.defineProperty(ErrorOf, 'stackTraceLimit', { value: 0, writable: false, configurable: false })
   const describe = error => {
-    try { return toText(error !== null && typeof error === 'object' && 'message' in error ? error.message : error) } catch { return 'Script failed.' }
+    try {
+      if (error !== null && typeof error === 'object' && 'message' in error) {
+        const msg = toText(error.message)
+        if (error.name === 'SyntaxError' && StringSlice.call(msg, 0, 11) !== 'SyntaxError') return msg ? 'SyntaxError: ' + msg : 'SyntaxError'
+        return msg
+      }
+      return toText(error)
+    } catch { return 'Script failed.' }
   }
   const ask = name => (...args) => new PromiseOf((resolve, reject) => {
     // JSON turns a trailing undefined into null, which would defeat a helper's default.
@@ -101,88 +118,334 @@ const PRELUDE = `'use strict';
     finish(null, describe(error))
     return
   }
-  run(...helpers, done, setTimeout, clearTimeout, console).then(value => settle(answer ?? value), error => finish(null, describe(error)))
+  PromiseThen.call(
+    run(...helpers, done, setTimeout, clearTimeout, console),
+    value => settle(answer ?? value),
+    error => finish(null, describe(error)),
+  )
 })`
 
 const waiting = new Map()
 const activeTimers = new Map()
 let lastCall = 0
 let waitLimit = 0
-
-// Calls a function of the context with plain arguments and no `this`; what it throws
-// is the context's own and stays here.
-const invoke = (fn, value) => {
-  try { if (typeof fn === 'function') fn(value) } catch {}
-}
+let qjsRuntime = null
+let ctx = null
+let ended = false
+let disposed = false
+let oomTriggered = false
 
 const send = message => {
   try { process.send(message) } catch {}
 }
 
-const scheduleTimer = (args, resolve) => {
+function readMemoryUsedBytes(runtime) {
   try {
-    let ms = 0
-    let timerId
-    if (typeof args === 'string') {
-      try {
-        const parsed = JSON.parse(args)
-        ms = Number(parsed?.[0])
-        if (Number.isInteger(parsed?.[1])) timerId = parsed[1]
-      } catch {}
-    }
-    const delay = Number.isFinite(ms) ? Math.min(Math.max(ms, 0), waitLimit) : 0
-    const handle = setTimeout(() => {
-      if (timerId !== undefined) activeTimers.delete(timerId)
-      invoke(resolve, null)
-    }, delay)
-    if (timerId !== undefined) {
-      const prev = activeTimers.get(timerId)
-      if (prev !== undefined) clearTimeout(prev)
-      activeTimers.set(timerId, handle)
-    }
-  } catch {}
-}
-
-const cancelTimer = (args) => {
-  try {
-    if (typeof args !== 'string') return
-    const timerId = JSON.parse(args)?.[0]
-    if (Number.isInteger(timerId)) {
-      const handle = activeTimers.get(timerId)
-      if (handle !== undefined) {
-        clearTimeout(handle)
-        activeTimers.delete(timerId)
-      }
-    }
-  } catch {}
-}
-
-const call = (name, args, resolve, reject) => {
-  try {
-    if (typeof name !== 'string' || typeof args !== 'string') {
-      invoke(reject, 'Helper arguments must be plain JSON values.')
-      return
-    }
-    const id = ++lastCall
-    waiting.set(id, { resolve, reject })
-    send({ type: 'call', id, name, args })
+    const dump = runtime.dumpMemoryUsage()
+    const match = MEM_USED_RE.exec(dump)
+    return match ? Number(match[1]) : 0
   } catch {
-    invoke(reject, 'The helper call failed.')
+    return 0
   }
 }
 
-const finish = (answer, error) => {
-  for (const handle of activeTimers.values()) clearTimeout(handle)
+function clearAllTimers() {
+  for (const entry of activeTimers.values()) {
+    clearTimeout(entry.handle)
+    if (entry.cb?.alive) entry.cb.dispose()
+  }
   activeTimers.clear()
+}
+
+function disposeRuntime() {
+  if (disposed) return
+  disposed = true
+  ended = true
+  clearAllTimers()
+  for (const entry of waiting.values()) {
+    if (entry.resolve?.alive) entry.resolve.dispose()
+    if (entry.reject?.alive) entry.reject.dispose()
+  }
+  waiting.clear()
+  if (qjsRuntime) {
+    try { qjsRuntime.removeInterruptHandler() } catch {}
+    try { qjsRuntime.setMemoryLimit(-1) } catch {}
+  }
+  if (ctx) {
+    try { ctx.dispose() } catch {}
+    ctx = null
+  }
+  if (qjsRuntime) {
+    try { qjsRuntime.dispose() } catch {}
+    qjsRuntime = null
+  }
+}
+
+function scheduleDispose() {
+  setImmediate(disposeRuntime)
+}
+
+function sendDone(answer, error) {
+  if (ended) return
+  ended = true
+  clearAllTimers()
   const valid = (typeof answer === 'string' || answer === null) && (typeof error === 'string' || error === null)
   send(valid ? { type: 'done', answer, error } : { type: 'done', answer: null, error: 'Script produced an answer that is not text.' })
 }
 
-const start = ({ body, names, wait }) => {
+function readStringOrNull(handle) {
+  if (!ctx || !handle) return undefined
+  const t = ctx.typeof(handle)
+  if (t === 'string') return ctx.getString(handle)
+  if (t === 'object' && ctx.dump(handle) === null) return null
+  return undefined
+}
+
+function readGuestError(errHandle) {
+  if (oomTriggered) return 'out of memory'
+  if (!ctx || !qjsRuntime || !errHandle) return 'Script failed.'
+  try { qjsRuntime.removeInterruptHandler() } catch {}
+  try { qjsRuntime.setMemoryLimit(-1) } catch {}
+  try {
+    if (ctx.typeof(errHandle) === 'object' && ctx.dump(errHandle) !== null) {
+      const msgH = ctx.getProp(errHandle, 'message')
+      try {
+        if (ctx.typeof(msgH) === 'string') {
+          const msg = ctx.getString(msgH)
+          if (msg) return msg
+        }
+      } finally {
+        msgH.dispose()
+      }
+    }
+    const dumped = ctx.dump(errHandle)
+    return dumped != null ? String(dumped) : 'Script failed.'
+  } catch {
+    return 'Script failed.'
+  }
+}
+
+function pumpJobs() {
+  if (ended || !qjsRuntime) {
+    if (ended) disposeRuntime()
+    return
+  }
+  const jobRes = qjsRuntime.executePendingJobs()
+  if (jobRes.error) {
+    const errH = jobRes.error
+    const msg = readGuestError(errH)
+    if (errH.alive) errH.dispose()
+    sendDone(null, msg)
+    disposeRuntime()
+    return
+  }
+  if ((oomTriggered || readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) && !ended) {
+    oomTriggered = true
+    sendDone(null, 'out of memory')
+    disposeRuntime()
+    return
+  }
+  if (ended) disposeRuntime()
+}
+
+function invokeGuestCallback(fnHandle, value) {
+  if (ended || !ctx || !fnHandle?.alive) return
+  let argH = null
+  let ownsArg = false
+  try {
+    if (value === null) {
+      argH = ctx.null
+    } else {
+      argH = ctx.newString(String(value))
+      ownsArg = true
+    }
+    const res = ctx.callFunction(fnHandle, ctx.undefined, argH)
+    if (res.error) {
+      const errH = res.error
+      if (oomTriggered) {
+        const msg = readGuestError(errH)
+        if (errH.alive) errH.dispose()
+        sendDone(null, msg)
+        disposeRuntime()
+        return
+      }
+      if (errH.alive) errH.dispose()
+    } else if (res.value?.alive) {
+      res.value.dispose()
+    }
+  } catch {
+    if (oomTriggered && !ended) {
+      sendDone(null, 'out of memory')
+      disposeRuntime()
+    }
+  } finally {
+    if (ownsArg && argH?.alive) argH.dispose()
+  }
+}
+
+const start = async ({ body, names, wait }) => {
   waitLimit = wait
-  const context = vm.createContext(Object.create(null), { codeGeneration: { strings: true, wasm: false } })
-  const install = new vm.Script(PRELUDE, { filename: 'browser_exec' }).runInContext(context)
-  install(call, finish, scheduleTimer, cancelTimer, JSON.stringify(names), body)
+  try {
+    const quickjs = await quickjsPromise
+    qjsRuntime = quickjs.newRuntime()
+    qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
+    qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
+    ctx = qjsRuntime.newContext()
+
+    let nextMemCheckAt = 0
+    // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
+    // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
+    qjsRuntime.setInterruptHandler(() => {
+      if (ended) return true
+      const now = Date.now()
+      if (now >= nextMemCheckAt) {
+        nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
+        if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
+          oomTriggered = true
+          return true
+        }
+      }
+      return false
+    })
+
+    const bridgeObj = ctx.newObject()
+
+    const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH) => {
+      if (ended) return ctx.undefined
+      if (
+        !nameH || ctx.typeof(nameH) !== 'string' ||
+        !argsH || ctx.typeof(argsH) !== 'string'
+      ) {
+        if (rejectH && ctx.typeof(rejectH) === 'function') {
+          const errH = ctx.newString('Helper arguments must be plain JSON values.')
+          try {
+            const res = ctx.callFunction(rejectH, ctx.undefined, errH)
+            if (res.error) res.error.dispose()
+            else res.value.dispose()
+          } finally {
+            errH.dispose()
+          }
+        }
+        return ctx.undefined
+      }
+      const name = ctx.getString(nameH)
+      const args = ctx.getString(argsH)
+      const id = ++lastCall
+      waiting.set(id, {
+        resolve: resolveH && ctx.typeof(resolveH) === 'function' ? resolveH.dup() : null,
+        reject: rejectH && ctx.typeof(rejectH) === 'function' ? rejectH.dup() : null,
+      })
+      send({ type: 'call', id, name, args })
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'call', callFn)
+    callFn.dispose()
+
+    const finishFn = ctx.newFunction('finish', (answerH, errorH) => {
+      const answer = readStringOrNull(answerH)
+      const error = readStringOrNull(errorH)
+      sendDone(answer, error)
+      // Defer disposal until QuickJS returns from the current host callback frame.
+      scheduleDispose()
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'finish', finishFn)
+    finishFn.dispose()
+
+    const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH) => {
+      if (ended || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
+      let ms = 0
+      let timerId
+      if (argsH && ctx.typeof(argsH) === 'string') {
+        try {
+          const parsed = JSON.parse(ctx.getString(argsH))
+          ms = Number(parsed?.[0])
+          if (Number.isInteger(parsed?.[1])) timerId = parsed[1]
+        } catch {}
+      }
+      const delay = Number.isFinite(ms) ? Math.min(Math.max(ms, 0), waitLimit) : 0
+      const dupCb = cbH.dup()
+      const handle = setTimeout(() => {
+        if (timerId !== undefined) activeTimers.delete(timerId)
+        try {
+          invokeGuestCallback(dupCb, null)
+        } finally {
+          if (dupCb.alive) dupCb.dispose()
+        }
+        pumpJobs()
+      }, delay)
+      if (timerId !== undefined) {
+        const prev = activeTimers.get(timerId)
+        if (prev !== undefined) {
+          clearTimeout(prev.handle)
+          if (prev.cb?.alive) prev.cb.dispose()
+        }
+        activeTimers.set(timerId, { handle, cb: dupCb })
+      } else {
+        activeTimers.set(Symbol(), { handle, cb: dupCb })
+      }
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'scheduleTimer', scheduleTimerFn)
+    scheduleTimerFn.dispose()
+
+    const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH) => {
+      if (ended || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
+      try {
+        const timerId = JSON.parse(ctx.getString(argsH))?.[0]
+        if (Number.isInteger(timerId)) {
+          const entry = activeTimers.get(timerId)
+          if (entry !== undefined) {
+            clearTimeout(entry.handle)
+            if (entry.cb?.alive) entry.cb.dispose()
+            activeTimers.delete(timerId)
+          }
+        }
+      } catch {}
+      return ctx.undefined
+    })
+    ctx.setProp(bridgeObj, 'cancelTimer', cancelTimerFn)
+    cancelTimerFn.dispose()
+
+    const evalRes = ctx.evalCode(PRELUDE, 'browser_exec')
+    if (evalRes.error) {
+      bridgeObj.dispose()
+      const errH = evalRes.error
+      const msg = readGuestError(errH)
+      if (errH.alive) errH.dispose()
+      sendDone(null, msg)
+      disposeRuntime()
+      return
+    }
+
+    const installFn = evalRes.value
+    const namesH = ctx.newString(JSON.stringify(names))
+    const bodyH = ctx.newString(body)
+    let callRes
+    try {
+      callRes = ctx.callFunction(installFn, ctx.undefined, bridgeObj, namesH, bodyH)
+    } finally {
+      installFn.dispose()
+      bridgeObj.dispose()
+      namesH.dispose()
+      bodyH.dispose()
+    }
+
+    if (callRes.error) {
+      const errH = callRes.error
+      const msg = readGuestError(errH)
+      if (errH.alive) errH.dispose()
+      sendDone(null, msg)
+      disposeRuntime()
+      return
+    }
+    if (callRes.value?.alive) callRes.value.dispose()
+
+    pumpJobs()
+  } catch (error) {
+    if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
+    disposeRuntime()
+  }
 }
 
 let started = false
@@ -190,18 +453,31 @@ process.on('message', message => {
   if (message?.type === 'start') {
     if (started || typeof message.body !== 'string' || !Array.isArray(message.names)) return
     started = true
-    start(message)
+    void start(message).catch((error) => {
+      if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
+      disposeRuntime()
+    })
     return
   }
+  if (ended) return
   const waiter = waiting.get(message?.id)
   if (waiter === undefined) return
   waiting.delete(message.id)
   const ok = message.ok === true && (typeof message.value === 'string' || message.value === null)
-  if (ok) invoke(waiter.resolve, message.value)
-  else invoke(waiter.reject, typeof message.error === 'string' ? message.error : 'The helper failed.')
+  try {
+    if (ok) invokeGuestCallback(waiter.resolve, message.value)
+    else invokeGuestCallback(waiter.reject, typeof message.error === 'string' ? message.error : 'The helper failed.')
+  } finally {
+    if (waiter.resolve?.alive) waiter.resolve.dispose()
+    if (waiter.reject?.alive) waiter.reject.dispose()
+  }
+  pumpJobs()
 })
 // The host went away: nothing is left to answer the script.
-process.on('disconnect', () => process.exit(0))
+process.on('disconnect', () => {
+  disposeRuntime()
+  process.exit(0)
+})
 // A helper promise the script never awaited can reject; its reason belongs to the
-// context and needs no handling here, and it must not end the run.
+// guest runtime and needs no handling here, and it must not end the run.
 process.on('unhandledRejection', () => {})

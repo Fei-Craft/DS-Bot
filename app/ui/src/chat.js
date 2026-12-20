@@ -1,7 +1,7 @@
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../../../ds-bot/src/client/send-request.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'

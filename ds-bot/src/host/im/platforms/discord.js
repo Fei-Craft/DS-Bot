@@ -5,7 +5,7 @@
 // Wire details ported from dsh-im (MIT, see NOTICE).
 import { chunkMarkdown } from '../format.js'
 import { discardBody, fetchTimeoutOf, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
-import { retryDelay } from './retry.js'
+import { parseRetryAfter, retryDelay } from './retry.js'
 import { boundPeerClose, CLOSE_GRACE_MS, closeOrTerminate, socketClass, terminateSocket } from './socket.js'
 
 const API = 'https://discord.com/api/v10'
@@ -39,26 +39,14 @@ const secondsOf = (value) => {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
 }
 
-// The Retry-After header is numeric seconds or an HTTP-date; the date form is a
-// delta from now, matching what the body carries. Anything unreadable is no hint.
-const retryAfterHeader = (headers) => {
-  const raw = headers?.get?.('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = secondsOf(raw)
-  if (seconds !== undefined) return seconds
-  const at = Date.parse(raw)
-  if (Number.isNaN(at)) return undefined
-  const delta = (at - Date.now()) / 1000
-  return Number.isFinite(delta) && delta >= 0 ? delta : undefined
-}
-
 const errorOf = (body, status, headers) => {
   const error = new Error(String(body?.message ?? `Discord answered ${status}`))
   error.status = status
   // Discord's retry_after is in seconds and may be fractional. The body wins over
   // the header; a body that carries no usable number falls back to the header, and
   // neither means no hint at all — never a NaN dressed up as one.
-  const hint = secondsOf(body?.retry_after ?? body?.errors?.retry_after) ?? retryAfterHeader(headers)
+  const hint = secondsOf(body?.retry_after ?? body?.errors?.retry_after)
+    ?? parseRetryAfter(headers, { allowZero: true, ceil: false, clampPast: false })
   if (hint !== undefined) error.retryAfter = hint
   error.permanent = status >= 400 && status < 500 && status !== 429
   return error
