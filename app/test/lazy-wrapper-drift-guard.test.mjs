@@ -12,11 +12,8 @@ import { build } from 'esbuild'
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 const repoDir = fileURLToPath(new URL('../..', import.meta.url))
 
-function parseModule(repoRelPath) {
-  const absPath = resolve(repoDir, repoRelPath)
-  const code = readFileSync(absPath, 'utf8')
-  const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' })
-  return { absPath, code, ast }
+function parseSource(code) {
+  return acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' })
 }
 
 function resolveImportPath(fromRepoRelPath, specifier) {
@@ -25,27 +22,67 @@ function resolveImportPath(fromRepoRelPath, specifier) {
   return posix.normalize(posix.join(fromDir, specifier))
 }
 
-function analyzeModule(repoRelPath) {
-  const { ast } = parseModule(repoRelPath)
+function collectPatternNames(pattern, out) {
+  if (!pattern) return
+  if (pattern.type === 'Identifier') {
+    out.add(pattern.name)
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') collectPatternNames(prop.argument, out)
+      else collectPatternNames(prop.value, out)
+    }
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const elem of pattern.elements) collectPatternNames(elem, out)
+  } else if (pattern.type === 'RestElement') {
+    collectPatternNames(pattern.argument, out)
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectPatternNames(pattern.left, out)
+  }
+}
+
+function collectDeclarationNames(decl, out) {
+  if (!decl) return
+  if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id) {
+    out.add(decl.id.name)
+  } else if (decl.type === 'VariableDeclaration') {
+    for (const item of decl.declarations) {
+      collectPatternNames(item.id, out)
+    }
+  }
+}
+
+function analyzeSource(code, repoRelPath) {
+  const ast = parseSource(code)
   const localDecls = new Set()
   const imports = new Map() // resolvedSource -> Set<importedName>
+  const localImportBindings = new Map() // localName -> { source, imported }
   const reexports = new Map() // exportedName -> resolvedSource
+  const exportAll = new Set() // resolvedSource from `export * from '...'`
 
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration') {
       const target = resolveImportPath(repoRelPath, node.source.value)
       if (!imports.has(target)) imports.set(target, new Set())
       for (const spec of node.specifiers) {
-        if (spec.type === 'ImportSpecifier') imports.get(target).add(spec.imported.name)
-        else if (spec.type === 'ImportDefaultSpecifier') imports.get(target).add('default')
-        else if (spec.type === 'ImportNamespaceSpecifier') imports.get(target).add('*')
+        if (spec.type === 'ImportSpecifier') {
+          imports.get(target).add(spec.imported.name)
+          localImportBindings.set(spec.local.name, { source: target, imported: spec.imported.name })
+        } else if (spec.type === 'ImportDefaultSpecifier') {
+          imports.get(target).add('default')
+          localImportBindings.set(spec.local.name, { source: target, imported: 'default' })
+        } else if (spec.type === 'ImportNamespaceSpecifier') {
+          imports.get(target).add('*')
+          localImportBindings.set(spec.local.name, { source: target, imported: '*' })
+        }
       }
-    } else if (node.type === 'FunctionDeclaration' && node.id) {
-      localDecls.add(node.id.name)
-    } else if (node.type === 'VariableDeclaration') {
-      for (const decl of node.declarations) {
-        if (decl.id.type === 'Identifier') localDecls.add(decl.id.name)
-      }
+    } else if (
+      node.type === 'FunctionDeclaration'
+      || node.type === 'ClassDeclaration'
+      || node.type === 'VariableDeclaration'
+    ) {
+      collectDeclarationNames(node, localDecls)
+    } else if (node.type === 'ExportAllDeclaration') {
+      exportAll.add(resolveImportPath(repoRelPath, node.source.value))
     } else if (node.type === 'ExportNamedDeclaration') {
       if (node.source) {
         const target = resolveImportPath(repoRelPath, node.source.value)
@@ -53,18 +90,30 @@ function analyzeModule(repoRelPath) {
           reexports.set(spec.exported.name, target)
         }
       } else if (node.declaration) {
-        if (node.declaration.type === 'FunctionDeclaration' && node.declaration.id) {
-          localDecls.add(node.declaration.id.name)
-        } else if (node.declaration.type === 'VariableDeclaration') {
-          for (const decl of node.declaration.declarations) {
-            if (decl.id.type === 'Identifier') localDecls.add(decl.id.name)
+        collectDeclarationNames(node.declaration, localDecls)
+      } else {
+        for (const spec of node.specifiers) {
+          const binding = localImportBindings.get(spec.local.name)
+          if (binding && !localDecls.has(spec.local.name)) {
+            reexports.set(spec.exported.name, binding.source)
           }
         }
       }
     }
   }
 
-  return { ast, localDecls, imports, reexports }
+  return { ast, localDecls, imports, reexports, exportAll }
+}
+
+function analyzeModule(repoRelPath) {
+  const absPath = resolve(repoDir, repoRelPath)
+  return analyzeSource(readFileSync(absPath, 'utf8'), repoRelPath)
+}
+
+function reexportsFrom(info, symbol, targetModel) {
+  if (info.reexports.get(symbol) === targetModel) return true
+  if (info.exportAll.has(targetModel) && !info.localDecls.has(symbol)) return true
+  return false
 }
 
 const EXTRACTED_WRAPPERS = [
@@ -116,9 +165,8 @@ test('five non-classic lazy wrappers and backing modules re-export shared helper
     const backingInfo = analyzeModule(spec.backing)
 
     for (const symbol of spec.reexported) {
-      assert.equal(
-        wrapperInfo.reexports.get(symbol),
-        spec.model,
+      assert.ok(
+        reexportsFrom(wrapperInfo, symbol, spec.model),
         `${spec.wrapper} must re-export ${symbol} from ${spec.model}`,
       )
       assert.equal(
@@ -126,11 +174,9 @@ test('five non-classic lazy wrappers and backing modules re-export shared helper
         false,
         `${spec.wrapper} must not redefine local helper ${symbol}`,
       )
-      const backingReexports = backingInfo.reexports.get(symbol) === spec.model
-      const backingImports = backingInfo.imports.get(spec.model)?.has(symbol) === true
       assert.ok(
-        backingReexports || backingImports,
-        `${spec.backing} must import or re-export ${symbol} from ${spec.model}`,
+        reexportsFrom(backingInfo, symbol, spec.model),
+        `${spec.backing} must re-export ${symbol} from ${spec.model}`,
       )
       assert.equal(
         backingInfo.localDecls.has(symbol),
@@ -147,9 +193,8 @@ test('classic-lazy.js and its backing modules share classic-model.js and classic
   const feedbackHook = 'app/ui/src/classic-feedback-hook.js'
 
   for (const symbol of ['isComputerToolName', 'resolveSubagentCatalog', 'useClassicTab']) {
-    assert.equal(
-      lazyInfo.reexports.get(symbol),
-      classicModel,
+    assert.ok(
+      reexportsFrom(lazyInfo, symbol, classicModel),
       `classic-lazy.js must re-export ${symbol} from ${classicModel}`,
     )
     assert.equal(
@@ -178,18 +223,18 @@ test('classic-lazy.js and its backing modules share classic-model.js and classic
 
   // Verify each Classic backing module delegates to classic-model.js / classic-feedback-hook.js.
   const computerViews = analyzeModule('app/ui/src/browser-computer-tool-views.js')
-  assert.equal(computerViews.reexports.get('isComputerToolName'), classicModel)
+  assert.ok(reexportsFrom(computerViews, 'isComputerToolName', classicModel))
   assert.equal(computerViews.localDecls.has('isComputerToolName'), false)
 
   const subagentViews = analyzeModule('app/ui/src/subagent-job-tool-views.js')
-  assert.equal(subagentViews.reexports.get('resolveSubagentCatalog'), classicModel)
+  assert.ok(reexportsFrom(subagentViews, 'resolveSubagentCatalog', classicModel))
   assert.equal(subagentViews.localDecls.has('resolveSubagentCatalog'), false)
 
   const classicControls = analyzeModule('app/ui/src/classic-controls.js')
   assert.ok(classicControls.imports.get(classicModel)?.has('computeContextMeterState'))
 
   const classicSessionUi = analyzeModule('app/ui/src/classic-session-ui.js')
-  assert.equal(classicSessionUi.reexports.get('useClassicTab'), classicModel)
+  assert.ok(reexportsFrom(classicSessionUi, 'useClassicTab', classicModel))
   assert.equal(classicSessionUi.localDecls.has('useClassicTab'), false)
 
   const feedbackState = analyzeModule('app/ui/src/classic-feedback-state.js')
@@ -220,6 +265,51 @@ test('extracted model and hook modules stay zero-UI (no icons, stylesheets, or r
         `${modPath} must not import UI/icon/stylesheet module ${target}`,
       )
     }
+  }
+})
+
+test('turn-error-text.js has zero top-level side effects (validating vite moduleSideEffects: false)', () => {
+  const { ast } = analyzeModule('ds-bot/src/client/turn-error-text.js')
+  for (const node of ast.body) {
+    if (node.type === 'ImportDeclaration') continue
+    assert.equal(
+      node.type,
+      'ExportNamedDeclaration',
+      `turn-error-text.js must only contain imports and exported function declarations, found ${node.type}`,
+    )
+    assert.equal(
+      node.declaration?.type,
+      'FunctionDeclaration',
+      `turn-error-text.js exported declaration must be a pure FunctionDeclaration, found ${node.declaration?.type}`,
+    )
+  }
+})
+
+test('drift guard AST analyzer recognizes export *, import-then-export, missing exports, classes, and destructuring', () => {
+  const rel = 'app/ui/src/lazy-client/sample-lazy.js'
+  const model = 'ds-bot/src/client/sample-model.js'
+
+  const star = analyzeSource("export * from '../../../../ds-bot/src/client/sample-model.js'\n", rel)
+  assert.equal(reexportsFrom(star, 'helper', model), true)
+
+  const importThenExport = analyzeSource(
+    "import { helper as h } from '../../../../ds-bot/src/client/sample-model.js'\nexport { h as helper }\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(importThenExport, 'helper', model), true)
+
+  const importOnly = analyzeSource(
+    "import { helper } from '../../../../ds-bot/src/client/sample-model.js'\nexport const other = () => helper()\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(importOnly, 'helper', model), false)
+
+  const localShadow = analyzeSource(
+    "export class MyClass {}\nexport const { a, b: renamed, ...rest } = obj\nconst [first, second = 1] = arr\n",
+    rel,
+  )
+  for (const name of ['MyClass', 'a', 'renamed', 'rest', 'first', 'second']) {
+    assert.equal(localShadow.localDecls.has(name), true, `expected localDecls to include ${name}`)
   }
 })
 

@@ -62,7 +62,11 @@ const loadComputerToolView = createChunkLoader(
   'browser-computer-tool-views',
 )
 
-const LazyContextMeter = createRetryableLazy(loadClassicControls, m => m.ContextMeter)
+function createLazyWhen(loadModule, exportName, shouldRender) {
+  const Lazy = createRetryableLazy(loadModule, m => m[exportName])
+  return props => (shouldRender(props) ? h(Suspense, { fallback: null }, h(Lazy, props)) : null)
+}
+
 const LazyClassicPlanReviewTail = createRetryableLazy(loadClassicQuestions, m => m.ClassicPlanReviewTail)
 const LazyClassicQuestionTail = createRetryableLazy(loadClassicQuestions, m => m.ClassicQuestionTail)
 
@@ -70,13 +74,10 @@ export const ClassicSidebar = createLazyPass(loadClassicSidebar, 'ClassicSidebar
 export const ClassicHeader = createLazyPass(loadClassicSidebar, 'ClassicHeader')
 export const AgentEmptyHero = createLazyPass(loadClassicSidebar, 'AgentEmptyHero')
 export const ClassicControls = createLazyPass(loadClassicControls, 'ClassicControls')
-export function ContextMeter(props) {
-  if (!shouldShowContextMeter(props?.pressure, props?.breakdown, props?.subtle)) return null
-  return h(Suspense, { fallback: null }, h(LazyContextMeter, props))
-}
+export const ContextMeter = createLazyWhen(loadClassicControls, 'ContextMeter', props => shouldShowContextMeter(props?.pressure, props?.breakdown, props?.subtle))
 export const ComputerToolView = createLazyPass(loadComputerToolView, 'ComputerToolView')
-export const ClassicGoalIslandPod = createLazyGate(loadClassicGoalIsland, 'ClassicGoalIslandPod', props => Boolean(props?.goal) && props.goal.phase !== 'complete')
-export const ClassicFeedbackActions = createLazyGate(loadClassicFeedback, 'ClassicFeedbackActions', props => Boolean(props?.messageId) && !props.readOnly)
+export const ClassicGoalIslandPod = createLazyWhen(loadClassicGoalIsland, 'ClassicGoalIslandPod', props => Boolean(props?.goal) && props.goal.phase !== 'complete')
+export const ClassicFeedbackActions = createLazyWhen(loadClassicFeedback, 'ClassicFeedbackActions', props => Boolean(props?.messageId) && !props.readOnly)
 export const ClassicFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicFeedbackDialog', props => Boolean(props?.draft))
 export const ClassicSessionFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicSessionFeedbackDialog', props => Boolean(props?.open))
 
@@ -96,5 +97,5 @@ export function ClassicQuestionTail(props) {
 export const ClassicSessionBar = createLazyPass(loadClassicSessionUi, 'ClassicSessionBar')
 export const ClassicPromptTrace = createLazyGate(loadClassicSessionUi, 'ClassicPromptTrace', props => Boolean(props?.active))
 export const ClassicStatsFooter = createLazyPass(loadClassicSessionUi, 'ClassicStatsFooter')
-export const SubagentLineageBar = createLazyGate(loadSubagentViewer, 'SubagentLineageBar', props => Array.isArray(props?.stack) && props.stack.length > 0)
+export const SubagentLineageBar = createLazyWhen(loadSubagentViewer, 'SubagentLineageBar', props => Array.isArray(props?.stack) && props.stack.length > 0)
 export const SubagentReadOnlyBar = createLazyPass(loadSubagentViewer, 'SubagentReadOnlyBar')

@@ -439,12 +439,16 @@ export function createOwnPrimitivesPlugin(paths = {}) {
 
 const ownPrimitives = createOwnPrimitivesPlugin()
 
-const PURE_LAZY_MODEL_RE = /(?:ds-bot[\\/]src[\\/]client[\\/](?:bot-browsers-model|turn-error-model|turn-error-text|text-annotation-model|todo-island-model)|app[\\/]ui[\\/]src[\\/](?:image-lightbox-model|classic-model|classic-feedback-hook))\.js$/
+// `turn-error-text.js` contains only a pure `failureText` function declaration (guarded by
+// `app/test/lazy-wrapper-drift-guard.test.mjs`). Marking it side-effect-free lets Rolldown
+// keep the ~5 KiB failure copy switch out of the eager cold-start bundle while `turn-error-lazy.js`
+// still re-exports the real `failureText` via `turn-error-model.js`.
+const PURE_TURN_ERROR_TEXT_RE = /ds-bot[\\/]src[\\/]client[\\/]turn-error-text\.js$/
 
-const pureLazyModels = {
-  name: 'ds-bot-pure-lazy-models',
+const pureTurnErrorText = {
+  name: 'ds-bot-pure-turn-error-text',
   transform(code, id) {
-    if (!PURE_LAZY_MODEL_RE.test(id)) return null
+    if (!PURE_TURN_ERROR_TEXT_RE.test(id)) return null
     return { code, moduleSideEffects: false }
   },
 }
@@ -453,7 +457,7 @@ const pureLazyModels = {
 export default defineConfig({
   root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
-  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly, pureLazyModels],
+  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly, pureTurnErrorText],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.
   resolve: { dedupe: ['react', 'react-dom'] },
