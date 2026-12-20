@@ -259,7 +259,7 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   animation:bt-dialog-rise var(--bt-spring-shape),bt-veil-in .18s ease-out;
 }
 .bt-ui-dialog-mask[data-leaving]>.dsb-fb-dialog{
-  animation:bt-dialog-sink .16s ease forwards;
+  animation:bt-dialog-sink .16s ease-in forwards;
 }
 .dsb-fb-head{
   display:flex;
