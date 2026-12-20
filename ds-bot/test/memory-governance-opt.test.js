@@ -477,7 +477,7 @@ test('update_bot counts skills inherited via packs and built-in catalog skills',
 })
 
 test('agents-context rejects paths blocked by private Bot isolation and tidy discards stale profile results + defers profile audit while vault locked', async (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-priv-agents-')))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-priv-agents-')))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
 
   const privDir = join(root, 'vault-priv')
@@ -1550,12 +1550,12 @@ test('deep review hardening: orthogonal profileAttemptDay preserves drift/same-d
   writeFileSync(join(repoRoot, 'AGENTS.md'), '# Root Rules\n- ROOT_FALLTHROUGH_RULE\n')
   writeFileSync(join(repoRoot, 'packages', 'empty-pkg', 'AGENTS.md'), '   \n\t\n')
   writeFileSync(join(repoRoot, 'packages', 'huge-pkg', 'AGENTS.md'), 'x'.repeat(1_048_577))
-  const fakeRt = { real: async p => realpathSync(p) }
+  const fakeRt = { real: async p => realpathSync.native(p) }
   const fromEmpty = await resolveBotAgentsContext(fakeRt, { id: 'b2', workDir: join(repoRoot, 'packages', 'empty-pkg') })
-  assert.equal(fromEmpty?.folder, realpathSync(repoRoot))
+  assert.equal(fromEmpty?.folder, realpathSync.native(repoRoot))
   assert.match(fromEmpty?.text ?? '', /ROOT_FALLTHROUGH_RULE/)
   const fromHuge = await resolveBotAgentsContext(fakeRt, { id: 'b2', workDir: join(repoRoot, 'packages', 'huge-pkg') })
-  assert.equal(fromHuge?.folder, realpathSync(repoRoot))
+  assert.equal(fromHuge?.folder, realpathSync.native(repoRoot))
   assert.match(fromHuge?.text ?? '', /ROOT_FALLTHROUGH_RULE/)
 
   // 7. Cold DM review on a Bot with extraDirs omits AGENTS.md instead of guessing bot.workDir!
@@ -1596,7 +1596,11 @@ test('first low-entry profile edit survives restart before first tick, and concu
   // 1. Low-entry Bot (1 entry, no prior tidied.json/profileHash): updateBot persists
   // profileAuditPending: true before returning, so a restart before the first tick still audits it.
   const homeRestart = mkdtempSync(join(tmpdir(), 'ds-bot-mem-prof-restart-'))
-  t.after(() => rmSync(homeRestart, { recursive: true, force: true, maxRetries: 5 }))
+  let activeRestartEnv = null
+  t.after(async () => {
+    if (activeRestartEnv) await activeRestartEnv.stop()
+    else rmSync(homeRestart, { recursive: true, force: true, maxRetries: 5 })
+  })
   const b2Restart = join(homeRestart, 'memory', 'bots', 'b2')
   mkdirSync(b2Restart, { recursive: true })
   writeFileSync(join(b2Restart, 'MEMORY.md'), [
@@ -1609,6 +1613,7 @@ test('first low-entry profile edit survives restart before first tick, and concu
     replies: [],
     config: { memoryTidy: false, memoryTidyBackoffMs: 0, timeZone: 'UTC' },
   })
+  activeRestartEnv = envBefore
   await envBefore.call('state')
   await envBefore.rt.updateBot('b2', { role: 'Persisted Restart Role' }, 'm1')
   const persisted = JSON.parse(readFileSync(join(b2Restart, 'tidied.json'), 'utf8'))
@@ -1616,6 +1621,7 @@ test('first low-entry profile edit survives restart before first tick, and concu
   assert.equal(persisted.profileAttemptDay, undefined)
   // Simulate process restart (dispose without deleting home, then start fresh instance with empty profileDirty).
   await envBefore.ctx.dispose()
+  activeRestartEnv = null
   const seedAfter = JSON.parse(readFileSync(join(homeRestart, 'state.json'), 'utf8'))
   const envAfter = start({
     home: homeRestart,
@@ -1623,7 +1629,7 @@ test('first low-entry profile edit survives restart before first tick, and concu
     replies: [JSON.stringify({ changes: [] })],
     config: { memoryTidy: false, memoryTidyBackoffMs: 0, timeZone: 'UTC' },
   })
-  t.after(() => envAfter.stop())
+  activeRestartEnv = envAfter
   await envAfter.call('state')
   await envAfter.rt.tidyMemoryTick()
   assert.equal(envAfter.requests.length, 1, 'restarted host must still audit single-entry Bot after first profile change')
