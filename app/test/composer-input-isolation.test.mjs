@@ -48,6 +48,7 @@ const countOf = name => renderCounts.get(name) ?? 0
 
 const realComposerArea = join(appDir, 'ui/src/composer-area.js')
 const realComposerMenus = join(appDir, 'ui/src/composer-menus.js')
+const realDeepViewBridge = join(appDir, 'ui/src/lazy-client/deep-view-host-bridge.js')
 const realFailedSendBar = join(appDir, 'ui/src/failed-send-bar.js')
 const realComposerRails = join(appDir, 'ui/src/composer-rails.js')
 const realClassicControls = join(appDir, 'ui/src/classic-controls.js')
@@ -123,6 +124,14 @@ const shims = {
       return __OrigMenus.loadComposerMenus()
     }
   `,
+  'shim-deep-view-bridge': `
+    export * from ${JSON.stringify(realDeepViewBridge)}
+    import { setDeepViewDraftSnapshot as __OrigSetDraft } from ${JSON.stringify(realDeepViewBridge)}
+    export function setDeepViewDraftSnapshot(text, kind) {
+      globalThis.__onDeepViewDraft?.(text, kind)
+      return __OrigSetDraft(text, kind)
+    }
+  `,
 }
 
 const entryCode = `
@@ -159,6 +168,7 @@ const { outputFiles } = await build({
       }
       intercept(realFailedSendBar, 'shim-failed-send-bar')
       intercept(realComposerMenus, 'shim-composer-menus')
+      intercept(realDeepViewBridge, 'shim-deep-view-bridge')
       intercept(realComposerRails, 'shim-composer-rails')
       intercept(realClassicControls, 'shim-classic-controls')
       intercept(realSlots, 'shim-slots')
@@ -211,8 +221,8 @@ const { outputFiles } = await build({
         const { readFileSync } = await import('node:fs')
         let src = readFileSync(args.path, 'utf8')
         src = src.replace(
-          'const [text, setText] = useState(() => textRef.current ?? initialText)',
-          'globalThis.__onRender("ComposerInput");\n  const [text, setText] = useState(() => textRef.current ?? initialText)',
+          'const [text, setText] = useState(',
+          'globalThis.__onRender("ComposerInput");\n  const [text, setText] = useState(',
         )
         src = src.replace(
           'const roster = useRoster(value => value)',
@@ -814,6 +824,143 @@ test('stale @file mention results from previous query are cleared while next que
     assert.ok(optsBar.some(el => el.textContent.includes('bar-beta.js')), '@bar result renders once resolved')
     assert.equal(optsBar.some(el => el.textContent.includes('foo-alpha.js')), false)
   } finally {
+    mounted.unmount()
+  }
+})
+
+test('switching from Bot DM draft ("/" or "@secret_query") into cold Classic session or another chat fires zero stale RPCs and preserves drafts', async () => {
+  globalThis.CSS = { supports: () => true }
+  const origStorage = globalThis.localStorage
+  const storeMap = new Map()
+  globalThis.localStorage = {
+    getItem: k => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)) },
+    removeItem: k => { storeMap.delete(k) },
+    clear: () => { storeMap.clear() },
+    key: i => Array.from(storeMap.keys())[i] ?? null,
+    get length() { return storeMap.size },
+  }
+  const commandCalls = []
+  const skillCalls = []
+  const fileCalls = []
+  const deepViewSnapshots = []
+  let activeSession = 'bot-1'
+  globalThis.__onDeepViewDraft = (text) => {
+    deepViewSnapshots.push({ sessionId: activeSession, text })
+  }
+
+  const sharedRoster = {
+    ready: true,
+    byId: {
+      'bot-1': { id: 'bot-1', name: 'Alpha', sessionId: 'bot-1', parts: ['bot-1'] },
+      'bot-2': { id: 'bot-2', name: 'Beta', sessionId: 'bot-2', parts: ['bot-2'] },
+    },
+    roomsById: {},
+    agentOf: { 'classic-cold': 'agent-1' },
+    prefs: { enterToSend: true },
+    bots: [
+      { id: 'bot-1', name: 'Alpha', sessionId: 'bot-1', parts: ['bot-1'] },
+      { id: 'bot-2', name: 'Beta', sessionId: 'bot-2', parts: ['bot-2'] },
+    ],
+  }
+  const useRoster = sel => sel(sharedRoster)
+  const actions = {
+    sessionCommands: async (sid, opts) => {
+      commandCalls.push({ sid, opts })
+      return { commands: [{ name: 'compact', description: 'Compact' }] }
+    },
+    sessionSkills: async (sid) => {
+      skillCalls.push(sid)
+      return { skills: [] }
+    },
+    sessionFiles: async (sid, query) => {
+      fileCalls.push({ sid, query })
+      return { files: [] }
+    },
+  }
+  const mounted = mountComposer({
+    sessionId: 'bot-1',
+    useRoster,
+    actions,
+  }, { agent: false })
+
+  try {
+    // Seed a saved draft in bot-2 first, then switch back to bot-1.
+    activeSession = 'bot-2'
+    mounted.rerender({ sessionId: 'bot-2', useRoster })
+    act(() => { setReactInputValue(mounted.getTextarea(), 'saved in bot-2', 14) })
+    assert.equal(mounted.getTextarea().value, 'saved in bot-2')
+
+    activeSession = 'bot-1'
+    mounted.rerender({ sessionId: 'bot-1', useRoster })
+    act(() => { setReactInputValue(mounted.getTextarea(), '@secret_query', 13) })
+
+    // Clear call logs before switching to cold Classic session.
+    commandCalls.length = 0
+    skillCalls.length = 0
+    fileCalls.length = 0
+    deepViewSnapshots.length = 0
+
+    // 1. Switch from bot-1 ("@secret_query") -> cold Classic session "classic-cold".
+    activeSession = 'classic-cold'
+    mounted.rerender({ sessionId: 'classic-cold', useRoster })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.deepEqual(commandCalls, [], 'switching with @secret_query must not wake classic-cold sessionCommands')
+    assert.deepEqual(skillCalls, [], 'switching with @secret_query must not call classic-cold sessionSkills')
+    assert.deepEqual(fileCalls, [], 'switching with @secret_query must not leak query to classic-cold sessionFiles')
+    assert.equal(
+      deepViewSnapshots.some(s => s.sessionId === 'classic-cold' && s.text.includes('secret_query')),
+      false,
+      'stale bot-1 draft must not flash into classic-cold DeepView snapshot',
+    )
+    assert.equal(mounted.getTextarea().value, '', 'classic-cold starts with empty composer')
+
+    // 2. Switch back to bot-1: original "@secret_query" draft was preserved; change it to "/".
+    activeSession = 'bot-1'
+    mounted.rerender({ sessionId: 'bot-1', useRoster })
+    assert.equal(mounted.getTextarea().value, '@secret_query', 'bot-1 draft preserved across switch')
+    act(() => { setReactInputValue(mounted.getTextarea(), '/', 1) })
+
+    commandCalls.length = 0
+    skillCalls.length = 0
+    fileCalls.length = 0
+    deepViewSnapshots.length = 0
+
+    // 3. Switch from bot-1 ("/") -> cold Classic session "classic-cold".
+    activeSession = 'classic-cold'
+    mounted.rerender({ sessionId: 'classic-cold', useRoster })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.deepEqual(commandCalls, [], 'switching with "/" must not call sessionCommands(classic-cold, { wake: true })')
+    assert.deepEqual(skillCalls, [], 'switching with "/" must not call sessionSkills(classic-cold)')
+    assert.deepEqual(fileCalls, [], 'switching with "/" must not call sessionFiles(classic-cold)')
+    assert.equal(
+      deepViewSnapshots.some(s => s.sessionId === 'classic-cold' && s.text === '/'),
+      false,
+      'stale "/" draft must not flash into classic-cold DeepView snapshot',
+    )
+
+    // 4. Typing "/" intentionally inside classic-cold wakes sessionCommands exactly once (deduplication intact).
+    act(() => { setReactInputValue(mounted.getTextarea(), '/', 1) })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.deepEqual(commandCalls, [{ sid: 'classic-cold', opts: { wake: true } }])
+
+    // 5. Switch from bot-1 ("/") -> bot-2 ("saved in bot-2"): hydrates bot-2 draft with zero stale RPCs.
+    activeSession = 'bot-1'
+    mounted.rerender({ sessionId: 'bot-1', useRoster })
+    assert.equal(mounted.getTextarea().value, '/')
+    commandCalls.length = 0
+    skillCalls.length = 0
+    fileCalls.length = 0
+    activeSession = 'bot-2'
+    mounted.rerender({ sessionId: 'bot-2', useRoster })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.equal(mounted.getTextarea().value, 'saved in bot-2', 'bot-2 saved draft hydrates cleanly')
+    assert.deepEqual(commandCalls, [])
+    assert.deepEqual(skillCalls, [])
+    assert.deepEqual(fileCalls, [])
+  } finally {
+    delete globalThis.__onDeepViewDraft
+    globalThis.localStorage = origStorage
     mounted.unmount()
   }
 })

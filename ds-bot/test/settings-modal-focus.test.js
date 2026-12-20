@@ -18,6 +18,7 @@ const { outputFiles } = await build({
       export { SettingsDialog } from './src/client/settings-home.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { Dialog, DIALOG_VARIANTS } from './src/client/ui/dialog.js'
+      export { PopoverMenu, useAnchoredMenu } from './src/client/ui/popover.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { CommandPalette } from './src/client/palette.js'
@@ -1141,6 +1142,112 @@ test('FolderMenu manual path view traverses Tab from path field to Use this fold
     act(() => { addBtn.dispatchEvent(tabPastEnd) })
     assert.equal(tabPastEnd.defaultPrevented, false)
     assert.equal(dom.window.document.activeElement, multiTrigger, 'Tab past last form control dismisses and restores trigger focus')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('PopoverMenu marks leaving menu inert and wraps Tab/Shift+Tab at modal focus boundaries', async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="bg"><button id="bg-btn">BG</button></div><div id="app"></div></body>', {
+    url: 'http://localhost/',
+    pretendToBeVisual: true,
+  })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    HTMLElement: globalThis.HTMLElement,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    MutationObserver: dom.window.MutationObserver,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    MouseEvent: dom.window.MouseEvent,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog, PopoverMenu, useAnchoredMenu } = loadSettingsModule()
+
+  function ModalWithBoundaryMenus() {
+    const firstMenu = useAnchoredMenu(160, 'left')
+    const lastMenu = useAnchoredMenu(160, 'right')
+    return React.createElement(Dialog, {
+      open: true,
+      variant: 'modal',
+      label: 'Boundary modal',
+      onClose: () => {},
+    },
+    React.createElement('button', {
+      ref: firstMenu.button,
+      id: 'first-trigger',
+      type: 'button',
+      onClick: () => (firstMenu.isOpen ? firstMenu.close() : firstMenu.open()),
+    }, 'First Menu'),
+    React.createElement('button', { id: 'mid-btn', type: 'button' }, 'Middle'),
+    React.createElement('button', {
+      ref: lastMenu.button,
+      id: 'last-trigger',
+      type: 'button',
+      onClick: () => (lastMenu.isOpen ? lastMenu.close() : lastMenu.open()),
+    }, 'Last Menu'),
+    React.createElement(PopoverMenu, {
+      menuRef: firstMenu.menu,
+      place: firstMenu.shownPlace,
+      leaving: firstMenu.leaving,
+      label: 'First menu',
+    }, React.createElement('button', { type: 'button', role: 'menuitem', id: 'first-item' }, 'Alpha')),
+    React.createElement(PopoverMenu, {
+      menuRef: lastMenu.menu,
+      place: lastMenu.shownPlace,
+      leaving: lastMenu.leaving,
+      label: 'Last menu',
+    }, React.createElement('button', { type: 'button', role: 'menuitem', id: 'last-item' }, 'Omega')))
+  }
+
+  const root = createRoot(dom.window.document.getElementById('app'))
+  try {
+    await act(async () => { root.render(React.createElement(ModalWithBoundaryMenus)) })
+    const firstTrigger = dom.window.document.getElementById('first-trigger')
+    const lastTrigger = dom.window.document.getElementById('last-trigger')
+
+    // 1. Open menu on the LAST modal trigger -> Tab wraps cleanly to FIRST modal control and marks menu inert.
+    await act(async () => { lastTrigger.click() })
+    const lastMenuEl = dom.window.document.querySelector('[aria-label="Last menu"]')
+    const lastItem = dom.window.document.getElementById('last-item')
+    assert.ok(lastMenuEl && lastItem, 'last menu opens')
+    assert.equal(lastMenuEl.inert, false)
+    act(() => { lastItem.focus() })
+    const tabWrapFwd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { lastItem.dispatchEvent(tabWrapFwd) })
+    assert.equal(tabWrapFwd.defaultPrevented, true, 'Tab at last modal boundary prevents native escape to browser chrome')
+    assert.equal(dom.window.document.activeElement, firstTrigger, 'Tab wraps cleanly to first modal control')
+    assert.equal(lastMenuEl.inert, true, 'leaving PopoverMenu is marked inert immediately')
+    assert.equal(lastMenuEl.hasAttribute('inert'), true, 'leaving PopoverMenu sets inert attribute')
+
+    // 2. Open menu on the FIRST modal trigger -> Shift+Tab wraps cleanly to LAST modal control and marks menu inert.
+    await act(async () => { firstTrigger.click() })
+    const firstMenuEl = dom.window.document.querySelector('[aria-label="First menu"]')
+    const firstItem = dom.window.document.getElementById('first-item')
+    assert.ok(firstMenuEl && firstItem, 'first menu opens')
+    act(() => { firstItem.focus() })
+    const tabWrapBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { firstItem.dispatchEvent(tabWrapBack) })
+    assert.equal(tabWrapBack.defaultPrevented, true, 'Shift+Tab at first modal boundary prevents native escape')
+    assert.equal(dom.window.document.activeElement, lastTrigger, 'Shift+Tab wraps cleanly to last modal control')
+    assert.equal(firstMenuEl.inert, true, 'leaving first PopoverMenu is marked inert immediately')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()

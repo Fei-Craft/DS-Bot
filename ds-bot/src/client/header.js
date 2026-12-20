@@ -521,12 +521,12 @@ export function useTranscriptView(headRef) {
       return list
     }
     const sameList = (a, b) => a.length === b.length && a.every((item, idx) => item === b[idx])
-    const hasScrollNode = (nodes) => {
+    const hasSelectorNode = (nodes, selector) => {
       if (!nodes || nodes.length === 0) return false
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index]
         if (!node || node.nodeType !== 1) continue
-        if (node.matches?.('[data-bt-scroll]') || node.querySelector?.('[data-bt-scroll]')) return true
+        if (node.matches?.(selector) || node.querySelector?.(selector)) return true
       }
       return false
     }
@@ -534,17 +534,24 @@ export function useTranscriptView(headRef) {
       ? new MutationObserver((records) => {
         if (watched) {
           if (!watched.isConnected) { schedule(); return }
+          const tracksBackBtn = !watched.hasAttribute?.('data-bt-following-tail')
           for (const record of records) {
             if (!ancestorSet.has(record.target)) continue
             for (let index = 0; index < record.removedNodes.length; index += 1) {
               const removed = record.removedNodes[index]
               if (removed === watched || removed?.contains?.(watched)) { schedule(); return }
             }
+            if (tracksBackBtn && record.target === watched.parentElement) {
+              if (hasSelectorNode(record.addedNodes, '[data-bt-to-bottom]') || hasSelectorNode(record.removedNodes, '[data-bt-to-bottom]')) {
+                schedule()
+                return
+              }
+            }
           }
           return
         }
         const relevant = records.some(record => (
-          record.type === 'attributes' || hasScrollNode(record.addedNodes)
+          record.type === 'attributes' || hasSelectorNode(record.addedNodes, '[data-bt-scroll]')
         ))
         if (relevant) schedule()
       })

@@ -1283,6 +1283,24 @@ test('useTranscriptView recovers when [data-bt-scroll] mounts late, detects remo
   assert.equal(latestView?.unpinned, false, 're-mounted scroller is detected automatically')
   assert.equal(latestView?.bottom, 80)
   assert.equal(roObserved.has(scroll2), true)
+
+  // 5. Fallback pinWatch: when scroller lacks data-bt-following-tail, adding/removing a sibling
+  //    [data-bt-to-bottom] button in scroller.parentElement schedules measure() and updates unpinned.
+  scroll2.removeAttribute('data-bt-following-tail')
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.unpinned, false, 'without [data-bt-to-bottom] fallback reports pinned')
+  const backBtn = document.createElement('button')
+  backBtn.setAttribute('data-bt-to-bottom', '')
+  backBtn.getBoundingClientRect = () => ({ width: 32, height: 32, top: 700, bottom: 732, left: 480, right: 512 })
+  stage.appendChild(backBtn)
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.unpinned, true, 'adding sibling [data-bt-to-bottom] flips unpinned true without scroll event')
+  backBtn.remove()
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.unpinned, false, 'removing sibling [data-bt-to-bottom] flips unpinned back to false')
 })
 
 test('InlineCleanHistory observes [data-bt-center] when connected, ignores deep streaming mutations, falls back when host disconnects, and re-syncs on foreign .bt-earlier', async (t) => {

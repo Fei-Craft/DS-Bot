@@ -50916,7 +50916,29 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
       }
     }
   }
-  if (inMenu || inTrigger) restoreFocus(triggerEl);
+  if (inMenu || inTrigger) {
+    if (menuEl) {
+      menuEl.inert = true;
+      menuEl.setAttribute?.("inert", "");
+    }
+    const modal = triggerEl?.closest?.('[aria-modal="true"]:not([data-leaving]), [role="alertdialog"]:not([data-leaving])') ?? null;
+    if (modal && typeof document !== "undefined") {
+      const controls2 = collectFocusableControls([modal], document).filter((el) => !menuEl?.contains?.(el));
+      const idx = controls2.indexOf(triggerEl);
+      if (controls2.length > 0 && idx >= 0) {
+        const atBoundary = event.shiftKey ? idx === 0 : idx === controls2.length - 1;
+        if (atBoundary) {
+          event.preventDefault();
+          event.stopPropagation();
+          const wrapped = controls2[event.shiftKey ? controls2.length - 1 : 0];
+          onDismiss();
+          wrapped?.focus?.({ preventScroll: true });
+          return true;
+        }
+      }
+    }
+    restoreFocus(triggerEl);
+  }
   onDismiss();
   return true;
 }
@@ -51046,15 +51068,35 @@ function PopoverMenu({
   children
 }) {
   const scrollRef = (0, import_react16.useRef)(null);
+  const nodeRef = (0, import_react16.useRef)(null);
+  const setRef = (node) => {
+    nodeRef.current = node;
+    if (typeof menuRef === "function") menuRef(node);
+    else if (menuRef && typeof menuRef === "object") menuRef.current = node;
+    if (node) {
+      node.inert = Boolean(leaving);
+      if (leaving) node.setAttribute?.("inert", "");
+      else node.removeAttribute?.("inert");
+    }
+  };
+  (0, import_react16.useLayoutEffect)(() => {
+    const node = nodeRef.current;
+    if (!node) return;
+    node.inert = Boolean(leaving);
+    if (leaving) node.setAttribute?.("inert", "");
+    else node.removeAttribute?.("inert");
+  }, [leaving, place]);
   useScrollFade(scrollRef, { axis: "y", active: Boolean(place) && !leaving });
   if (!place || typeof document === "undefined") return null;
   const up = place.bottom !== void 0;
   const classes = ["bt-menu", up ? "bt-menu-up" : "", className].filter(Boolean).join(" ");
   return (0, import_react_dom5.createPortal)((0, import_react16.createElement)("div", {
-    ref: menuRef,
+    ref: setRef,
     className: classes,
     role,
     "aria-label": label,
+    "aria-hidden": leaving || void 0,
+    inert: leaving || void 0,
     "data-leaving": leaving ? "" : void 0,
     style: style ? { ...place, ...style } : place
   }, (0, import_react16.createElement)("div", { ref: scrollRef, className: "bt-menu-scroll", role: "none" }, children)), document.body);
@@ -115474,12 +115516,12 @@ function useTranscriptView(headRef) {
       return list;
     };
     const sameList = (a, b2) => a.length === b2.length && a.every((item, idx) => item === b2[idx]);
-    const hasScrollNode = (nodes) => {
+    const hasSelectorNode = (nodes, selector) => {
       if (!nodes || nodes.length === 0) return false;
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index];
         if (!node || node.nodeType !== 1) continue;
-        if (node.matches?.("[data-bt-scroll]") || node.querySelector?.("[data-bt-scroll]")) return true;
+        if (node.matches?.(selector) || node.querySelector?.(selector)) return true;
       }
       return false;
     };
@@ -115489,6 +115531,7 @@ function useTranscriptView(headRef) {
           schedule();
           return;
         }
+        const tracksBackBtn = !watched.hasAttribute?.("data-bt-following-tail");
         for (const record of records) {
           if (!ancestorSet.has(record.target)) continue;
           for (let index = 0; index < record.removedNodes.length; index += 1) {
@@ -115498,10 +115541,16 @@ function useTranscriptView(headRef) {
               return;
             }
           }
+          if (tracksBackBtn && record.target === watched.parentElement) {
+            if (hasSelectorNode(record.addedNodes, "[data-bt-to-bottom]") || hasSelectorNode(record.removedNodes, "[data-bt-to-bottom]")) {
+              schedule();
+              return;
+            }
+          }
         }
         return;
       }
-      const relevant = records.some((record) => record.type === "attributes" || hasScrollNode(record.addedNodes));
+      const relevant = records.some((record) => record.type === "attributes" || hasSelectorNode(record.addedNodes, "[data-bt-scroll]"));
       if (relevant) schedule();
     }) : null;
     const bindLifecycle = (scroller) => {

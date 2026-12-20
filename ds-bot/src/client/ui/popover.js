@@ -4,7 +4,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MENU_ITEM_SELECTOR, SPRING_SLIDE, focusFirstMenuItem, restoreFocus, stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
-import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, collectFocusableControls, useEscape } from '../overlay-hooks.js'
 import { registerPopupOwner } from '../popup-ownership.js'
 import { measureScrollFade, useScrollFade } from './scroll-fade.js'
 
@@ -76,7 +76,31 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
       }
     }
   }
-  if (inMenu || inTrigger) restoreFocus(triggerEl)
+  if (inMenu || inTrigger) {
+    // Mark the closing menu inert synchronously before restoring trigger focus so
+    // native Tab navigation cannot jump back into a leaving portal lingering in body.
+    if (menuEl) {
+      menuEl.inert = true
+      menuEl.setAttribute?.('inert', '')
+    }
+    const modal = triggerEl?.closest?.('[aria-modal="true"]:not([data-leaving]), [role="alertdialog"]:not([data-leaving])') ?? null
+    if (modal && typeof document !== 'undefined') {
+      const controls = collectFocusableControls([modal], document).filter(el => !menuEl?.contains?.(el))
+      const idx = controls.indexOf(triggerEl)
+      if (controls.length > 0 && idx >= 0) {
+        const atBoundary = event.shiftKey ? idx === 0 : idx === controls.length - 1
+        if (atBoundary) {
+          event.preventDefault()
+          event.stopPropagation()
+          const wrapped = controls[event.shiftKey ? controls.length - 1 : 0]
+          onDismiss()
+          wrapped?.focus?.({ preventScroll: true })
+          return true
+        }
+      }
+    }
+    restoreFocus(triggerEl)
+  }
   onDismiss()
   return true
 }
@@ -204,15 +228,35 @@ export function PopoverMenu({
   children,
 }) {
   const scrollRef = useRef(null)
+  const nodeRef = useRef(null)
+  const setRef = (node) => {
+    nodeRef.current = node
+    if (typeof menuRef === 'function') menuRef(node)
+    else if (menuRef && typeof menuRef === 'object') menuRef.current = node
+    if (node) {
+      node.inert = Boolean(leaving)
+      if (leaving) node.setAttribute?.('inert', '')
+      else node.removeAttribute?.('inert')
+    }
+  }
+  useLayoutEffect(() => {
+    const node = nodeRef.current
+    if (!node) return
+    node.inert = Boolean(leaving)
+    if (leaving) node.setAttribute?.('inert', '')
+    else node.removeAttribute?.('inert')
+  }, [leaving, place])
   useScrollFade(scrollRef, { axis: 'y', active: Boolean(place) && !leaving })
   if (!place || typeof document === 'undefined') return null
   const up = place.bottom !== undefined
   const classes = ['bt-menu', up ? 'bt-menu-up' : '', className].filter(Boolean).join(' ')
   return createPortal(h('div', {
-    ref: menuRef,
+    ref: setRef,
     className: classes,
     role,
     'aria-label': label,
+    'aria-hidden': leaving || undefined,
+    inert: leaving || undefined,
     'data-leaving': leaving ? '' : undefined,
     style: style ? { ...place, ...style } : place,
   }, h('div', { ref: scrollRef, className: 'bt-menu-scroll', role: 'none' }, children)), document.body)

@@ -391,6 +391,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   bridgeRef,
   initialText,
   textRef,
+  textOwnerChatKeyRef,
   quotesRef,
   attachmentsRef,
   lastEscAtRef,
@@ -429,8 +430,9 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   onReportError,
   menuPortalRef,
 }) {
-  const [text, setText] = useState(() => textRef.current ?? initialText)
-  const [caret, setCaret] = useState(() => (textRef.current ?? initialText).length)
+  const [text, setText] = useState(() => (textOwnerChatKeyRef.current === chatKey ? (textRef.current ?? initialText) : ''))
+  const [textOwnerChatKey, setTextOwnerChatKey] = useState(() => textOwnerChatKeyRef.current)
+  const [caret, setCaret] = useState(() => (textOwnerChatKeyRef.current === chatKey ? (textRef.current ?? initialText).length : 0))
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState(null)
   const [referenceTrigger, setReferenceTrigger] = useState(null)
@@ -442,12 +444,20 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const caretRef = useRef((textRef.current ?? initialText).length)
   const mountedRef = useRef(true)
   const sessionIdRef = useRef(sessionId)
-  sessionIdRef.current = sessionId
+  const prevInputSessionIdRef = useRef(sessionId)
   const chatKeyRef = useRef(chatKey)
   chatKeyRef.current = chatKey
   const fileQuerySeq = useRef(0)
   const skillsLoadedForRef = useRef(null)
   const skillsPromiseRef = useRef(null)
+  if (prevInputSessionIdRef.current !== sessionId) {
+    prevInputSessionIdRef.current = sessionId
+    skillsLoadedForRef.current = null
+    skillsPromiseRef.current = null
+    fileQuerySeq.current += 1
+  }
+  sessionIdRef.current = sessionId
+  const isStaleChatText = textOwnerChatKey !== chatKey
   const composingRef = useRef(false)
   const compositionEndAtRef = useRef(0)
   const lastFlagsRef = useRef({
@@ -478,8 +488,10 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
 
   const applyText = useCallback((nextText, { caret: nextCaret = nextText.length, resetTrigger = false, focus = false, preventScroll = false } = {}) => {
     textRef.current = nextText
+    textOwnerChatKeyRef.current = chatKeyRef.current
     caretRef.current = nextCaret
     setText(nextText)
+    setTextOwnerChatKey(chatKeyRef.current)
     setCaret(nextCaret)
     if (resetTrigger) {
       setReferenceTrigger(null)
@@ -531,17 +543,20 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   ensureClassicSkillsRef.current = ensureClassicSkills
 
   useEffect(() => {
-    skillsLoadedForRef.current = null
-    skillsPromiseRef.current = null
-    fileQuerySeq.current += 1
     setClassicCommands(EMPTY_LIST)
     setClassicSkills(EMPTY_LIST)
     setClassicFilesState({ sessionId: null, query: null, files: EMPTY_LIST })
   }, [sessionId])
 
-  useEffect(() => { setDeepViewDraftSnapshot(text, 'plain') }, [text, chatKey])
+  useEffect(() => {
+    if (isStaleChatText) return
+    setDeepViewDraftSnapshot(text, 'plain')
+  }, [text, chatKey, isStaleChatText])
   useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
-  useEffect(() => { saveDraftNow() }, [text, saveDraftNow])
+  useEffect(() => {
+    if (isStaleChatText) return
+    saveDraftNow()
+  }, [text, saveDraftNow, isStaleChatText])
 
   const measureTextareaHeight = useCallback((node, value, forceShrink = false) => {
     if (!node || supportsFieldSizing()) return
@@ -674,14 +689,14 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   }, [chatKey, sessionId, disabled])
 
   // Composer trigger menus: "+ → Reference a chat", "@mention" / "@file", and "/command" (+ skills/files).
-  const rawTrigger = disabled ? null : (referenceTrigger
+  const rawTrigger = (disabled || isStaleChatText) ? null : (referenceTrigger
     ? { kind: 'reference', start: referenceTrigger.start, end: referenceTrigger.end, query: '' }
     : activeComposerTrigger(text, caret, { fileMentions: true }))
   const triggerKey = rawTrigger ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}` : null
   const trigger = rawTrigger && dismissedKey !== triggerKey ? rawTrigger : null
 
   useEffect(() => {
-    if (trigger?.kind !== 'command') return
+    if (isStaleChatText || trigger?.kind !== 'command') return
     const targetSession = sessionId
     if (isAgentChat) {
       void Promise.resolve(ensureClassicCommandsRef.current()).then((list) => {
@@ -691,10 +706,10 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       })
     }
     void ensureClassicSkillsRef.current()
-  }, [isAgentChat, sessionId, trigger?.kind])
+  }, [isStaleChatText, isAgentChat, sessionId, trigger?.kind])
 
   useEffect(() => {
-    if (!trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
+    if (isStaleChatText || !trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
     if (typeof actions?.sessionFiles !== 'function') return undefined
     const targetSessionId = sessionId
     const targetQuery = trigger.query ?? ''
@@ -707,7 +722,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       })
       .catch(() => {})
     return () => { fileQuerySeq.current += 1 }
-  }, [isAgentChat, sessionId, trigger?.kind, trigger?.query, actions])
+  }, [isStaleChatText, isAgentChat, sessionId, trigger?.kind, trigger?.query, actions])
 
   const activeFileQuery = trigger && (trigger.kind === 'mention' || (isAgentChat && trigger.kind === 'command'))
     ? (trigger.query ?? '')
@@ -886,7 +901,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       h('textarea', {
         ref: field,
         rows: 1,
-        value: text,
+        value: isStaleChatText ? '' : text,
         disabled,
         placeholder: effectivePlaceholder,
         role: 'combobox',
@@ -904,10 +919,12 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
           }
           noteTextEdit()
           textRef.current = nextText
+          textOwnerChatKeyRef.current = chatKeyRef.current
           const pos = event.target?.selectionStart
           const nextCaret = typeof pos === 'number' ? pos : nextText.length
           caretRef.current = nextCaret
           setText(nextText)
+          setTextOwnerChatKey(chatKeyRef.current)
           setCaret(nextCaret)
           setReferenceTrigger(null)
           setDismissedKey(null)
@@ -1246,7 +1263,15 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   const classicCommandsRef = useRef(EMPTY_LIST)
   const commandsLoadedForRef = useRef(null)
   const commandsPromiseRef = useRef(null)
+  const prevCommandSessionIdRef = useRef(sessionId)
+  if (prevCommandSessionIdRef.current !== sessionId) {
+    prevCommandSessionIdRef.current = sessionId
+    classicCommandsRef.current = EMPTY_LIST
+    commandsLoadedForRef.current = null
+    commandsPromiseRef.current = null
+  }
   const hydratedChatRef = useRef(null)
+  const hydratedChatKeyRef = useRef(chatKey)
   const draftViewRef = useRef({})
   const lastSubmitAtRef = useRef(0)
   const skipNextSaveRef = useRef(false)
@@ -1272,6 +1297,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   const quotesRef = useRef(undefined)
   quotesRef.current = quotes
   const textRef = useRef(initialText)
+  const textOwnerChatKeyRef = useRef(chatKey)
   const onDraftFlagsChange = useCallback((hasText, isMultiline) => {
     setDraftFlags(prev => (prev.hasText === hasText && prev.isMultiline === isMultiline ? prev : { hasText, isMultiline }))
   }, [])
@@ -1461,9 +1487,6 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   refreshClassicControlsRef.current = refreshClassicControls
 
   useEffect(() => {
-    classicCommandsRef.current = EMPTY_LIST
-    commandsLoadedForRef.current = null
-    commandsPromiseRef.current = null
     if (!needsControls || !sessionId) {
       classicFetchSeqRef.current += 1
       if (!hasExternalControls) setClassicControls(null)
@@ -1688,8 +1711,32 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
 
   // Restore saved draft text, staged quotes, and in-memory files once per chat/subagent scope.
   useEffect(() => {
-    if (!draftScopeId || hydratedChatRef.current === draftScopeId) return
-    const switching = hydratedChatRef.current !== null
+    const keyChanged = hydratedChatKeyRef.current !== chatKey
+    hydratedChatKeyRef.current = chatKey
+    if (!draftScopeId) {
+      if (!keyChanged) return
+      hydratedChatRef.current = null
+      hydratedTextEditSeqRef.current = textEditSeqRef.current
+      draftViewRef.current = {}
+      abortAllUploads()
+      for (const item of attachmentsRef.current ?? []) {
+        if (item.previewUrl) {
+          ownedUrlsRef.current.delete(item.previewUrl)
+          if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+        }
+      }
+      attachmentsRef.current = []
+      const savedQuotes = readSavedDraftQuotes(null, chatKey)
+      quotesRef.current = savedQuotes
+      skipNextSaveRef.current = true
+      setError(null)
+      setComposerText('', { caret: 0, resetTrigger: true })
+      setQuotes(savedQuotes)
+      setAttachments([])
+      return
+    }
+    if (hydratedChatRef.current === draftScopeId) return
+    const switching = hydratedChatRef.current !== null || keyChanged
     hydratedChatRef.current = draftScopeId
     hydratedTextEditSeqRef.current = textEditSeqRef.current
     const savedText = (switching || textRef.current === '') ? readSavedDraftText(draftScopeId) : ''
@@ -1735,7 +1782,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         for (const item of next) startAttachmentUpload(item)
       }
     }
-  }, [draftScopeId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload, setComposerText])
+  }, [chatKey, draftScopeId, sessionId, buildAttachmentEntries, abortAllUploads, startAttachmentUpload, setComposerText])
 
   // Land rescued unsubmitted text from an externally cancelled/superseded question card into
   // the composer draft and persist it before clearing the rescue queue.
@@ -3243,6 +3290,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     bridgeRef: inputBridgeRef,
     initialText,
     textRef,
+    textOwnerChatKeyRef,
     quotesRef,
     attachmentsRef,
     lastEscAtRef: lastEscAt,
