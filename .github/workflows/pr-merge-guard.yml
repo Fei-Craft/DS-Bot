@@ -62,6 +62,8 @@ jobs:
             const {
               COMPOSER_SLOT_ALLOWLIST_FILE,
               UI_ARCH_DEBT_FILE,
+              STYLE_DEBT_FILE,
+              RT_CONTRACT_BASELINE_FILE,
               UI_GUARD_ENFORCEMENT_FILES,
               UI_SLOT_APPROVED_LABEL,
               collectPrTouchedPaths,
@@ -132,14 +134,16 @@ jobs:
               const truncatedFileList = Number.isInteger(pr.changed_files) && prFiles.length < pr.changed_files;
               const allowlistTouched = changedFiles.includes(COMPOSER_SLOT_ALLOWLIST_FILE);
               const debtTouched = changedFiles.includes(UI_ARCH_DEBT_FILE);
+              const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE);
+              const rtContractBaselineTouched = changedFiles.includes(RT_CONTRACT_BASELINE_FILE);
               const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some((f) => changedFiles.includes(f));
-              if (!truncatedFileList && !allowlistTouched && !debtTouched && !enforcementTouched) return null;
+              if (!truncatedFileList && !allowlistTouched && !debtTouched && !styleDebtTouched && !rtContractBaselineTouched && !enforcementTouched) return null;
 
               const headOwner = pr.head?.repo?.owner?.login || owner;
               const headRepo = pr.head?.repo?.name || repo;
               const headRef = pr.head?.sha;
               let baseRef = pr.base?.sha || pr.base?.ref || 'dev';
-              if ((allowlistTouched || debtTouched) && headRef && pr.base?.sha) {
+              if ((allowlistTouched || debtTouched || styleDebtTouched || rtContractBaselineTouched) && headRef && pr.base?.sha) {
                 try {
                   const basehead = headOwner.toLowerCase() === owner.toLowerCase()
                     ? `${pr.base.sha}...${headRef}`
@@ -170,6 +174,20 @@ jobs:
                 ? await readRepoJson(headOwner, headRepo, UI_ARCH_DEBT_FILE, headRef)
                 : { value: null, error: false };
 
+              const baseSD = styleDebtTouched
+                ? await readRepoJson(owner, repo, STYLE_DEBT_FILE, baseRef)
+                : { value: null, error: false };
+              const headSD = styleDebtTouched && headRef
+                ? await readRepoJson(headOwner, headRepo, STYLE_DEBT_FILE, headRef)
+                : { value: null, error: false };
+
+              const baseRt = rtContractBaselineTouched
+                ? await readRepoJson(owner, repo, RT_CONTRACT_BASELINE_FILE, baseRef)
+                : { value: null, error: false };
+              const headRt = rtContractBaselineTouched && headRef
+                ? await readRepoJson(headOwner, headRepo, RT_CONTRACT_BASELINE_FILE, headRef)
+                : { value: null, error: false };
+
               const uiSlotApprovedVerified = await verifyMaintainerUiSlotLabel(pr);
 
               return {
@@ -183,6 +201,14 @@ jobs:
                 baseDebt: baseD.value,
                 baseDebtError: baseD.error,
                 headDebt: headD.error ? null : headD.value,
+                styleDebtTouched,
+                baseStyleDebt: baseSD.value,
+                baseStyleDebtError: baseSD.error,
+                headStyleDebt: headSD.error ? null : headSD.value,
+                rtContractBaselineTouched,
+                baseRtContractBaseline: baseRt.value,
+                baseRtContractBaselineError: baseRt.error,
+                headRtContractBaseline: headRt.error ? null : headRt.value,
                 uiSlotApprovedVerified,
               };
             }
@@ -232,7 +258,7 @@ jobs:
               for (const pr of openDevPrs) {
                 try {
                   // Avoid N*listFiles rate-limit burn across 100+ open PRs: only inspect PR files
-                  // if the PR has no prior "PR merge guard" status or was previously blocked by a ui-* code.
+                  // if the PR has no prior "PR merge guard" status or was previously blocked by a guard code.
                   let uiGuard = null;
                   let existingStatus = null;
                   if (pr.head?.sha) {
@@ -244,7 +270,7 @@ jobs:
                     existingStatus = (combined.statuses || []).find((s) => s.context === 'PR merge guard') || null;
                   }
                   const needsUiRecheck = !existingStatus
-                    || (existingStatus.state !== 'success' && /\bui-/.test(String(existingStatus.description || '')));
+                    || (existingStatus.state !== 'success' && /\b(?:ui-|style-debt-increase|rt-contract-baseline-expansion)/.test(String(existingStatus.description || '')));
                   if (needsUiRecheck) {
                     const { data: fullPr } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
                     uiGuard = await inspectPrUiGuard(fullPr);
