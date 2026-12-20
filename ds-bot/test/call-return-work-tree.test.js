@@ -630,10 +630,15 @@ test('Empirical #1 (real ReactLoopAgent): preStep hard error (info === undefined
     return replyAt !== -1 && events.slice(replyAt + 1).some(ev => ev.type === 'turn/end')
   }, 4000, 'Chief must receive and finish the failure notice for preStep-errored work')
 
+  const dmB = rig.agents.get('dm-b')
+  await assert.rejects(rig.tool('delegate_work', { to: 'Writer', goal: 'retry cli task' }, 'dm-c'), /Writer is faulted/)
+  mode = 'repaired'
+  dmB.followup(createUserMessage({ content: textBlock('Try again'), source: { kind: 'user' } }))
+  await settle(() => rig.rt.botOf('b').blocked == null && dmB.status === 'idle', 4000, 'a successful user turn must reopen delivery')
+
   // Case 2: Turn fails with BLOCKING_CODES (LOCAL_AGENT_QUOTA) while another peer work sits queued in SQLite `ready`
   // AND a user-facing message sits in nextTurn.
   mode = 'quota'
-  const dmB = rig.agents.get('dm-b')
   const userFacingQueued = createUserMessage({
     content: textBlock('[Work from Chief]\nAnswer user directly'),
     source: { kind: SOURCE_KIND, form: 'relay', role: 'request', audience: 'user', exchangeId: 'w-user-facing', senderSessionId: 'a', senderName: 'Chief' },
