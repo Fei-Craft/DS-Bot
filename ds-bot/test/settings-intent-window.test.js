@@ -734,6 +734,24 @@ test('a page opens in the list and its links stay there', async () => {
   assert.equal(ui.$('.bt-live-page'), null, 'the same row folds it away')
 })
 
+test('Back from a newly created group shows a fresh group list', async () => {
+  const writer = { ...chief, id: 'writer', name: 'Writer' }
+  const room = { id: 'new-group', name: 'New group', admin: chief.id, members: [chief.id, writer.id] }
+  const ui = await open({
+    roster: makeRoster({ bots: [chief, writer], byId: { chief, writer }, roomsById: { [room.id]: room } }),
+    more: { createRoom: async () => room },
+  })
+  await ui.type('Group chats')
+  await ui.wait(220)
+  await ui.click('[data-tour="new-group"]')
+  await ui.click('.bt-ng [role="radio"]')
+  await ui.click('.bt-ng [role="checkbox"]')
+  await ui.click('.bt-ng .bt-send')
+  await ui.click('.bt-live-back')
+  assert.equal(ui.$('.bt-ng'), null)
+  assert.equal(ui.$('[data-tour="new-group"]')?.disabled, false)
+})
+
 test('one refused batch leaves the others saved', async () => {
   const control = (id, key, save) => ({ id, part: value => ({ [id]: value }), batch: { key, save } })
   const seen = []

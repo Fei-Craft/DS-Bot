@@ -107982,14 +107982,16 @@ function useLive2({ env, start }) {
   const pluginsView = (0, import_react109.useRef)(env.plugins ?? null);
   const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
-  const go = (0, import_react109.useCallback)((page, id = null, anchor) => setTrail((list) => {
+  const go = (0, import_react109.useCallback)((page, id = null, anchor, retainSource = false) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
-    return back >= 0 ? [...list.slice(0, back), { page, id, anchor }] : [...list, { page, id, anchor }];
+    const next = { page, id, anchor };
+    if (back >= 0) return [...list.slice(0, back), next];
+    return [...list.slice(0, -1), { ...list.at(-1), retained: retainSource }, next];
   }), []);
   const openExtensionSettings = (destination) => {
     if (!destination?.page) return;
     const { page, id, anchor } = extensionSettingsRoute(destination);
-    go(page, id, anchor);
+    go(page, id, anchor, true);
   };
   const actions = (0, import_react109.useMemo)(() => new Proxy(env.actions, {
     get: (target, key) => key === "openSettings" ? go : DOORS[key] && target[key] ? (id) => go(DOORS[key], typeof id === "string" ? id : null) : target[key]
@@ -108027,7 +108029,7 @@ function Trail({ live: live2, title }) {
   return live2.moved ? (0, import_react109.createElement)("button", { type: "button", className: "bt-live-back", onClick: live2.back }, (0, import_react109.createElement)(ChevronLeftIcon), title) : null;
 }
 function LivePages({ live: live2, only }) {
-  return live2.trail.map((route, index) => (0, import_react109.createElement)(import_react109.Activity, {
+  return live2.trail.map((route, index) => route !== live2.at && !route.retained ? null : (0, import_react109.createElement)(import_react109.Activity, {
     key: JSON.stringify([route.page, route.id ?? null]),
     mode: route === live2.at ? "visible" : "hidden"
   }, (0, import_react109.createElement)(PageBoundary, null, (0, import_react109.createElement)(LivePage, { route, env: live2.env, only: index === 0 ? only : null }))));

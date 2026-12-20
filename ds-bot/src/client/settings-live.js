@@ -69,15 +69,17 @@ function useLive({ env, start }) {
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const at = trail.at(-1)
-  const go = useCallback((page, id = null, anchor) => setTrail((list) => {
+  const go = useCallback((page, id = null, anchor, retainSource = false) => setTrail((list) => {
     // Back to a place already on the way there, rather than the same place twice.
     const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
-    return back >= 0 ? [...list.slice(0, back), { page, id, anchor }] : [...list, { page, id, anchor }]
+    const next = { page, id, anchor }
+    if (back >= 0) return [...list.slice(0, back), next]
+    return [...list.slice(0, -1), { ...list.at(-1), retained: retainSource }, next]
   }), [])
   const openExtensionSettings = destination => {
     if (!destination?.page) return
     const { page, id, anchor } = extensionSettingsRoute(destination)
-    go(page, id, anchor)
+    go(page, id, anchor, true)
   }
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
@@ -99,7 +101,7 @@ function Trail({ live, title }) {
 }
 
 function LivePages({ live, only }) {
-  return live.trail.map((route, index) => h(Activity, {
+  return live.trail.map((route, index) => route !== live.at && !route.retained ? null : h(Activity, {
     key: JSON.stringify([route.page, route.id ?? null]),
     mode: route === live.at ? 'visible' : 'hidden',
   }, h(PageBoundary, null, h(LivePage, { route, env: live.env, only: index === 0 ? only : null }))))
