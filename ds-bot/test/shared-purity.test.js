@@ -10,15 +10,16 @@ import { themesOf, themeVars } from '../src/client/themes.js'
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
 // Native have no Node builtins, and Node tests have no DOM. A leak either way breaks
 // one side's bundle or test run.
-const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'learning-card-model.js', 'inks.js', 'appearance.js']
+const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'remote-endpoints.js', 'learning-card-model.js', 'inks.js', 'appearance.js']
 for (const name of SHARED) {
   test(`shared/${name} stays free of Node, React and DOM`, () => {
     // Comments may name what a module avoids; the code itself may not use it.
     const source = readFileSync(new URL(`../src/shared/${name}`, import.meta.url), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    const codeWithoutStrings = source.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, "''")
     assert.doesNotMatch(source, /from\s+['"]node:/, 'no node builtins')
     assert.doesNotMatch(source, /from\s+['"]react['"]/, 'no react')
-    assert.doesNotMatch(source, /\bwindow\b|\bdocument\b|\bCSS\b/, 'no DOM globals')
+    assert.doesNotMatch(codeWithoutStrings, /\bwindow\b|\bdocument\b|\bCSS\b/, 'no DOM globals')
     assert.doesNotMatch(source, /require\s*\(/, 'pure ESM')
   })
 }
@@ -145,11 +146,17 @@ test('motion-springs numbers are the desktop springs, and motion.js consumes the
   assert.doesNotMatch(motion, /springEasing\(\d/, 'no hard-coded spring numbers left in motion.js')
 })
 
-test('canCallEndpoint allows everything natively and only allowlisted endpoints on the web', () => {
+test('canCallEndpoint enforces team endpoints natively and allowlisted endpoints on the web', () => {
   assert.equal(canCallEndpoint('computer-stop', 'ios'), true)
   assert.equal(canCallEndpoint('computer-stop', 'android'), true)
   assert.equal(canCallEndpoint('computer-stop', 'web'), false)
+  assert.equal(canCallEndpoint('computer-app-answer', 'ios'), true)
+  assert.equal(canCallEndpoint('computer-app-answer', 'android'), true)
   assert.equal(canCallEndpoint('computer-app-answer', 'web'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'ios'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'android'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'web'), false)
+  assert.equal(canCallEndpoint('folder-pick', 'ios'), false)
   assert.equal(canCallEndpoint('answer-question', 'web'), true)
   assert.equal(canCallEndpoint('view-reply', 'web'), true)
   assert.equal(canCallEndpoint('browser-give-back', 'web'), true)
@@ -157,5 +164,7 @@ test('canCallEndpoint allows everything natively and only allowlisted endpoints 
   assert.equal(canCallEndpoint('secret-set', 'web'), false)
   assert.equal(canCallEndpoint('secret-cancel', 'web'), true)
   assert.equal(canCallEndpoint('learning-answer', 'web'), false)
-  assert.equal(canCallEndpoint('anything', undefined), true)
+  assert.equal(canCallEndpoint('answer-question', undefined), true)
+  assert.equal(canCallEndpoint('anything', undefined), false)
+  assert.equal(canCallEndpoint('anything', 'ios'), false)
 })

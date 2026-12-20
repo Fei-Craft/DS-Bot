@@ -303,7 +303,7 @@ export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold
   const [error, setError] = useState('')
   const canAnswer = canCallEndpoint('computer-hold-answer', Platform.OS)
   const answer = (outcome: 'skip' | 'done') => {
-    if (busyRef.current) return
+    if (busyRef.current || !canAnswer) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -315,7 +315,7 @@ export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold
     <View>
       {hold.note || hold.reason ? <Text style={[type.small, { color: p.ink2 }]}>{hold.note || hold.reason}</Text> : null}
       {!canAnswer ? (
-        <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Not available from a browser. Use the phone app or the computer.')}</Text>
+        <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Answer on the computer.')}</Text>
       ) : (
         <View style={styles.answerRow}>
           <DeepViewButton label={t('Skip')} variant="secondary" disabled={busy} onPress={() => answer('skip')} p={p} />

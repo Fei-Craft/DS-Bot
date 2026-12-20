@@ -1,3 +1,5 @@
+import { isComputerOnlyEndpoint, isTeamEndpoint } from './remote-endpoints.js'
+
 // Endpoints that an authenticated browser device (`kind === 'browser'`) may call
 // over the remote link. Everything not listed here — including all native-unlock
 // GATED endpoints, phone pairing, connector/IM/mail/local-agent/computer-use
@@ -32,11 +34,15 @@ export const BROWSER_ALLOWED = new Set([
 ])
 
 /**
- * Whether a device on this platform may call the endpoint. Native platforms (ios,
- * android, macos, windows) have no browser restriction; on the web only the
- * allowlisted endpoints pass — everything else is refused fail-closed by the client
- * gate and the host alike.
+ * Whether a device on this platform may call the endpoint. On the web only the
+ * browser-allowlisted endpoints pass; on native platforms only team endpoints
+ * that are not computer-only pass — everything else is refused fail-closed by
+ * the client gate and the host alike.
  * @param {string} endpoint
  * @param {string | undefined} platformOs - the platform's `Platform.OS`
  */
-export const canCallEndpoint = (endpoint, platformOs) => platformOs !== 'web' || BROWSER_ALLOWED.has(endpoint)
+export const canCallEndpoint = (endpoint, platformOs) => (
+  platformOs === 'web'
+    ? BROWSER_ALLOWED.has(endpoint)
+    : isTeamEndpoint(endpoint) && !isComputerOnlyEndpoint(endpoint)
+)
