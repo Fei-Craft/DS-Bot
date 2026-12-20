@@ -43,7 +43,7 @@ export function DeepViewRow({
       size: 'sm',
       className: 'dsb-tool-dot',
       decorative: running || isError,
-      label: running || isError ? undefined : t('Completed'),
+      label: running || isError ? undefined : t('Done'),
     }),
     icon ? h('span', { key: 'ico', className: 'dsb-tool-icon', 'aria-hidden': true }, typeof icon === 'function' ? h(icon) : icon) : null,
     h('span', { key: 'name', className: 'dsb-tool-name' }, label),

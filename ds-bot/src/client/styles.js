@@ -155,7 +155,8 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-leftcol[data-folding]>.bt-side{flex:none;width:calc(var(--bt-lc-w) - 24px)}
 .bt-leftcol[data-left=rail][data-folding]>.bt-side{width:var(--bt-lc-w);margin-inline:auto}
-.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
+.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-dot-bg,var(--bt-sidebar));box-shadow:0 0 0 1.5px var(--bt-dot-bg,var(--bt-sidebar))}
+:is(.bt-row,.bt-tile,.bt-rail-folder):hover>.bt-dot{--bt-dot-bg:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar))}
 .bt-dot-wait{color:var(--bt-warn)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}

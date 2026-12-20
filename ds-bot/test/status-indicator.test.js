@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { BUILT_IN_THEMES, derivePaletteTokens } from '../src/shared/theme-palette.js'
+import { BUILT_IN_THEMES } from '../src/shared/theme-palette.js'
 import { contrast } from '../src/shared/appearance.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -15,10 +15,13 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export { StatusIndicator, CONTROLS_CSS } from './src/client/ui/controls.js'",
+      "export { STATUS_INDICATOR_CSS } from './src/client/ui/status-indicator.js'",
       "export { StatusIndicator as IndexedStatusIndicator } from './src/client/ui/index.js'",
       "export { DeepViewRow } from './src/client/ui/deep-view-row.js'",
       "export { TeamSidebar } from './src/client/sidebar.js'",
       "export { SettingsPages } from './src/client/settings.js'",
+      "export { SHELL_CSS } from './src/client/styles.js'",
+      "export { themeVars } from './src/client/themes.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
   },
@@ -60,7 +63,7 @@ runInNewContext(outputFiles[0].text, {
       : new Proxy({}, { get: () => () => null })),
 })
 
-const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, DeepViewRow, TeamSidebar, SettingsPages } = mod.exports
+const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, STATUS_INDICATOR_CSS, DeepViewRow, TeamSidebar, SettingsPages, SHELL_CSS, themeVars } = mod.exports
 
 const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
@@ -139,7 +142,7 @@ test('DeepViewRow maps running, isError, and completed states to StatusIndicator
   const [okInd] = walk(okTree, node => node.props?.['data-status-ind'] !== undefined)
   assert.equal(okInd.props['data-state'], 'ok')
   assert.equal(okInd.props.role, 'img')
-  assert.equal(okInd.props['aria-label'], 'Completed')
+  assert.equal(okInd.props['aria-label'], 'Done')
 })
 
 test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {
@@ -243,40 +246,88 @@ test('SettingsPages renders StatusIndicator glyphs for models, connect, and plug
   ])
 })
 
-test('app.css applies persistent default underlines to markdown and code URL links', () => {
+test('app.css applies persistent default underlines to markdown and code URL links while excluding button/card anchors', () => {
   const css = readFileSync(join(ROOT, 'app/ui/src/app.css'), 'utf8')
   assert.match(css, /\.md_markdown a\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
+  assert.match(css, /\.md_markdown a:is\(\[role=button\],\[class\*="btn"\],\[class\*="card"\]\)\{text-decoration:none\}/)
   assert.match(css, /\.md_markdown a\.dsb-code-url\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
 })
 
-test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=off], and meets >=3:1 contrast across all 10 built-in theme modes', () => {
+test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=reduced|off], and meets >=3:1 contrast from real CSS tokens across all 10 built-in theme modes', () => {
   assert.match(CONTROLS_CSS, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\[data-status-ind\]\[data-state=working\] svg\)?\{animation:none\}/)
+  assert.match(CONTROLS_CSS, /:where\(body\[data-bt-effects=reduced\] \[data-status-ind\]\[data-state=working\] svg\)/)
   assert.match(CONTROLS_CSS, /:where\(body\[data-bt-effects=off\] \[data-status-ind\]\[data-state=working\] svg\)\{animation:none\}/)
 
+  const parseVarsFromRule = (css, selectorRegex) => {
+    const vars = {}
+    for (const match of css.matchAll(selectorRegex)) {
+      for (const decl of match[1].matchAll(/(--bt-[a-z0-9-]+)\s*:\s*([^;]+)/gi)) {
+        vars[decl[1]] = decl[2].trim()
+      }
+    }
+    return vars
+  }
+
+  const baseLightVars = parseVarsFromRule(SHELL_CSS, /(?:^|\n)body\{([^}]+)\}/g)
+  const baseDarkVars = { ...baseLightVars, ...parseVarsFromRule(SHELL_CSS, /(?:^|\n)body\[data-ds-dark-theme\]\{([^}]+)\}/g) }
+  assert.ok(baseLightVars['--bt-danger'], 'SHELL_CSS must define --bt-danger')
+  assert.ok(baseDarkVars['--bt-danger'], 'SHELL_CSS dark mode must define --bt-danger')
+  assert.ok(baseLightVars['--bt-green'], 'SHELL_CSS must define --bt-green')
+
+  const parseStatusColorExprs = (css) => {
+    const light = {}
+    const dark = {}
+    for (const match of css.matchAll(/([^{}\n]+)\{([^}]*)\}/g)) {
+      const selectors = match[1].split(',').map(s => s.trim())
+      const colorMatch = match[2].match(/(?:^|;)\s*color\s*:\s*([^;]+)/)
+      if (!colorMatch) continue
+      const expr = colorMatch[1].trim()
+      for (const sel of selectors) {
+        const stateMatch = sel.match(/\[data-status-ind\]\[data-state=([a-z]+)\]/)
+        if (!stateMatch) continue
+        if (sel.includes('body[data-ds-dark-theme]')) dark[stateMatch[1]] = expr
+        else light[stateMatch[1]] = expr
+      }
+    }
+    return { light, dark }
+  }
+
+  const statusExprs = parseStatusColorExprs(STATUS_INDICATOR_CSS)
   const hexToRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
   const rgbToHex = rgb => `#${rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
-  const mix = (c1, p1, c2) => {
-    const a = hexToRgb(c1)
-    const b = hexToRgb(c2)
-    return rgbToHex(a.map((v, i) => v * p1 + b[i] * (1 - p1)))
+
+  const resolveCssColor = (expr, vars, depth = 0) => {
+    assert.ok(depth < 8, `Cyclic CSS color expression: ${expr}`)
+    const trimmed = expr.trim()
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase()
+    const varMatch = trimmed.match(/^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)$/i)
+    if (varMatch) {
+      const raw = vars[varMatch[1]] ?? varMatch[2]
+      assert.ok(raw, `Missing CSS variable ${varMatch[1]}`)
+      return resolveCssColor(raw, vars, depth + 1)
+    }
+    const mixMatch = trimmed.match(/^color-mix\(\s*in srgb\s*,\s*(.+?)\s+(\d+(?:\.\d+)?)%\s*,\s*(.+?)\s*\)$/i)
+    if (mixMatch) {
+      const c1 = hexToRgb(resolveCssColor(mixMatch[1], vars, depth + 1))
+      const p1 = Number(mixMatch[2]) / 100
+      const c2 = hexToRgb(resolveCssColor(mixMatch[3], vars, depth + 1))
+      return rgbToHex(c1.map((v, i) => v * p1 + c2[i] * (1 - p1)))
+    }
+    assert.fail(`Unsupported CSS color expression in STATUS_INDICATOR_CSS: ${expr}`)
   }
 
   for (const [id, theme] of Object.entries(BUILT_IN_THEMES)) {
     for (const modeName of ['light', 'dark']) {
       const dark = modeName === 'dark'
       const m = theme[modeName]
-      const tokens = derivePaletteTokens(m, dark)
-      const fgByState = {
-        working: dark ? tokens.accent : mix(tokens.accent, 0.8, tokens.ink),
-        unread: dark ? tokens.accent : mix(tokens.accent, 0.8, tokens.ink),
-        alert: tokens.warn,
-        error: dark ? '#ff6b72' : '#e02135',
-        ok: dark ? '#00c972' : mix('#00c972', 0.62, tokens.ink),
-      }
-      for (const [state, fg] of Object.entries(fgByState)) {
+      const vars = { ...(dark ? baseDarkVars : baseLightVars), ...themeVars(m, dark) }
+      for (const state of ['working', 'unread', 'alert', 'error', 'ok']) {
+        const expr = (dark && statusExprs.dark[state]) || statusExprs.light[state]
+        assert.ok(expr, `STATUS_INDICATOR_CSS must declare color for state=${state}`)
+        const fg = resolveCssColor(expr, vars)
         for (const surface of ['bg', 'sidebar', 'card']) {
           const ratio = contrast(fg, m[surface])
-          assert.ok(ratio >= 3.0, `${id}/${modeName} ${state} on ${surface}: ${ratio.toFixed(2)} < 3.0`)
+          assert.ok(ratio >= 3.0, `${id}/${modeName} ${state} (${expr} -> ${fg}) on ${surface} (${m[surface]}): ${ratio.toFixed(2)} < 3.0`)
         }
       }
     }

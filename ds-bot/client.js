@@ -44758,7 +44758,8 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-leftcol[data-folding]>.bt-side{flex:none;width:calc(var(--bt-lc-w) - 24px)}
 .bt-leftcol[data-left=rail][data-folding]>.bt-side{width:var(--bt-lc-w);margin-inline:auto}
-.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
+.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-dot-bg,var(--bt-sidebar));box-shadow:0 0 0 1.5px var(--bt-dot-bg,var(--bt-sidebar))}
+:is(.bt-row,.bt-tile,.bt-rail-folder):hover>.bt-dot{--bt-dot-bg:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar))}
 .bt-dot-wait{color:var(--bt-warn)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}
@@ -46915,60 +46916,45 @@ function OverviewIcon() {
 
 // src/client/ui/status-indicator.js
 var import_react4 = require("react");
-var STATUS_STATES = /* @__PURE__ */ new Set(["working", "alert", "error", "unread", "ok"]);
-function StatusGlyph({ state }) {
-  if (state === "working") {
-    return (0, import_react4.createElement)(
-      "svg",
-      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
-      (0, import_react4.createElement)("circle", { cx: 6, cy: 6, r: 4.5, stroke: "currentColor", strokeWidth: 1.4, opacity: 0.28 }),
-      (0, import_react4.createElement)("path", { d: "M6 1.5a4.5 4.5 0 0 1 4.5 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" }),
-      (0, import_react4.createElement)("path", { d: "M6 10.5a4.5 4.5 0 0 1-4.5-4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" })
-    );
-  }
-  if (state === "alert") {
-    return (0, import_react4.createElement)(
-      "svg",
-      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
-      (0, import_react4.createElement)("path", { d: "M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22z", stroke: "currentColor", strokeWidth: 1.35, strokeLinejoin: "round" }),
-      (0, import_react4.createElement)("path", { d: "M6 4.4v2.6", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round" }),
-      (0, import_react4.createElement)("circle", { cx: 6, cy: 8.7, r: 0.75, fill: "currentColor" })
-    );
-  }
-  if (state === "error") {
-    return (0, import_react4.createElement)(
-      "svg",
-      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
-      (0, import_react4.createElement)("circle", { cx: 6, cy: 6, r: 4.65, stroke: "currentColor", strokeWidth: 1.35 }),
-      (0, import_react4.createElement)("path", { d: "M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8", stroke: "currentColor", strokeWidth: 1.45, strokeLinecap: "round" })
-    );
-  }
-  if (state === "unread") {
-    return (0, import_react4.createElement)(
-      "svg",
-      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
-      (0, import_react4.createElement)("circle", { cx: 6, cy: 6, r: 4.65, stroke: "currentColor", strokeWidth: 1.3 }),
-      (0, import_react4.createElement)("circle", { cx: 6, cy: 6, r: 2.25, fill: "currentColor" })
-    );
-  }
-  return (0, import_react4.createElement)(
-    "svg",
-    { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
-    (0, import_react4.createElement)("circle", { cx: 6, cy: 6, r: 4.65, stroke: "currentColor", strokeWidth: 1.35 }),
-    (0, import_react4.createElement)("path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5", stroke: "currentColor", strokeWidth: 1.45, strokeLinecap: "round", strokeLinejoin: "round" })
-  );
-}
+var GLYPHS = {
+  working: [
+    ["circle", { cx: 6, cy: 6, r: 4.5, strokeWidth: 1.4, opacity: 0.28 }],
+    ["path", { d: "M6 1.5a4.5 4.5 0 0 1 4.5 4.5M6 10.5a4.5 4.5 0 0 1-4.5-4.5", strokeWidth: 1.5 }]
+  ],
+  alert: [
+    ["path", { d: "M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22zM6 4.4v2.6", strokeWidth: 1.35 }],
+    ["circle", { cx: 6, cy: 8.7, r: 0.75, fill: "currentColor", stroke: "none" }]
+  ],
+  error: [
+    ["circle", { cx: 6, cy: 6, r: 4.65, strokeWidth: 1.35 }],
+    ["path", { d: "M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8", strokeWidth: 1.45 }]
+  ],
+  unread: [
+    ["circle", { cx: 6, cy: 6, r: 4.65, strokeWidth: 1.3 }],
+    ["circle", { cx: 6, cy: 6, r: 2.25, fill: "currentColor", stroke: "none" }]
+  ],
+  ok: [
+    ["circle", { cx: 6, cy: 6, r: 4.65, strokeWidth: 1.35 }],
+    ["path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5", strokeWidth: 1.45 }]
+  ]
+};
 function StatusIndicator({ state = "ok", size = "sm", label, decorative = false, className = "" }) {
-  const safeState = STATUS_STATES.has(state) ? state : "ok";
-  const safeSize = size === "md" ? "md" : "sm";
-  const isDecorative = decorative || !label;
+  const safeState = Object.hasOwn(GLYPHS, state) ? state : "ok";
   return (0, import_react4.createElement)("span", {
     className: className || "bt-status-ind",
     "data-status-ind": "",
     "data-state": safeState,
-    "data-size": safeSize,
-    ...isDecorative ? { "aria-hidden": true } : { role: "img", "aria-label": label }
-  }, (0, import_react4.createElement)(StatusGlyph, { state: safeState }));
+    "data-size": size === "md" ? "md" : "sm",
+    ...decorative || !label ? { "aria-hidden": true } : { role: "img", "aria-label": label }
+  }, (0, import_react4.createElement)("svg", {
+    viewBox: "0 0 12 12",
+    fill: "none",
+    stroke: "currentColor",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": true,
+    focusable: "false"
+  }, ...GLYPHS[safeState].map(([tag, attrs], i) => (0, import_react4.createElement)(tag, { key: i, ...attrs }))));
 }
 var STATUS_INDICATOR_CSS = `
 :where([data-status-ind]){flex:none;display:inline-flex;align-items:center;justify-content:center;line-height:0;box-sizing:border-box;color:var(--bt-ink-2)}
@@ -46983,7 +46969,7 @@ var STATUS_INDICATOR_CSS = `
 :where(body[data-ds-dark-theme] [data-status-ind][data-state=ok]){color:var(--bt-green)}
 :where([data-status-ind][data-state=working] svg){animation:bt-status-spin 1.1s linear infinite}
 @keyframes bt-status-spin{to{transform:rotate(360deg)}}
-:where(body[data-bt-effects=off] [data-status-ind][data-state=working] svg){animation:none}
+:where(body[data-bt-effects=reduced] [data-status-ind][data-state=working] svg),:where(body[data-bt-effects=off] [data-status-ind][data-state=working] svg){animation:none}
 @media (prefers-reduced-motion:reduce){:where([data-status-ind][data-state=working] svg){animation:none}}
 `;
 
@@ -47024,7 +47010,7 @@ function DeepViewRow({
       size: "sm",
       className: "dsb-tool-dot",
       decorative: running || isError,
-      label: running || isError ? void 0 : t("Completed")
+      label: running || isError ? void 0 : t("Done")
     }),
     icon4 ? (0, import_react5.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react5.createElement)(icon4) : icon4) : null,
     (0, import_react5.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
@@ -84426,7 +84412,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
         onContextMenu
       },
       (0, import_react72.createElement)(BotAvatar, { bot, size: 60, state, main: true }),
-      alert && !active && state !== "alert" ? (0, import_react72.createElement)(StatusIndicator, { state: "alert", size: "sm", decorative: true, className: "bt-dot bt-dot-wait" }) : null,
+      alert && !active && state !== "alert" ? (0, import_react72.createElement)(StatusIndicator, { state: "alert", className: "bt-dot bt-dot-wait" }) : null,
       (0, import_react72.createElement)("span", { className: "bt-tile-name" }, bot.name),
       bot.role ? (0, import_react72.createElement)("span", { className: "bt-chip" }, bot.role) : null
     ));
@@ -84461,7 +84447,10 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       (0, import_react72.createElement)("span", { className: "bt-row-name" }, (0, import_react72.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react72.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.role ? (0, import_react72.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react72.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react72.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react72.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react72.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
-    wide && alert && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "alert", size: "sm", decorative: true, className: "bt-unread bt-unread-wait" }) : wide && unread && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-unread" }) : !wide && !active && (alert || unread) ? (0, import_react72.createElement)(StatusIndicator, { state: alert ? "alert" : "unread", size: "sm", decorative: true, className: alert ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
+    !active && (alert || unread) ? (0, import_react72.createElement)(StatusIndicator, {
+      state: alert ? "alert" : "unread",
+      className: wide ? alert ? "bt-unread bt-unread-wait" : "bt-unread" : alert ? "bt-dot bt-dot-wait" : "bt-dot"
+    }) : null
   );
 }, sameBotRow, "BotRow");
 var sameRoomRow = (a, b2) => a.room === b2.room && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useWork === b2.useWork && a.roster.byId === b2.roster.byId && a.roster.inbox === b2.roster.inbox;
@@ -84514,7 +84503,10 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       (0, import_react72.createElement)("span", { className: "bt-row-name" }, (0, import_react72.createElement)("span", { className: "bt-row-title" }, room2.name), pinned ? (0, import_react72.createElement)(PinMark) : null),
       approval ? (0, import_react72.createElement)("span", { className: "bt-row-preview bt-row-preview-wait" }, waitLine) : workingLine ? (0, import_react72.createElement)("span", { className: "bt-row-preview" }, workingLine) : preview ? (0, import_react72.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
-    wide && approval && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "alert", size: "sm", decorative: true, className: "bt-unread bt-unread-wait" }) : wide && unread && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-unread" }) : !wide && !active && (approval || unread) ? (0, import_react72.createElement)(StatusIndicator, { state: approval ? "alert" : "unread", size: "sm", decorative: true, className: approval ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
+    !active && (approval || unread) ? (0, import_react72.createElement)(StatusIndicator, {
+      state: approval ? "alert" : "unread",
+      className: wide ? approval ? "bt-unread bt-unread-wait" : "bt-unread" : approval ? "bt-dot bt-dot-wait" : "bt-dot"
+    }) : null
   );
 }, sameRoomRow, "RoomRow");
 var agentSessionTitle = (session) => session.title === "" ? t("New session") : session.title;
@@ -84643,7 +84635,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         (0, import_react72.createElement)("span", { className: "bt-row-name" }, "DSH Agent"),
         preview ? (0, import_react72.createElement)("span", { className: "bt-row-preview" }, preview) : null
       ) : null,
-      wide && unread && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-unread" }) : !wide && unread && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-dot" }) : null
+      unread && !active ? (0, import_react72.createElement)(StatusIndicator, { state: "unread", className: wide ? "bt-unread" : "bt-dot" }) : null
     ),
     // The rail has no Session list. Left in, its text is wider than the rail, so this wrapper
     // filled the rail and the 56px row sat at its left edge instead of the centre.
@@ -84823,7 +84815,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
             onContextMenu
           },
           botsInSec.length > 0 ? (0, import_react72.createElement)(RoomAvatar, { room: folderRoom, roster, size: 38 }) : (0, import_react72.createElement)(FolderIcon),
-          statusKind ? (0, import_react72.createElement)(StatusIndicator, { state: statusKind, size: "sm", decorative: true, className: statusKind === "alert" ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
+          statusKind ? (0, import_react72.createElement)(StatusIndicator, { state: statusKind, className: statusKind === "alert" ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
         )
       );
     }
