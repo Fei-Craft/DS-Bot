@@ -481,3 +481,77 @@ test('secretsChanged isolates throwing listeners, cancelApprovals respects empty
   assert.deepEqual(refreshEvents[0], { wasWritable: false, writable: true, tookOver: true })
 })
 
+test('computer/index.js cancelApprovals filters real pendingAsks by approvalIds key and turn', async (t) => {
+  const home = makeTempDir('ds-bot-computer-scoped-cancel-')
+  const state = seedTeamState()
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const live = new Map([['chief', { turn: 1 }]])
+  const rt = {
+    ctx,
+    config: { home, diagnosticsFile: false, github: false },
+    dshHome: home,
+    home,
+    statePath: join(home, 'state.json'),
+    live,
+    teamTools: [],
+    inboxChanged: () => {},
+    onBotDelete: () => () => {},
+    onSessionReleased: () => () => {},
+    closeComputerWaiters: () => {},
+    warn() {},
+  }
+  installStore(rt)
+  installApprovals(rt)
+  installComputer(rt)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('set-level', { botId: 'chief', level: 'background' })
+
+  const consent = ctx.listeners.get('user-questions/request').find(fn => fn.name === 'computerConsent')
+  assert.equal(typeof consent, 'function', 'computer/index.js must register computerConsent listener')
+
+  // Open two real pendingAsks on different turns for the same session.
+  const ask1Promise = consent({
+    agent: { id: 'chief', session: { id: 'chief' } },
+    questions: [{ id: 'cua-app-access', intent: { subject: { name: 'Notes' } } }],
+  }, async () => ({ answers: [] }))
+  await new Promise(resolve => setImmediate(resolve))
+  const [ask1] = Object.values(rt.computerLive().asks)
+  assert.ok(ask1?.id, 'first pendingAsk must expose its id in computerLive().asks')
+
+  live.set('chief', { turn: 2 })
+  const ask2Promise = consent({
+    agent: { id: 'chief', session: { id: 'chief' } },
+    questions: [{ id: 'cua-app-access', intent: { subject: { name: 'Safari' } } }],
+  }, async () => ({ answers: [] }))
+  await new Promise(resolve => setImmediate(resolve))
+  const asks = Object.values(rt.computerLive().asks)
+  assert.equal(asks.length, 2)
+  const ask2 = asks.find(a => a.id !== ask1.id)
+  assert.ok(ask2?.id, 'second pendingAsk must expose a distinct id in computerLive().asks')
+  assert.equal(rt.waitsForApproval('chief'), true)
+
+  // Unrelated approvalIds (e.g., DSH approval IDs from groups.js) and empty sets must not cancel computer pendingAsks.
+  assert.equal(rt.cancelApprovals('chief', { approvalIds: new Set() }), false)
+  assert.equal(rt.cancelApprovals('chief', { approvalIds: new Set(['unrelated-dsh-approval-id']) }), false)
+  assert.equal(Object.keys(rt.computerLive().asks).length, 2)
+
+  // Passing ask1.id in approvalIds matches the pendingAsks map key and cancels only ask1.
+  assert.equal(rt.cancelApprovals('chief', { approvalIds: new Set([ask1.id]) }), true)
+  assert.deepEqual(await ask1Promise, { answers: [{ id: 'cua-app-access', selected: ['Deny'] }] })
+  assert.equal(Object.keys(rt.computerLive().asks).length, 1)
+  assert.equal(rt.computerLive().asks[ask2.id]?.id, ask2.id)
+  assert.equal(rt.waitsForApproval('chief'), true)
+
+  // Turn-scoped cancel ignores non-matching turns and cancels ask2 on its matching turn.
+  assert.equal(rt.cancelApprovals('chief', 1), false)
+  assert.equal(rt.waitsForApproval('chief'), true)
+  assert.equal(rt.cancelApprovals('chief', 2), true)
+  assert.deepEqual(await ask2Promise, { answers: [{ id: 'cua-app-access', selected: ['Deny'] }] })
+  assert.equal(Object.keys(rt.computerLive().asks).length, 0)
+  assert.equal(rt.waitsForApproval('chief'), false)
+})
+
+
