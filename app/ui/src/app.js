@@ -41,7 +41,7 @@ import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, us
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
 import { conversationTitleOf, useWindowTitle } from './window-title.js'
-import { sidebarLinksReady } from './sidebar-link-ui.js'
+import { whenSidebarLinksReady } from './sidebar-link-ui.js'
 
 const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -1065,10 +1065,9 @@ export function App({ initialTeam } = {}) {
   const shownBot = hooks.useRoster(value => (shown ? value.byId?.[shown] : undefined))
   const shownRoom = hooks.useRoster(value => (shown ? value.roomsById?.[shown] : undefined))
   useEffect(() => {
-    let dead = false
-    let off = () => {}
-    sidebarLinksReady.then(mod => { if (!dead) off = mod.watchSidebarLinks(team, actions) }).catch(() => {})
-    return () => { dead = true; off() }
+    let off
+    const cancel = whenSidebarLinksReady(mod => { off = mod.watchSidebarLinks(team, actions) })
+    return () => { cancel(); off?.() }
   }, [team, actions])
   const activeControlSessionId = shown && !shownRoom ? (shownBot ? currentPart(shownBot) : shown) : null
   const [sessionControlsState, setSessionControlsState] = useState({ sessionId: null, value: null })

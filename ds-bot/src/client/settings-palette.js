@@ -6,6 +6,7 @@ import { shortcutsForHost } from './shortcuts-model.js'
 import { pluginText, shownPlugins } from './plugin-text.js'
 import { layoutOf } from './themes.js'
 import { IM_PLATFORMS } from '../shared/im-platforms.js'
+import { desktopChatLinkOpeningAvailable } from './chat-link-pref.js'
 import { t } from './i18n.js'
 
 // Every Settings page and real setting control, with English and Chinese keywords and
@@ -437,7 +438,7 @@ export function settingEntries({ roster, extra = [], dsh = null, pageAvailable =
       : []),
   ]
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy)
-  const hasDesktopBrowser = Boolean(globalThis.dsBotApp?.browser) && roster?.browser !== false
+  const hasDesktopBrowser = desktopChatLinkOpeningAvailable(roster)
   const baseSettings = SEARCH_ENTRIES
     .filter(entry => pageAvailable(entry.page)
       && (!entry.requiresSurface || hasSurface)

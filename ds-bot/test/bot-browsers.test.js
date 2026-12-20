@@ -502,7 +502,7 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   const created = []
   const closed = []
   let receive
-  let failNext = false
+  let failNext = null
   const doc = { body: { append() {} }, createElement: () => ({ style: {}, isConnected: true, append() {}, remove() {} }) }
   const bridge = {
     views: {
@@ -515,7 +515,7 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
       async create(botId, tabId) { created.push({ botId, tabId }); return tabId },
       async place() {},
       async navigate() {
-        if (failNext) throw new Error('This address is not allowed')
+        if (failNext) throw new Error(failNext)
         return undefined
       },
       async command() {},
@@ -554,7 +554,7 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   // Native navigate refusal via open_browser: orphan tab is closed, existing tab stays
   // active and readable, ui stays on 'details', and the real error is returned (not
   // "no browser panel").
-  failNext = true
+  failNext = 'This address is not allowed'
   polls.at(-1)([{ id: 'open-denied', botId: 'a', open: true, url: 'http://127.0.0.1:4321/' }])
   await tick(); await tick(); await tick()
   assert.deepEqual(results.at(-1), { id: 'open-denied', ok: false, error: 'This address is not allowed' })
@@ -563,6 +563,13 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   assert.deepEqual(inst.openPages(), { a: { url: 'https://existing.example.com/', title: 'Existing' } })
   assert.equal(ui.getSnapshot().view, 'details')
   assert.equal(closed.length, 1)
+
+  failNext = 'ERR_BLOCKED_BY_CLIENT'
+  assert.deepEqual(await ctl.actions.browserOpenUrlResult('a', 'https://example.com/'), {
+    ok: false,
+    error: 'ERR_BLOCKED_BY_CLIENT',
+  })
+  assert.equal(closed.length, 2)
 
   // Metadata-blocked URL fails before even creating a tab.
   assert.equal(await ctl.actions.browserOpenUrl('a', 'http://169.254.169.254/latest/meta-data'), false)

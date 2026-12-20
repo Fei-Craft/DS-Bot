@@ -23,7 +23,7 @@ const entryCode = `
   import { MarkdownText } from './ui/src/primitives.js'
   import { interceptChatLinkClick } from './ui/src/sidebar-links.js'
   export { h, createRoot, flushSync, MarkdownText }
-  export { interceptChatLinkClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge } from './ui/src/sidebar-links.js'
+  export { interceptChatLinkClick, onClassicPreviewClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge } from './ui/src/sidebar-links.js'
   export { CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening } from '../ds-bot/src/client/chat-link-pref.js'
   export function ChatFlow({ botId, actions, origin, preference, children }) {
     return h('div', {
@@ -55,7 +55,7 @@ writeFileSync(bundlePath, outputFiles[0].text)
 const mod = await import(pathToFileURL(bundlePath).href)
 const {
   h, createRoot, flushSync, MarkdownText, ChatFlow,
-  interceptChatLinkClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge,
+  interceptChatLinkClick, onClassicPreviewClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge,
   CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening,
 } = mod
 
@@ -116,7 +116,7 @@ const DOC = [
 function actionsWith(overrides = {}) {
   const calls = { opened: [], external: [] }
   const actions = {
-    browserOpenUrl: (botId, url) => { calls.opened.push([botId, url]); return Promise.resolve(true) },
+    browserOpenUrlResult: (botId, url) => { calls.opened.push([botId, url]); return Promise.resolve({ ok: true }) },
     openExternalUrl: (url) => { calls.external.push(url) },
     ...overrides,
   }
@@ -179,6 +179,29 @@ test('MarkdownText no longer intercepts local preview links by itself', () => {
   }
 })
 
+test('Classic assistant previews keep their sidebar route without changing public links', () => {
+  const previous = globalThis.location
+  globalThis.location = { origin: ORIGIN }
+  const { actions, calls } = actionsWith()
+  try {
+    for (const href of ['http://localhost:5173/demo', 'http://192.168.1.2:5173/demo']) {
+      const event = makeEvent(href)
+      onClassicPreviewClick(event, { sessionId: 'classic-session', actions })
+      assert.equal(event.defaultPrevented, true)
+    }
+    for (const event of [makeEvent('https://example.com/'), makeEvent('http://localhost:5173/', { ctrlKey: true })]) {
+      onClassicPreviewClick(event, { sessionId: 'classic-session', actions })
+      assert.equal(event.defaultPrevented, false)
+    }
+    assert.deepEqual(calls.opened, [
+      ['classic-session', 'http://localhost:5173/demo'],
+      ['classic-session', 'http://192.168.1.2:5173/demo'],
+    ])
+  } finally {
+    globalThis.location = previous
+  }
+})
+
 test('only an unmodified primary click with sidebar preference takes over', async () => {
   for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
     const { actions, calls } = actionsWith()
@@ -214,30 +237,33 @@ test('only an unmodified primary click with sidebar preference takes over', asyn
 test('links outside markdown bodies and invalid contexts stay native', async () => {
   const { actions, calls } = actionsWith()
   const view = mounted()
-  view.render(h(ChatFlow, { botId: null, actions, origin: ORIGIN, preference: 'sidebar' },
+  const render = botId => view.render(h(ChatFlow, { botId, actions, origin: ORIGIN, preference: 'sidebar' },
     h('div', null,
       h('a', { href: 'https://example.com/raw' }, 'raw'),
       h(MarkdownText, { text: '[site](https://example.com/page)', labels }))))
   try {
+    render('b1')
     const raw = anchorByHref(view.container, 'https://example.com/raw')
     assert.equal(click(raw), false, 'raw anchors outside MarkdownText are not taken over')
-    const markdown = anchorByHref(view.container, 'https://example.com/page')
-    assert.equal(click(markdown), false, 'no Bot context keeps the native external path')
+    assert.equal(click(anchorByHref(view.container, 'https://example.com/page')), true)
+    render(null)
+    assert.equal(click(anchorByHref(view.container, 'https://example.com/page')), false, 'no Bot context keeps the native external path')
     await tick()
-    assert.equal(calls.opened.length, 0)
+    assert.deepEqual(calls.opened, [['b1', 'https://example.com/page']])
     assert.equal(calls.external.length, 0)
   } finally {
     view.unmount()
   }
 })
 
-test('sidebar open failure falls back externally once; unsafe URLs never fall back', async () => {
-  for (const browserOpenUrl of [
-    () => Promise.resolve(false),
-    () => Promise.reject(new Error('navigation failed')),
-    () => { throw new Error('bridge failed') },
+test('only failures explicitly safe to retry externally fall back', async () => {
+  for (const [browserOpenUrlResult, expected] of [
+    [() => Promise.resolve({ ok: false, fallback: true }), ['https://example.com/page']],
+    [() => Promise.resolve({ ok: false, error: 'ERR_BLOCKED_BY_CLIENT' }), []],
+    [() => Promise.reject(new Error('navigation failed')), []],
+    [() => { throw new Error('bridge failed') }, []],
   ]) {
-    const { actions, calls } = actionsWith({ browserOpenUrl })
+    const { actions, calls } = actionsWith({ browserOpenUrlResult })
     const view = mounted()
     view.render(h(ChatFlow, { botId: 'b1', actions, origin: ORIGIN, preference: 'sidebar' },
       h(MarkdownText, { text: '[site](https://example.com/page)', labels })))
@@ -245,12 +271,14 @@ test('sidebar open failure falls back externally once; unsafe URLs never fall ba
       const anchor = anchorByHref(view.container, 'https://example.com/page')
       assert.equal(click(anchor), true)
       await tick()
-      assert.deepEqual(calls.external, ['https://example.com/page'], 'external fallback runs exactly once')
+      assert.deepEqual(calls.external, expected)
     } finally {
       view.unmount()
     }
   }
+})
 
+test('unsafe URLs are never routed to the sidebar or its external fallback', async () => {
   for (const url of [
     'http://user:pass@example.com/x',
     'http://127.0.0.1:4123/api/state',
@@ -258,6 +286,9 @@ test('sidebar open failure falls back externally once; unsafe URLs never fall ba
     'http://169.254.169.254/latest/meta-data',
     'http://169.254.170.2/v2/credentials',
     'http://100.100.100.200/latest/meta-data',
+    'http://168.63.129.16/',
+    'http://[::ffff:a83f:8110]/',
+    'http://[febf::1]/',
     'http://metadata.google.internal/x',
     'http://metadata.google.internal./x',
     'http://metadata.goog/',
@@ -276,6 +307,7 @@ test('sidebar open failure falls back externally once; unsafe URLs never fall ba
   assert.equal(sidebarLinkUrl('https://example.com/a?b=1#c', ORIGIN), 'https://example.com/a?b=1#c')
   assert.equal(sidebarLinkUrl('http://localhost:5173/demo', ORIGIN), 'http://localhost:5173/demo')
   assert.equal(sidebarLinkUrl('https://example.com/\u0001', ORIGIN), null)
+  assert.equal(sidebarLinkUrl('https://example.com/'), null)
 
   const { actions, calls } = actionsWith()
   const event = makeEvent('http://user:pass@example.com/x')
@@ -317,7 +349,7 @@ test('sidebar link context requires a visible Bot chat, browser bridge and open 
     ui: {},
     shown: 'b1',
     bridge: { setSidebarLinkContext() {} },
-    actions: { browserOpenUrl() {} },
+    actions: { browserOpenUrlResult() {} },
   }
   assert.equal(resolveSidebarLinkBotId(base), 'b1')
   assert.equal(resolveSidebarLinkBotId({ ...base, surface: { mode: 'agent' } }), null, 'Classic mode has no sidebar context')

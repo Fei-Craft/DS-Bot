@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
-import { attachContextMenu, buildContextMenuTemplate } from '../src/context-menu.mjs'
+import { attachContextMenu, buildContextMenuTemplate, isSidebarLinkUrl } from '../src/context-menu.mjs'
 
 function fakeWebContents() {
   const calls = []
@@ -229,6 +229,7 @@ test('sidebar link entry comes first, needs a Bot context and a qualified http(s
     { ...base, sidebarBotId: 'b1', getSidebarBotId: () => 'b1', onOpenSidebarLink: undefined },
   )
   assert.deepEqual(noBridge.map(i => i.label), ['Open Link in Browser', 'Copy Link Address'])
+  assert.equal(isSidebarLinkUrl('http://127.0.0.1:43117/'), false)
 
   const rejected = [
     'javascript:alert(1)',
@@ -244,6 +245,9 @@ test('sidebar link entry comes first, needs a Bot context and a qualified http(s
     'http://169.254.169.254/latest/meta-data',
     'http://169.254.170.2/v2/credentials',
     'http://100.100.100.200/latest/meta-data',
+    'http://168.63.129.16/',
+    'http://[::ffff:a83f:8110]/',
+    'http://[fe80::1]/',
     'http://metadata.google.internal./x',
     'http://metadata.goog/',
     'http://[fd00:ec2::254]/x',

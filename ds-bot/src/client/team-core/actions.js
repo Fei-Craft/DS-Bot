@@ -1200,6 +1200,7 @@ export function createBrowserController({
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then(result => result.ok),
+      browserOpenUrlResult: openBrowserUrlResult,
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -1274,14 +1275,14 @@ export function createBrowserController({
       try {
         browsers = await inst.ready()
       } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        return { ok: false, fallback: true, error: error instanceof Error ? error.message : String(error) }
       }
     }
     if (!browsers || !targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
     browsers.ensureTabs(target.ownerId)
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null
     const tabId = browsers.openTab(target.ownerId)
-    if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
+    if (!tabId) return { ok: false, fallback: true, error: 'Could not open a browser tab.' }
     let opened = false
     let navError
     try {
@@ -1295,6 +1296,8 @@ export function createBrowserController({
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive)
       }
+      // Electron and the proxy can report policy denials as ordinary load failures.
+      // Only failures known to have occurred before navigation may fall back externally.
       return { ok: false, error: navError || 'Could not open that page.' }
     }
     if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }

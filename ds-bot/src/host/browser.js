@@ -6,7 +6,10 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { isMetadataHost as isMetadataBrowserHost } from '../shared/browser-url-policy.js'
 import { output } from './tools.js'
+
+export { isMetadataBrowserHost }
 
 // A waiting client counts as present; one that has not polled for this long is gone.
 const CLIENT_STALE_MS = 30_000
@@ -296,25 +299,6 @@ export function pageText(page, { from = 0, size = TEXT_PAGE, itemsMax = ITEMS_MA
 
 export const NO_BROWSER = 'Your browser panel is not open. It exists only in the desktop apps (DSH Desktop and DS Bot): ask the user to click your name at the top of your chat, open the browser from there, and load the page.'
 export const NO_READABLE_PAGE = 'The desktop app is connected, but your browser panel has no readable page yet: it may not be open, still loading, or showing a blank tab. Open a page with open_browser, or ask the user to load one.'
-
-/** Whether a hostname targets a cloud instance metadata service (including IPv4-mapped IPv6). */
-export function isMetadataBrowserHost(hostname) {
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/, '')
-  // WHATWG URL normalizes an IPv4-mapped IPv6 host to hex form (`::ffff:a9fe:a9fe`
-  // for 169.254.169.254), so restore the dotted IPv4 before the metadata check or
-  // the whole 169.254.0.0/16 range slips past in mapped spelling.
-  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
-  const ipv4Host = mapped && mapped[1] !== undefined ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}`
-    : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 0xff, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 0xff].join('.')
-    : host
-  return /^169\.254\.\d+\.\d+$/.test(ipv4Host)
-    || ipv4Host === '168.63.129.16'
-    || ipv4Host === '100.100.100.200'
-    || /^fe[89ab][0-9a-f]:/.test(host)
-    || host === 'fd00:ec2::254'
-    || host === 'metadata.google.internal'
-    || host === 'metadata.goog'
-}
 
 /**
  * Resolve a DNS hostname and check whether any returned address targets a cloud

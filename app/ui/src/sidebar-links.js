@@ -1,8 +1,10 @@
 // Sidebar link routing for the standalone desktop app: the native link menu's owner
 // context and the chat transcript's plain-left-click default.
 // Loaded on demand from sidebar-link-ui.js so this module stays out of the eager bundle.
-import { isMetadataHost } from '../../../ds-bot/src/client/bot-browsers.js'
-import { readChatLinkOpening } from '../../../ds-bot/src/client/chat-link-pref.js'
+import { isLocalPreviewUrl, sidebarLinkUrl } from 'ds-bot/sidebar-link-url'
+import { desktopChatLinkOpeningAvailable, readChatLinkOpening } from '../../../ds-bot/src/client/chat-link-pref.js'
+
+export { sidebarLinkUrl }
 
 /** Overlays that cover or hide the conversation, so no chat link is on screen. */
 export function sidebarLinksBlockedByUi(ui) {
@@ -15,39 +17,10 @@ export function sidebarLinksBlockedByUi(ui) {
   )
 }
 
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u
-const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
-const MENTION_HOSTS = new Set(['bots.local', 'bot.mention.invalid'])
-
-function isAppHost(url, origin) {
-  if (!origin) return false
-  let base
-  try { base = new URL(origin) } catch { return false }
-  if (url.port !== base.port) return false
-  const name = url.hostname.replace(/\.$/u, '').toLowerCase()
-  const host = base.hostname.replace(/\.$/u, '').toLowerCase()
-  return name === host || LOOPBACK.has(name) || name.endsWith('.localhost') || /^127\./u.test(name)
-}
-
-/** The normalized http(s) URL when a link may go to a Bot's sidebar browser, else null. */
-export function sidebarLinkUrl(raw, origin) {
-  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return null
-  const text = raw.trim()
-  if (!/^https?:\/\//iu.test(text)) return null
-  let url
-  try { url = new URL(text) } catch { return null }
-  if (url.username !== '' || url.password !== '') return null
-  const host = url.hostname.replace(/\.$/u, '').toLowerCase()
-  if (MENTION_HOSTS.has(host) || isMetadataHost(url.hostname)) return null
-  if (isAppHost(url, origin)) return null
-  return url.href
-}
-
 /** The Bot whose chat is on screen and may own sidebar links, else null. */
 export function resolveSidebarLinkBotId({ surface, roster, ui, shown, bridge, actions }) {
-  if (surface?.mode !== 'bot' || roster?.browser !== true) return null
-  if (typeof bridge?.setSidebarLinkContext !== 'function') return null
-  if (typeof actions?.browserOpenUrl !== 'function') return null
+  if (surface?.mode !== 'bot' || !desktopChatLinkOpeningAvailable(roster, bridge)) return null
+  if (typeof actions?.browserOpenUrlResult !== 'function') return null
   if (typeof shown !== 'string' || shown === '') return null
   if (roster.roomsById?.[shown]) return null
   if (sidebarLinksBlockedByUi(ui)) return null
@@ -55,30 +28,38 @@ export function resolveSidebarLinkBotId({ surface, roster, ui, shown, bridge, ac
   return bot && typeof bot.id === 'string' && bot.id !== '' ? bot.id : null
 }
 
-function fallbackExternal(actions, url) {
-  try { actions?.openExternalUrl?.(url) } catch { /* ignore */ }
+function clickedMarkdownHref(event) {
+  if (!event || event.defaultPrevented || event.button > 0) return null
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return null
+  const node = event.target?.nodeType === 1 ? event.target : event.target?.parentElement
+  const anchor = node?.closest?.('a')
+  return anchor?.closest?.('.md_markdown') ? (anchor.getAttribute?.('href') ?? anchor.href) : null
+}
+
+function openSidebarLink(actions, botId, url, allowFallback) {
+  try {
+    void Promise.resolve(actions.browserOpenUrlResult(botId, url)).then(result => {
+      if (allowFallback && result?.fallback === true) actions.openExternalUrl?.(url)
+    }).catch(() => {})
+  } catch { /* ignore */ }
 }
 
 /** Route a plain unmodified left click on a chat Markdown/inline-code link. */
 export function interceptChatLinkClick(event, { botId, actions, origin, preference = readChatLinkOpening() } = {}) {
-  if (!event || event.defaultPrevented || event.button > 0) return false
-  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return false
-  if (preference !== 'sidebar' || !botId || typeof actions?.browserOpenUrl !== 'function') return false
-  const node = event.target?.nodeType === 1 ? event.target : event.target?.parentElement
-  const anchor = node?.closest?.('a')
-  if (!anchor || !anchor.closest?.('.md_markdown')) return false
-  const href = anchor.getAttribute?.('href') ?? anchor.href ?? ''
-  const url = sidebarLinkUrl(href, origin)
+  if (preference !== 'sidebar' || !botId || typeof actions?.browserOpenUrlResult !== 'function') return false
+  const url = sidebarLinkUrl(clickedMarkdownHref(event), origin)
   if (!url) return false
   event.preventDefault()
-  const fallback = () => fallbackExternal(actions, url)
-  let pending
-  try { pending = actions.browserOpenUrl(botId, url) } catch {
-    fallback()
-    return true
-  }
-  void Promise.resolve(pending).then(ok => { if (ok !== true) fallback() }, fallback)
+  openSidebarLink(actions, botId, url, true)
   return true
+}
+
+export function onClassicPreviewClick(event, { sessionId, actions } = {}) {
+  if (!sessionId || typeof actions?.browserOpenUrlResult !== 'function') return
+  const url = sidebarLinkUrl(clickedMarkdownHref(event), globalThis.location?.origin)
+  if (!url || !isLocalPreviewUrl(url)) return
+  event.preventDefault()
+  openSidebarLink(actions, sessionId, url, false)
 }
 
 function linkContext(snapshots, actions, bridge = globalThis.dsBotApp) {
@@ -144,9 +125,7 @@ export function bindSidebarLinkBridge({ bridge, getContext, getOrigin, actions }
     if (getContext?.() !== botId) return
     const safe = sidebarLinkUrl(url, getOrigin?.())
     if (!safe) return
-    try {
-      void Promise.resolve(actions?.browserOpenUrl?.(botId, safe)).catch(() => {})
-    } catch { /* ignore */ }
+    openSidebarLink(actions, botId, safe, false)
   })
   return typeof off === 'function' ? off : () => {}
 }

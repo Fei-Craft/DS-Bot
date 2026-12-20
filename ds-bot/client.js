@@ -39605,6 +39605,27 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
+// src/shared/browser-url-policy.js
+function isMetadataHost(hostname) {
+  const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "").replace(/\.$/, "");
+  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/);
+  const ipv4Host = mapped && mapped[1] !== void 0 ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}` : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 255, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 255].join(".") : host;
+  return /^169\.254\.\d+\.\d+$/.test(ipv4Host) || ipv4Host === "168.63.129.16" || ipv4Host === "100.100.100.200" || /^fe[89ab][0-9a-f]:/.test(host) || host === "fd00:ec2::254" || host === "metadata.google.internal" || host === "metadata.goog";
+}
+var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
+var SEARCH_URL = "https://www.bing.com/search?q=";
+function browserAddress(input) {
+  const text = String(input ?? "").trim();
+  if (text === "") return null;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
+  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
+  const host = text.split(/[/?#]/)[0];
+  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
+  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
+  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
+  return `${SEARCH_URL}${encodeURIComponent(text)}`;
+}
+
 // src/client/bot-browsers.js
 var readPageScriptPromise;
 var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
@@ -39619,7 +39640,6 @@ var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;
 var PREVIEW_TIMEOUT_MS = 3e3;
 var RESIZE_LATER_MS = 200;
-var SEARCH_URL = "https://www.bing.com/search?q=";
 var PREVIEW_SCRIPT = `(() => {
   const meta = key => document.querySelector('meta[name="' + key + '"],meta[property="' + key + '"]')?.content ?? ''
   const paragraph = [...document.querySelectorAll('main p, article p, p')].map(node => node.innerText ?? '').find(text => text.trim().length > 40) ?? ''
@@ -39754,24 +39774,6 @@ function createAppViewProxy(bridge3, botId, tabId) {
   };
 }
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var METADATA_HOST = /^(?:169\.254\.\d+\.\d+|a9fe:[0-9a-f]{1,4}|100\.100\.100\.200|6464:64c8|fd00:ec2::254|metadata\.google\.internal|metadata\.goog)$/;
-function isMetadataHost(hostname) {
-  if (typeof hostname !== "string") return false;
-  const host = hostname.replace(/^\[|\]$/g, "").replace(/\.$/g, "").toLowerCase();
-  return METADATA_HOST.test(host.replace(/^::(?:ffff:)?/, ""));
-}
-var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
-function browserAddress(input) {
-  const text = String(input ?? "").trim();
-  if (text === "") return null;
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
-  const host = text.split(/[/?#]/)[0];
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
-  return `${SEARCH_URL}${encodeURIComponent(text)}`;
-}
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
@@ -41736,6 +41738,7 @@ function createBrowserController({
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
+      browserOpenUrlResult: openBrowserUrlResult,
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -41801,14 +41804,14 @@ function createBrowserController({
       try {
         browsers = await inst.ready();
       } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        return { ok: false, fallback: true, error: error instanceof Error ? error.message : String(error) };
       }
     }
     if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
     browsers.ensureTabs(target.ownerId);
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
-    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    if (!tabId) return { ok: false, fallback: true, error: "Could not open a browser tab." };
     let opened = false;
     let navError;
     try {
@@ -81978,6 +81981,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const labels2 = mdLabels();
   const linked = (0, import_react67.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
   const openFile = (0, import_react67.useMemo)(() => typeof actions?.openFile === "function" ? (target) => actions.openFile(typeof target === "string" ? { path: target, sessionId, ...selfId ? { botId: selfId } : {} } : { ...target, sessionId: target?.sessionId ?? sessionId, ...selfId && !target?.botId ? { botId: selfId } : {} }) : void 0, [actions, sessionId, selfId]);
+  const openPreviewUrl = (0, import_react67.useMemo)(() => typeof actions?.browserOpenUrl === "function" && selfId ? (url) => actions.browserOpenUrl(selfId, url) : void 0, [actions, selfId]);
   const revealFolder = (0, import_react67.useMemo)(() => typeof actions?.revealFolder === "function" ? (target) => actions.revealFolder(typeof target === "string" ? { path: target, sessionId } : { ...target, sessionId: target?.sessionId ?? sessionId }) : void 0, [actions, sessionId]);
   const mediaSessionId = imageSessionId ?? sessionId;
   const body = (0, import_react67.useMemo)(
@@ -81990,9 +81994,10 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       ...mediaSessionId ? { sessionId: mediaSessionId } : {},
       ...selfId ? { botId: selfId } : {},
       ...openFile ? { onOpenFile: openFile } : {},
-      ...revealFolder ? { onRevealFolder: revealFolder } : {}
+      ...revealFolder ? { onRevealFolder: revealFolder } : {},
+      ...openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}
     }),
-    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder]
+    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
   const row = (0, import_react67.useRef)(null);
   const [toolsOpen, setToolsOpen] = (0, import_react67.useState)(false);
@@ -106971,6 +106976,9 @@ function settingsPreferences(ctx) {
 
 // src/client/chat-link-pref.js
 var CHAT_LINK_OPENING = "ds-bot:chat-link-opening";
+function desktopChatLinkOpeningAvailable(roster, bridge3 = globalThis.dsBotApp) {
+  return roster?.browser === true && typeof bridge3?.setSidebarLinkContext === "function";
+}
 function readChatLinkOpening(storage) {
   try {
     return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
@@ -107050,7 +107058,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const prefs = roster.prefs ?? {};
   const readOnly = Boolean(roster?.readOnly);
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
-  const desktopBrowser = Boolean(globalThis.dsBotApp?.browser) && roster?.browser !== false;
+  const desktopBrowser = desktopChatLinkOpeningAvailable(roster);
   const [chatLinkOpening, setChatLinkOpening] = (0, import_react107.useState)(() => readChatLinkOpening());
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react107.useState)(() => Boolean(openAdvanced));
@@ -109810,7 +109818,7 @@ function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const hasDesktopBrowser = Boolean(globalThis.dsBotApp?.browser) && roster?.browser !== false;
+  const hasDesktopBrowser = desktopChatLinkOpeningAvailable(roster);
   const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresDesktopBrowser || hasDesktopBrowser) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
@@ -123877,6 +123885,56 @@ function rectsOverlap(a, b2) {
   return a.width > 0 && a.height > 0 && b2.width > 0 && b2.height > 0 && a.left < b2.right && a.right > b2.left && a.top < b2.bottom && a.bottom > b2.top;
 }
 
+// src/shared/sidebar-link-url.js
+var LOOPBACK2 = /* @__PURE__ */ new Set(["localhost", "0.0.0.0", "[::1]", "[::]", "[::ffff:7f00:1]"]);
+var MENTION_HOSTS = /* @__PURE__ */ new Set(["bots.local", "bot.mention.invalid"]);
+var hostName = (url) => url.hostname.replace(/\.$/u, "").toLowerCase();
+function isAppHost(url, origin) {
+  if (!URL.canParse(origin)) return false;
+  const base = new URL(origin);
+  if (url.port !== base.port) return false;
+  const name = hostName(url);
+  return name === hostName(base) || LOOPBACK2.has(name) || name.endsWith(".localhost") || name.startsWith("127.");
+}
+var credentialFree = (url) => url.username === "" && url.password === "";
+function sidebarLinkUrl(raw, origin) {
+  if (!URL.canParse(origin) || typeof raw !== "string" || /[\u0000-\u001f\u007f]/u.test(raw)) return null;
+  const text = raw.trim();
+  if (!/^https?:\/\//iu.test(text) || !URL.canParse(text)) return null;
+  const url = new URL(text);
+  return credentialFree(url) && !isAppHost(url, origin) && !MENTION_HOSTS.has(hostName(url)) && !isMetadataHost(url.hostname) ? url.href : null;
+}
+function isLoopbackIpv4(host) {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
+}
+function isPrivateLanIpv4(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const [a, b2, c, d] = match.slice(1).map(Number);
+  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
+  if (a === 10) return true;
+  if (a === 192 && b2 === 168) return true;
+  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+  return false;
+}
+function isLocalPreviewUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed2 = rawUrl.trim();
+  if (trimmed2 === "") return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed2);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
+}
+
 // src/client/browser-preview.js
 var PREVIEW_VIEWPORTS = [
   ["fit", null],
@@ -123913,36 +123971,6 @@ function nextAppearance(current2) {
 function nextZoom(current2) {
   const index = PREVIEW_ZOOMS.indexOf(Number(current2));
   return PREVIEW_ZOOMS[(index + 1) % PREVIEW_ZOOMS.length];
-}
-function isLoopbackIpv4(host) {
-  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
-}
-function isPrivateLanIpv4(host) {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  const [a, b2, c, d] = match.slice(1).map(Number);
-  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
-  if (a === 10) return true;
-  if (a === 192 && b2 === 168) return true;
-  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
-  return false;
-}
-function isLocalPreviewUrl(rawUrl) {
-  if (typeof rawUrl !== "string") return false;
-  const trimmed2 = rawUrl.trim();
-  if (trimmed2 === "") return false;
-  let parsed;
-  try {
-    parsed = new URL(trimmed2);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
-  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {

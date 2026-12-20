@@ -2473,10 +2473,10 @@ function createWindow() {
   })
   win.on('closed', () => {
     clearPendingMenuActions(win)
-    sidebarLinkBotId = null
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
     if (mainWindow !== win) return
+    sidebarLinkBotId = null
     mainWindow = undefined
     mainReady = false
     mainReadySince = undefined

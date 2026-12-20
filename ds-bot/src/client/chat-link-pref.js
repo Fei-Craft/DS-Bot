@@ -2,6 +2,10 @@
 // Not a STORAGE key: that object is in the eager core chunk, and this preference has no legacy name.
 export const CHAT_LINK_OPENING = 'ds-bot:chat-link-opening'
 
+export function desktopChatLinkOpeningAvailable(roster, bridge = globalThis.dsBotApp) {
+  return roster?.browser === true && typeof bridge?.setSidebarLinkContext === 'function'
+}
+
 export function readChatLinkOpening(storage) {
   try {
     return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === 'system' ? 'system' : 'sidebar'

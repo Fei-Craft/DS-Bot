@@ -2515,7 +2515,7 @@ test('General settings shows the standalone desktop chat link switch and persist
       ))
       const Component = mod.exports.GeneralPage
       const actions = { folders: async () => null, setPrefs: () => {} }
-      const render = () => harness.render(harness.React.createElement(Component, { roster: baseRoster, actions, run: r => r, openAdvanced: 0 }))
+      const render = (roster = baseRoster) => harness.render(harness.React.createElement(Component, { roster, actions, run: r => r, openAdvanced: 0 }))
       const switchOf = tree => findAll(tree, n => n.props?.role === 'switch' && n.props?.['aria-label'] === 'Open chat links in the sidebar browser')[0]
       return { mod, harness, render, switchOf }
     }
@@ -2526,16 +2526,19 @@ test('General settings shows the standalone desktop chat link switch and persist
       assert.equal(plugin.mod.exports.searchHits('open chat links in the sidebar browser', { roster: baseRoster }).some(h => h.id === 'chat-link-opening'), false)
       plugin.harness.unmount()
 
-      globalThis.dsBotApp = { browser: {}, dataLocation: async () => null }
+      globalThis.dsBotApp = { browser: {}, setSidebarLinkContext() {}, dataLocation: async () => null }
       const desktop = mount()
-      const first = desktop.switchOf(desktop.render())
+      const hydrated = { ...baseRoster, browser: true }
+      assert.equal(desktop.switchOf(desktop.render()), undefined, 'hidden until browser capability arrives')
+      assert.equal(desktop.mod.exports.searchHits('chat links sidebar', { roster: baseRoster }).some(h => h.id === 'chat-link-opening'), false)
+      const first = desktop.switchOf(desktop.render(hydrated))
       assert.ok(first, 'visible with the standalone desktop browser bridge')
       assert.equal(first.props['aria-checked'], true, 'defaults to the sidebar browser')
       first.props.onClick()
-      const second = desktop.switchOf(desktop.render())
+      const second = desktop.switchOf(desktop.render(hydrated))
       assert.equal(map.get('ds-bot:chat-link-opening'), 'system')
       assert.equal(second.props['aria-checked'], false)
-      assert.ok(desktop.mod.exports.searchHits('chat links sidebar', { roster: baseRoster }).some(h => h.id === 'chat-link-opening'))
+      assert.ok(desktop.mod.exports.searchHits('chat links sidebar', { roster: hydrated }).some(h => h.id === 'chat-link-opening'))
       assert.equal(desktop.mod.exports.searchHits('chat links sidebar', { roster: { ...baseRoster, browser: false } }).some(h => h.id === 'chat-link-opening'), false)
       second.props.onClick()
       assert.equal(map.get('ds-bot:chat-link-opening'), 'sidebar')

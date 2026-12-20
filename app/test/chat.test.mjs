@@ -2660,7 +2660,7 @@ test('Transcript routes chat link clicks through the live Bot context and sideba
       openVoice() {},
       clearQuote() {},
       canReferenceChat: () => false,
-      browserOpenUrl: (botId, url) => { opened.push([botId, url]); return Promise.resolve(true) },
+      browserOpenUrlResult: (botId, url) => { opened.push([botId, url]); return Promise.resolve({ ok: true }) },
       openExternalUrl: (url) => { external.push(url) },
     },
     hooks: {
