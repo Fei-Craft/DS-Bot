@@ -144,7 +144,7 @@ test('font-weight scale (400/500/600) enforces a true bidirectional ratchet agai
 })
 
 test('global modals and settings surfaces stay wrapped in OverlayBoundary in plugin and desktop shells', () => {
-  for (const rel of ['ds-bot/src/client/overlays.js', 'app/ui/src/overlays-lazy.js']) {
+  for (const rel of ['ds-bot/src/client/overlays.js', 'app/ui/src/overlays-impl.js']) {
     const abs = join(REPO, rel)
     if (!existsSync(abs)) continue
     const text = readFileSync(abs, 'utf8')
