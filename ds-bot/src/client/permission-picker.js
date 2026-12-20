@@ -62,15 +62,19 @@ export function PermissionPicker({ catalog, saved, onPick, repick = false, wide 
     if (pending === saved && (flying === undefined || flying === pending)) setPending(null)
   }, [pending, saved])
   useEffect(() => { if (disabled && isOpen) close() }, [disabled, isOpen])
+  const isOpenRef = useRef(isOpen)
+  isOpenRef.current = isOpen
+  const openMenuRef = useRef(open)
+  openMenuRef.current = open
   useEffect(() => {
     if (!openRef) return undefined
     openRef.current = () => {
       if (disabled) return
       button.current?.focus?.()
-      if (!isOpen) open()
+      if (!isOpenRef.current) openMenuRef.current?.()
     }
     return () => { openRef.current = undefined }
-  }, [openRef, disabled, isOpen, open, button])
+  }, [openRef, disabled, button])
   const send = (value) => {
     flight.current.value = value
     void Promise.resolve(onPick(value)).then(done => done !== false, () => false).then((ok) => {

@@ -734,6 +734,14 @@ export const Composer = memo(function Composer({
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
   const openFolderRef = useRef(undefined)
+  const pendingBotPickerRef = useRef(null)
+  const botModelDisabledRef = useRef(botModelDisabled)
+  botModelDisabledRef.current = botModelDisabled
+  const botControlsDisabledRef = useRef(botControlsDisabled)
+  botControlsDisabledRef.current = botControlsDisabled
+  useEffect(() => {
+    pendingBotPickerRef.current = null
+  }, [sessionId, showBotFooter])
   const seqRef = useRef(0)
   const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
@@ -1924,38 +1932,69 @@ export const Composer = memo(function Composer({
     else focus()
   }, [])
 
+  const flushPendingBotPicker = useCallback(() => {
+    const pending = pendingBotPickerRef.current
+    if (!pending) return
+    pendingBotPickerRef.current = null
+    if (pending === 'model') {
+      if (!botModelDisabledRef.current) openModelRef.current?.()
+    } else if (pending === 'permission') {
+      if (!botControlsDisabledRef.current) openPermissionRef.current?.()
+    } else if (pending === 'folder') {
+      if (!botControlsDisabledRef.current) openFolderRef.current?.()
+    }
+  }, [])
+
   const openModelPicker = useCallback(() => {
     if (isAgentChat ? disabled : botModelDisabled) return
     if (typeof openModelRef.current === 'function') {
+      pendingBotPickerRef.current = null
       openModelRef.current()
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact, [data-bot-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.()
-    triggerBtn?.click?.()
-  }, [isAgentChat, disabled, botModelDisabled])
+    if (triggerBtn) {
+      pendingBotPickerRef.current = null
+      triggerBtn.focus?.()
+      triggerBtn.click?.()
+      return
+    }
+    if (showBotFooter) pendingBotPickerRef.current = 'model'
+  }, [isAgentChat, disabled, botModelDisabled, showBotFooter])
 
   const openPermissionPicker = useCallback(() => {
     if (isAgentChat ? disabled : botControlsDisabled) return
     if (typeof openPermissionRef.current === 'function') {
+      pendingBotPickerRef.current = null
       openPermissionRef.current()
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn, [data-bot-controls] .bt-perm-trigger')
-    triggerBtn?.focus?.()
-    triggerBtn?.click?.()
-  }, [isAgentChat, disabled, botControlsDisabled])
+    if (triggerBtn) {
+      pendingBotPickerRef.current = null
+      triggerBtn.focus?.()
+      triggerBtn.click?.()
+      return
+    }
+    if (showBotFooter) pendingBotPickerRef.current = 'permission'
+  }, [isAgentChat, disabled, botControlsDisabled, showBotFooter])
 
   const openFolderPicker = useCallback(() => {
     if (botControlsDisabled) return
     if (typeof openFolderRef.current === 'function') {
+      pendingBotPickerRef.current = null
       openFolderRef.current()
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-bot-controls] .bt-folder-trigger')
-    triggerBtn?.focus?.()
-    triggerBtn?.click?.()
-  }, [botControlsDisabled])
+    if (triggerBtn) {
+      pendingBotPickerRef.current = null
+      triggerBtn.focus?.()
+      triggerBtn.click?.()
+      return
+    }
+    if (showBotFooter) pendingBotPickerRef.current = 'folder'
+  }, [botControlsDisabled, showBotFooter])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -3276,6 +3315,7 @@ export const Composer = memo(function Composer({
                 openPermissionRef,
                 openFolderRef,
                 onSelectDone: focusComposerField,
+                onReady: flushPendingBotPicker,
               })),
             trailingControls))
         : h(Fragment, null,

@@ -259,6 +259,8 @@ export function FolderMenu({
     open()
   }
 
+  const isOpenRef = useRef(isOpen)
+  isOpenRef.current = isOpen
   const openMenuRef = useRef(null)
   openMenuRef.current = openMenu
   useEffect(() => {
@@ -266,10 +268,10 @@ export function FolderMenu({
     openRef.current = () => {
       if (disabled) return
       button.current?.focus?.()
-      if (!isOpen) openMenuRef.current?.()
+      if (!isOpenRef.current) openMenuRef.current?.()
     }
     return () => { openRef.current = undefined }
-  }, [openRef, disabled, isOpen, button])
+  }, [openRef, disabled, button])
 
   const toggle = () => {
     if (disabled) return

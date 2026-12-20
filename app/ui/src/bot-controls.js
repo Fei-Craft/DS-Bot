@@ -4,7 +4,7 @@
 //   - Working folder picker (reusing `WorkingFolders`)
 // Every change persists through `actions.updateBot(bot.id, patch)` so the footer
 // stays synchronized with `DetailsDrawer` via the shared roster store.
-import { createElement as h, useCallback } from 'react'
+import { createElement as h, useCallback, useEffect, useRef } from 'react'
 import { WorkingFolders } from '../../../ds-bot/src/client/folder-menu.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ModelMenu } from '../../../ds-bot/src/client/model-menu.js'
@@ -21,7 +21,15 @@ export function BotControls({
   openPermissionRef,
   openFolderRef,
   onSelectDone,
+  onReady,
 }) {
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
+  useEffect(() => {
+    if (!bot) return
+    onReadyRef.current?.()
+  }, [bot?.id])
+
   const run = useCallback(task => Promise.resolve(task).then(
     () => true,
     (failure) => {

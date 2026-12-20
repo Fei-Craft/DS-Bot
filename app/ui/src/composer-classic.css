@@ -21,7 +21,7 @@
 .dsb-classic-chat [data-bt-composer] .bt-mic{width:32px;height:32px;border-radius:50%}
 
 /* Bot DM inline session controls: single-line pill row on desktop with ellipsis truncation. */
-.dsb-bot-controls{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0;flex:1 1 0;padding:2px 0;overflow:hidden}
+.dsb-bot-controls{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0;flex:1 1 0;padding:2px 0;overflow:hidden;container-type:inline-size}
 .dsb-bot-controls .bt-model-trigger{display:inline-flex;align-items:center;justify-content:flex-start;gap:5px;height:28px;min-height:28px;max-width:100%;min-width:0;padding:0 9px 0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;text-align:left;cursor:pointer;overflow:hidden;box-sizing:border-box;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
 .dsb-bot-controls .bt-model-trigger:hover:not(:disabled){background:var(--bt-active);color:var(--bt-ink)}
 .dsb-bot-controls .bt-model-trigger[aria-expanded=true]{background:var(--bt-active);color:var(--bt-ink)}
@@ -35,9 +35,12 @@
 .dsb-bot-controls .bt-perm-trigger .bt-model-name,
 .dsb-bot-controls .bt-folder-trigger .bt-model-name{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px;font-weight:500;color:inherit}
 .dsb-bot-controls .bt-model-copy{flex:0 1 auto;min-width:0;max-width:100%;display:inline-flex;align-items:center;justify-content:flex-start;overflow:hidden;text-align:left}
-.dsb-bot-controls .bt-model-compact-effort{flex:none;color:var(--bt-ink-3);font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap}
+.dsb-bot-controls .bt-model-compact-effort{flex:0 2 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--bt-ink-3);font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap}
 .dsb-bot-controls .bt-model-compact-effort::before{content:'· ';opacity:.7}
 .dsb-bot-controls .bt-model-caret{flex:none;opacity:.65}
+@container (max-width:380px){
+  .dsb-bot-controls .bt-model-compact-effort{display:none}
+}
 .dsb-bot-controls .bt-perm-trigger{flex:0 1 auto;max-width:156px;gap:5px}
 .dsb-bot-controls .bt-perm-trigger[data-danger]{color:var(--bt-danger);background:var(--bt-danger-soft)}
 .dsb-bot-controls .bt-perm-trigger[data-danger]:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 14%,transparent);color:var(--bt-danger)}

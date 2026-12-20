@@ -71928,6 +71928,8 @@ function FolderMenu({
     }
     open();
   };
+  const isOpenRef = (0, import_react48.useRef)(isOpen);
+  isOpenRef.current = isOpen;
   const openMenuRef = (0, import_react48.useRef)(null);
   openMenuRef.current = openMenu;
   (0, import_react48.useEffect)(() => {
@@ -71935,12 +71937,12 @@ function FolderMenu({
     openRef.current = () => {
       if (disabled) return;
       button.current?.focus?.();
-      if (!isOpen) openMenuRef.current?.();
+      if (!isOpenRef.current) openMenuRef.current?.();
     };
     return () => {
       openRef.current = void 0;
     };
-  }, [openRef, disabled, isOpen, button]);
+  }, [openRef, disabled, button]);
   const toggle = () => {
     if (disabled) return;
     if (isOpen) {
@@ -91625,17 +91627,21 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
   (0, import_react85.useEffect)(() => {
     if (disabled && isOpen) close();
   }, [disabled, isOpen]);
+  const isOpenRef = (0, import_react85.useRef)(isOpen);
+  isOpenRef.current = isOpen;
+  const openMenuRef = (0, import_react85.useRef)(open);
+  openMenuRef.current = open;
   (0, import_react85.useEffect)(() => {
     if (!openRef) return void 0;
     openRef.current = () => {
       if (disabled) return;
       button.current?.focus?.();
-      if (!isOpen) open();
+      if (!isOpenRef.current) openMenuRef.current?.();
     };
     return () => {
       openRef.current = void 0;
     };
-  }, [openRef, disabled, isOpen, open, button]);
+  }, [openRef, disabled, button]);
   const send = (value) => {
     flight.current.value = value;
     void Promise.resolve(onPick(value)).then((done) => done !== false, () => false).then((ok) => {

@@ -192,7 +192,7 @@ sandbox.globalThis = sandbox
 runInNewContext(outputFiles[0].text, sandbox)
 const mod = sandbox.module.exports
 
-function mount(Component, initialProps) {
+function mount(Component, initialProps, options = {}) {
   const fibers = new Map()
   let props = initialProps
   const runTree = (node, path) => {
@@ -202,6 +202,7 @@ function mount(Component, initialProps) {
       return runTree({ type: node.type.type, props: node.props }, path)
     }
     if (typeof node.type === 'function') {
+      if (options.suspend?.(node.type)) return null
       const key = `${path}:${node.type.name || 'anon'}:${node.props?.key ?? ''}`
       let fiber = fibers.get(key)
       if (!fiber) {
@@ -212,6 +213,7 @@ function mount(Component, initialProps) {
       const prev = current
       current = { fiber, effects: [] }
       let rendered
+      let effects = []
       try {
         if (node.type.prototype instanceof TestComponent) {
           const inst = fiber.instance ?? (fiber.instance = new node.type(node.props))
@@ -221,11 +223,12 @@ function mount(Component, initialProps) {
           rendered = node.type(node.props)
         }
       } finally {
-        const effects = current.effects
+        effects = current.effects
         current = prev
-        for (const fn of effects) fn()
       }
-      return runTree(rendered, key)
+      const tree = runTree(rendered, key)
+      for (const fn of effects) fn()
+      return tree
     }
     if (node.type === 'textarea' && node.props?.ref && typeof node.props.ref === 'object') {
       node.props.ref.current = field
@@ -616,4 +619,86 @@ test('Bot DM slash commands /model, /permission, and /folder open inline popover
     openTrigger?.props.onClick()
     tree = dmMounted.render()
   }
+})
+
+test('PermissionPicker and FolderMenu keep openRef handler stable across open/close toggles', () => {
+  const roster = makeRoster()
+  const actions = makeActions()
+  const openPermissionRef = { current: undefined }
+  const openFolderRef = { current: undefined }
+  const mounted = mount(mod.BotControls, {
+    bot: roster.byId['bot-research'],
+    roster,
+    actions,
+    openPermissionRef,
+    openFolderRef,
+  })
+  let tree = mounted.render()
+  const initialPermOpen = openPermissionRef.current
+  const initialFolderOpen = openFolderRef.current
+  assert.equal(typeof initialPermOpen, 'function')
+  assert.equal(typeof initialFolderOpen, 'function')
+
+  // Open and close PermissionPicker
+  initialPermOpen()
+  tree = mounted.render()
+  assert.ok(findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-perm-menu')))
+  assert.equal(openPermissionRef.current, initialPermOpen, 'PermissionPicker openRef stays stable when opened')
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-perm-trigger')).props.onClick()
+  tree = mounted.render()
+  assert.equal(openPermissionRef.current, initialPermOpen, 'PermissionPicker openRef stays stable when closed')
+
+  // Open and close FolderMenu
+  initialFolderOpen()
+  tree = mounted.render()
+  assert.ok(findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')))
+  assert.equal(openFolderRef.current, initialFolderOpen, 'FolderMenu openRef stays stable when opened')
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
+  tree = mounted.render()
+  assert.equal(openFolderRef.current, initialFolderOpen, 'FolderMenu openRef stays stable when closed')
+})
+
+test('cold-start Bot DM slash command queues and opens once lazy BotControls finishes mounting', async () => {
+  const roster = makeRoster()
+  const actions = makeActions()
+  let suspended = true
+  const dmMounted = mount(mod.Composer, {
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }, {
+    suspend: fn => suspended && fn.name === 'BotControls',
+  })
+
+  // Initial render while BotControls lazy chunk is still suspended (fallback: null)
+  let tree = dmMounted.render()
+  assert.equal(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), undefined)
+
+  // Trigger `/folder` before BotControls has mounted
+  const textarea = findOne(tree, n => n.type === 'textarea')
+  textarea.props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+  tree = dmMounted.render()
+  const option = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes('/folder'))
+  assert.ok(option, 'slash menu still offers /folder during cold start')
+  option.props.onClick()
+  await Promise.resolve()
+  tree = dmMounted.render()
+  assert.equal(findOne(tree, n => n.type === 'textarea').props.value, '', 'draft is cleared')
+  assert.equal(findOne(tree, n => n.props?.role === 'menu'), undefined, 'no menu yet while BotControls chunk is still loading')
+
+  // Lazy chunk resolves and BotControls mounts -> queued /folder picker opens immediately
+  suspended = false
+  dmMounted.render()
+  tree = dmMounted.render()
+  assert.ok(
+    findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')),
+    'queued /folder popover opens automatically once BotControls mounts',
+  )
 })
