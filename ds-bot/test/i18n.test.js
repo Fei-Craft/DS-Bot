@@ -159,19 +159,24 @@ test('ensureLocale retries transient failures with incrementing ?retry=N busting
 
 test('every literal the client translates has an entry in all supported locales', async () => {
   await loadAllLocales()
-  const dirs = [
-    new URL('../src/client/', import.meta.url),
-    new URL('../src/shared/', import.meta.url),
+  const roots = [
+    { label: 'client', dir: new URL('../src/client/', import.meta.url), skip: name => name.startsWith('locales/') },
+    { label: 'shared', dir: new URL('../src/shared/', import.meta.url), skip: () => false },
+    { label: 'app-ui', dir: new URL('../../app/ui/src/', import.meta.url), skip: () => false },
   ]
   const missing = []
   const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
-  for (const dir of dirs) {
-    for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
+  for (const { label, dir, skip } of roots) {
+    let entries
+    try { entries = readdirSync(dir, { recursive: true }) } catch { continue }
+    for (const raw of entries) {
+      const name = String(raw).replaceAll('\\', '/')
+      if (!name.endsWith('.js') || skip(name)) continue
       const text = readFileSync(new URL(name, dir), 'utf8')
       for (const match of text.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
         const key = match[2].replace(/\\'/g, "'")
         for (const loc of locales) {
-          if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${name}: ${key}`)
+          if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${label}/${name}: ${key}`)
         }
       }
     }
