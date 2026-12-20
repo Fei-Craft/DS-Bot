@@ -405,9 +405,10 @@ export function Composer({
     setPendingSelection({ start: next.length, end: next.length })
   })
   const listening = voice.state === 'listening'
-  const voiceBusy = voice.state === 'requesting' || voice.state === 'finishing'
+  const voiceBusy = voice.state === 'requesting' || voice.state === 'starting' || voice.state === 'finishing'
   const dictating = listening || voiceBusy
   const voiceStatus = listening ? t('Listening… Tap the mic to finish.')
+    : voice.state === 'starting' ? t('Starting voice input…')
     : voice.state === 'finishing' ? t('Transcribing…')
     : null
   const voiceError = voice.state === 'permission-denied' ? t('Microphone permission denied. Tap the mic to try again.')

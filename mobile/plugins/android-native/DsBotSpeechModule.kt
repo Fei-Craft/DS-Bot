@@ -17,6 +17,7 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
   ReactContextBaseJavaModule(context), LifecycleEventListener {
   companion object {
     const val NAME = "DsBotSpeech"
+    private const val READY_EVENT = "DsBotSpeechReady"
   }
 
   private var session: Session? = null
@@ -37,7 +38,7 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun start(promise: Promise) = onMainThread {
+  fun start(requestId: String, promise: Promise) = onMainThread {
     if (context.lifecycleState != LifecycleState.RESUMED) {
       promise.resolve(null)
       return@onMainThread
@@ -52,7 +53,7 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     }
 
     val next = try {
-      Session(SpeechRecognizer.createSpeechRecognizer(context), promise)
+      Session(SpeechRecognizer.createSpeechRecognizer(context), requestId, promise)
     } catch (err: RuntimeException) {
       promise.reject("failed", err)
       return@onMainThread
@@ -94,7 +95,11 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     super.invalidate()
   }
 
-  private inner class Session(val recognizer: SpeechRecognizer, private val promise: Promise) : RecognitionListener {
+  private inner class Session(
+    val recognizer: SpeechRecognizer,
+    private val requestId: String,
+    private val promise: Promise,
+  ) : RecognitionListener {
     private fun close(): Boolean {
       if (session !== this) return false
       session = null
@@ -123,7 +128,11 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
       })
     }
 
-    override fun onReadyForSpeech(params: Bundle?) = Unit
+    override fun onReadyForSpeech(params: Bundle?) {
+      if (session === this && context.hasActiveReactInstance()) {
+        context.emitDeviceEvent(READY_EVENT, requestId)
+      }
+    }
     override fun onBeginningOfSpeech() = Unit
     override fun onRmsChanged(rmsdB: Float) = Unit
     override fun onBufferReceived(buffer: ByteArray?) = Unit

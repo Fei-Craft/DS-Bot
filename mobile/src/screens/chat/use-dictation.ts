@@ -1,16 +1,18 @@
 import { useFocusEffect } from '@react-navigation/native'
 import { useCallback, useRef, useState } from 'react'
-import { NativeModules, PermissionsAndroid, Platform } from 'react-native'
+import { DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native'
 import { runDictation, type DictationError } from './dictation.ts'
 
 type NativeSpeech = {
   isAvailable(): Promise<boolean>
-  start(): Promise<string | null>
+  start(requestId: string): Promise<string | null>
   stop(): void
   cancel(): void
 }
 
-type DictationState = 'idle' | 'requesting' | 'listening' | 'finishing' | DictationError
+type DictationState = 'idle' | 'requesting' | 'starting' | 'listening' | 'finishing' | DictationError
+
+let nextRequestId = 0
 
 export function useDictation(onTranscript: (text: string) => void) {
   const speech = Platform.OS === 'android' ? NativeModules.DsBotSpeech as NativeSpeech | undefined : undefined
@@ -43,9 +45,19 @@ export function useDictation(onTranscript: (text: string) => void) {
     const outcome = await runDictation({
       isAvailable: () => speech?.isAvailable() ?? Promise.resolve(false),
       requestPermission: () => PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO),
-      transcribe: () => {
-        setState('listening')
-        return speech?.start() ?? Promise.resolve(null)
+      transcribe: async () => {
+        if (speech === undefined) return null
+        setState('starting')
+        const requestId = String(++nextRequestId)
+        const ready = DeviceEventEmitter.addListener('DsBotSpeechReady', (id: string) => {
+          if (id !== requestId || active.current !== request) return
+          setState(current => current === 'starting' ? 'listening' : current)
+        })
+        try {
+          return await speech.start(requestId)
+        } finally {
+          ready.remove()
+        }
       },
       signal: request.signal,
     })

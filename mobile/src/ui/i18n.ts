@@ -86,6 +86,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Message {name}': '发消息给 {name}',
   'Start voice input': '开始语音输入',
   'Finish voice input': '结束语音输入',
+  'Starting voice input…': '正在启动语音输入…',
   'Listening… Tap the mic to finish.': '正在听写… 点击麦克风结束。',
   'Microphone permission denied. Tap the mic to try again.': '麦克风权限未获允许。点击麦克风重试。',
   'Allow microphone access in Android Settings to use voice input.': '请在 Android 设置中允许使用麦克风后再试。',

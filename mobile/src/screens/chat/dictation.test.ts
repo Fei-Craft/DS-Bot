@@ -18,6 +18,13 @@ test('leaving the chat aborts recognition without changing draft text', () => {
   assert.match(hook, /active\.current\.abort\(\)\s*speech\?\.cancel\(\)/)
 })
 
+test('Listening requires a native ready event for the active dictation request', () => {
+  const hook = read('./use-dictation.ts')
+  assert.match(hook, /setState\('starting'\)[\s\S]*addListener\('DsBotSpeechReady'[\s\S]*id !== requestId \|\| active\.current !== request[\s\S]*\? 'listening' : current[\s\S]*speech\.start\(requestId\)/)
+  assert.match(read('../../../plugins/android-native/DsBotSpeechModule.kt'),
+    /override fun onReadyForSpeech\(params: Bundle\?\) \{\s*if \(session === this && context\.hasActiveReactInstance\(\)\) \{\s*context\.emitDeviceEvent\(READY_EVENT, requestId\)/)
+})
+
 test('dictation appends to the current draft without trimming any typed text', () => {
   assert.equal(appendTranscript('  Draft edited while listening', '  hello world  '), '  Draft edited while listening hello world')
   assert.equal(appendTranscript('Draft\n', 'hello'), 'Draft\nhello')
