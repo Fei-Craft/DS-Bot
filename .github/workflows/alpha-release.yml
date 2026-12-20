@@ -891,8 +891,9 @@ jobs:
           set -euo pipefail
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/attach/*
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/*
-          gh release edit "$ALPHA_TAG" --notes-file "$RUNNER_TEMP/body.md"
       - name: Attest Alpha macOS x64 archive provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ runner.temp }}/packages/DS-Bot-*-mac-x64.zip
+      - name: Refresh the download table on the Alpha release
+        run: gh release edit "$ALPHA_TAG" --notes-file "$RUNNER_TEMP/body.md"
