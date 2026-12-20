@@ -3507,6 +3507,10 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "已忽略 plugin.json 中的未知字段$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效技能$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效的 MCP 服务$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过不受支持的 SSE 服务$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -8273,6 +8277,10 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json の不明なフィールドを無視しました$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "無効なスキルをスキップしました$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "無効な MCP サーバーをスキップしました$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "未対応の SSE サーバーをスキップしました$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -13008,6 +13016,10 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json의 알 수 없는 필드를 무시했습니다$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 스킬을 건너뛰었습니다$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "지원되지 않는 SSE 서버를 건너뛰었습니다$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -17744,6 +17756,10 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Se ignoró un campo desconocido de plugin.json$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió una habilidad no válida$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP no válido$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor SSE no compatible$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -22436,6 +22452,10 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Champ inconnu de plugin.json ignoré$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Compétence invalide ignorée$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP invalide ignoré$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur SSE non pris en charge ignoré$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -27171,6 +27191,10 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Unbekanntes plugin.json-Feld ignoriert$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen Skill übersprungen$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen MCP-Server übersprungen$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Nicht unterstützten SSE-Server übersprungen$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],

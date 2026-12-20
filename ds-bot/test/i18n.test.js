@@ -263,6 +263,29 @@ test('copy follows the DSH language across all locales and stays English without
   assert.equal(hostText('A Bot named Writer already exists'), 'A Bot named Writer already exists')
 })
 
+test('plugin preview diagnostics localize with or without a component label', () => {
+  const messages = [
+    'Ignored unknown plugin.json field', 'Skipped invalid skill',
+    'Skipped invalid MCP server', 'Skipped unsupported SSE server',
+  ]
+  const mock = fakeLocale('en')
+  const off = installLocale(mock)
+  try {
+    for (const message of messages) assert.equal(hostText(message + ' (demo-1)'), message + ' (demo-1)')
+    for (const lang of ['de', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
+      mock.setActive(lang)
+      for (const message of messages) {
+        const translated = hostText(message)
+        assert.notEqual(translated, message, lang)
+        assert.equal(hostText(message + ' (demo-1)'), translated + ' (demo-1)', lang)
+      }
+      assert.equal(hostText('Skipped invalid skill (not a label)'), 'Skipped invalid skill (not a label)', lang)
+    }
+  } finally {
+    off()
+  }
+})
+
 test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   const hostTables = {
     ja: HOST_ERRORS_JA,
