@@ -524,6 +524,12 @@ jobs:
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -euo pipefail
+          # Apply review/override on the verified release HEAD so PR merge guard passes for
+          # maintainer-dispatched auto_publish runs (requires RELEASE_BOT_TOKEN with admin/maintain
+          # permission; re-applying after push binds the labeled event to $HEAD_SHA).
+          gh pr edit "$PR_NUMBER" --remove-label "review/override" >/dev/null 2>&1 || true
+          gh pr edit "$PR_NUMBER" --add-label "review/override"
+
           # Wait briefly for GitHub Actions check runs to register on the newly created PR
           # before invoking --watch, avoiding a race where 0 checks exits immediately.
           checks_seen=false

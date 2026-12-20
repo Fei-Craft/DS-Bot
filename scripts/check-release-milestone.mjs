@@ -1737,12 +1737,104 @@ async function fetchRepoJsonContent({ base, repoSlug, filePath, ref, token, allo
   }
 }
 
+/**
+ * Pure check for whether a GitHub collaborator permission response grants repository maintainer
+ * authority (`admin` or `maintain` role). Also honors personal-repo owner matching (for org repos
+ * such as `Fei-Craft/DS-Bot`, actors resolve via the collaborator permission check).
+ */
+export function isMaintainerPermission({ actor = '', repoOwner = '', permissionData = null } = {}) {
+  const actorLower = String(actor || '').trim().toLowerCase()
+  if (!actorLower) return false
+  const ownerLower = String(repoOwner || '').trim().toLowerCase()
+  if (ownerLower && actorLower === ownerLower) return true
+  const role = String(permissionData?.role_name || '').trim().toLowerCase()
+  return permissionData?.permission === 'admin' || role === 'admin' || role === 'maintain'
+}
+
+/**
+ * Inspect GitHub issue timeline/events to find the latest actor who applied `targetLabel`.
+ * When `requireAfterHeadCommit` is true (used for `review/override`), fails closed unless:
+ * - the latest `labeled` event has a valid `created_at` timestamp and was not later unlabeled,
+ * - no `committed`, `head_ref_force_pushed`, or `base_ref_changed` event occurred after it
+ *   (by timeline order or server timestamp), and
+ * - when `headSha` is provided, a `committed` event matching `headSha` appears strictly before
+ *   the `labeled` event.
+ */
+export function findValidLabelActorFromTimeline({
+  events = [],
+  targetLabel = '',
+  headSha = '',
+  requireAfterHeadCommit = false,
+} = {}) {
+  const targetLower = String(targetLabel || '').trim().toLowerCase()
+  if (!targetLower || !Array.isArray(events)) {
+    return { ok: false, actor: null, reason: 'missing-label-event' }
+  }
+
+  let lastLabeledIdx = -1
+  let lastActor = null
+  let lastLabeledTs = NaN
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]
+    const evName = String(ev?.event || '')
+    const labelName = String(ev?.label?.name ?? '').trim().toLowerCase()
+    if (evName === 'labeled' && labelName === targetLower) {
+      lastLabeledIdx = i
+      lastActor = ev.actor?.login || null
+      lastLabeledTs = Date.parse(ev.created_at || '')
+    } else if (evName === 'unlabeled' && labelName === targetLower) {
+      lastLabeledIdx = -1
+      lastActor = null
+      lastLabeledTs = NaN
+    }
+  }
+
+  if (!lastActor || lastLabeledIdx < 0) {
+    return { ok: false, actor: null, reason: 'missing-label-event' }
+  }
+
+  if (requireAfterHeadCommit) {
+    if (!Number.isFinite(lastLabeledTs)) {
+      return { ok: false, actor: lastActor, reason: 'missing-label-timestamp' }
+    }
+    const normalizedHead = String(headSha || '').trim().toLowerCase()
+    let headCommitIdx = -1
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]
+      const evName = String(ev?.event || '')
+      if (evName === 'base_ref_changed' || evName === 'head_ref_force_pushed') {
+        const evTs = Date.parse(ev.created_at || '')
+        if (i > lastLabeledIdx || (Number.isFinite(evTs) && evTs >= lastLabeledTs)) {
+          return { ok: false, actor: lastActor, reason: 'invalidated-by-pr-mutation' }
+        }
+      } else if (evName === 'committed') {
+        if (i > lastLabeledIdx) {
+          return { ok: false, actor: lastActor, reason: 'commit-after-label' }
+        }
+        const sha = String(ev.sha || ev.commit_id || '').trim().toLowerCase()
+        if (normalizedHead && sha === normalizedHead) {
+          headCommitIdx = i
+        }
+      }
+    }
+
+    if (normalizedHead && (headCommitIdx < 0 || headCommitIdx >= lastLabeledIdx)) {
+      return { ok: false, actor: lastActor, reason: 'head-commit-not-before-label' }
+    }
+  }
+
+  return { ok: true, actor: lastActor, reason: 'ok' }
+}
+
 async function verifyMaintainerLabelViaApi({
   base,
   repo,
   prNumber,
   prLabels,
+  headSha = '',
   targetLabel,
+  requireAfterHeadCommit = false,
   token,
   allowedOrigin,
   fetchImpl,
@@ -1753,24 +1845,23 @@ async function verifyMaintainerLabelViaApi({
   if (!hasLabel) return false
   try {
     const events = await paginateGitHub(
-      `${base}/repos/${repo}/issues/${String(prNumber)}/events?per_page=100`,
+      `${base}/repos/${repo}/issues/${String(prNumber)}/timeline?per_page=100`,
       { token, fetchImpl },
     )
-    let lastActor = null
-    for (const ev of events) {
-      if (ev?.event === 'labeled' && String(ev.label?.name ?? '').trim().toLowerCase() === targetLabel) {
-        lastActor = ev.actor?.login || null
-      }
-    }
-    if (!lastActor) return false
+    const timelineCheck = findValidLabelActorFromTimeline({
+      events,
+      targetLabel,
+      headSha,
+      requireAfterHeadCommit,
+    })
+    if (!timelineCheck.ok || !timelineCheck.actor) return false
     const repoOwner = String(repo.split('/')[0] || '')
-    if (repoOwner && lastActor.toLowerCase() === repoOwner.toLowerCase()) return true
+    if (isMaintainerPermission({ actor: timelineCheck.actor, repoOwner })) return true
     const { data: perm } = await fetchJson(
-      `${base}/repos/${repo}/collaborators/${encodeURIComponent(lastActor)}/permission`,
+      `${base}/repos/${repo}/collaborators/${encodeURIComponent(timelineCheck.actor)}/permission`,
       { token, allowedOrigin, fetchImpl },
     )
-    const role = String(perm?.role_name || '').toLowerCase()
-    return perm?.permission === 'admin' || role === 'admin' || role === 'maintain'
+    return isMaintainerPermission({ actor: timelineCheck.actor, repoOwner, permissionData: perm })
   } catch {
     return false
   }
@@ -1805,7 +1896,9 @@ export async function runPrMergeGuard({
       repo,
       prNumber,
       prLabels,
+      headSha: String(pr?.head?.sha || ''),
       targetLabel: REVIEW_OVERRIDE_LABEL,
+      requireAfterHeadCommit: true,
       token,
       allowedOrigin,
       fetchImpl,

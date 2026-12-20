@@ -222,7 +222,7 @@ describe('CI workflow separation and path classification', () => {
     assert.match(triageScript, /base_ref_changed/, 'pr-triage-labels.yml must durably reject approvals predating base_ref_changed')
     assert.doesNotMatch(triageScript, /const REVIEWED_BY_LABELS\s*=/u, 'pr-triage-labels.yml must not use a static REVIEWED_BY_LABELS removal list')
     assert.match(triageScript, /startsWith\((?:REVIEWED_BY_PREFIX|'reviewed-by\/')\)/u, 'pr-triage-labels.yml must dynamically match reviewed-by/ prefix labels')
-    assert.equal((triageScript.match(/\.\.\.getReviewedByLabels\(current\)/gu) || []).length, 3, 'pr-triage-labels.yml must dynamically clear reviewed-by/* labels on base retarget, synchronize invalidation, and review/re-review')
+    assert.equal((triageScript.match(/\.\.\.getReviewedByLabels\(current\)/gu) || []).length, 4, 'pr-triage-labels.yml must dynamically clear reviewed-by/* labels on base retarget, synchronize invalidation (including standalone review/override), and review/re-review')
     assert.equal(triageWf.jobs['pr-merge-guard'], undefined, 'pr-merge-guard must live in its own workflow file')
 
     // Isolated pr-merge-guard.yml: no issue_comment/pull_request_review triggers, handles all milestone lifecycle events (including deleted), distinct job vs status context names.
@@ -1525,9 +1525,9 @@ describe('CI workflow separation and path classification', () => {
       return { remaining: [...labels], removed, added }
     }
 
-    const baseLabels = ['agent/codex', 'review/approved', ...customReviewedByLabels]
+    const baseLabels = ['agent/codex', 'review/approved', 'review/override', ...customReviewedByLabels]
 
-    // 1. Base branch retarget
+    // 1. Base branch retarget strips review/approved, review/override, and all custom reviewed-by/*
     const retarget = await runScenario(
       'pull_request_target',
       {
@@ -1538,11 +1538,36 @@ describe('CI workflow separation and path classification', () => {
       baseLabels,
     )
     assert.deepEqual(retarget.remaining.sort(), ['agent/codex', 'review/re-review'])
+    assert.ok(retarget.removed.includes('review/override'), 'base retarget must strip review/override')
     for (const lbl of customReviewedByLabels) {
       assert.ok(retarget.removed.includes(lbl), `base retarget must strip ${lbl}`)
     }
 
-    // 2. Synchronize invalidation
+    // 1b. Standalone review/override (without review/approved) is also stripped on base retarget
+    const retargetStandaloneOverride = await runScenario(
+      'pull_request_target',
+      {
+        action: 'edited',
+        changes: { base: { ref: { from: 'dev' } } },
+        pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+      },
+      ['agent/codex', 'review/override', 'reviewed-by/gemini-4-neon'],
+    )
+    assert.deepEqual(retargetStandaloneOverride.remaining.sort(), ['agent/codex', 'review/re-review'])
+
+    // 1c. review/override paired with review/needs-decision strips override without adding conflicting review/re-review
+    const retargetNeedsDecisionWithOverride = await runScenario(
+      'pull_request_target',
+      {
+        action: 'edited',
+        changes: { base: { ref: { from: 'dev' } } },
+        pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+      },
+      ['agent/codex', 'review/needs-decision', 'review/override', 'reviewed-by/gemini-4-neon'],
+    )
+    assert.deepEqual(retargetNeedsDecisionWithOverride.remaining.sort(), ['agent/codex', 'review/needs-decision'])
+
+    // 2. Synchronize invalidation strips review/approved, review/override, and all custom reviewed-by/*
     const sync = await runScenario(
       'pull_request_target',
       {
@@ -1552,11 +1577,34 @@ describe('CI workflow separation and path classification', () => {
       baseLabels,
     )
     assert.deepEqual(sync.remaining.sort(), ['agent/codex', 'review/re-review'])
+    assert.ok(sync.removed.includes('review/override'), 'synchronize invalidation must strip review/override')
     for (const lbl of customReviewedByLabels) {
       assert.ok(sync.removed.includes(lbl), `synchronize invalidation must strip ${lbl}`)
     }
 
-    // 3. Explicit Review: re-review comment
+    // 2b. Standalone review/override is stripped on synchronize (new commits)
+    const syncStandaloneOverride = await runScenario(
+      'pull_request_target',
+      {
+        action: 'synchronize',
+        pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+      },
+      ['agent/codex', 'review/override', 'reviewed-by/gemini-4-neon'],
+    )
+    assert.deepEqual(syncStandaloneOverride.remaining.sort(), ['agent/codex', 'review/re-review'])
+
+    // 2c. review/needs-decision without review/override stays intentionally sticky on synchronize
+    const syncNeedsDecisionSticky = await runScenario(
+      'pull_request_target',
+      {
+        action: 'synchronize',
+        pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+      },
+      ['agent/codex', 'review/needs-decision', 'reviewed-by/gemini-4-neon'],
+    )
+    assert.deepEqual(syncNeedsDecisionSticky.remaining.sort(), ['agent/codex', 'review/needs-decision', 'reviewed-by/gemini-4-neon'])
+
+    // 3. Explicit Review: re-review comment strips review/override and all custom reviewed-by/*
     const reReviewComment = await runScenario(
       'issue_comment',
       {
@@ -1571,8 +1619,25 @@ describe('CI workflow separation and path classification', () => {
       baseLabels,
     )
     assert.deepEqual(reReviewComment.remaining.sort(), ['agent/codex', 'review/re-review'])
+    assert.ok(reReviewComment.removed.includes('review/override'), 'review/re-review comment must strip review/override')
     for (const lbl of customReviewedByLabels) {
       assert.ok(reReviewComment.removed.includes(lbl), `review/re-review comment must strip ${lbl}`)
     }
+
+    // 4. Contract checks on pr-merge-guard.yml and cut-release.yml
+    const guardWf = loadWorkflow('pr-merge-guard.yml')
+    const guardScript = guardWf.jobs['evaluate-merge-guard'].steps.find((s) => s.with?.script)?.with?.script || ''
+    assert.match(guardScript, /findValidLabelActorFromTimeline/u)
+    assert.match(guardScript, /isMaintainerPermission/u)
+    assert.match(guardScript, /listEventsForTimeline/u)
+    assert.match(guardScript, /requireAfterHeadCommit:\s*true/u)
+    assert.match(guardScript, /context\.payload\.action === 'synchronize'/u)
+
+    const cutReleaseWf = loadWorkflow('cut-release.yml')
+    const autoPublishStep = cutReleaseWf.jobs['cut-release'].steps.find((s) => String(s.if || '').includes('inputs.auto_publish'))
+    assert.ok(autoPublishStep?.run, 'cut-release.yml must define auto_publish step')
+    const addOverrideIdx = autoPublishStep.run.indexOf('--add-label "review/override"')
+    const watchChecksIdx = autoPublishStep.run.indexOf('gh pr checks "$PR_NUMBER" --watch')
+    assert.ok(addOverrideIdx >= 0 && watchChecksIdx > addOverrideIdx, 'cut-release.yml auto_publish must apply review/override before watching PR checks')
   })
 })

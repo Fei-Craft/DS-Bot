@@ -55,7 +55,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 | Flow | `maintainer` waits for the maintainer · `needs-info` waits for the reporter · `upstream` the cause is in DSH or another plugin · `duplicate` · `auto-found` found by automated testing · `good first issue` · `do-not-close` exempt from auto-close |
 | Release & Guard | `needs-product-ok` holds user-visible PR for product sign-off · `ui-slot-approved` maintainer sign-off for UI guard changes · `ci/full-package` opt-in packaging CI · `release/hotfix` · `release-blocker` |
 | PR Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other` (which AI agent opened the PR) |
-| PR Review | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review` (mutually exclusive) · `review/override` (maintainer-verified emergency override for `PR merge guard`) · `reviewed-by/<agent>` (which AI agent reviewed the PR; cleared dynamically on invalidation) |
+| PR Review | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review` (mutually exclusive) · `review/override` (maintainer-verified, head-SHA-bound emergency override for `PR merge guard`; cleared on new commits, base retarget, or `review/re-review`, and applied by `cut-release.yml` when `auto_publish=true` using an admin/maintain `RELEASE_BOT_TOKEN`) · `reviewed-by/<agent>` (which AI agent reviewed the PR; cleared dynamically on invalidation) |
 
 An issue that spans several areas, or none, gets no area label.
 

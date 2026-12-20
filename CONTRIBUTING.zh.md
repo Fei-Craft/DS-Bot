@@ -55,7 +55,7 @@
 | 流程 | `maintainer` 等维护者 · `needs-info` 等报告人 · `upstream` 原因在 DSH 或其他插件 · `duplicate` · `auto-found` 自动测试发现 · `good first issue` · `do-not-close` 免自动关闭 |
 | 发版与门禁 | `needs-product-ok` 用户可见改动待产品验收 · `ui-slot-approved` UI 门禁变更维护者签字 · `ci/full-package` 按需触发全量打包 CI · `release/hotfix` · `release-blocker` |
 | PR 制作 Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other`（哪个 AI Agent 开的 PR） |
-| PR 审查状态 | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review`（互斥）· `review/override`（维护者权限校验通过的 `PR merge guard` 紧急绕过标签）· `reviewed-by/<agent>`（哪个 AI Agent 做的独立审查；失效时自动按前缀清空） |
+| PR 审查状态 | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review`（互斥）· `review/override`（维护者权限校验且绑定当前 head SHA 的 `PR merge guard` 紧急绕过标签；新提交、改靶或 `review/re-review` 时自动清除，`cut-release.yml` 在 `auto_publish=true` 时由具备 admin/maintain 权限的 `RELEASE_BOT_TOKEN` 自动添加）· `reviewed-by/<agent>`（哪个 AI Agent 做的独立审查；失效时自动按前缀清空） |
 
 跨多个领域或不属于任何领域的 Issue，不打领域标签。
 

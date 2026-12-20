@@ -67,35 +67,36 @@ jobs:
               UI_SLOT_APPROVED_LABEL,
               collectPrTouchedPaths,
               evaluatePrMergeGuard,
+              findValidLabelActorFromTimeline,
+              isMaintainerPermission,
             } = await import(pathToFileURL(guardPath).href);
 
-            async function verifyMaintainerLabel(pr, targetLabel) {
+            async function verifyMaintainerLabel(pr, targetLabel, { requireAfterHeadCommit = false } = {}) {
               const targetLower = String(targetLabel || '').toLowerCase();
               const hasLabel = (pr.labels || []).some(
                 (l) => String(l?.name || '').toLowerCase() === targetLower,
               );
               if (!hasLabel) return false;
-              const events = await github.paginate(github.rest.issues.listEvents, {
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
                 owner,
                 repo,
                 issue_number: pr.number,
                 per_page: 100,
               });
-              let lastActor = null;
-              for (const ev of events) {
-                if (ev.event === 'labeled' && String(ev.label?.name || '').toLowerCase() === targetLower) {
-                  lastActor = ev.actor?.login || null;
-                }
-              }
-              if (!lastActor) return false;
-              if (lastActor.toLowerCase() === owner.toLowerCase()) return true;
+              const timelineCheck = findValidLabelActorFromTimeline({
+                events,
+                targetLabel: targetLower,
+                headSha: String(pr.head?.sha || ''),
+                requireAfterHeadCommit,
+              });
+              if (!timelineCheck.ok || !timelineCheck.actor) return false;
+              if (isMaintainerPermission({ actor: timelineCheck.actor, repoOwner: owner })) return true;
               const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
                 owner,
                 repo,
-                username: lastActor,
+                username: timelineCheck.actor,
               });
-              const role = String(perm?.role_name || '').toLowerCase();
-              return perm?.permission === 'admin' || role === 'admin' || role === 'maintain';
+              return isMaintainerPermission({ actor: timelineCheck.actor, repoOwner: owner, permissionData: perm });
             }
 
             async function verifyMaintainerUiSlotLabel(pr) {
@@ -104,7 +105,7 @@ jobs:
 
             async function verifyMaintainerReviewOverrideLabel(pr) {
               try {
-                return await verifyMaintainerLabel(pr, REVIEW_OVERRIDE_LABEL);
+                return await verifyMaintainerLabel(pr, REVIEW_OVERRIDE_LABEL, { requireAfterHeadCommit: true });
               } catch (err) {
                 core.warning(
                   `PR #${pr.number}: failed to verify ${REVIEW_OVERRIDE_LABEL} actor (${err?.message || err}); failing closed.`,
@@ -319,9 +320,14 @@ jobs:
                 return;
               }
 
+              // Fail closed immediately on push (synchronize) or base-branch retarget so there is
+              // no race window before pr-triage-labels.yml strips a stale review/override label.
+              const overrideInvalidatedByEvent =
+                context.payload.action === 'synchronize'
+                || (context.payload.action === 'edited' && Boolean(context.payload.changes?.base));
               const [uiGuard, reviewOverrideVerified] = await Promise.all([
                 inspectPrUiGuard(livePr),
-                verifyMaintainerReviewOverrideLabel(livePr),
+                overrideInvalidatedByEvent ? Promise.resolve(false) : verifyMaintainerReviewOverrideLabel(livePr),
               ]);
               verdict = evaluatePrMergeGuard({
                 baseRef: String(livePr.base?.ref || ''),

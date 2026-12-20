@@ -15,6 +15,8 @@ import {
   extractClosingIssueNumbers,
   extractEffectiveClosingIssueNumbers,
   findMilestoneForVersion,
+  findValidLabelActorFromTimeline,
+  isMaintainerPermission,
   markdownCodeLineMask,
   parseSemver,
   resolveActiveDevMilestone,
@@ -774,25 +776,67 @@ describe('release milestone gate', () => {
         }))
         return
       }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/204') {
+        res.end(JSON.stringify({
+          number: 204,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'dev' },
+          head: { sha: 'd'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/205') {
+        res.end(JSON.stringify({
+          number: 205,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'main' },
+          head: { sha: 'e'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
       if (url.pathname.endsWith('/files')) {
         res.end(JSON.stringify([{ filename: 'README.md', status: 'modified' }]))
         return
       }
-      if (url.pathname === '/repos/acme/ds-bot/issues/201/events') {
+      if (url.pathname === '/repos/acme/ds-bot/issues/201/timeline') {
         res.end(JSON.stringify([
-          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' } },
+          { event: 'committed', sha: 'a'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' }, created_at: '2026-12-20T10:00:00Z' },
         ]))
         return
       }
-      if (url.pathname === '/repos/acme/ds-bot/issues/202/events') {
+      if (url.pathname === '/repos/acme/ds-bot/issues/202/timeline') {
         res.end(JSON.stringify([
-          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'write-collab' } },
+          { event: 'committed', sha: 'b'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'write-collab' }, created_at: '2026-12-20T10:00:00Z' },
         ]))
         return
       }
-      if (url.pathname === '/repos/acme/ds-bot/issues/203/events') {
+      if (url.pathname === '/repos/acme/ds-bot/issues/203/timeline') {
         res.writeHead(500)
         res.end(JSON.stringify({ message: 'Internal Server Error' }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/204/timeline') {
+        // Maintainer applied review/override on an older commit, then author pushed commit d...
+        res.end(JSON.stringify([
+          { event: 'committed', sha: '1'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'committed', sha: 'd'.repeat(40) },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/205/timeline') {
+        // Maintainer applied review/override, then PR was retargeted to main.
+        res.end(JSON.stringify([
+          { event: 'committed', sha: 'e'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'base_ref_changed', created_at: '2026-12-20T10:05:00Z' },
+        ]))
         return
       }
       if (url.pathname === '/repos/acme/ds-bot/collaborators/maintainer-user/permission') {
@@ -813,6 +857,63 @@ describe('release milestone gate', () => {
       server.close()
     })
     const apiBase = `http://127.0.0.1:${String(server.address().port)}`
+
+    // Pure helper checks for timeline head-SHA binding & maintainer permission matching.
+    assert.equal(isMaintainerPermission({ actor: 'Fei2411', repoOwner: 'Fei-Craft', permissionData: { permission: 'admin', role_name: 'admin' } }), true)
+    assert.equal(isMaintainerPermission({ actor: 'maint', repoOwner: 'Fei-Craft', permissionData: { permission: 'write', role_name: 'maintain' } }), true)
+    assert.equal(isMaintainerPermission({ actor: 'writer', repoOwner: 'Fei-Craft', permissionData: { permission: 'write', role_name: 'write' } }), false)
+    assert.equal(isMaintainerPermission({ actor: 'personal-owner', repoOwner: 'personal-owner', permissionData: null }), true)
+
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'head_ref_force_pushed', created_at: '2026-12-20T10:01:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'invalidated-by-pr-mutation',
+    )
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' } },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'missing-label-timestamp',
+    )
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'unlabeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:01:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'missing-label-event',
+    )
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'old' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'new',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'head-commit-not-before-label',
+    )
 
     const maintainerOverrideRes = await runPrMergeGuard({
       prNumber: 201,
@@ -840,6 +941,24 @@ describe('release milestone gate', () => {
     })
     assert.equal(eventErrorOverrideRes.ok, false)
     assert.equal(eventErrorOverrideRes.reasons[0].code, 'review-override-unverified')
+
+    const pushedAfterOverrideRes = await runPrMergeGuard({
+      prNumber: 204,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(pushedAfterOverrideRes.ok, false)
+    assert.equal(pushedAfterOverrideRes.reasons[0].code, 'review-override-unverified')
+
+    const retargetedAfterOverrideRes = await runPrMergeGuard({
+      prNumber: 205,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(retargetedAfterOverrideRes.ok, false)
+    assert.equal(retargetedAfterOverrideRes.reasons[0].code, 'review-override-unverified')
   })
 
   it('verifies HTTP pagination, same-origin guard, dev-fixed issue detection, fork restricted-token fallback, and CLI exit codes', async (t) => {
