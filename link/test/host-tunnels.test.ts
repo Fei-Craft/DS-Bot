@@ -141,6 +141,7 @@ test('HostTunnelController enforces ready-slot quotas, replacement reservations,
 test('HostTunnelController emit backpressure drops slow tunnels and skips encoding when empty', () => {
   const dropped: Array<{ id: string; code: string | undefined }> = []
   const sentTexts: string[] = []
+  let forDeviceCalls = 0
   const socket: HostTunnelSocket = { readyState: 1 }
   const controller = new HostTunnelController<HostTunnel>({
     dropTunnel: (tunnel, code) => {
@@ -154,12 +155,77 @@ test('HostTunnelController emit backpressure drops slow tunnels and skips encodi
     handle: async () => null,
   })
 
-  // Backpressured tunnel at MAX_EMIT_PENDING is dropped immediately with SEND_FAILED.
+  // No ready tunnels: forDevice is never invoked and nothing is sent.
+  controller.emit('tick', { n: 0 }, () => {
+    forDeviceCalls += 1
+    return { n: 0 }
+  })
+  assert.equal(forDeviceCalls, 0)
+  assert.equal(sentTexts.length, 0)
+
+  // Backpressured tunnel at MAX_EMIT_PENDING is dropped immediately with SEND_FAILED
+  // without invoking forDevice or encoding.
   const slow = makeTunnel({ connectionId: 'slow', deviceId: 'dev-slow', emitPending: MAX_EMIT_PENDING })
   controller.readyTunnels.set(slow.connectionId, slow)
-  controller.emit('tick', { n: 1 })
+  controller.emit('tick', { n: 1 }, () => {
+    forDeviceCalls += 1
+    return { n: 1 }
+  })
   assert.deepEqual(dropped, [{ id: 'slow', code: 'SEND_FAILED' }])
+  assert.equal(forDeviceCalls, 0)
   assert.equal(sentTexts.length, 0)
+})
+
+test('HostTunnelController sendSecure serializes concurrent sends with monotonic counters', async () => {
+  const sentFrames: Array<{ counter: number; payload: number }> = []
+  const encryptOrder: number[] = []
+  const socket: HostTunnelSocket = { readyState: 1 }
+  const controller = new HostTunnelController<HostTunnel>({
+    dropTunnel: () => {},
+    getSocket: () => socket,
+    sendBinary: () => {},
+    sendText: (_sock, frame) => {
+      const parsed = decodeControlFrame(frame, {})
+      const relay = parsed.payload as { counter: number; ciphertext: string }
+      const codec = new SecureMessageCodec()
+      const decoded = codec.decode(fromBase64Url(relay.ciphertext))!
+      sentFrames.push({ counter: relay.counter, payload: decoded[0]! })
+    },
+    getLimits: () => ({}),
+    handle: async () => null,
+  })
+
+  let releaseGate!: () => void
+  const gate = new Promise<void>(resolve => { releaseGate = resolve })
+  const tunnel = makeTunnel({
+    connectionId: 'serial-1',
+    deviceId: 'dev-serial',
+    sendTail: gate,
+    noise: {
+      encrypt: (plaintext: Uint8Array) => {
+        encryptOrder.push(plaintext.at(-1)!)
+        return plaintext
+      },
+      decrypt: (ciphertext: Uint8Array) => ciphertext,
+      destroy: () => {},
+    } as unknown as NoiseIkSession,
+  })
+  controller.readyTunnels.set(tunnel.connectionId, tunnel)
+
+  const first = controller.sendSecure(tunnel, new Uint8Array([10]))
+  const second = controller.sendSecure(tunnel, new Uint8Array([20]))
+  await Promise.resolve()
+  assert.equal(sentFrames.length, 0)
+
+  releaseGate()
+  await Promise.all([first, second])
+
+  assert.deepEqual(encryptOrder, [10, 20])
+  assert.deepEqual(sentFrames, [
+    { counter: 0, payload: 10 },
+    { counter: 1, payload: 20 },
+  ])
+  assert.equal(tunnel.counter, 2)
 })
 
 test('HostTunnelController serve validates requests, enforces MAX_CALLS_PER_TUNNEL, and frames binary/text replies', async () => {

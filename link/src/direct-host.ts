@@ -27,11 +27,12 @@ import {
   type RelayPayload,
   type SecureHandshakePayload,
 } from './frames.ts'
-import type { HostLinkStatus, HostRequest } from './host.ts'
 import {
   HostTunnelController,
   positiveLimit,
   transitionHostStatus,
+  type HostLinkStatus,
+  type HostRequest,
   type HostTunnel,
 } from './host-tunnels.ts'
 import { deviceIdFor, fromBase64Url, toBase64Url } from './keys.ts'
