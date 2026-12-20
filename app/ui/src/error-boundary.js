@@ -47,7 +47,7 @@ export class ChatErrorBoundary extends Component {
   }
 
   componentDidUpdate() {
-    if (this.state.failed || (this.state.retryCount ?? 0) === 0) {
+    if (this.state.failed || (this.state.retryCount ?? 0) === 0 || this.props?.deferRetryReset) {
       this.clearResetTimer()
       return
     }
@@ -62,6 +62,12 @@ export class ChatErrorBoundary extends Component {
         this.setState(prev => (!prev.failed && (prev.retryCount ?? 0) > 0 ? { retryCount: 0 } : null))
       }, 0)
     }
+  }
+
+  confirmRecovery = () => {
+    this.clearResetTimer()
+    if (this._unmounted) return
+    this.setState(prev => (!prev.failed && (prev.retryCount ?? 0) > 0 ? { retryCount: 0 } : null))
   }
 
   componentWillUnmount() {

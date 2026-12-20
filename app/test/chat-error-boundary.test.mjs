@@ -805,3 +805,81 @@ test('Overlays lazy shell catches chunk-load failure, clears covering overlays, 
     console.error = origErr
   }
 })
+
+test('Overlays lazy shell escalates to Reload window when async retry rejects across a macrotask', async () => {
+  let attempts = 0
+  const { Overlays } = await loadBundledUi(`
+    export { Overlays } from './app/ui/src/overlays-shell.js'
+  `, {
+    extraPlugins: [{
+      name: 'overlays-async-retry',
+      setup(bundler) {
+        bundler.onResolve({ filter: /retryable-lazy\.js$/ }, () => ({ path: 'retryable-lazy.js', namespace: 'rl-stub' }))
+        bundler.onResolve({ filter: /overlays-lazy\.js$/ }, () => ({ path: 'overlays-lazy.js', namespace: 'ov-empty' }))
+        bundler.onResolve({ filter: /notification-watcher\.js$/ }, () => ({ path: 'notification-watcher.js', namespace: 'nw-empty' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'ov-empty' }, () => ({ contents: 'export function Overlays() { return null }', loader: 'js' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'nw-empty' }, () => ({ contents: 'export function NotificationWatcher() { return null }', loader: 'js' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'rl-stub' }, () => ({
+          contents: `
+            const React = require('react')
+            export function createChunkLoader(loaderFn, pattern) {
+              if (pattern && String(pattern).includes('overlays-lazy')) {
+                return async () => globalThis.__ovAsyncLoad()
+              }
+              return async () => loaderFn()
+            }
+            export function createRetryableLazy(loader, pick) {
+              let Lazy = React.lazy(() => loader(0).then(mod => ({ default: pick(mod) })))
+              function Wrapper(props) { return React.createElement(Lazy, props) }
+              Wrapper.reset = () => { Lazy = React.lazy(() => loader(0).then(mod => ({ default: pick(mod) }))) }
+              return Wrapper
+            }
+            export function reloadWindowSafely() {}
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+    sandboxExtras: {
+      __ovAsyncLoad: async () => {
+        attempts += 1
+        await new Promise(r => setTimeout(r, 20))
+        throw new Error(`async chunk fail #${attempts}`)
+      },
+    },
+  })
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const origErr = console.error
+  console.error = () => {}
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(Overlays, { actions: {} }))
+    })
+    await React.act(async () => {
+      await new Promise(r => setTimeout(r, 60))
+    })
+    const firstEl = container.querySelector('[data-boundary="overlays"]')
+    const firstBtn = firstEl?.querySelector('button')
+    assert.ok(firstBtn, `first async failure renders compact overlay fallback (attempts=${attempts}, html=${container.innerHTML})`)
+    assert.equal(firstBtn.textContent, 'Retry')
+    await React.act(async () => {
+      clickEl(firstBtn)
+    })
+    await React.act(async () => {
+      await new Promise(r => setTimeout(r, 60))
+    })
+    const secondEl = container.querySelector('[data-boundary="overlays"]')
+    const secondBtn = secondEl?.querySelector('button')
+    assert.ok(secondBtn, `second async failure renders compact overlay fallback (attempts=${attempts}, html=${container.innerHTML})`)
+    assert.equal(secondBtn.textContent, 'Reload window', 'retryCount must survive async Suspense suspension across macrotasks')
+    assert.equal(attempts, 2)
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    console.error = origErr
+  }
+})

@@ -3,7 +3,7 @@
 // while keeping `coversConversation` synchronous. Only chunk-load failures are
 // caught here (clearing covering overlays so `<main>` is never stranded inert);
 // runtime errors inside Overlays bubble straight to App's `Contain/closeOverlays`.
-import { Suspense, createElement as h, useEffect } from 'react'
+import { Suspense, createElement as h, useCallback, useEffect, useRef } from 'react'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 
@@ -59,17 +59,29 @@ function closeCoveringOverlays(actions) {
   actions.closeOverlay?.()
 }
 
+function LoadedSignal({ onLoaded }) {
+  useEffect(() => {
+    const id = setTimeout(() => { onLoaded?.() }, 0)
+    return () => clearTimeout(id)
+  }, [onLoaded])
+  return null
+}
+
 export function Overlays(props) {
+  const boundaryRef = useRef(null)
+  const onLoaded = useCallback(() => { boundaryRef.current?.confirmRecovery?.() }, [])
   useEffect(() => {
     // Warm notification-watcher in parallel with overlays-lazy so cold-start transitions aren't serialized.
     void loadNotificationWatcherWarm(0).catch(() => {})
   }, [])
   return h(ChatErrorBoundary, {
+    ref: boundaryRef,
     name: 'overlays',
     variant: 'compact',
     actions: props?.actions,
     shouldCatch: isChunkLoadError,
+    deferRetryReset: true,
     onError: () => closeCoveringOverlays(props?.actions),
     onRetry: () => LazyOverlays.reset(),
-  }, h(Suspense, { fallback: null }, h(LazyOverlays, props)))
+  }, h(Suspense, { fallback: null }, h(LazyOverlays, props), h(LoadedSignal, { onLoaded })))
 }
