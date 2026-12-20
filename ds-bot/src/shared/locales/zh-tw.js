@@ -1808,6 +1808,7 @@ export const ZH_TW = {
   "New browser tab": "新建瀏覽器頁",
   "Terminal": "終端機",
   "Files": "檔案樹",
+  "Start page": "開始頁",
   "Close side chat": "關閉側邊對話",
   "Delete side chat": "刪除側邊對話",
   "Ask without interrupting": "不打斷當前工作，順便問一句",

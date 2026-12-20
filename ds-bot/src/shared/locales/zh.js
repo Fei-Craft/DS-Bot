@@ -1843,6 +1843,7 @@ export const ZH = {
   'New browser tab': '新建浏览器页',
   Terminal: '终端',
   Files: '文件树',
+  'Start page': '开始页',
   'Close side chat': '关闭侧边对话',
   'Delete side chat': '删除侧边对话',
   'Ask without interrupting': '不打断当前工作，顺便问一句',
