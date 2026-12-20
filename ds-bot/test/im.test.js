@@ -369,6 +369,36 @@ test('a delegated bot post does not ride a paired person, and an empty id never 
   assert.equal(s.prompts.length, 0, 'an empty id is never paired')
   assert.equal(one.requests.length, 1, 'an empty id is not recorded as a request either')
 })
+test('legacy pairing requests with an empty or untrimmed sender id can be resolved (#3928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await add(s)
+  const [one] = Object.values(s.rt.state.im.connections)
+  // Older versions stored the platform's raw sender id, including an empty one when the
+  // sender was missing.
+  one.requests = [
+    { id: '', name: '', chatKey: 'dm-', chatKind: 'direct', at: 1 },
+    { id: ' u1 ', name: 'U1', chatKey: 'dm-u1', chatKind: 'direct', at: 2 },
+    { id: ' u2 ', name: 'U2', chatKey: 'dm-u2', chatKind: 'direct', at: 3 },
+    { id: ' u3 ', name: 'U3', chatKey: 'dm-u3', chatKind: 'direct', at: 4 },
+  ]
+  one.paired = [{ id: ' u4 ', name: 'U4', at: 5 }]
+  await s.rt.save()
+  const view = s.rt.imView().connections.find(entry => entry.id === one.id)
+  assert.deepEqual(view.requests.map(request => request.id), ['u1', 'u2', 'u3'], 'empty requests are dropped and ids trimmed')
+  assert.deepEqual(view.paired.map(peer => peer.id), ['u4'], 'paired ids are trimmed too')
+  // A new message from the same sender as an untrimmed legacy request does not duplicate it.
+  await dm(s, ' u3 ', 'hello')
+  assert.deepEqual(one.requests.map(request => request.id), ['u1', 'u2', 'u3'])
+  assert.equal(s.fake.sent.length, 0)
+  // The settings page sends the stored request id back; both allow and deny must find it.
+  await s.rt.imEndpoint('im-pair', { id: one.id, senderId: ' u1 ', allow: true })
+  assert.deepEqual(one.paired.map(peer => peer.id), ['u4', 'u1'])
+  assert.deepEqual(one.requests.map(request => request.id), ['u2', 'u3'])
+  await s.rt.imEndpoint('im-pair', { id: one.id, senderId: ' u2 ', allow: false })
+  assert.deepEqual(one.requests.map(request => request.id), ['u3'])
+  assert.deepEqual(one.paired.map(peer => peer.id), ['u4', 'u1'])
+})
 test('group pairing uses the group title, and legacy sender IDs cannot become model-visible group names', async (t) => {
   const s = await start({ platform: 'qq' })
   t.after(s.stop)

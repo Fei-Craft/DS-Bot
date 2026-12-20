@@ -181,26 +181,42 @@ export default {
       if (seenEventIds.size > SEEN_EVENT_IDS_MAX) seenEventIds.delete(seenEventIds.values().next().value)
       return true
     }
+    // Evict expired pairs, then the least recently mentioned ones, so a workspace with many
+    // active channel/bot pairs cannot grow the table or the scan without bound.
+    const pruneBotMentions = (now) => {
+      for (const [otherKey, times] of botMentionTimes) {
+        if (times.every(at => now - at >= BOT_MENTION_LONG_WINDOW_MS)) botMentionTimes.delete(otherKey)
+      }
+      while (botMentionTimes.size > BOT_MENTION_KEYS_MAX) {
+        botMentionTimes.delete(botMentionTimes.keys().next().value)
+      }
+    }
     // Keyed by the bot's own id: an incoming webhook has no user id, and the cap only applies to
-    // bot mentions, which always carry one.
+    // bot mentions, which always carry one. Returns the slot it charged so a failed hand-off can
+    // give it back, or undefined when the mention is over the limit.
     const botMentionAllowed = (channel, botId, now) => {
       const key = `${channel}|${botId}`
       const recent = (botMentionTimes.get(key) ?? []).filter(at => now - at < BOT_MENTION_LONG_WINDOW_MS)
       const burst = recent.filter(at => now - at < BOT_MENTION_WINDOW_MS).length
+      // Re-insert on every touch so the Map order is least-recently-mentioned first.
+      botMentionTimes.delete(key)
       if (burst >= BOT_MENTION_LIMIT || recent.length >= BOT_MENTION_LONG_LIMIT) {
         botMentionTimes.set(key, recent)
-        return false
+        pruneBotMentions(now)
+        return undefined
       }
       recent.push(now)
       botMentionTimes.set(key, recent)
-      // Expired pairs are dropped first; 256 channels each waking us inside the long window is
-      // not a case worth an eviction policy of its own.
-      if (botMentionTimes.size > BOT_MENTION_KEYS_MAX) {
-        for (const [otherKey, times] of botMentionTimes) {
-          if (times.every(at => now - at >= BOT_MENTION_LONG_WINDOW_MS)) botMentionTimes.delete(otherKey)
-        }
-      }
-      return true
+      pruneBotMentions(now)
+      return { key, at: now }
+    }
+    const releaseBotMention = (slot) => {
+      if (slot === undefined) return
+      const times = botMentionTimes.get(slot.key)
+      if (times === undefined) return
+      const at = times.lastIndexOf(slot.at)
+      if (at !== -1) times.splice(at, 1)
+      if (times.length === 0) botMentionTimes.delete(slot.key)
     }
 
     // Slack's events carry the channel id, never the channel's name. It is
@@ -294,20 +310,24 @@ export default {
       // Only the events that become messages take a dedupe slot. A message that is abandoned
       // before it reaches the core gives the slot back, so a redelivery can still be retried.
       if (!noteEventId(eventId)) return
-      const abandon = () => { if (typeof eventId === 'string') seenEventIds.delete(eventId) }
+      let mentionSlot
+      const abandon = () => {
+        if (typeof eventId === 'string') seenEventIds.delete(eventId)
+        releaseBotMention(mentionSlot)
+        mentionSlot = undefined
+      }
       // Two bots mentioning each other would otherwise wake each other forever.
       const loopKey = String(event.bot_id ?? '') !== '' ? String(event.bot_id) : String(event.user ?? '')
-      if (
-        mentioned
-        && fromBot
-        && !botMentionAllowed(String(event.channel ?? ''), loopKey, Date.now())
-      ) {
-        env.log?.warn?.(
-          'ds-bot im: slack ignored a bot mention in %s from %s after %d in %dms / %d in %dms (loop guard, not an error)',
-          String(event.channel ?? ''), loopKey,
-          BOT_MENTION_LIMIT, BOT_MENTION_WINDOW_MS, BOT_MENTION_LONG_LIMIT, BOT_MENTION_LONG_WINDOW_MS,
-        )
-        return
+      if (mentioned && fromBot) {
+        mentionSlot = botMentionAllowed(String(event.channel ?? ''), loopKey, Date.now())
+        if (mentionSlot === undefined) {
+          env.log?.warn?.(
+            'ds-bot im: slack ignored a bot mention in %s from %s after %d in %dms / %d in %dms (loop guard, not an error)',
+            String(event.channel ?? ''), loopKey,
+            BOT_MENTION_LIMIT, BOT_MENTION_WINDOW_MS, BOT_MENTION_LONG_LIMIT, BOT_MENTION_LONG_WINDOW_MS,
+          )
+          return
+        }
       }
       const images = []
       const files = []
@@ -502,14 +522,29 @@ export default {
     let identityTimer
     let identityAttempt = 0
     let identityRetryAt = 0
+    let identityInFlight = false
+    let identityPermanent = false
     const refreshIdentity = async () => {
-      if (stopped || (selfId !== '' && selfBotId !== '')) return
+      if (stopped || identityPermanent || identityInFlight || (selfId !== '' && selfBotId !== '')) return
+      identityInFlight = true
+      // Hold envelope-triggered retries off while this attempt runs, including when it was the
+      // timer that started it; otherwise an envelope could launch a second auth.test in parallel.
+      identityRetryAt = Date.now() + 30_000
       try {
         const me = await api('auth.test', {})
         selfId = String(me?.user_id ?? '')
         selfBotId = String(me?.bot_id ?? '')
         identityAttempt = 0
-      } catch {
+      } catch (error) {
+        // A stopped connection must not arm a timer after stop() cleared it, and a permanent
+        // refusal (invalid_auth) cannot recover by asking again.
+        if (stopped) return
+        if (error?.permanent === true) {
+          identityPermanent = true
+          clearTimeout(identityTimer)
+          identityTimer = undefined
+          return
+        }
         // Until it answers, a bot mention stays fail-closed: it cannot be told apart from our
         // own echo.
         identityAttempt += 1
@@ -518,11 +553,13 @@ export default {
         clearTimeout(identityTimer)
         identityTimer = setTimeout(() => { void refreshIdentity() }, wait)
         identityTimer.unref?.()
+      } finally {
+        identityInFlight = false
       }
     }
     const noteIdentityUnknown = () => {
       // One retry at a time, no more often than every 30s: envelopes arrive in bursts.
-      if (stopped || (selfId !== '' && selfBotId !== '')) return
+      if (stopped || identityPermanent || (selfId !== '' && selfBotId !== '')) return
       if (Date.now() < identityRetryAt) return
       identityRetryAt = Date.now() + 30_000
       void refreshIdentity()

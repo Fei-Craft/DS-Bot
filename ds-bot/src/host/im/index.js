@@ -629,7 +629,41 @@ export function install(rt) {
   }
 
   // ------------------------------------------------------------- connections
-  const connections = () => (state.im ??= { connections: {} }).connections
+  // Older versions stored pairing ids as the platform sent them: an empty id when the
+  // sender was missing, or one with surrounding whitespace. Pairing compares trimmed ids,
+  // so normalize on access: an empty request can never be paired and would sit in the
+  // settings list forever, and an untrimmed id would never match the trimmed sender the
+  // settings page sends back.
+  const normalizePairing = (conn) => {
+    for (const field of ['requests', 'paired']) {
+      const list = conn[field]
+      if (!Array.isArray(list) || list.length === 0) continue
+      let clean = true
+      const seen = new Set()
+      for (const entry of list) {
+        const id = String(entry?.id ?? '').trim()
+        if (id === '' || entry?.id !== id || seen.has(id)) { clean = false; break }
+        seen.add(id)
+      }
+      if (clean) continue
+      const kept = []
+      const ids = new Set()
+      for (const entry of list) {
+        if (entry === null || typeof entry !== 'object') continue
+        const id = String(entry.id ?? '').trim()
+        if (id === '' || ids.has(id)) continue
+        ids.add(id)
+        if (entry.id !== id) entry.id = id
+        kept.push(entry)
+      }
+      conn[field] = kept
+    }
+  }
+  const connections = () => {
+    const conns = (state.im ??= { connections: {} }).connections
+    for (const conn of Object.values(conns)) normalizePairing(conn)
+    return conns
+  }
   const adaptersFor = () => Object.keys(adapters)
   const hasSecrets = conn => Object.values(conn.secrets ?? {}).every(name => rt.secretValue(name) !== undefined)
   const fieldsOf = (conn) => {
@@ -1606,7 +1640,7 @@ export function install(rt) {
     // becomes a request: the message is ignored instead.
     const senderId = String(msg.sender?.id ?? '').trim()
     if (senderId === '') return false
-    if ((conn.requests ?? []).some(entry => entry.id === senderId)) return false
+    if ((conn.requests ?? []).some(entry => String(entry?.id ?? '').trim() === senderId)) return false
     conn.requests = [...(conn.requests ?? []), {
       id: senderId, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind,
       ...(msg.chat.kind === 'group' ? { chatTitle: msg.chat.title } : {}),
@@ -4074,11 +4108,11 @@ export function install(rt) {
       if (conn === undefined) throw new Error('No such IM bot')
       const senderId = String(body.senderId ?? '').trim()
       if (senderId === '') throw new Error('A pairing needs a sender id')
-      const at = (conn.requests ?? []).findIndex(entry => entry.id === senderId)
+      const at = (conn.requests ?? []).findIndex(entry => String(entry?.id ?? '').trim() === senderId)
       if (at === -1) throw new Error('This request is gone')
       const [request] = conn.requests.splice(at, 1)
       if (body.allow === true) {
-        conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
+        conn.paired = [...(conn.paired ?? []), { id: senderId, name: request.name, at: Date.now() }]
         conn.chats ??= {}
         const title = request.chatKind === 'group' ? (request.chatTitle ?? '') : request.name
         conn.chats[request.chatKey] ??= { kind: request.chatKind, title, at: Date.now() }

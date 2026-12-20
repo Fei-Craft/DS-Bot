@@ -274,6 +274,181 @@ test('a redelivery after a failed hand-off is processed again (#3928)', async (t
   await until(() => attempts === 2)
   assert.equal(attempts, 2, 'the failed attempt did not consume the dedupe slot')
 })
+test('a failed bot mention hand-off gives its rate-limit slot back (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  const messages = []
+  const warnings = []
+  let attempts = 0
+  const handle = slack.connect(
+    FIELDS,
+    { ...env(fake), log: { warn: (...args) => warnings.push(args.join(' ')) } },
+    {
+      onMessage: async (msg) => {
+        attempts += 1
+        if (attempts === 3) throw new Error('the core could not land it')
+        messages.push(msg)
+      },
+      onAction: () => {},
+      onStatus: () => {},
+    },
+  )
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  // Two mentions have already used the pair's burst budget; the third is charged too.
+  for (let i = 0; i < 2; i += 1) {
+    fake.push(ws, envelope({ type: 'app_mention', channel: 'C20', user: 'U20', text: `<@U81> ok ${i}`, bot_id: 'B20', ts: `9${i}.0` }, `Ev-ok-${i}`))
+  }
+  await until(() => messages.length === 2)
+  const third = { type: 'app_mention', channel: 'C20', user: 'U20', text: '<@U81> retry me', bot_id: 'B20', ts: '95.0' }
+  fake.push(ws, envelope(third, 'Ev-third'))
+  await until(() => attempts === 3)
+  // The core could not take it, so the same event is redelivered. The failed attempt must not
+  // count as a fourth mention in the window.
+  fake.push(ws, envelope(third, 'Ev-third'))
+  await until(() => messages.length === 3)
+  assert.equal(messages.length, 3, 'the redelivery reached the core instead of being dropped as a loop')
+  assert.equal(messages[2].text, 'retry me')
+  assert.ok(!warnings.some(line => line.includes('loop guard')), 'the redelivery was not dropped as a loop: ' + JSON.stringify(warnings))
+})
+test('the bot mention table evicts its least recently mentioned pair past the key cap (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  const messages = []
+  const warnings = []
+  const handle = slack.connect(
+    FIELDS,
+    { ...env(fake), log: { warn: (...args) => warnings.push(args.join(' ')) } },
+    { onMessage: async (msg) => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} },
+  )
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  // Use up the oldest pair's burst budget.
+  for (let i = 0; i < 3; i += 1) {
+    fake.push(ws, envelope({ type: 'app_mention', channel: 'C-old', user: 'U20', text: `<@U81> old ${i}`, bot_id: 'B-old', ts: `10${i}.0` }))
+  }
+  await until(() => messages.length === 3)
+  // Push 300 other active pairs (all still inside the long window) through the same channel.
+  for (let i = 0; i < 300; i += 1) {
+    fake.push(ws, envelope({ type: 'app_mention', channel: 'C-many', user: 'U20', text: `<@U81> many ${i}`, bot_id: `B-${i}`, ts: `2${i}.0` }))
+  }
+  await until(() => messages.length === 303, 200)
+  // The oldest pair was evicted, so it can mention again instead of being stuck behind its old burst.
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C-old', user: 'U20', text: '<@U81> old again', bot_id: 'B-old', ts: '999.0' }))
+  await until(() => messages.length === 304)
+  assert.equal(messages.at(-1).text, 'old again')
+  assert.ok(!warnings.some(line => line.includes('loop guard')), 'the evicted pair was not treated as a loop: ' + JSON.stringify(warnings))
+})
+test('a permanent auth.test failure is not retried, by timer or by envelope (#3928)', async (t) => {
+  const realSetTimeout = globalThis.setTimeout
+  const wait = ms => new Promise(resolve => realSetTimeout(resolve, ms))
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { error: 'invalid_auth' }
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const waitFor = async (check, tries = 200) => {
+    for (let i = 0; i < tries; i += 1) {
+      const value = await check()
+      if (value) return value
+      await wait(10)
+    }
+    return undefined
+  }
+  const ws = await waitFor(() => fake.sockets[0])
+  await waitFor(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  const authCalls = () => fake.calls.filter(call => call.method === 'auth.test').length
+  assert.equal(authCalls(), 1)
+  t.mock.timers.tick(120_000)
+  await wait(50)
+  assert.equal(authCalls(), 1, 'invalid_auth is permanent and must not be retried')
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C30', user: 'U30', text: '<@U81> still unknown', bot_id: 'B30', ts: '1.0' }, 'Ev-perm'))
+  await wait(50)
+  assert.equal(authCalls(), 1, 'an envelope does not restart a permanently refused auth.test')
+})
+test('stop() during an in-flight auth.test failure leaves no retry timer (#3928)', async (t) => {
+  const realSetTimeout = globalThis.setTimeout
+  const wait = ms => new Promise(resolve => realSetTimeout(resolve, ms))
+  const fake = await fakeSlack()
+  let entered
+  const started = new Promise(resolve => { entered = resolve })
+  const handle = slack.connect(FIELDS, {
+    ...env(fake),
+    fetch: (url, init) => {
+      if (String(url).endsWith('/auth.test')) {
+        entered()
+        return new Promise((resolve, reject) => {
+          const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (init?.signal?.aborted) abort()
+          else init?.signal?.addEventListener('abort', abort, { once: true })
+        })
+      }
+      return globalThis.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await started
+  const delays = []
+  const original = globalThis.setTimeout
+  globalThis.setTimeout = function (fn, ms, ...args) {
+    delays.push(Number(ms))
+    return original.call(this, fn, ms, ...args)
+  }
+  try {
+    handle.stop()
+    await wait(50)
+  } finally {
+    globalThis.setTimeout = original
+  }
+  assert.deepEqual(delays.filter(ms => ms === 2_000), [], 'no identity backoff timer is armed after stop')
+})
+test('a timer retry of auth.test runs once while envelopes arrive (#3928)', async (t) => {
+  const realSetTimeout = globalThis.setTimeout
+  const wait = ms => new Promise(resolve => realSetTimeout(resolve, ms))
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { error: 'ratelimited' }
+  let authCalls = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const handle = slack.connect(FIELDS, {
+    ...env(fake),
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/auth.test')) {
+        authCalls += 1
+        if (authCalls === 2) {
+          await gate
+          return new Response(JSON.stringify({ ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+      }
+      return globalThis.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { release(); handle.stop(); fake.close() })
+  const waitFor = async (check, tries = 200) => {
+    for (let i = 0; i < tries; i += 1) {
+      const value = await check()
+      if (value) return value
+      await wait(10)
+    }
+    return undefined
+  }
+  const ws = await waitFor(() => fake.sockets[0])
+  await waitFor(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  assert.equal(authCalls, 1, 'the initial auth.test failed transiently')
+  t.mock.timers.tick(2_000)
+  await waitFor(() => authCalls === 2)
+  assert.equal(authCalls, 2, 'the timer started the retry')
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C40', user: 'U41', text: '<@U81> person', ts: '1.0' }, 'Ev-gate'))
+  await wait(100)
+  assert.equal(authCalls, 2, 'an envelope must not start a second auth.test while the timer retry is in flight')
+  release()
+  await wait(100)
+  assert.equal(authCalls, 2)
+})
 test('an envelope authorizations user is the installer, not our identity (#3928)', async (t) => {
   // Slack puts the installing person in `authorizations`; reading it as `selfId` would drop that
   // person's mentions and let an unknown bot through the fail-closed gate.
@@ -307,7 +482,7 @@ test('identity recovers by retrying auth.test (#3928)', async (t) => {
   fake.replies['auth.test'] = () => {
     calls += 1
     return calls === 1
-      ? { error: 'invalid_auth' }
+      ? { error: 'ratelimited' }
       : { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
   }
   const messages = []
