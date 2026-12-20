@@ -2019,21 +2019,50 @@ export function install(rt) {
     return false
   }
 
+  // Resolve the Bot owning a live or still-winding archived own-chat DM session.
+  // Excludes group sessions, room parts, and active or settled background tasks.
+  const dmBotIdOf = (id) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id)) return undefined
+    const current = rt.chatOwners.get(id)
+    if (current !== undefined) return current
+    const past = rt.pastOwners?.get?.(id)
+    if (past === undefined || past.botId === undefined || past.roomId !== undefined || past.taskId !== undefined) return undefined
+    const bot = rt.botOf?.(past.botId)
+    if (bot === undefined) return undefined
+    const isTaskSegment = (bot.tasks ?? []).some(task =>
+      task?.sessionId === id || (task?.segments ?? []).some(segment => segment?.sessionId === id))
+    if (isTaskSegment) return undefined
+    return past.botId
+  }
+
   const activityView = () => {
     const merged = {}
     const dmActive = new Set()
+    const dmLiveId = new Map()
     for (const [id, entry] of live) {
       if (entry.turn === undefined || rt.groupOwners.has(id) || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
-      const botId = dmBotIdOf(id) ?? id
+      const botId = dmBotIdOf(id)
+      if (botId === undefined) continue
+      if (dmLiveId.has(botId) && rt.chatOf?.(botId) !== id) continue
+      dmLiveId.set(botId, id)
       dmActive.add(botId)
     }
+    const dmActivityId = new Map()
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
-      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
-        const botId = rt.chatOwners.get(id) ?? id
-        merged[botId] = value
-        dmActive.add(botId)
+      if (rt.groupOwners.has(id) || rt.taskOwners?.has(id)) continue
+      const botId = dmBotIdOf(id)
+      if (botId === undefined) {
+        if (rt.pastOwners?.has?.(id)) continue
+        merged[id] = value
+        dmActive.add(id)
+        continue
       }
+      // Keep the current DM part ahead of any still-winding archived DM part.
+      if (dmActivityId.has(botId) && rt.chatOf?.(botId) !== id) continue
+      dmActivityId.set(botId, id)
+      merged[botId] = value
+      dmActive.add(botId)
     }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
@@ -2049,10 +2078,11 @@ export function install(rt) {
     for (const job of rt.switchJobs?.() ?? []) {
       if (isQuietEngineSwitch(job) || isTaskSwitchJob(job)) continue
       if (job.roomId === undefined) {
-        const switchingCurrent = typeof job.sessionId === 'string'
-          && rt.chatOf?.(job.botId) === job.sessionId
-          && live.get(job.sessionId)?.switched === true
-        if (!dmActive.has(job.botId) || switchingCurrent) merged[job.botId] = 'thinking'
+        const liveId = dmLiveId.get(job.botId)
+        const replacingSwitchedDm = liveId !== undefined
+          && liveId === job.sessionId
+          && live.get(liveId)?.switched === true
+        if (!dmActive.has(job.botId) || replacingSwitchedDm) merged[job.botId] = 'thinking'
         if (job.botId !== undefined) dmActive.add(job.botId)
       } else {
         merged[job.botId ?? job.roomId] ??= 'thinking'
@@ -2098,22 +2128,6 @@ export function install(rt) {
     try { site = url && new URL(url).host } catch { site = undefined }
     const target = path?.split(/[\\/]/).filter(Boolean).at(-1) ?? first(['query', 'pattern']) ?? site
     return { tool: call.name, ...toolSince, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
-  }
-
-  // Resolve the Bot owning a live or still-winding archived own-chat DM session.
-  // Excludes group sessions, room parts, and active or settled background tasks.
-  const dmBotIdOf = (id) => {
-    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id)) return undefined
-    const current = rt.chatOwners.get(id)
-    if (current !== undefined) return current
-    const past = rt.pastOwners?.get?.(id)
-    if (past === undefined || past.botId === undefined || past.roomId !== undefined || past.taskId !== undefined) return undefined
-    const bot = rt.botOf?.(past.botId)
-    if (bot === undefined) return undefined
-    const isTaskSegment = (bot.tasks ?? []).some(task =>
-      task?.sessionId === id || (task?.segments ?? []).some(segment => segment?.sessionId === id))
-    if (isTaskSegment) return undefined
-    return past.botId
   }
 
   const workView = () => {

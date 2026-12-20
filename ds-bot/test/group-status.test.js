@@ -702,6 +702,21 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   host.rt.live.set('b-task-seg', { turn: 1, since: 2_015, calls: new Map() })
   host.rt.live.set('gb-old', { turn: 1, since: 2_018, calls: new Map() })
 
+  // Mid-turn DM rollover window (b-old moved to pastOwners with switched: true while switch job is active and b has not started yet):
+  // activityView must report `activity.b === 'thinking'` (matching work.bots.b.switching) and never leak `activity['b-old']`.
+  const origSwitchJobs = host.rt.switchJobs
+  host.rt.live.get('b-old').switched = true
+  host.rt.switchJobs = () => [{ botId: 'b', sessionId: 'b-old', since: 2_005, folder: true }]
+  try {
+    state = (await host.call('state', {})).value
+    assert.equal(state.activity.b, 'thinking', 'mid-turn DM rollover keeps activity[botId] as thinking')
+    assert.equal(state.activity['b-old'], undefined, 'archived DM part id must never leak as a top-level activity key')
+    assert.equal(state.work.bots.b?.switching, true)
+  } finally {
+    host.rt.live.get('b-old').switched = false
+    host.rt.switchJobs = origSwitchJobs
+  }
+
   // Order A: archived part `b-old` precedes current part `b` in `live` map.
   host.emit('b', 'turn/start', { turn: 2 }, { time: 2_000 })
   host.emit('b', 'tool/call', { callId: 'cur-1', name: 'edit_file', arguments: JSON.stringify({ file_path: 'src/turns.js' }) }, { time: 2_100 })
