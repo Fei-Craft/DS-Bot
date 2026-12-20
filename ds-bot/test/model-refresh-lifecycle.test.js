@@ -425,6 +425,91 @@ test('the request shape follows the route kind: provider for a custom route, liv
   catalog.dispose()
 })
 
+test('the automatic round skips non-listable catalog routes before reading credentials', async t => {
+  let reads = 0
+  const host = makeHost({
+    user: { providers: { mistral: { baseURL: 'https://gateway.example/v1', models: [{ id: 'm' }] } } },
+    base: { providers: { mistral: { displayName: 'Mistral' } } },
+    credentials: { resolve: async () => { reads += 1; return { value: 'mock-key' } } },
+  })
+  t.after(host.dispose)
+  await host.rt.modelRefreshRound()
+  assert.equal(reads, 0)
+  assert.deepEqual(host.requests, [])
+  assert.deepEqual(host.state.providerSync, {})
+})
+
+test('a credential rotation or removal during discovery discards the old listing', async t => {
+  for (const declared of [true, false]) {
+    for (const nextKey of ['replacement-mock-key', undefined]) {
+      const provider = declared ? 'magpie' : 'openrouter'
+      const profile = { baseURL: 'https://gateway.example/v1', api: 'openai-completions', apiKeyEnv: 'GATEWAY_API_KEY', models: [{ id: 'a' }] }
+      const record = { identity: routeIdentity({ provider, declared }, profile), baseline: { a: {} }, excluded: [], added: [] }
+      let key = 'old-mock-key'
+      const reply = deferred()
+      const host = makeHost({
+        user: { providers: { [provider]: profile } },
+        base: declared ? {} : { providers: { [provider]: {} } },
+        providerSync: { [provider]: record },
+        credentials: { resolve: async () => ({ value: key }) },
+        discover: async () => reply.promise,
+      })
+      t.after(host.dispose)
+      const round = host.rt.modelRefreshRound()
+      await flush()
+      assert.equal(host.requests.length, 1)
+      key = nextKey
+      reply.box.resolve([{ id: 'a' }, { id: 'old-account' }])
+      await round
+      assert.deepEqual(host.mutations, [])
+      assert.deepEqual(host.state.providerSync[provider], record)
+    }
+  }
+})
+
+test('header edits drop the in-flight listing and start a fresh baseline without storing header values', async t => {
+  const profile = { ...customRoute.providers.magpie, headers: { 'x-tenant': 'first-test-tenant' } }
+  const reply = deferred()
+  let discoveryCount = 0
+  const host = makeHost({
+    user: { providers: { magpie: profile } },
+    discover: async () => ++discoveryCount === 2 ? reply.promise : [{ id: 'a' }, { id: 'new-tenant-model' }],
+  })
+  t.after(host.dispose)
+  await host.rt.modelRefreshRound()
+  host.rt.modelSyncRecordManual('magpie', ['a'], ['a', 'excluded'])
+  const oldIdentity = host.state.providerSync.magpie.identity
+  const round = host.rt.modelRefreshRound()
+  await flush()
+  assert.equal(host.requests.length, 2)
+  await host.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', 'magpie', 'headers'], value: { 'x-tenant': 'second-test-tenant' } }], 0)
+  reply.box.resolve([{ id: 'a' }, { id: 'old-tenant-model' }])
+  await round
+  assert.equal(host.mutations.length, 1, 'only the header edit wrote')
+  assert.equal(host.state.providerSync.magpie.identity, oldIdentity)
+  await host.rt.modelRefreshRound()
+  const record = host.state.providerSync.magpie
+  assert.notEqual(record.identity, oldIdentity)
+  assert.doesNotMatch(JSON.stringify(record), /x-tenant|test-tenant/)
+  assert.deepEqual(record.excluded, [])
+  assert.deepEqual(record.baseline, { a: {}, 'new-tenant-model': {} })
+  assert.deepEqual(host.models(), profile.models)
+})
+
+test('legacy string model ids survive a refresh that appends a new model', async t => {
+  const profile = { ...customRoute.providers.magpie, models: ['legacy', { id: 'a' }] }
+  const host = makeHost({
+    user: { providers: { magpie: profile } },
+    discover: async () => [{ id: 'a' }],
+  })
+  t.after(host.dispose)
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.models(), profile.models)
+  host.rt.ctx.llm.discoverModels = async () => [{ id: 'a' }, { id: 'new' }]
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.models(), [{ id: 'legacy' }, { id: 'a' }, { id: 'new' }])
+})
+
 test('the sync record and its exclusions survive a restart', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const first = makeHost({ discover: async () => [{ id: 'a' }, { id: 'removed' }] })

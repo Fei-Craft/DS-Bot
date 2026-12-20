@@ -240,7 +240,7 @@ const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhi
 
 // DSH's llm-pi-ai schema accepts `false` (explicit non-reasoning) or a dict of
 // pi-ai thinking levels with at least one level beyond `off`.
-function normalizeReasoningEfforts(raw) {
+export function normalizeReasoningEfforts(raw) {
   if (raw === false) return false
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const mapped = {}
@@ -383,7 +383,7 @@ function imageBudgetWriteOps(path, budget) {
 }
 
 const stale = () => Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
-const MODALITIES = ['text', 'image']
+export const MODALITIES = ['text', 'image']
 const modelWindowMap = (models) => {
   const map = new Map()
   if (!Array.isArray(models)) return map

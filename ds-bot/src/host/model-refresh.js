@@ -10,7 +10,8 @@
 // gateway only while it still matches the last synced baseline — a value the user
 // (or the original add flow) set differently is a customization and stays.
 
-import { catalogProtocol, isPlanRoute, resolveStoredKey } from './providers.js'
+import { randomUUID } from 'node:crypto'
+import { catalogProtocol, isPlanRoute, MODALITIES, normalizeReasoningEfforts, resolveStoredKey } from './providers.js'
 import { maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 
 export const REFRESH_INTERVAL_MS = 30 * 60 * 1000
@@ -37,7 +38,7 @@ const emptyRecord = () => ({ identity: '', baseline: {}, excluded: [], added: []
 // binds to a protocol the endpoint never sees.
 export function effectiveApi(entry, profile) {
   if (typeof profile?.api === 'string' && profile.api !== '') return profile.api
-  if (entry?.declared === false) return catalogProtocol(entry.provider) ?? 'openai-completions'
+  if (entry?.declared === false) return catalogProtocol(entry.provider)
   return 'openai-completions'
 }
 
@@ -50,12 +51,14 @@ export function effectiveRouteLayer(profile, user) {
   return { ...(profile ?? {}), ...(user ?? {}) }
 }
 
-export function routeIdentity(entry, profile) {
+export function routeIdentity(entry, profile, headerVersion) {
   return JSON.stringify({
     provider: entry.provider,
     baseURL: typeof profile?.baseURL === 'string' ? profile.baseURL : '',
     api: effectiveApi(entry, profile),
     declared: entry.declared === true,
+    apiKeyEnv: profile?.apiKeyEnv,
+    headerVersion,
   })
 }
 
@@ -94,9 +97,10 @@ function discoveredBaseline(model) {
   if (typeof model.name === 'string' && model.name.trim() !== '') out.name = model.name.trim()
   if (Number.isInteger(model.contextWindow) && model.contextWindow > 0) out.contextWindow = model.contextWindow
   if (Number.isInteger(model.maxTokens) && model.maxTokens > 0) out.maxTokens = model.maxTokens
-  const input = Array.isArray(model.inputModalities) ? model.inputModalities.filter(kind => typeof kind === 'string') : undefined
-  if (input !== undefined && input.length > 0) out.input = input
-  if (model.reasoningEfforts !== undefined) out.reasoningEfforts = model.reasoningEfforts
+  const input = Array.isArray(model.inputModalities) ? MODALITIES.filter(kind => model.inputModalities.includes(kind)) : []
+  if (input.length > 0) out.input = input
+  const reasoningEfforts = normalizeReasoningEfforts(model.reasoningEfforts)
+  if (reasoningEfforts !== undefined) out.reasoningEfforts = reasoningEfforts
   return out
 }
 
@@ -285,6 +289,23 @@ export function install(rt) {
 
   const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
+  const headerVersions = new Map()
+  function identityOf(entry, profile, user) {
+    const effective = effectiveRouteLayer(profile, user)
+    // Only the named-route discovery uses profile headers. Keep their values in
+    // memory; after a restart a header-bound route must establish a fresh baseline.
+    const headers = entry.declared === true ? Object.entries(profile?.headers ?? {}).sort(([a], [b]) => a.localeCompare(b)) : []
+    if (headers.length === 0) {
+      headerVersions.delete(entry.provider)
+      return routeIdentity(entry, effective)
+    }
+    let current = headerVersions.get(entry.provider)
+    if (!sameValue(current?.headers, headers)) {
+      current = { headers, version: randomUUID() }
+      headerVersions.set(entry.provider, current)
+    }
+    return routeIdentity(entry, effective, current.version)
+  }
 
   // One round over every refreshable route, serially: shared discovery namespaces
   // must not overlap, and one slow gateway never delays the others beyond its timeout.
@@ -329,8 +350,11 @@ export function install(rt) {
       const beforeUser = profileOf(entry, before, 'user')
       if (!refreshableRoute(entry, beforeProfile, beforeUser) || !materializedList(beforeUser)) return
       const beforeEffective = effectiveRouteLayer(beforeProfile, beforeUser)
-      const identity = routeIdentity(entry, beforeEffective)
-      const revision = before.get('llm-pi-ai')?.revision
+      const identity = identityOf(entry, beforeProfile, beforeUser)
+      const defaultContextWindow = beforeProfile.defaultContextWindow
+      const stored = beforeUser.models.map(model => typeof model === 'string' ? { id: model.trim() } : model)
+      if (stored.length === 0 || stored.some(model => typeof model?.id !== 'string' || model.id === '')) return
+      const readKey = profile => resolveStoredKey(entry, profile, ctx.get?.('credentials'))
 
       const controller = new AbortController()
       const timeoutMs = rt.config?.providerTestTimeoutMs ?? 20_000
@@ -338,6 +362,7 @@ export function install(rt) {
       timeout.unref?.()
       activeControllers.add(controller)
       let discovered
+      let apiKey
       try {
         // The same request shape as the page's own refresh (providers.js discoverModels):
         // a custom route goes with provider + endpoint + protocol so pi-ai resolves its
@@ -347,11 +372,11 @@ export function install(rt) {
         // the page's manual refresh uses (derived ref and native auth hints alike).
         const baseURL = typeof beforeEffective?.baseURL === 'string' ? beforeEffective.baseURL : ''
         const api = effectiveApi(entry, beforeEffective)
+        apiKey = await readKey(beforeProfile)
         let request
         if (entry.declared === true) {
           request = { provider, ...(baseURL ? { baseURL } : {}), api }
         } else {
-          const apiKey = await resolveStoredKey(entry, beforeProfile ?? undefined, ctx.get?.('credentials'))
           request = {
             baseURL,
             api,
@@ -372,25 +397,23 @@ export function install(rt) {
       // round is dropped rather than written over it.
       const settingsNow = ctx.get?.('settings')
       if (settingsNow === undefined || settingsNow.writable === false) return
-      const map = sections(settingsNow)
-      const section = map.get('llm-pi-ai')
+      const currentSection = async () => {
+        if (await readKey(beforeProfile) !== apiKey || stopped || !enabled() || settingsNow.writable === false) return
+        const map = sections(settingsNow)
+        const profile = profileOf(entry, map)
+        const user = profileOf(entry, map, 'user')
+        if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
+        if (identityOf(entry, profile, user) !== identity || profile.defaultContextWindow !== defaultContextWindow) return
+        if (!sameValue(user.models, beforeUser.models)) return
+        rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
+        return map.get('llm-pi-ai')
+      }
+      let section = await currentSection()
       if (section === undefined) return
-      const profile = profileOf(entry, map)
-      const user = profileOf(entry, map, 'user')
-      if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
-      if (routeIdentity(entry, effectiveRouteLayer(profile, user)) !== identity) return
-      const userModelsOf = layer => (Array.isArray(layer?.models) ? layer.models : []).filter(model => model && typeof model.id === 'string')
-      const beforeModels = userModelsOf(beforeUser)
-      const userChanged = section.revision !== revision && !sameValue(userModelsOf(user), beforeModels)
-      if (userChanged) return
-      rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
 
-      const stored = userModelsOf(user)
-      if (stored.length === 0) return
       const record = syncTable()[provider]
       const sameRoute = record?.identity === identity
       const firstSync = !sameRoute || record?.baseline === undefined
-      const defaultContextWindow = profile.defaultContextWindow
       const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync, defaultContextWindow })
       const nextRecord = {
         identity,
@@ -410,13 +433,8 @@ export function install(rt) {
 
       let wrote = false
       for (let attempt = 0; attempt < 2 && !wrote; attempt += 1) {
-        // Every attempt reads the revision anew at write time: holding the first
-        // read's revision over a sibling's write would clash forever.
-        const latestSection = sections(settingsNow).get('llm-pi-ai')
-        if (latestSection === undefined) return
-        rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
         try {
-          await settingsNow.mutate('llm-pi-ai', [{ op: 'set', path: [...entry.settingsPath, 'models'], value: merged.models }], latestSection.revision)
+          await settingsNow.mutate('llm-pi-ai', [{ op: 'set', path: [...entry.settingsPath, 'models'], value: merged.models }], section.revision)
           wrote = true
         } catch (error) {
           if (error?.code !== 'SETTINGS_CONFLICT' && error?.code !== 'settings/conflict') throw error
@@ -425,12 +443,8 @@ export function install(rt) {
           // route — a manual save, an endpoint edit — it wins and this round is over.
           // Only a sibling's move earns the merge one re-read and retry, never a
           // blind write of the stale result.
-          const reread = sections(settingsNow)
-          const rereadUser = profileOf(entry, reread, 'user')
-          const rereadProfile = profileOf(entry, reread)
-          if (routeIdentity(entry, effectiveRouteLayer(rereadProfile, rereadUser)) !== identity) return
-          if (rereadProfile?.defaultContextWindow !== defaultContextWindow) return
-          if (!sameValue(userModelsOf(rereadUser), stored)) return
+          section = await currentSection()
+          if (section === undefined) return
         }
       }
       if (!wrote) return

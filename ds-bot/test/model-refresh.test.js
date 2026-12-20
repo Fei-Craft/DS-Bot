@@ -34,6 +34,22 @@ test('a genuinely new model appends at the end with the capabilities the gateway
   assert.deepEqual(merged.added, ['b'])
 })
 
+test('only supported modalities and valid reasoning efforts enter the baseline or saved models', () => {
+  const models = stored(['a', { input: ['image'], reasoningEfforts: { low: 'low' } }])
+  const answer = remote(
+    ['a', { inputModalities: ['audio'], reasoningEfforts: null }],
+    ['b', { inputModalities: ['text', 'audio', 'text'], reasoningEfforts: { low: '  low  ', bogus: 'yes' } }],
+    ['c', { reasoningEfforts: {} }],
+    ['d', { reasoningEfforts: false }],
+  )
+  const baseline = { a: { input: ['image'], reasoningEfforts: { low: 'low' } } }
+  const merged = mergeDiscovered(models, answer, { baseline })
+  const expected = { b: { input: ['text'], reasoningEfforts: { low: 'low' } }, c: {}, d: { reasoningEfforts: false } }
+  assert.deepEqual(merged.baseline, { ...baseline, ...expected })
+  assert.deepEqual(merged.models, [...models, ...stored(...Object.entries(expected))])
+  assert.deepEqual(mergeDiscovered(models, answer, {}, { firstSync: true }).baseline, { a: {}, ...expected })
+})
+
 test('a capability change follows the gateway only while the field still matches the baseline', () => {
   const record = { identity: 'x', baseline: { a: { contextWindow: 100, name: 'A' } }, excluded: [], added: [] }
   const merged = mergeDiscovered(
