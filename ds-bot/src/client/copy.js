@@ -4,40 +4,23 @@
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
-// Fresh conversation (`/new-part`) copy
+// Clean section (`/new-part`) copy — preserves the single continuous
+// conversation model in docs/vision.md while avoiding raw "part" jargon.
 
-export const freshConversationLabel = () => t('Start fresh conversation')
+export const freshConversationLabel = () => t('Start a clean section')
 
 export const freshConversationDescription = (isGroup = false) => (
   isGroup
-    ? t('Start a fresh conversation for idle Bots here, or add @Bot')
+    ? t('Start a clean section for idle Bots here, or add @Bot')
     : t('Begin with a clean context; earlier messages stay searchable')
 )
 
-// Refusal and group-outcome strings for `/new-part` live in `./new-part-copy.js` so
-// eager importers of `copy.js` do not pull lazy `/new-part` execution strings into
-// the desktop app's cold-start bundle.
+// Refusal and group-outcome strings for `/new-part` live in `./new-part-copy.js`,
+// and lazy queue-dock strings live in `./queue-copy.js`, so eager importers of
+// `copy.js` do not hoist lazy strings into the desktop app's cold-start bundle.
 
 // -------------------------------------------------------------------------
-// Queue dock & composer "Send now" copy (replaces internal "steer" verb)
-
-export const queueSendNowLabel = (running, canSendIdle) => (
-  running || !canSendIdle ? t('Send now') : t('Send queued message')
-)
-
-export const queueSendNowTitle = (running, canSendIdle) => (
-  running
-    ? t('Send now (interrupts the current turn)')
-    : canSendIdle
-      ? undefined
-      : t('Only while a turn is running')
-)
-
-export const queueSendNowError = running => (
-  running
-    ? t('Couldn’t send the queued message right now. Try again.')
-    : t('Couldn’t send the queued message. Try again.')
-)
+// Composer "Send now" placeholder copy (replaces internal "steer" verb)
 
 export const composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = 'Ctrl+Enter' }) => {
   if (running) {

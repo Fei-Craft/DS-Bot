@@ -8,8 +8,10 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export * from './brand.js'
+      export * from './brand-copy.js'
       export * from './tool-labels.js'
       export * from './copy.js'
+      export * from './queue-copy.js'
       export * from './new-part-copy.js'
       export * from '../shared/new-part-syntax.js'
       export * from './new-part-model.js'
@@ -17,6 +19,7 @@ const { outputFiles } = await build({
       export { ToolApprovalCard } from './approval-card.js'
       export { SecretCard } from './secret-card.js'
       export { QueueDockPresenter } from './queue-dock.js'
+      export { TECH_DETAILS_CSS } from './tech-details.js'
     `,
     resolveDir: fileURLToPath(new URL('../src/client', import.meta.url)),
   },
@@ -131,6 +134,7 @@ const {
   ToolApprovalCard,
   SecretCard,
   QueueDockPresenter,
+  TECH_DETAILS_CSS,
 } = mod.exports
 
 const allNodes = (node, pred) => {
@@ -244,13 +248,27 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   assert.equal(formatToolApprovalTitle('gdrive:read_file', 'Chief'), 'Allow Chief to use Gdrive: read file?')
   assert.equal(formatToolApprovalTitle('filesystem/read_file', 'Chief'), 'Allow Chief to use Filesystem: read file?')
 
-  // Builtin, default, and explicit browser namespaces still classify as built-in actions
+  // Third-party/MCP tools under `browser` namespace MUST preserve their specific action name (security)
+  assert.equal(
+    formatToolApprovalTitle('mcp__browser__delete_all_cookies', 'Chief'),
+    'Allow Chief to use Browser: delete all cookies?',
+  )
+  assert.equal(
+    formatToolApprovalTitle('browser:delete_all_cookies', 'Chief'),
+    'Allow Chief to use Browser: delete all cookies?',
+  )
+  assert.equal(
+    formatToolApprovalTitle('browser:navigate', 'Chief'),
+    'Allow Chief to use Browser: navigate?',
+  )
+
+  // Only unnamespaced, builtin, and default namespaces classify as generic built-in actions
   assert.equal(formatToolApprovalTitle('builtin:read_file', 'Chief'), 'Allow Chief to read files?')
   assert.equal(formatToolApprovalTitle('default:bash', 'Chief'), 'Allow Chief to run this command?')
-  assert.equal(formatToolApprovalTitle('browser:navigate', 'Chief'), 'Allow Chief to use the browser?')
+  assert.equal(formatToolApprovalTitle('builtin:browser_navigate', 'Chief'), 'Allow Chief to use the browser?')
 })
 
-test('ToolApprovalCard hides raw tool ID behind collapsible Technical details disclosure by default', () => {
+test('ToolApprovalCard hides raw tool ID inside pure native uncontrolled TechnicalDetails with >=28px hit target', () => {
   reset()
   const props = {
     approval: {
@@ -262,19 +280,24 @@ test('ToolApprovalCard hides raw tool ID behind collapsible Technical details di
     botName: 'Chief',
     onRespond: () => {},
   }
-  let tree = render(ToolApprovalCard, props)
-  const initialText = textOf(tree)
-  assert.match(initialText, /Allow Chief to use GitHub: create issue\?/)
-  assert.doesNotMatch(initialText, /mcp__github__create_issue/, 'raw tool ID must not appear before expanding Technical details')
+  const tree = render(ToolApprovalCard, props)
+  const details = allNodes(tree, n => n.type === 'details' && n.props?.className?.includes('bt-tech'))[0]
+  assert.ok(details, 'TechnicalDetails must render a native <details> element when uncontrolled')
+  assert.equal(details.props.open, undefined, 'native <details> must start collapsed (no open prop)')
+  assert.equal(details.props.onToggle, undefined, 'native <details> must be pure uncontrolled without onToggle double-control')
 
-  const toggle = allNodes(tree, n => n.type === 'summary' && textOf(n).includes('Technical details'))[0]
-  assert.ok(toggle, 'Technical details toggle summary must be rendered')
-  assert.equal(toggle.props['aria-expanded'], false)
+  const summary = allNodes(details, n => n.type === 'summary' && textOf(n).includes('Technical details'))[0]
+  assert.ok(summary, 'Technical details <summary> toggle must be rendered')
+  assert.equal(summary.props.onClick, undefined, 'native <summary> must not use preventDefault onClick double-control')
+  assert.match(TECH_DETAILS_CSS, /\.bt-tech-toggle\{[^}]*min-height:28px;min-width:28px/, 'Technical details toggle must meet 28x28 hit target')
 
-  toggle.props.onClick({ preventDefault() {} })
-  tree = render(ToolApprovalCard, props)
-  const expandedText = textOf(tree)
-  assert.match(expandedText, /mcp__github__create_issue/, 'raw tool ID must appear when Technical details is expanded')
+  const panel = allNodes(details, n => n.props?.className === 'bt-tech-panel')[0]
+  assert.ok(panel, 'Technical details panel must be rendered inside <details>')
+  assert.match(textOf(panel), /mcp__github__create_issue/, 'raw tool ID must live inside Technical details panel')
+
+  const head = allNodes(tree, n => n.props?.className?.includes('bt-q-title'))[0]
+  assert.match(textOf(head), /Allow Chief to use GitHub: create issue\?/)
+  assert.doesNotMatch(textOf(head), /mcp__github__create_issue/, 'raw tool ID must not appear in primary approval title')
 })
 
 test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and op:// behind Technical details', () => {
@@ -322,26 +345,50 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
   opTree = render(SecretCard, regularProps)
   assert.match(textOf(opTree), /op:\/\/vault\/item\/field/, 'op:// format example should appear inside Technical details')
 
-  // Entering an invalid 1Password reference auto-expands Technical details so the op:// example is visible immediately
+  // Typing the first character or partial 1Password reference MUST NOT auto-expand Technical details (no layout jitter)
   reset()
   tree = render(SecretCard, regularProps)
   allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0].props.onClick()
   opTree = render(SecretCard, regularProps)
   const refInput = allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0]
   assert.ok(refInput, '1Password reference input must be rendered')
-  refInput.props.onChange({ target: { value: 'invalid-ref' } })
+  refInput.props.onChange({ target: { value: 'o' } })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    false,
+    'Technical details must stay collapsed while typing the first character',
+  )
+
+  // Blurring with an invalid 1Password reference auto-expands Technical details so the op:// example is visible
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'invalid-ref' } })
+  opTree = render(SecretCard, regularProps)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur()
   opTree = render(SecretCard, regularProps)
   const invalidText = textOf(opTree)
   assert.match(invalidText, /Enter a valid 1Password secret reference\./)
-  assert.match(invalidText, /op:\/\/vault\/item\/field/, 'Technical details must auto-expand on invalid 1Password reference')
+  assert.match(invalidText, /op:\/\/vault\/item\/field/, 'Technical details must auto-expand on blur with invalid 1Password reference')
   const autoExpandedToggle = allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0]
   assert.equal(autoExpandedToggle.props['aria-expanded'], true)
 
-  // User can still manually collapse Technical details without subsequent invalid edits forcing it back open
-  autoExpandedToggle.props.onClick()
+  // Entering a valid 1Password reference auto-collapses Technical details when it was auto-opened
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'op://Private/Stripe/credential' } })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    false,
+    'Technical details should auto-collapse once a valid reference is entered',
+  )
+
+  // User can manually collapse Technical details and subsequent blurs will not force it back open
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'bad-ref' } })
+  opTree = render(SecretCard, regularProps)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur()
+  opTree = render(SecretCard, regularProps)
+  allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props.onClick()
   opTree = render(SecretCard, regularProps)
   assert.equal(allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'], false)
-  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'still-invalid' } })
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur()
   opTree = render(SecretCard, regularProps)
   assert.equal(allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'], false)
 })
@@ -364,6 +411,7 @@ test('plain-language copy glossary avoids banned jargon while preserving /new-pa
   for (const s of primaryCopy) {
     assert.doesNotMatch(s, /\bpart\b/i, `banned jargon "part" found in: ${s}`)
     assert.doesNotMatch(s, /\bsteer\b/i, `banned jargon "steer" found in: ${s}`)
+    assert.doesNotMatch(s, /\bfresh conversation\b/i, `must preserve single continuous conversation mental model: ${s}`)
     assert.doesNotMatch(s, /\$DSH_SECRET_/, `env var leaked in: ${s}`)
   }
 

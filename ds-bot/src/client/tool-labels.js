@@ -136,7 +136,6 @@ function classifyTool(toolId) {
   const key = local.toLowerCase().replace(/_v\d+$/, '')
   const ns = namespace.toLowerCase()
 
-  if (ns === 'browser') return 'browser'
   if (ns && ns !== 'builtin' && ns !== 'default') return null
 
   if (SHELL_TOOLS.has(key)) return 'shell'

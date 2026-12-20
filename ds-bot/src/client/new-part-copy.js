@@ -5,47 +5,47 @@ import { t } from './i18n.js'
 
 export const freshConversationRefusals = {
   loading: () => t('DS Bot is still loading this chat.'),
-  attachments: () => t('Starting a fresh conversation does not take attachments.'),
-  olderConversation: () => t('Open the latest conversation to start a fresh one.'),
+  attachments: () => t('Starting a clean section does not take attachments.'),
+  olderConversation: () => t('Open the latest section to start a clean one.'),
   dmArgs: () => t('Use /new-part with no arguments in a direct chat.'),
   groupArgs: () => t('Use /new-part for all idle Bots, or /new-part @Bot to pick specific members.'),
   chatGone: () => t('This chat is no longer available.'),
-  unavailable: () => t('Could not start a fresh conversation right now'),
+  unavailable: () => t('Could not start a clean section right now'),
 }
 
 export const freshConversationOutcomes = {
-  started: names => t('Started a fresh conversation for {names}', { names }),
+  started: names => t('Started a clean section for {names}', { names }),
   startedSkippedBusyAndFailed: (switched, busy, failed) => t(
-    'Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}',
+    'Started a clean section for {switched}; skipped busy: {busy}; could not switch: {failed}',
     { switched, busy, failed },
   ),
   startedFailed: (switched, failed) => t(
-    'Started a fresh conversation for {switched}; could not switch: {failed}',
+    'Started a clean section for {switched}; could not switch: {failed}',
     { switched, failed },
   ),
   startedSkippedBusy: (switched, busy) => t(
-    'Started a fresh conversation for {switched}; skipped busy: {busy}',
+    'Started a clean section for {switched}; skipped busy: {busy}',
     { switched, busy },
   ),
   alreadyFreshSkippedBusyAndFailed: (clean, busy, failed) => t(
-    '{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}',
+    '{clean} already have a clean context; skipped busy: {busy}; could not switch: {failed}',
     { clean, busy, failed },
   ),
   alreadyFreshFailed: (clean, failed) => t(
-    '{clean} already in a fresh conversation; could not switch: {failed}',
+    '{clean} already have a clean context; could not switch: {failed}',
     { clean, failed },
   ),
   alreadyFreshSkippedBusy: (clean, busy) => t(
-    '{clean} already in a fresh conversation; skipped busy: {busy}',
+    '{clean} already have a clean context; skipped busy: {busy}',
     { clean, busy },
   ),
-  alreadyFreshSingle: name => t('{name} is already in a fresh conversation', { name }),
-  alreadyFreshMany: names => t('{names} are already in a fresh conversation', { names }),
+  alreadyFreshSingle: name => t('{name} already has a clean context', { name }),
+  alreadyFreshMany: names => t('{names} already have a clean context', { names }),
   waitBusyAndFailed: (busy, failed) => t(
     'Wait for busy Bots: {busy}; could not switch: {failed}',
     { busy, failed },
   ),
-  failed: names => t('Could not start a fresh conversation for {names}', { names }),
-  waitBusySingle: name => t('Wait for {name} to finish before starting a fresh conversation', { name }),
-  waitBusyMany: names => t('Wait for busy Bots to finish before starting a fresh conversation: {names}', { names }),
+  failed: names => t('Could not start a clean section for {names}', { names }),
+  waitBusySingle: name => t('Wait for {name} to finish before starting a clean section', { name }),
+  waitBusyMany: names => t('Wait for busy Bots to finish before starting a clean section: {names}', { names }),
 }

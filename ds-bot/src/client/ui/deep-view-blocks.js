@@ -385,6 +385,7 @@ export function DeepViewFields({ fields = [], busy = false, onSubmit = null, den
           autoComplete: 'off',
           spellCheck: false,
           onChange: event => field.onChange?.(event.target.value),
+          onBlur: field.onBlur ? event => field.onBlur(event) : undefined,
           onKeyDown: (event) => {
             if (event.key !== 'Enter' || isImeComposing(event)) return
             if (!onSubmit) return

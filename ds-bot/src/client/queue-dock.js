@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useSta
 import { maskSecrets } from '../shared/secret-mask.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
-import { queueSendNowError, queueSendNowLabel, queueSendNowTitle } from './copy.js'
+import { queueSendNowError, queueSendNowLabel, queueSendNowTitle } from './queue-copy.js'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, PaperclipIcon, PencilIcon, QueueIcon, TrashIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
 

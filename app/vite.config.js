@@ -265,6 +265,7 @@ const EAGER_CSS_SPECS = [
   ['member-status.js', ['MEMBER_CSS']],
   ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
   ['approval-card.js', ['APPROVAL_CARD_CSS']],
+  ['tech-details.js', ['TECH_DETAILS_CSS']],
 ]
 
 const VIRTUAL_EAGER_CSS_ID = 'virtual:ds-bot-eager.css'
@@ -443,6 +444,7 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 export default defineConfig({
   root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
+  define: { __DS_BOT_STANDALONE__: 'true' },
   plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.

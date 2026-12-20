@@ -8,9 +8,9 @@ import {
   botUpdateRestartText,
   engineAvailableLabel,
   engineInstalledRestartText,
-  engineRowLabel,
   engineUpdatingLabel,
 } from './brand.js'
+import { engineRowLabel } from './brand-copy.js'
 import { CompassIcon, StarLineIcon } from './icons.js'
 import { SPRING_POP } from './motion.js'
 import { SelectMenu } from './select-menu.js'

@@ -89,7 +89,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
   const classicItems = JSON.parse(classicSessionRows)
   const agents = classicItems.length > 0
     ? classicItems
-      .filter(entry => matchesName(entry.title, agentLabel))
+      .filter(entry => matchesName(entry.title, agentLabel, 'DSH Agent', 'Classic Agent'))
       .map(entry => ({
         key: `agent-session:${entry.id}`,
         avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })),
@@ -97,7 +97,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
         subtitle: agentLabel,
         run: () => (typeof actions.openAgentSession === 'function' ? actions.openAgentSession(entry.id) : actions.openAgent(entry.agentId)),
       }))
-    : (roster.agents ?? []).filter(() => matchesName(agentLabel)).map(agent => ({
+    : (roster.agents ?? []).filter(() => matchesName(agentLabel, 'DSH Agent', 'Classic Agent')).map(agent => ({
         key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: agentLabel,
         subtitle: plainAgentSessionSubtitle(),
         run: () => actions.openAgent(agent.id),
