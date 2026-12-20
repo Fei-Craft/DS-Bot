@@ -3915,6 +3915,12 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Items": "項目",
+  "Previous": "前へ",
+  "The interface could not be shown": "インターフェースを表示できませんでした",
+  "Preparing card…": "カードを準備中…",
+  "Loading card…": "カードを読み込み中…",
+  "Search plugins": "プラグインを検索",
 }
 
 export const HOST_ERRORS_JA = [
