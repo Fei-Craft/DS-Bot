@@ -232,7 +232,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group'])
+  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)
@@ -1105,7 +1105,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   // 1) Main Bot in a 0-group, 0-pack team keeps create_group + create_bot + stop_bot + update_bot,
   // while pruning group-only tools, delete_group, group_relay, and catalog pack tools.
   const mainZero = scopedNames(host, 'a')
-  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'update_bot', 'save_capability', 'delete_capability']) {
+  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'delete_section', 'update_bot', 'save_capability', 'delete_capability']) {
     assert.equal(mainZero.includes(keep), true, `Main Bot must keep ${keep}`)
   }
   for (const drop of ['group_relay', 'delete_group', ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS]) {
@@ -1158,6 +1158,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   for (const name of [...GROUP_ONLY_TOOLS, 'delete_group']) {
     assert.equal(scopedNames(host, 'a').includes(name), false, `Main Bot must prune ${name} when zero groups remain`)
   }
+  assert.equal(scopedNames(host, 'a').includes('delete_section'), true, 'Main Bot keeps delete_section even with zero groups (it is not group-only)')
 
   // 6) Attaching a catalog pack unlocks use_pack/drop_pack; detaching prunes them again.
   await rt.capabilitySave({ name: 'guide', kind: 'skill', content: 'Docs' }, { ui: true })

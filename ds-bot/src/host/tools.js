@@ -348,13 +348,48 @@ export function install(rt) {
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
       const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
-      return [
+      const lines = [
         'Bots:',
         ...bots.map(bot => botLine(bot, self, byName)),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
-      ].join('\n')
+      ]
+      if (rt.isMain(self) && !args.bot && !args.group && (state.sections ?? []).length > 0) {
+        const counts = rt.sectionEntryCounts?.() ?? new Map()
+        lines.push('', 'Sidebar sections:')
+        for (const section of state.sections ?? []) {
+          const count = counts.get(section.id) ?? 0
+          lines.push(`- "${section.name}" [${section.id}] — ${count} ${count === 1 ? 'entry' : 'entries'}${count === 0 ? ' (empty)' : ''}`)
+        }
+      }
+      return lines.join('\n')
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_section',
+    description: 'Main Bot only. Delete one empty sidebar section by its exact id from the Sidebar sections list in list_bots. It never moves or deletes entries; use the sidebar menu to ungroup a section that still has entries.',
+    parameters: {
+      section_id: { type: 'string', required: true, description: 'Exact section id in brackets after its name in the Sidebar sections list' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete sidebar sections.'
+      try {
+        const deleted = await rt.deleteEmptySection(args.section_id, { actorId: self })
+        return `Deleted empty sidebar section "${deleted.name}" [${deleted.id}].`
+      } catch (error) {
+        if (error?.code === 'SECTION_UNKNOWN') return error.message
+        if (error?.code === 'SECTION_FORBIDDEN') return error.message
+        if (error?.code === 'SECTION_NOT_EMPTY') {
+          const count = error.count ?? rt.sectionEntryCounts?.().get(args.section_id) ?? 0
+          return `Not deleted: section [${args.section_id}] still has ${count} ${count === 1 ? 'entry' : 'entries'}. Move its entries out first, or use the sidebar menu's Ungroup section to dissolve it.`
+        }
+        throw error
+      }
     },
   }))
 
