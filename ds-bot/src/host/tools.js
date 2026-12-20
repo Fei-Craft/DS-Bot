@@ -2490,7 +2490,7 @@ export function install(rt) {
     withToolMutation(undefined, () => {
       for (const [id, held] of scoped.entries()) {
         const agent = held.agent
-        if (agent === undefined || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
+        if (agent === undefined || held.shadowOnly || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
         const fresh = added.filter(name => !held.added?.has(name))
         if (fresh.length === 0) continue
         const botId = rt.selfOf(id)
@@ -2646,6 +2646,15 @@ export function install(rt) {
     return scoped.get(id)?.agent?.status === 'running'
   }
   const isRoomRelaySession = (id) => isCurrentRoomSession(id) || isActiveRotatedRoomPart(id)
+  const isClassicShadowSession = (id) => (
+    id !== undefined
+    && !rt.isBotSession(id)
+    && !isRoomRelaySession(id)
+    && !rt.chatOwners?.has(id)
+    && !rt.groupOwners?.has(id)
+    && !rt.taskOwners?.has(id)
+    && rt.agentOf?.(id) !== undefined
+  )
 
   const syncScopedSession = (id) => {
     if (id === undefined) return
@@ -2655,7 +2664,7 @@ export function install(rt) {
   const syncScopedTools = () => {
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) {
-        if (!rt.isBotSession(id) && !isRoomRelaySession(id)) unscope(id)
+        if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) unscope(id)
       }
       const agents = ctx.get?.('agents')
       const seen = new Set()
@@ -2704,11 +2713,13 @@ export function install(rt) {
     withToolMutation(id, () => {
       const owns = rt.isBotSession(id)
       const relayOnly = !owns && isRoomRelaySession(id)
+      const shadowOnly = !owns && !relayOnly && isClassicShadowSession(id)
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
       const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
       if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
+        if (shadowOnly && held.shadowOnly === true && held.agent === agent) return
         unscope(id)
         held = undefined
       }
@@ -3364,6 +3375,7 @@ export function install(rt) {
               }
               if (scoped.get(id) !== held) continue
               try { rt.refreshShellShadows?.(held.agent) } catch (error) { rt.warn('ds-bot: shell shadow refresh failed: %s', error) }
+              if (held.shadowOnly) continue
               applyAgentMasks(held.agent, held, { isolateErrors: true })
             }
           } while (reapplyQueued && !isContextDisposing())
@@ -3413,14 +3425,21 @@ export function install(rt) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
       }
       shareBotTools(agent)
+      const owns = rt.isBotSession(id)
+      const shadowOnly = !owns && !isRoomRelaySession(id) && isClassicShadowSession(id)
       const shadows = rt.shadowShells?.(agent) ?? []
       if (shadows.length > 0) {
         const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
         held.agent = agent
+        if (shadowOnly) held.shadowOnly = true
         ;(held.nonToolDisposers ??= []).push(...shadows)
         scoped.set(id, held)
+        if (shadowOnly && held.effectBound !== true) {
+          held.effectBound = true
+          agent.ctx?.effect?.(() => () => { if (scoped.get(id) === held) unscope(id) })
+        }
       }
-      if (agent === undefined || !rt.isBotSession(id)) return
+      if (agent === undefined || !owns) return
       const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
       held.agent = agent
       scoped.set(id, held)
