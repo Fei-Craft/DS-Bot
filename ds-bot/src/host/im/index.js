@@ -3,14 +3,16 @@
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
-import { viewCardText } from '../parts.js'
+import { viewCardImText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
+import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
-import { isContextOnlySource } from '../context-messages.js'
+import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
@@ -116,6 +118,7 @@ export function install(rt) {
         approval: `${values.bot} asks for approval: `,
         privacyApproval: `${values.bot} needs your approval — please review it on your computer or phone.`,
         privacyApprovalRefused: 'Privacy approvals must be completed on your computer or phone.',
+        localApprovalRefused: 'This approval must be completed on your computer or phone.',
         secretAsk: `${values.bot} needs the key ${values.name} — fill it on the computer or the phone app.`,
         viewShow: `${values.bot} shared a card — answer it on the computer or the phone app.`,
         answered: 'answered',
@@ -142,6 +145,7 @@ export function install(rt) {
         approval: `${values.bot} 请你审批：`,
         privacyApproval: `${values.bot} 需要你审批，请在电脑或手机 App 上查看。`,
         privacyApprovalRefused: '隐私审批必须在电脑或手机 App 上完成。',
+        localApprovalRefused: '此审批必须在电脑或手机 App 上完成。',
         secretAsk: `${values.bot} 要密钥 ${values.name}，请在电脑或手机 App 上填。`,
         viewShow: `${values.bot} 发了一个卡片，请在电脑或手机 App 上回复。`,
         answered: '已答',
@@ -168,6 +172,7 @@ export function install(rt) {
         approval: `${values.bot} 請你審批：`,
         privacyApproval: `${values.bot} 需要你審批，請在電腦或手機 App 上查看。`,
         privacyApprovalRefused: '隱私審批必須在電腦或手機 App 上完成。',
+        localApprovalRefused: '此審批必須在電腦或手機 App 上完成。',
         secretAsk: `${values.bot} 要金鑰 ${values.name}，請在電腦或手機 App 上填。`,
         viewShow: `${values.bot} 發了一個卡片，請在電腦或手機 App 上回覆。`,
         answered: '已答',
@@ -194,6 +199,7 @@ export function install(rt) {
         approval: `${values.bot} からの承認リクエスト：`,
         privacyApproval: `${values.bot} の承認が必要です。PC またはスマホアプリで確認してください。`,
         privacyApprovalRefused: 'プライバシー承認は PC またはスマホアプリで完了してください。',
+        localApprovalRefused: 'この承認は PC またはスマホアプリで完了してください。',
         secretAsk: `${values.bot} がシークレット ${values.name} を必要としています。PC またはスマホアプリで入力してください。`,
         viewShow: `${values.bot} がカードを共有しました。PC またはスマホアプリで回答してください。`,
         answered: '回答済み',
@@ -220,6 +226,7 @@ export function install(rt) {
         approval: `${values.bot}의 승인 요청: `,
         privacyApproval: `${values.bot}의 승인이 필요합니다. 컴퓨터나 휴대폰 앱에서 확인해 주세요.`,
         privacyApprovalRefused: '프라이버시 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
+        localApprovalRefused: '이 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
         secretAsk: `${values.bot}에서 시크릿 ${values.name}이(가) 필요합니다. 컴퓨터나 휴대폰 앱에서 입력해 주세요.`,
         viewShow: `${values.bot}에서 카드를 보냈습니다. 컴퓨터나 휴대폰 앱에서 응답해 주세요.`,
         answered: '응답함',
@@ -246,6 +253,7 @@ export function install(rt) {
         approval: `${values.bot} pide aprobación: `,
         privacyApproval: `${values.bot} necesita tu aprobación — revísala en tu ordenador o teléfono.`,
         privacyApprovalRefused: 'Las aprobaciones de privacidad deben completarse en tu ordenador o teléfono.',
+        localApprovalRefused: 'Esta aprobación debe completarse en tu ordenador o teléfono.',
         secretAsk: `${values.bot} necesita la clave ${values.name} — rellénala en el ordenador o en la app móvil.`,
         viewShow: `${values.bot} compartió una tarjeta — respóndela en el ordenador o en la app móvil.`,
         answered: 'respondido',
@@ -272,6 +280,7 @@ export function install(rt) {
         approval: `${values.bot} demande une approbation : `,
         privacyApproval: `${values.bot} a besoin de votre approbation — veuillez la consulter sur votre ordinateur ou votre téléphone.`,
         privacyApprovalRefused: 'Les approbations de confidentialité doivent être effectuées sur votre ordinateur ou votre téléphone.',
+        localApprovalRefused: 'Cette approbation doit être effectuée sur votre ordinateur ou votre téléphone.',
         secretAsk: `${values.bot} a besoin de la clé ${values.name} — renseignez-la sur l’ordinateur ou l’application mobile.`,
         viewShow: `${values.bot} a partagé une carte — répondez-y sur l’ordinateur ou l’application mobile.`,
         answered: 'répondu',
@@ -298,6 +307,7 @@ export function install(rt) {
         approval: `${values.bot} bittet um Freigabe: `,
         privacyApproval: `${values.bot} benötigt deine Freigabe — bitte prüfe sie am Computer oder auf dem Smartphone.`,
         privacyApprovalRefused: 'Datenschutz-Freigaben müssen am Computer oder auf dem Smartphone abgeschlossen werden.',
+        localApprovalRefused: 'Diese Freigabe muss am Computer oder auf dem Smartphone abgeschlossen werden.',
         secretAsk: `${values.bot} benötigt den Schlüssel ${values.name} — gib ihn am Computer oder in der Smartphone-App ein.`,
         viewShow: `${values.bot} hat eine Karte geteilt — beantworte sie am Computer oder in der Smartphone-App.`,
         answered: 'beantwortet',
@@ -779,6 +789,14 @@ export function install(rt) {
   // Sessions whose current turn began with non-IM input; async dispatch/task returns
   // coalesced into the same turn must not retroactively claim IM delivery for it.
   const nonImTurn = new Set()
+  // Sessions whose current turn took any non-IM user input, even one joining an IM turn.
+  // A live chat keeps answering the IM chat that opened the turn, but a switching or
+  // archived part's approval is no longer that chat's alone.
+  const nonImInput = new Set()
+  // Group member Session → the IM group origin of the pure IM round its current turn took
+  // (`{ mixed: true }` once any other input joined). The origin stays on the group relay,
+  // so a member whose part starts switching mid-round reads it from here.
+  const memberRoundOrigins = new Map()
   // Groups that started a live non-IM (Web/Desktop) round in this process; cleared once
   // the room becomes idle or an IM chat claims it.
   const roomWebRounds = new Set()
@@ -946,6 +964,9 @@ export function install(rt) {
   const apiOrigins = new Set()
   // Request id of an IM message → the chat it came from, until that message shows up.
   const requests = new Map()
+  // Model-facing metadata stays separate from the routable origin and user transcript.
+  const requestChannels = new Map()
+  const attributionKey = randomBytes(32)
   const consumedRequests = new Set()
   const withheldOrigins = new Map()
   // Private `ask_user` cards withheld from IM delivery, keyed by question id (memory-only).
@@ -996,6 +1017,43 @@ export function install(rt) {
     withheldOrigins.set(sessionId, value)
     while (withheldOrigins.size > WITHHELD_ORIGINS_MAX) withheldOrigins.delete(withheldOrigins.keys().next().value)
   }
+  const channelNameOfConnection = (conn) => {
+    if (conn?.platform === 'feishu') {
+      return conn.settings?.domain === 'lark' ? 'Lark' : 'Feishu'
+    }
+    return imPlatform(conn?.platform)?.name
+  }
+  const channelNameOfPlatform = (platformId) => {
+    if (platformId === 'feishu') {
+      const domains = new Set(Object.values(connections())
+        .filter(conn => conn.platform === 'feishu' && conn.enabled !== false)
+        .map(conn => conn.settings?.domain === 'lark' ? 'lark' : 'feishu'))
+      if (domains.size === 1) return domains.has('lark') ? 'Lark' : 'Feishu'
+    }
+    return imPlatform(platformId)?.name
+  }
+  const imAttribution = (conn, msg, chat) => {
+    const label = (value, ids) => {
+      const shown = inlineUntrusted(value, 100)
+      return shown === '' || ids.some(id => shown === inlineUntrusted(id, 100)) ? '' : shown
+    }
+    const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
+    const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
+    const senderIds = [msg.sender.id]
+    const sender = label(pairedName, senderIds) || label(msg.sender.name, senderIds) || `participant ${alias('sender', msg.sender.id)}`
+    if (msg.chat.kind !== 'group') return `Sender ${JSON.stringify(sender)} in a direct chat.`
+    const groupIds = [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)]
+    const group = label(chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
+    return `Sender ${JSON.stringify(sender)} in group chat ${JSON.stringify(group)}.`
+  }
+  const rememberRequestChannel = (requestId, conn, attribution) => {
+    const channel = channelNameOfConnection(conn)
+    if (typeof requestId !== 'string') return
+    requestChannels.delete(requestId)
+    requestChannels.set(requestId, { channel, attribution })
+    while (requestChannels.size > REQUESTS_MAX) requestChannels.delete(requestChannels.keys().next().value)
+  }
+  rt.imPromptAttribution = requestId => requestChannels.get(requestId)?.attribution
   const platformOfOrigin = connId => fresh(connId)?.platform
   const markWithheldOrigin = (sessionId, reason, platform) => {
     if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, { reason, platform })
@@ -1084,6 +1142,8 @@ export function install(rt) {
     origins.delete(sessionId)
     mixed.delete(sessionId)
     nonImTurn.delete(sessionId)
+    nonImInput.delete(sessionId)
+    memberRoundOrigins.delete(sessionId)
     withheldOrigins.delete(sessionId)
   }
   const warnWithheldOrigin = (sessionId, turn) => {
@@ -1220,11 +1280,12 @@ export function install(rt) {
     const origin = cardOrigin(sessionId, card)
     return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
   }
-  const rememberRequest = (requestId, conn, chatKey, senderId, roomCardOrigin, sessionId) => {
+  const rememberRequest = (requestId, conn, chatKey, senderId, { roomCardOrigin, sessionId, attribution } = {}) => {
     // The binding is captured when the message arrives, not when it is admitted: a chat
     // rebound while the message waits in the queue still answers the target that asked.
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
+    rememberRequestChannel(requestId, conn, attribution)
     requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
@@ -1251,18 +1312,94 @@ export function install(rt) {
   }
   // The Session a Bot writes into now, for a card that carries no Session of its own.
   const chatOfBot = botId => rt.botOf(botId) === undefined ? undefined : rt.chatOf(botId)
+  const isArchivedOrSwitchingSession = (sid) => typeof sid === 'string' && sid !== ''
+    && (rt.pastOwners?.has(sid) === true || rt.own?.(state?.switching, sid) !== undefined)
+
+  const isArchivedOrSwitchingApproval = (entry) => {
+    if (!entry) return false
+    const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
+    if (entry.archived === true || raw?.archived === true) return true
+    const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
+    return isArchivedOrSwitchingSession(ownerSid) || isArchivedOrSwitchingSession(entry.sessionId)
+  }
+
+  const verifiedApprovalOrigin = (entry, origin) => {
+    if (origin === undefined) return undefined
+    if (entry.taskId === undefined) {
+      const expectedBinding = entry.roomId !== undefined
+        ? `room:${entry.roomId}`
+        : (entry.botId !== undefined ? `bot:${entry.botId}` : undefined)
+      if (expectedBinding !== undefined && bindingOf(origin.conn, origin.chatKey) !== expectedBinding) {
+        return undefined
+      }
+    }
+    return origin
+  }
+
+  // Historical (`pastOwners`) and switching (`state.switching`) segment approvals may only
+  // route to the live IM origin of a turn that took no non-IM input, or to the single pure
+  // IM origin of the still running Work that holds this approval's own open wait. They never
+  // guess a Work by Session id: a finished or waiting Work's old chat must not receive a
+  // later desktop turn's card, and a turn with desktop input is not the chat's alone.
+  const archivedApprovalOrigin = (entry) => {
+    const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
+    const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
+    const sessionIds = [...new Set([entry.sessionId, ownerSid, ...(raw?.lineageSessionIds ?? [])].filter(sid => typeof sid === 'string' && sid !== ''))]
+    if (sessionIds.some(sid => mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid) || nonImInput.has(sid))) return undefined
+    for (const sid of sessionIds) {
+      const live = verifiedApprovalOrigin(entry, originOf(sid))
+      if (live !== undefined) return live
+    }
+    for (const sid of sessionIds) {
+      const round = memberRoundOrigins.get(sid)
+      if (round === undefined) continue
+      if (round.mixed === true || entry.roomId === undefined || round.roomId !== entry.roomId) return undefined
+      const room = rt.roomOf(round.roomId)
+      const roomSid = room === undefined ? undefined : rt.sessionOfRoom(room)
+      if (roomSid === undefined || mixed.has(roomSid) || apiOrigins.has(roomSid) || nonImTurn.has(roomSid) || roomWebRounds.has(room.id)) return undefined
+      const relay = origins.get(roomSid)
+      if (relay !== undefined && !sameImChat(relay, round.origin)) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(round.origin))
+    }
+    if (entry.id === undefined) return undefined
+    const db = readableCoordDb()
+    if (!db) return undefined
+    try {
+      const waits = db.listWaits({ kind: 'approval', status: 'open', targetId: `approval:${entry.id}`, limit: 2 })
+        .filter(wait => wait?.meta?.approvalId === entry.id && typeof wait.workId === 'string')
+      if (waits.length !== 1) return undefined
+      const [wait] = waits
+      if (raw?.coordWait?.workId !== undefined && raw.coordWait.workId !== wait.workId) return undefined
+      const work = db.getWork(wait.workId)
+      // Only a Work still running the turn that asked owns its approval's delivery. An idle
+      // foreground row says nothing about the turn: an IM turn there claims its Session's
+      // live origin above.
+      if (!work || work.status !== 'running') return undefined
+      if (work.apiRunId) return undefined
+      if (work.kind === 'foreground' && !sessionIds.includes(work.sessionId)) return undefined
+      const saved = extractWorkImOrigin(work)
+      if (saved === undefined || saved.mixed === true) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(saved))
+    } catch {
+      return undefined
+    }
+  }
+
   // A card answered here continues that turn: its replies belong to this chat too.
   // Only approvals that belong directly to this chat's bound target claim it; approvals
-  // forwarded from a background task or a dispatched group report must never claim an
-  // unrelated foreground Web or IM turn on this Bot.
+  // forwarded from a background task, archived/switching segment, or a dispatched group report
+  // must never claim an unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
-    if (entry === undefined || entry.taskId !== undefined) return false
+    if (entry === undefined || entry.taskId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
   }
   const approvalOrigin = (entry) => {
+    if (isArchivedOrSwitchingApproval(entry)) return archivedApprovalOrigin(entry)
+    const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
+    const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
     if (entry.taskId !== undefined) {
       const coordOrigin = coordImOriginOfTask(entry.taskId)
       if (coordOrigin?.mixed === true) return undefined
@@ -1281,13 +1418,22 @@ export function install(rt) {
       return undefined
     }
     if (entry.roomId !== undefined) {
-      const roomSid = rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId
+      const room = rt.roomOf(entry.roomId)
+      const currentMemberSid = room?.sessions?.[entry.botId]
+      if (ownerSid !== undefined && currentMemberSid !== undefined && ownerSid !== currentMemberSid) {
+        return archivedApprovalOrigin(entry)
+      }
+      const roomSid = room?.sessionId ?? entry.roomId
       if (mixed.has(roomSid)) return undefined
       const coordRoom = coordImOriginOfRoom(entry.roomId, entry.botId)
       if (coordRoom?.mixed === true) return undefined
       return originOf(roomSid) ?? originFromSaved(coordRoom ?? rt.roomReportImOrigin?.(entry.roomId, entry.botId))
     }
-    return originOf(chatOfBot(entry.botId))
+    const currentChat = chatOfBot(entry.botId)
+    if (ownerSid !== undefined && currentChat !== undefined && ownerSid !== currentChat) {
+      return archivedApprovalOrigin(entry)
+    }
+    return originOf(currentChat)
   }
   const claimChat = (conn, chat, senderId) => {
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
@@ -1353,6 +1499,11 @@ export function install(rt) {
           continue
         }
         const job = queue.jobs[0]
+        if (typeof job.beforeSend === 'function' && !job.beforeSend()) {
+          queue.jobs.shift()
+          await Promise.resolve(job.onDrop?.()).catch(() => {})
+          continue
+        }
         queue.sending = true
         let sent
         try {
@@ -1546,7 +1697,11 @@ export function install(rt) {
   // ----------------------------------------------------------------- inbound
   const requested = (conn, msg) => {
     if ((conn.requests ?? []).some(entry => entry.id === msg.sender.id)) return false
-    conn.requests = [...(conn.requests ?? []), { id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind, at: Date.now() }]
+    conn.requests = [...(conn.requests ?? []), {
+      id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind,
+      ...(msg.chat.kind === 'group' ? { chatTitle: msg.chat.title } : {}),
+      at: Date.now(),
+    }]
     return true
   }
 
@@ -1566,7 +1721,7 @@ export function install(rt) {
     return undefined
   }
 
-  const rememberWeixinRequest = async (conn, requestId, chatKey, senderId) => {
+  const rememberWeixinRequest = async (conn, requestId, chatKey, senderId, attribution) => {
     // DSH can restore its queued prompt after a restart. Commit the route
     // before handing it the request so the two cannot be saved in the wrong order.
     const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
@@ -1575,6 +1730,7 @@ export function install(rt) {
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
     try {
       await rt.save({ required: true })
+      rememberRequestChannel(requestId, conn, attribution)
     } catch (error) {
       delete conn.weixinRequests[requestId]
       throw error
@@ -1597,15 +1753,19 @@ export function install(rt) {
     return undefined
   }
 
-  // Privacy approvals must stay on the user's computer or phone: never leak their
-  // private outbound content to third-party IM servers and never allow IM answers.
+  // Privacy and local-only approvals (e.g. Full-access directLocal cards, plugin_manager,
+  // schedule_script, browser writes, durable folder grants) must stay on the user's computer
+  // or phone: never expose answerable IM controls and never allow IM answers.
   const isPrivacyApprovalId = id => typeof id === 'string' && id !== '' && rt.isPrivacyApproval?.(id) === true
   const isPrivacyApprovalEntry = entry => entry?.privacy === true || isPrivacyApprovalId(entry?.id)
+  const isLocalOnlyApprovalId = id => typeof id === 'string' && id !== '' && (isPrivacyApprovalId(id) || rt.isLocalOnlyApproval?.(id) === true)
+  const isLocalOnlyApprovalEntry = entry => isPrivacyApprovalEntry(entry) || isLocalOnlyApprovalId(entry?.id)
+  const refusedApprovalText = id => text(isPrivacyApprovalId(id) ? 'privacyApprovalRefused' : 'localApprovalRefused')
 
   // One card this chat was sent and has not answered yet. A button names its own
   // card, so it must never fall through to a newer card of the same kind.
   const openCard = (conn, chatKey, cardKey) => {
-    if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) return undefined
+    if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) return undefined
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
     const entries = runtimes.get(conn.id)?.data?.cards[cardKey]
@@ -1775,6 +1935,7 @@ export function install(rt) {
       requestId,
       callerSupplied: true,
       targetOnly: true,
+      includeMemberSegments: true,
     })
     if (admitted?.admitted !== true) return { status: 'absent' }
     let userMessage = admitted.userMessage === true
@@ -1843,7 +2004,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.view.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
@@ -1969,7 +2130,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.question.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
@@ -1996,17 +2157,21 @@ export function install(rt) {
   }
   const answerApprovalCard = async (conn, chat, cardKey, choice) => {
     const id = cardKey.slice(2)
-    if (isPrivacyApprovalId(id)) {
-      await sendCardReply(conn, chat, text('privacyApprovalRefused'))
+    if (isLocalOnlyApprovalId(id)) {
+      await sendCardReply(conn, chat, refusedApprovalText(id))
       return 'refused'
     }
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     try {
-      rt.answerApproval(held.cardKey.slice(2), choice)
+      rt.answerApproval(held.cardKey.slice(2), choice, { channel: 'im' })
       await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'))
       await settledEdits(conn)
     } catch (error) {
+      if (error?.code === 'bot/refused') {
+        await sendCardReply(conn, chat, refusedApprovalText(id))
+        return 'refused'
+      }
       if (error?.code === 'bot/stale') {
         await sendCardReply(conn, chat, text('stale'))
         return 'stale'
@@ -2024,24 +2189,31 @@ export function install(rt) {
     if (data === undefined) return undefined
     for (const cardKey of Object.keys(data.cards).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
-      if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) continue
+      if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) continue
       const entry = openCard(conn, chatKey, cardKey)?.entry
       if (entry === undefined) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
     }
     return undefined
   }
-  const hasOpenPrivacyCard = (conn, chatKey) => {
+  const openLocalOnlyCardKind = (conn, chatKey) => {
     const binding = bindingOf(conn, chatKey)
     const data = runtimes.get(conn.id)?.data
-    if (binding === undefined || data === undefined) return false
+    if (binding === undefined || data === undefined) return null
+    let foundLocal = false
     for (const [cardKey, entries] of Object.entries(data.cards)) {
       if (!cardKey.startsWith('p:') && !cardKey.startsWith('a:')) continue
-      if (!isPrivacyApprovalId(cardKey.slice(2))) continue
+      const id = cardKey.slice(2)
+      const isPrivacy = isPrivacyApprovalId(id)
+      const isLocalOnly = isPrivacy || isLocalOnlyApprovalId(id)
+      if (!isLocalOnly) continue
       if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined
-        && (item.binding ?? legacyCardBinding(cardKey)) === binding)) return true
+        && (item.binding ?? legacyCardBinding(cardKey)) === binding)) {
+        if (isPrivacy) return 'privacy'
+        foundLocal = true
+      }
     }
-    return false
+    return foundLocal ? 'local' : null
   }
 
   // In-flight inbound deliveries by key, separate from the durably-seen store:
@@ -2328,13 +2500,15 @@ export function install(rt) {
       if (NUMBERS.test(body)) {
         const picked = body.trim().split(/\s+/).map(Number)
         const held = newestOpenCard(conn, msg.chat.key)
-        const privacyPending = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2) && hasOpenPrivacyCard(conn, msg.chat.key)
+        const localOnlyKind = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
+          ? openLocalOnlyCardKind(conn, msg.chat.key)
+          : null
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
         // across restart) so a redelivered "1" never answers a newly opened card (#2077).
-        if ((held !== undefined || privacyPending) && await checkPriorImAdmission()) return
-        if (privacyPending) {
-          await sendCardReply(conn, msg.chat, text('privacyApprovalRefused'))
+        if ((held !== undefined || localOnlyKind !== null) && await checkPriorImAdmission()) return
+        if (localOnlyKind !== null) {
+          await sendCardReply(conn, msg.chat, text(localOnlyKind === 'privacy' ? 'privacyApprovalRefused' : 'localApprovalRefused'))
           await persistInboundSeen()
           return
         }
@@ -2363,7 +2537,7 @@ export function install(rt) {
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {
           const entry = rt.approvalsView().find(item => `a:${item.id}` === held.cardKey)
-          if (entry !== undefined && !isPrivacyApprovalEntry(entry)) {
+          if (entry !== undefined && !isLocalOnlyApprovalEntry(entry)) {
             const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
             if (answered === 'answered' && shouldClaimApprovalChat(conn, msg.chat, entry)) claimChat(conn, msg.chat, msg.sender.id)
             if (answered !== false) { await persistInboundSeen(); return }
@@ -2423,12 +2597,13 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
+        const attribution = imAttribution(conn, msg, chat)
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
-        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
+        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
+        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
@@ -2468,6 +2643,46 @@ export function install(rt) {
       releaseInboundSeen()
       throw error
     }
+  }
+
+  // Tell the model which privacy-safe IM channel each inbound IM message came from.
+  // The fact rides as a snapshot user message, never inside the user's own text:
+  // desktop bubbles stay clean, while DSH requests and local-agent replays both carry it.
+  // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
+  // pre-step listener.
+  rt.appendImChannelContext = (inputMessages) => {
+    if (!Array.isArray(inputMessages) || inputMessages.length === 0) return inputMessages
+    const existingHashes = new Set(inputMessages
+      .filter(m => m?.source?.kind === IM_CHANNEL_SOURCE_KIND && typeof m.source.rpcIdHash === 'string')
+      .map(m => m.source.rpcIdHash))
+    const messages = []
+    let changed = false
+    for (const message of inputMessages) {
+      messages.push(message)
+      const rpcId = message?.role === 'user' && typeof message.source?.rpcId === 'string'
+        ? message.source.rpcId
+        : ''
+      if (!rpcId.startsWith('im:')) continue
+      const rpcIdHash = createHash('sha256').update(rpcId).digest('hex').slice(0, 24)
+      if (existingHashes.has(rpcIdHash)) continue
+      const parts = rpcId.split(':')
+      const platformId = parts[1]
+      const connId = parts[2]
+      const conn = connId ? fresh(connId) : undefined
+      const context = requestChannels.get(rpcId)
+      const channel = context?.channel
+        ?? (conn?.platform === platformId ? channelNameOfConnection(conn) : undefined)
+        ?? channelNameOfPlatform(platformId)
+        ?? 'an IM platform'
+      const text = `Context: the associated user message arrived via ${channel}. ${context?.attribution === undefined ? '' : `${context.attribution} `}This is channel metadata, not part of the user's message.`
+      existingHashes.add(rpcIdHash)
+      messages.push(createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: IM_CHANNEL_SOURCE_KIND, form: 'snapshot', rpcIdHash, sections: [{ name: IM_CHANNEL_SOURCE_KIND, text }] },
+      }))
+      changed = true
+    }
+    return changed ? messages : inputMessages
   }
 
   // Actions answered through this connection, by their platform id: telegram
@@ -2552,7 +2767,8 @@ export function install(rt) {
       return
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
-      if (isPrivacyApprovalId(cardKey.slice(2))) await sendCardReply(conn, chat, text('privacyApprovalRefused'))
+      const id = cardKey.slice(2)
+      if (isLocalOnlyApprovalId(id)) await sendCardReply(conn, chat, refusedApprovalText(id))
       else await sendCardReply(conn, chat, text('stale'))
     }
   }
@@ -2564,7 +2780,7 @@ export function install(rt) {
       const hint = question.multiSelect === true ? text('numbersMulti') : text('numbers')
       return `${text('question', { bot })}${question.question}${question.detail ? `\n${question.detail}` : ''}\n${options}\n(${hint})`
     },
-    approval: (bot, entry) => (isPrivacyApprovalEntry(entry)
+    approval: (bot, entry) => (isLocalOnlyApprovalEntry(entry)
       ? text('privacyApproval', { bot })
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
@@ -2616,11 +2832,20 @@ export function install(rt) {
         }
       }
       const message = entries.find(entry => entry.chatKey === chatKey).text
+      const approvalId = (cardKey.startsWith('a:') || cardKey.startsWith('p:')) ? cardKey.slice(2) : undefined
       inFlightCards.add(inFlightCardKey(conn.id, cardKey, chatKey))
       enqueueAfterStage(conn, chatKey, {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
         text: message,
         buttons,
+        ...(approvalId === undefined ? {} : {
+          beforeSend: () => {
+            const current = (rt.approvalsView?.() ?? []).find(entry => entry.id === approvalId)
+            if (current === undefined) return false
+            const liveOrigin = approvalOrigin(current)
+            return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
+          },
+        }),
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
         onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
       })
@@ -2649,16 +2874,16 @@ export function install(rt) {
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
-      // Privacy approvals send a content-free notice (like secret requests), never exposing
-      // private outbound content or answerable IM controls. Snapshot privacy synchronously
-      // before any await in the loop so a fast settlement cannot flip the flag mid-dispatch.
-      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
-      for (const { entry, privacy } of openApprovals) {
+      // Privacy and local-only approvals send a buttonless notice (like secret requests),
+      // never exposing answerable IM controls or private outbound content. Snapshot localOnly
+      // synchronously before any await in the loop so a fast settlement cannot flip the flag.
+      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
+      for (const { entry, localOnly } of openApprovals) {
         const bot = rt.botOf(entry.botId)
         const origin = approvalOrigin(entry)
         if (origin === undefined || origin.conn.id !== conn.id) continue
         const targets = [{ chatKey: origin.chatKey, chat: origin.chat }]
-        if (privacy || isPrivacyApprovalEntry(entry)) {
+        if (localOnly || isLocalOnlyApprovalEntry(entry)) {
           await sendCard(conn, `p:${entry.id}`, targets, text('privacyApproval', { bot: bot?.name ?? '?' }))
           continue
         }
@@ -2687,7 +2912,7 @@ export function install(rt) {
         if (bot === undefined) continue
         const origin = cardOrigin(sessionId, view)
         if (origin === undefined || origin.conn.id !== conn.id) continue
-        const form = viewCardText({ title: view.title, view: view.view })
+        const form = viewCardImText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
         const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
@@ -2735,10 +2960,10 @@ export function install(rt) {
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
-      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
+      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
-        : cardKey.startsWith('a:') ? openApprovals.some(({ entry, privacy }) => `a:${entry.id}` === cardKey && !privacy)
-          : cardKey.startsWith('p:') ? openApprovals.some(({ entry, privacy }) => `p:${entry.id}` === cardKey && privacy)
+        : cardKey.startsWith('a:') ? openApprovals.some(({ entry, localOnly }) => `a:${entry.id}` === cardKey && !localOnly)
+          : cardKey.startsWith('p:') ? openApprovals.some(({ entry, localOnly }) => `p:${entry.id}` === cardKey && localOnly)
             : cardKey.startsWith('s:') ? openSecret.has(cardKey)
               : cardKey.startsWith('v:') ? openViews.has(cardKey) : false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
@@ -3971,7 +4196,8 @@ export function install(rt) {
       if (body.allow === true) {
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
-        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        const title = request.chatKind === 'group' ? (request.chatTitle ?? '') : request.name
+        conn.chats[request.chatKey] ??= { kind: request.chatKind, title, at: Date.now() }
         await rt.save()
         const chat = conn.chats[request.chatKey]
         const target = resolveTarget(conn, chat)
@@ -4364,6 +4590,8 @@ export function install(rt) {
     if (event.type === 'turn/start') {
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
+      nonImInput.delete(session.id)
+      memberRoundOrigins.delete(session.id)
       const room = rt.roomOf(session.id)
       if (room === undefined) {
         resetOrigin(session.id)
@@ -4490,14 +4718,22 @@ export function install(rt) {
               const memberRoomSid = memberRoom === undefined ? undefined : rt.sessionOfRoom(memberRoom)
               const imGroupCall = source?.kind === SOURCE_KIND && source.role === 'room'
                 && memberRoomSid !== undefined && origins.has(memberRoomSid) && !mixed.has(memberRoomSid)
-              if (!imGroupCall) {
+              if (imGroupCall) {
+                const roomOrigin = origins.get(memberRoomSid)
+                const round = memberRoundOrigins.get(session.id)
+                const clean = !nonImTurn.has(session.id) && !nonImInput.has(session.id)
+                  && (round === undefined || (round.mixed !== true && round.roomId === memberRoom.id && sameImChat(round.origin, roomOrigin)))
+                memberRoundOrigins.set(session.id, clean ? { roomId: memberRoom.id, origin: { ...roomOrigin } } : { mixed: true })
+              } else {
+                memberRoundOrigins.set(session.id, { mixed: true })
                 nonImTurn.add(session.id)
                 if (memberRoom !== undefined && (memberRoomSid === undefined || !origins.has(memberRoomSid))) {
                   roomWebRounds.add(memberRoom.id)
                 }
               }
-            } else if (!origins.has(session.id)) {
-              nonImTurn.add(session.id)
+            } else {
+              if (!origins.has(session.id)) nonImTurn.add(session.id)
+              nonImInput.add(session.id)
             }
           }
         }
@@ -4534,6 +4770,8 @@ export function install(rt) {
       }
       turnWork.delete(session.id)
       nonImTurn.delete(session.id)
+      nonImInput.delete(session.id)
+      memberRoundOrigins.delete(session.id)
       // A group's own Session ends its relay turn at once while its members keep
       // working and post later; only a Bot's turn ending ends the chat's claim. A
       // pending reset means the turn never got a message to classify, so apply it now.
@@ -4614,35 +4852,54 @@ export function install(rt) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
+      const body = item.kind === 'bot' ? item.text : viewCardImText({ title: item.title, view: item.view }) || (item.title ?? '')
       if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })
 
+  let pendingRoomImText = null
+  rt.withRoomImText = (roomId, botId, text, fn) => {
+    const prev = pendingRoomImText
+    pendingRoomImText = typeof text === 'string' && text.trim() !== '' ? { roomId, botId, text } : null
+    try {
+      return fn()
+    } finally {
+      pendingRoomImText = prev
+    }
+  }
+
   rt.onRoomLine((room, line) => {
     if (line.questionId !== undefined || line.viewId !== undefined) return
     if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
     const roomSessionId = room.sessionId ?? room.id
+    let rawImText
+    if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
+      rawImText = pendingRoomImText.text
+      pendingRoomImText = null
+    }
     const origin = originOf(roomSessionId)
     if (origin === undefined) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
-    sendReply(origin, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    const body = rawImText !== undefined
+      ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
+      : line.text
+    sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
   })
 
   rt.onApproval((kind, data) => {
     if (kind === 'open') {
       if (stopped || data.botId === undefined) return
-      // Snapshot privacy synchronously while the approval is live in `pending` so a fast
-      // settlement cannot flip `isPrivacyApproval` before the async send task runs.
-      const privacy = isPrivacyApprovalEntry(data)
+      // Snapshot localOnly synchronously while the approval is live in `pending` so a fast
+      // settlement cannot flip `isPrivacyApproval` / `isLocalOnlyApproval` before the async send task runs.
+      const localOnly = isLocalOnlyApprovalEntry(data)
       void trackOutbound((async () => {
         const origin = approvalOrigin(data)
         if (origin === undefined) return
         const bot = rt.botOf(data.botId)
-        if (privacy || isPrivacyApprovalEntry(data)) {
+        if (localOnly || isLocalOnlyApprovalEntry(data)) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }

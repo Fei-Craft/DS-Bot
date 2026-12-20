@@ -1,7 +1,7 @@
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import { AgentBadge } from './agent-badge.js'
-import { useLinger, viewBottom } from './motion.js'
+import { noHover, useLinger, viewBottom } from './motion.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 
 const HOVER_DELAY = 160
@@ -108,6 +108,13 @@ export function SidebarRailPreview({ columnRef }) {
     window.visualViewport?.addEventListener('scroll', close, { signal })
     window.visualViewport?.addEventListener('resize', close, { signal })
     dismiss.current = close
+    // A desktop rail can receive focus or hover while its preview chunk loads.
+    const focused = rowAt(document.activeElement)
+    if (focused?.matches(':focus-visible')) choose(focused, 'keyboard')
+    else if (!noHover()) {
+      const hovered = column.querySelector('[data-rail-preview]:hover')
+      if (hovered) choose(hovered, 'pointer')
+    }
     return () => {
       controller.abort()
       clearTimeout(timer)

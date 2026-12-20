@@ -10,13 +10,16 @@
 // 2. Safe startup retirement of legacy active `bot.tasks[]` and `task:*` coordination rows
 //    so teams upgrading from v0.3.9–v0.4.3 never stall or lose historical chat segments.
 // 3. Explicit `bot/unsupported` rejections for retired endpoints (`bot-move-to-background`, etc.).
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { syncDirSync } from './files.js'
 import { HISTORY_TIMEOUT_MS, SEND_CONFIRM_CLAIM_WAIT_MS, SOURCE_KIND, safeSendConfirmErrorCode } from './constants.js'
+import { cleanText } from './diagnostics.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 
 const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
 const MAX_INSPECTED_SESSIONS = 128
+const MAX_REISSUED_RPC_IDS = 128
 const MAX_SETTLED_TASKS = 50
 const MAX_ARCHIVED_TASK_FALLBACK = 2000
 const MAX_TIMER_MS = 2_147_483_647
@@ -32,6 +35,142 @@ export function install(rt) {
   const admittedLogicalRpcIds = new Map() // ownerKey -> Map<rpcId, { sessionId, durable, durableSessionId, userMessage }>
   const sessionRpcDurability = new Map() // sessionId -> Map<rpcId, { durable, userMessage }>
   const inspectedSettledSessionRpcIds = new Map() // immutable sessionId -> Map<rpcId, { userMessage: boolean }>
+  const reissuedRpcIds = new Map()
+  const durableReissuedRpcIds = new Map() // ownerKey -> Map<fromRpcId, toRpcId>
+  const sendAdmissionsPath = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'send-admissions.jsonl') : undefined
+  let durableSendIndexLoaded = false
+  let durableSendIndexHealthy = true
+  const durableSendIndex = new Map() // ownerKey -> Map<requestId, Set<sessionId>>
+
+  const addDurableReissueAlias = (ownerKey, fromRpcId, toRpcId) => {
+    if (typeof ownerKey !== 'string' || ownerKey === ''
+      || typeof fromRpcId !== 'string' || fromRpcId === ''
+      || typeof toRpcId !== 'string' || toRpcId === ''
+      || fromRpcId === toRpcId) return false
+    let aliases = durableReissuedRpcIds.get(ownerKey)
+    if (aliases === undefined) {
+      aliases = new Map()
+      durableReissuedRpcIds.set(ownerKey, aliases)
+    }
+    if (aliases.get(fromRpcId) === toRpcId) return false
+    aliases.set(fromRpcId, toRpcId)
+    return true
+  }
+
+  const addDurableSendEntry = (ownerKey, requestId, sessionId, alias) => {
+    if (typeof ownerKey !== 'string' || ownerKey === '' || typeof requestId !== 'string' || requestId === '' || typeof sessionId !== 'string' || sessionId === '') return false
+    let changed = false
+    let byRequest = durableSendIndex.get(ownerKey)
+    if (byRequest === undefined) {
+      byRequest = new Map()
+      durableSendIndex.set(ownerKey, byRequest)
+    }
+    let sessions = byRequest.get(requestId)
+    if (sessions === undefined) {
+      sessions = new Set()
+      byRequest.set(requestId, sessions)
+    }
+    if (!sessions.has(sessionId)) {
+      sessions.add(sessionId)
+      changed = true
+    }
+    if (typeof alias === 'string' && alias !== '' && alias !== requestId) {
+      if (addDurableReissueAlias(ownerKey, requestId, alias)) changed = true
+      if (addDurableSendEntry(ownerKey, alias, sessionId)) changed = true
+    }
+    return changed
+  }
+
+  const loadDurableSendIndex = () => {
+    if (durableSendIndexLoaded) return durableSendIndexHealthy
+    durableSendIndexLoaded = true
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexHealthy = false
+      return false
+    }
+    let raw
+    try {
+      raw = readFileSync(sendAdmissionsPath, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        durableSendIndexHealthy = true
+        return true
+      }
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+      return false
+    }
+    let healthy = true
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed === '') continue
+      try {
+        const entry = JSON.parse(trimmed)
+        if (typeof entry?.o !== 'string' || entry.o === ''
+          || typeof entry?.r !== 'string' || entry.r === ''
+          || typeof entry?.s !== 'string' || entry.s === ''
+          || (entry?.a !== undefined && (typeof entry.a !== 'string' || entry.a === ''))) {
+          healthy = false
+          continue
+        }
+        addDurableSendEntry(entry.o, entry.r, entry.s, entry.a)
+      } catch {
+        healthy = false
+      }
+    }
+    if (!healthy) {
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: send-admissions index %s contains invalid lines; fresh sends will run cold dedupe', sendAdmissionsPath)
+    }
+    return durableSendIndexHealthy
+  }
+
+  const recordSendAttempt = ({ ref, sessionId, requestId, promptRequestId } = {}) => {
+    if (typeof requestId !== 'string' || requestId === '' || requestId.startsWith('im:') || requestId.startsWith('api:')) return false
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const ownerKey = ownerKeyOf(logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref))
+    if (ownerKey === undefined) return false
+    const alias = typeof promptRequestId === 'string' && promptRequestId !== '' && promptRequestId !== requestId
+      ? promptRequestId
+      : undefined
+    loadDurableSendIndex()
+    if (!addDurableSendEntry(ownerKey, requestId, sessionId, alias)) return durableSendIndexHealthy
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexHealthy = false
+      return false
+    }
+    let fd
+    try {
+      const dir = dirname(sendAdmissionsPath)
+      const created = !existsSync(sendAdmissionsPath)
+      if (created) mkdirSync(dir, { recursive: true })
+      fd = openSync(sendAdmissionsPath, 'a', 0o600)
+      const record = {
+        o: ownerKey,
+        r: requestId,
+        s: sessionId,
+        ...(alias !== undefined ? { a: alias } : {}),
+        t: Date.now(),
+      }
+      const buf = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8')
+      let offset = 0
+      while (offset < buf.length) {
+        offset += writeSync(fd, buf, offset, buf.length - offset)
+      }
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = undefined
+      if (created) syncDirSync(dir)
+      return true
+    } catch (error) {
+      if (fd !== undefined) {
+        try { closeSync(fd) } catch {}
+      }
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: could not append send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+      return false
+    }
+  }
 
   ctx.effect?.(() => () => {
     disposed = true
@@ -41,6 +180,11 @@ export function install(rt) {
     admittedLogicalRpcIds.clear()
     sessionRpcDurability.clear()
     inspectedSettledSessionRpcIds.clear()
+    reissuedRpcIds.clear()
+    durableReissuedRpcIds.clear()
+    durableSendIndex.clear()
+    durableSendIndexLoaded = false
+    durableSendIndexHealthy = true
     archivedTaskSessions.clear()
   }, 'ds-bot: retired bot-tasks cleanup')
 
@@ -565,6 +709,241 @@ export function install(rt) {
   }
   const liveAdmissionEvidence = (sid, requestId) => liveAdmissionKind(sid, requestId) !== undefined ? true : undefined
 
+  const normalizeBurnedTurnError = (raw) => {
+    if (raw === null || raw === undefined) return undefined
+    if (typeof raw === 'string') {
+      const cleaned = cleanText(raw.trim(), { redact: rt.redactSecrets, maxLength: 500 }).trim()
+      return cleaned === '' ? undefined : { message: cleaned }
+    }
+    if (typeof raw !== 'object') return undefined
+    let code = typeof raw.code === 'string' && raw.code.trim() !== '' ? raw.code.trim() : undefined
+    const rawMsg = typeof raw.message === 'string' ? raw.message.trim() : ''
+    const authLike = code === 'AUTH' || code === 'HTTP_401' || code === 'HTTP_403'
+      || raw.status === 401 || raw.status === 403
+    if (authLike && (code === undefined || code === 'UNKNOWN' || code === 'HTTP_401' || code === 'HTTP_403')) {
+      code = 'AUTH'
+    }
+    const message = authLike || rawMsg === ''
+      ? undefined
+      : cleanText(rawMsg, { redact: rt.redactSecrets, maxLength: 500 }).trim() || undefined
+    if (code === undefined && message === undefined) return undefined
+    return {
+      ...(code !== undefined ? { code } : {}),
+      ...(message !== undefined ? { message } : {}),
+    }
+  }
+
+  const promptBurnedInEvents = (events, requestId, { running = false, includeCompletedRoomClaims = false, isRoomClaimCancelled } = {}) => {
+    if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') return { burned: false }
+    const matches = msg => msg?.id === requestId || msg?.source?.rpcId === requestId
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    const turnClaimed = []
+    const recoverableAborted = []
+    const dropFrom = (list, id) => {
+      if (id === undefined) return
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].inboxId === id || list[i].rpcId === id) list.splice(i, 1)
+      }
+    }
+    let everInserted = false
+    let hasUserMessage = false
+    let claimedInTurn = false
+    let completedRoomClaim = false
+    let turnError
+    for (const ev of events) {
+      if (ev?.type === 'turn/end') {
+        if (claimedInTurn) {
+          turnError = ev.data?.reason?.kind === 'error'
+            ? (normalizeBurnedTurnError(ev.data.reason.error ?? ev.data.reason.failure) ?? {})
+            : undefined
+          claimedInTurn = false
+        }
+        if (includeCompletedRoomClaims && ev.data?.reason?.kind === 'completed') {
+          for (const { inboxId, rpcId } of turnClaimed) {
+            if (inboxId === requestId || rpcId === requestId) completedRoomClaim = true
+            dropFrom(recoverableAborted, inboxId)
+            dropFrom(recoverableAborted, rpcId)
+          }
+        } else if (includeCompletedRoomClaims && isStoppedAbortTurnEnd(ev)) {
+          for (const { inboxId, rpcId } of turnClaimed) {
+            if (typeof isRoomClaimCancelled === 'function' && isRoomClaimCancelled({ inboxId, rpcId }) === true) continue
+            if (hasUserMessage && (inboxId === requestId || rpcId === requestId)) continue
+            dropFrom(recoverableAborted, inboxId)
+            dropFrom(recoverableAborted, rpcId)
+            recoverableAborted.push({ inboxId, rpcId })
+          }
+        }
+        turnClaimed.length = 0
+        continue
+      }
+      if (ev?.type === 'user/message') {
+        for (const id of [ev.data?.id, ev.data?.message?.id, ev.data?.source?.rpcId]) {
+          if (id === undefined) continue
+          if (id === requestId) {
+            hasUserMessage = true
+            claimedInTurn = false
+            turnError = undefined
+          }
+          dropFrom(recoverableAborted, id)
+          dropFrom(turnClaimed, id)
+        }
+      } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+        const inbox = pending[ev.data.target]
+        if (inbox !== undefined) {
+          const start = ev.data.start
+          const removedCount = ev.data.removedCount ?? 0
+          const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+          if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
+            && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
+            const removed = inbox.splice(start, removedCount, ...inserted)
+            for (const msg of inserted) {
+              if (matches(msg)) {
+                everInserted = true
+                claimedInTurn = false
+                turnError = undefined
+              }
+              if (msg?.source?.kind === 'user') {
+                dropFrom(recoverableAborted, msg?.id)
+                dropFrom(recoverableAborted, msg?.source?.rpcId)
+              }
+            }
+            if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+              for (const msg of removed) {
+                if (matches(msg)) claimedInTurn = true
+                if (includeCompletedRoomClaims && msg?.source?.kind === 'user') {
+                  const inboxId = msg?.id !== undefined ? msg.id : undefined
+                  const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
+                  if (inboxId !== undefined || rpcId !== undefined) turnClaimed.push({ inboxId, rpcId })
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const pendingInInbox = pending['next-turn'].some(matches) || pending['next-step'].some(matches)
+    const abortedStoppedRoomClaim = !hasUserMessage && !pendingInInbox
+      && recoverableAborted.some(entry => entry.inboxId === requestId || entry.rpcId === requestId)
+    if (!everInserted || hasUserMessage || pendingInInbox || (running && claimedInTurn)
+      || completedRoomClaim || abortedStoppedRoomClaim) {
+      return { burned: false }
+    }
+    return { burned: true, ...(turnError !== undefined ? { turnError } : {}) }
+  }
+
+  const inspectBurnedPrompt = async (sid, requestId, { checkCold = false, freshAttempt = false, ref } = {}) => {
+    if (typeof sid !== 'string' || sid === '' || typeof requestId !== 'string' || requestId === '') {
+      return { burned: false }
+    }
+    // Burned-prompt recovery is a DM contract. Room sessions keep DSH
+    // hasPromptRequest plus cancel tombstones so same-ID retries stay no-ops
+    // or bot/unavailable instead of minting a replacement rpcId.
+    if (isRoomSessionId(sid)) return { burned: false }
+    const agent = ctx.get?.('agents')?.get?.(sid)
+    if (agent !== undefined) {
+      for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
+        if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) {
+          return { burned: false }
+        }
+      }
+    }
+    const session = agent?.session ?? ctx.sessions?.get?.(sid)
+    if (session !== undefined) {
+      const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : undefined
+      return promptBurnedInEvents(events, requestId, {
+        running: agent?.status === 'running',
+        includeCompletedRoomClaims: canTrustCompletedRoomClaims(sid),
+        isRoomClaimCancelled: roomClaimCancelChecker(sid),
+      })
+    }
+    if (!checkCold || typeof rt.readSessionEvidence !== 'function') return { burned: false }
+    if (freshAttempt === true
+      && !requestId.startsWith('im:')
+      && !requestId.startsWith('api:')) {
+      const ownerKey = ownerKeyOf(logicalOwnerOf(sid) ?? logicalOwnerOf(ref))
+      if (loadDurableSendIndex() && ownerKey !== undefined && !(durableSendIndex.get(ownerKey)?.get(requestId)?.size > 0)) {
+        return { burned: false }
+      }
+    }
+    try {
+      const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS), { preferPersisted: true })
+      if (read?.status !== 'ok') return { burned: false }
+      return promptBurnedInEvents(read.events, requestId, {
+        running: false,
+        includeCompletedRoomClaims: canTrustCompletedRoomClaims(sid),
+        isRoomClaimCancelled: roomClaimCancelChecker(sid),
+      })
+    } catch {
+      return { burned: false }
+    }
+  }
+
+  const reissueScopeKey = (sid) => ownerKeyOf(logicalOwnerOf(sid)) ?? (typeof sid === 'string' && sid !== '' ? sid : undefined)
+
+  const noteReissuedPrompt = (sid, fromRpcId, toRpcId) => {
+    const scope = reissueScopeKey(sid)
+    if (scope === undefined || typeof fromRpcId !== 'string' || fromRpcId === ''
+      || typeof toRpcId !== 'string' || toRpcId === '' || fromRpcId === toRpcId) return
+    let map = reissuedRpcIds.get(scope)
+    if (map === undefined) {
+      map = new Map()
+      reissuedRpcIds.set(scope, map)
+    }
+    map.delete(fromRpcId)
+    map.set(fromRpcId, toRpcId)
+    while (map.size > MAX_REISSUED_RPC_IDS) {
+      map.delete(map.keys().next().value)
+    }
+  }
+
+  const resolveReissuedRpcId = (ownerKey, sid, requestId) => {
+    loadDurableSendIndex()
+    const scopes = []
+    if (ownerKey !== undefined) scopes.push(ownerKey)
+    if (typeof sid === 'string' && sid !== '' && sid !== ownerKey) scopes.push(sid)
+    if (scopes.length === 0) return requestId
+    let current = requestId
+    const seen = new Set()
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current)
+      let next
+      for (const scope of scopes) {
+        next = durableReissuedRpcIds.get(scope)?.get(current) ?? reissuedRpcIds.get(scope)?.get(current)
+        if (next !== undefined) break
+      }
+      if (next === undefined) break
+      current = next
+    }
+    return current
+  }
+
+  const collectReissuedSourceIds = (sid, rpcId) => {
+    const ids = []
+    if (typeof rpcId !== 'string' || rpcId === '') return ids
+    loadDurableSendIndex()
+    const ownerKey = reissueScopeKey(sid)
+    const scopes = []
+    if (ownerKey !== undefined) scopes.push(ownerKey)
+    if (typeof sid === 'string' && sid !== '' && sid !== ownerKey) scopes.push(sid)
+    const reverse = new Map()
+    for (const scope of scopes) {
+      for (const map of [reissuedRpcIds.get(scope), durableReissuedRpcIds.get(scope)]) {
+        if (map === undefined) continue
+        for (const [from, to] of map) {
+          if (typeof from === 'string' && from !== '' && typeof to === 'string' && to !== '') reverse.set(to, from)
+        }
+      }
+    }
+    const seen = new Set()
+    let current = rpcId
+    while (typeof current === 'string' && current !== '' && !seen.has(current)) {
+      seen.add(current)
+      ids.push(current)
+      current = reverse.get(current)
+    }
+    return ids
+  }
+
   // The fiber may be disposing before this module's own disposer ran.
   const hostStopped = () => disposed || ctx.fiber?.uid === null
 
@@ -615,6 +994,108 @@ export function install(rt) {
       timer = setTimeout(() => finish(holdsRequest()), clampedTimeoutMs)
       check()
     })
+  }
+
+  const userMessageHoldsRpc = (sessionId, requestId) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || requestId === undefined) return false
+    const agent = ctx.get?.('agents')?.get?.(sessionId)
+    const events = agent?.session?.snapshotEvents?.()
+    if (!Array.isArray(events)) return false
+    return classifyAdmittedEvidence(events, {
+      includeCompletedRoomClaims: canTrustCompletedRoomClaims(sessionId),
+      isRoomClaimCancelled: roomClaimCancelChecker(sessionId),
+    }).userMessages.has(requestId)
+  }
+
+  const inboxHoldsRpc = (agent, requestId) => {
+    if (requestId === undefined || agent === undefined) return false
+    for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
+      if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) return true
+    }
+    return false
+  }
+
+  // Inbox enqueue and agent/inbox flush are not a user/message receipt. Resume
+  // must wait for the append-only transcript write (or a failed turn) before
+  // broadcasting send-confirmed, otherwise FailedSendBar clears on a lost retry.
+  const waitForUserMessagePersisted = async (sessionId, requestId, timeoutMs = SEND_CONFIRM_CLAIM_WAIT_MS, signal) => {
+    const holds = () => userMessageHoldsRpc(sessionId, requestId)
+    const agentOf = () => ctx.get?.('agents')?.get?.(sessionId)
+    const inFlight = () => {
+      const agent = agentOf()
+      return inboxHoldsRpc(agent, requestId) || isClaimedInTurn(agent, requestId)
+    }
+    const flushThenHolds = async () => {
+      if (!holds()) return false
+      const session = agentOf()?.session ?? ctx.sessions?.get?.(sessionId)
+      if (session === undefined || typeof ctx.sessions?.flush !== 'function') return holds()
+      try {
+        const flushed = await ctx.sessions.flush(session)
+        if (flushed === false) return false
+      } catch {
+        return false
+      }
+      return holds()
+    }
+    if (holds()) return flushThenHolds()
+    if (!inFlight()) return false
+    if (hostStopped() || signal?.aborted === true) return false
+    if (typeof ctx.on !== 'function') return flushThenHolds()
+    const landed = await new Promise((resolve) => {
+      let settled = false
+      let timer
+      let sawInFlight = inFlight()
+      const offs = []
+      const finish = (ok) => {
+        if (settled) return
+        settled = true
+        activeAdmissionWaiters.delete(onHostDispose)
+        clearTimeout(timer)
+        signal?.removeEventListener?.('abort', onAbort)
+        for (const off of offs.splice(0)) {
+          try { off?.() } catch {}
+        }
+        resolve(ok)
+      }
+      const onHostDispose = () => finish(holds())
+      const onAbort = () => finish(holds())
+      const check = () => {
+        if (holds()) return finish(true)
+        if (hostStopped()) return finish(false)
+        if (inFlight()) sawInFlight = true
+      }
+      try {
+        offs.push(ctx.on('session/event', (evSession, ev) => {
+          if (evSession?.id !== sessionId) return
+          if (ev?.type === 'user/message') {
+            check()
+            return
+          }
+          if (ev?.type === 'agent/inbox/spliced') {
+            check()
+            return
+          }
+          if (ev?.type === 'turn/end') {
+            if (holds()) return finish(true)
+            if (sawInFlight && !inFlight()) return finish(false)
+          }
+        }))
+        offs.push(ctx.on('agent/disposed', (ev) => {
+          const disposedAgent = ev?.agent ?? ev
+          if ((disposedAgent?.id ?? disposedAgent?.session?.id) === sessionId) finish(holds())
+        }))
+      } catch {
+        finish(holds())
+        return
+      }
+      activeAdmissionWaiters.add(onHostDispose)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+      const clampedTimeoutMs = Number.isFinite(timeoutMs) ? Math.min(Math.max(0, timeoutMs), MAX_TIMER_MS) : 0
+      timer = setTimeout(() => finish(holds()), clampedTimeoutMs)
+      check()
+    })
+    if (landed !== true) return false
+    return flushThenHolds()
   }
 
   // Waits for `ctx.sessions.flush(session)` without outliving `deadline`, `signal`
@@ -882,7 +1363,7 @@ export function install(rt) {
     return undefined
   }
 
-  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, targetOnly = false } = {}) => {
+  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false } = {}) => {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
@@ -1009,13 +1490,30 @@ export function install(rt) {
           addCandidate(typeof part === 'string' ? part : part?.sessionId, true, scoped)
         }
       }
-      if (room?.segments !== null && typeof room?.segments === 'object') {
-        const segLists = Array.isArray(room.segments) ? [room.segments] : Object.values(room.segments)
-        for (const list of segLists) {
+      // `room.segments` is keyed by member botId (`{ [botId]: Segment[] }`) and stores each
+      // member's private group-working segments, never room-level user `source.rpcId`s.
+      // Ordinary room sends skip member segments; IM stale card-action receipt lookups opt in
+      // via `includeMemberSegments: true` because answers to a group member's question card are
+      // recorded on that member's group session (and move to `room.segments[botId]` on rotation).
+      if (Array.isArray(room?.segments)) {
+        for (const seg of [...room.segments].reverse().slice(0, 4)) {
+          addCandidate(seg?.sessionId, true, scoped)
+        }
+      } else if (includeMemberSegments && room?.segments !== null && typeof room?.segments === 'object') {
+        if (room?.sessions !== null && typeof room?.sessions === 'object') {
+          for (const memberSid of Object.values(room.sessions)) {
+            addCandidate(memberSid, false, scoped)
+          }
+        }
+        for (const list of Object.values(room.segments)) {
           if (!Array.isArray(list)) continue
           for (const seg of [...list].reverse().slice(0, 4)) {
             addCandidate(seg?.sessionId, true, scoped)
           }
+        }
+      } else if (includeMemberSegments && room?.sessions !== null && typeof room?.sessions === 'object') {
+        for (const memberSid of Object.values(room.sessions)) {
+          addCandidate(memberSid, false, scoped)
         }
       }
     }
@@ -1034,6 +1532,31 @@ export function install(rt) {
     if (isImRequest && !targetOnly) {
       for (const bot of Object.values(state.bots ?? {})) addBotCandidates(bot, false)
       for (const room of Object.values(state.rooms ?? {})) addRoomCandidates(room, false)
+    }
+
+    // Consult the durable cross-segment send index before allowing a `fresh` send to skip
+    // cold scans: a replayed raw `fresh: true` request after segment rotation and host
+    // restart MUST still scan every recorded session (even beyond the recent-6 window).
+    const indexHealthy = loadDurableSendIndex()
+    let recordedBefore = false
+    const recordedKeys = new Set()
+    if (ownerKey !== undefined) recordedKeys.add(ownerKey)
+    if (Array.isArray(refs)) {
+      for (const extraRef of refs) {
+        const extraKey = ownerKeyOf(logicalOwnerOf(extraRef))
+        if (extraKey !== undefined) recordedKeys.add(extraKey)
+      }
+    }
+    for (const key of recordedKeys) {
+      const recordedSids = durableSendIndex.get(key)?.get(requestId)
+      if (!recordedSids || recordedSids.size === 0) continue
+      recordedBefore = true
+      const currentSid = key.startsWith('room:')
+        ? rt.sessionOfRoom?.(rt.roomOf(key.slice(5)))
+        : rt.chatOf(key.slice(4))
+      for (const sid of recordedSids) {
+        addCandidate(sid, sid !== currentSid, true)
+      }
     }
 
     // Check canonical persisted room ledger evidence first (works both on the live host
@@ -1100,7 +1623,29 @@ export function install(rt) {
       }
       coldCandidates.push([sid, meta])
     }
-    if (!callerSupplied || coldCandidates.length === 0) return pendingLedgerHit ?? { admitted: false }
+    const resolveReissuedHit = async () => {
+      const alias = resolveReissuedRpcId(ownerKey, sessionId, requestId)
+      if (alias === undefined || alias === requestId) return undefined
+      const hit = await findAdmittedForSend({ ref, refs, sessionId, requestId: alias, callerSupplied, targetOnly, includeMemberSegments })
+      if (hit?.admitted === true) return { ...hit, requestId: hit.requestId ?? alias }
+      return undefined
+    }
+    const isApiRequest = typeof requestId === 'string' && requestId.startsWith('api:')
+    // Only skip cold archive scans for brand-new, non-IM/non-API sends that have never been
+    // recorded in the durable cross-segment send index (and only while that index is healthy).
+    // Any replayed `fresh: true` request after rotation/restart hits `recordedBefore` and runs
+    // the full cold scan.
+    const skipColdScan = !callerSupplied || (
+      freshAttempt === true
+      && !isImRequest
+      && !isApiRequest
+      && indexHealthy
+      && ownerKey !== undefined
+      && !recordedBefore
+    )
+    if (skipColdScan || coldCandidates.length === 0) {
+      return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
+    }
     let readFailure
     // Persisted evidence on a retired past part proves durability only when it is
     // an append-only `user/message`: a turn that started there is part of the
@@ -1223,7 +1768,7 @@ export function install(rt) {
       // message is ever stepped past or blocked by damage it cannot see.
       throw readFailure
     }
-    return pendingLedgerHit ?? { admitted: false }
+    return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
   }
 
   const isDurableProofStillValid = (sid, requestId, userMessage = false) => {
@@ -1280,6 +1825,7 @@ export function install(rt) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     admittedRpcIds.delete(sessionId)
     sessionRpcDurability.delete(sessionId)
+    reissuedRpcIds.delete(sessionId)
     rt.taskOwners?.delete(sessionId)
   }
 
@@ -1288,6 +1834,7 @@ export function install(rt) {
     // immediately after to archive memory, preserve `privateArchives[].sessionIds`,
     // release sessions, and await `deleteSegmentNotes`.
     forgetTaskSession(bot?.id)
+    if (typeof bot?.id === 'string' && bot.id !== '') reissuedRpcIds.delete(`bot:${bot.id}`)
     forgetTaskSession(rt.chatOf?.(bot?.id))
     for (const task of tasksOf(bot)) {
       rt.cancelApprovals?.(task.sessionId)
@@ -1330,14 +1877,32 @@ export function install(rt) {
       }
     }
     const src = message?.source
-    if (src?.kind === SOURCE_KIND && src.role === 'post') {
-      if (!rt.isMovingInboxMessage?.(message.id)) {
-        rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id)
+    if (src?.kind === SOURCE_KIND && !rt.isMovingInboxMessage?.(message?.id) && !rt.isEffortReplayDiscard?.(message?.id)) {
+      if (typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+        rt.forgetDelivery?.(src.exchangeId)
       }
-      return
-    }
-    if (src?.kind === SOURCE_KIND && src.role === 'room' && typeof src.exchangeId === 'string' && src.exchangeId !== '' && !rt.isMovingInboxMessage?.(message.id)) {
-      rt.finishLateRoomExchange?.(src.exchangeId)
+      if (src.role === 'post') {
+        rt.roomRelayDiscarded?.(src, discardSid)
+        return
+      }
+      if (src.role === 'room' && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+        // Never claimed by a turn. A waiter for this session is the live round's
+        // handle: resolving it lets that round close the call. With no waiter, the
+        // queued room_call is still `running` in coordDb and blocks room-report
+        // until it is settled here. A waiter owned by another session is left alone.
+        const waiter = discardSid !== undefined ? rt.roomWaiters?.get?.(src.exchangeId) : undefined
+        if (waiter?.sessionId === discardSid) {
+          rt.roomWaiters.delete(src.exchangeId)
+          waiter.resolve(null)
+        } else if (waiter === undefined) {
+          rt.finishLateRoomExchange?.(src.exchangeId)
+          if (discardSid !== undefined) rt.settleUnadmittedRoomCall?.(discardSid, src)
+        }
+      }
+      const groupOwner = discardSid !== undefined ? rt.groupOwners?.get(discardSid) : undefined
+      if (groupOwner !== undefined) {
+        void rt.settleRoomReports?.(groupOwner.roomId).catch(error => rt.warn('ds-bot: settling reports after discarded delivery failed: %s', error))
+      }
     }
   })
 
@@ -1796,9 +2361,14 @@ export function install(rt) {
     isUserMessageDurable,
     findAdmittedForSend,
     isAdmittedForSend,
+    inspectBurnedPrompt,
+    noteReissuedPrompt,
+    collectReissuedSourceIds,
     confirmSessionFlushed,
+    waitForUserMessagePersisted,
     noteAdmittedRpc,
     noteSendPrompted,
+    recordSendAttempt,
     noteRoomLedgerRpcDurable,
     isHandingOff: () => false,
     isTaskSettling: () => false,
