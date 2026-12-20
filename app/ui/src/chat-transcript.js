@@ -945,31 +945,40 @@ export const Transcript = memo(function Transcript({
 
   const viewingSubagentRef = useRef(Boolean(viewingSubagent))
   const returningFromSubagent = viewingSubagentRef.current && !viewingSubagent
+  const clearEarlierObserver = () => {
+    earlierObserverRef.current?.disconnect?.()
+    earlierObserverRef.current = null
+  }
+  const saveSnap = (atBottom, scrollTop = 0, anchor = null) => {
+    const sid = activeSessionIdRef.current
+    if (!sid || viewingSubagentRef.current) return
+    lastVisibleSnapshotRef.current = atBottom
+      ? { sessionId: sid, atBottom: true, scrollTop: 0 }
+      : { sessionId: sid, atBottom: false, scrollTop, ...(anchor ? { anchor } : {}) }
+  }
+  const armCachedRestore = (node, cached) => {
+    const sid = activeSessionIdRef.current
+    const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
+    follow.current = false
+    userBrokeFollowRef.current = true
+    lastScrollTopRef.current = node?.scrollTop ?? 0
+    lastScrollEndRef.current = node ? scrollEnd(node) : 0
+    pendingRestoreRef.current = {
+      sessionId: sid,
+      scrollTop: cached.scrollTop,
+      ...(cachedAnchor ? { anchor: cachedAnchor } : {}),
+    }
+    saveSnap(false, cached.scrollTop, cachedAnchor)
+    setFollowing(false)
+  }
   useLayoutEffect(() => {
     const wasViewing = viewingSubagentRef.current
     const isViewing = Boolean(viewingSubagent)
     viewingSubagentRef.current = isViewing
     if (!wasViewing || isViewing || restoreInitSessionRef.current !== activeSessionId || messageJumpRef.current || !activeSessionId) return
     const cached = scrollPositionCache.get(activeSessionId)
-    const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
-      const liveNode = scrollerRef.current
-      follow.current = false
-      userBrokeFollowRef.current = true
-      lastScrollTopRef.current = liveNode?.scrollTop ?? 0
-      lastScrollEndRef.current = liveNode ? scrollEnd(liveNode) : 0
-      pendingRestoreRef.current = {
-        sessionId: activeSessionId,
-        scrollTop: cached.scrollTop,
-        ...(cachedAnchor ? { anchor: cachedAnchor } : {}),
-      }
-      lastVisibleSnapshotRef.current = {
-        sessionId: activeSessionId,
-        atBottom: false,
-        scrollTop: cached.scrollTop,
-        ...(cachedAnchor ? { anchor: cachedAnchor } : {}),
-      }
-      setFollowing(false)
+      armCachedRestore(scrollerRef.current, cached)
     }
   }, [viewingSubagent, activeSessionId, scrollerRef])
   useLayoutEffect(() => {
@@ -982,24 +991,8 @@ export const Transcript = memo(function Transcript({
     const initNode = scrollerRef.current
     wasHiddenRef.current = Boolean(initNode && (initNode.clientHeight === 0 || initNode.clientWidth === 0))
     const cached = !messageJumpRef.current && !viewingSubagentRef.current && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
-    const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
-      follow.current = false
-      userBrokeFollowRef.current = true
-      lastScrollTopRef.current = initNode?.scrollTop ?? 0
-      lastScrollEndRef.current = initNode ? scrollEnd(initNode) : 0
-      pendingRestoreRef.current = {
-        sessionId: activeSessionId,
-        scrollTop: cached.scrollTop,
-        ...(cachedAnchor ? { anchor: cachedAnchor } : {}),
-      }
-      lastVisibleSnapshotRef.current = {
-        sessionId: activeSessionId,
-        atBottom: false,
-        scrollTop: cached.scrollTop,
-        ...(cachedAnchor ? { anchor: cachedAnchor } : {}),
-      }
-      setFollowing(false)
+      armCachedRestore(initNode, cached)
     } else {
       follow.current = true
       userBrokeFollowRef.current = false
@@ -1010,8 +1003,7 @@ export const Transcript = memo(function Transcript({
       setFollowing(true)
     }
     return () => {
-      earlierObserverRef.current?.disconnect?.()
-      earlierObserverRef.current = null
+      clearEarlierObserver()
       const node = scrollerRef.current
       if (!activeSessionId || !node || viewingSubagentRef.current) return
       // A hidden conversation seat reports scrollTop 0; never overwrite the last visible cache with it.
@@ -1020,28 +1012,20 @@ export const Transcript = memo(function Transcript({
       if (pendingRestoreRef.current?.sessionId === activeSessionId) return
       const atBottom = follow.current
       const snap = lastVisibleSnapshotRef.current?.sessionId === activeSessionId ? lastVisibleSnapshotRef.current : null
-      if (wasHiddenRef.current && (node.scrollTop ?? 0) <= 1 && !atBottom && snap?.atBottom === false && snap.scrollTop > 0) {
-        rememberScrollPosition(activeSessionId, {
-          atBottom: false,
-          scrollTop: snap.scrollTop,
-          ...(snap.anchor ? { anchor: snap.anchor } : {}),
-        })
+      const keepSnap = snap && snap.atBottom === false
+        ? { atBottom: false, scrollTop: snap.scrollTop, ...(snap.anchor ? { anchor: snap.anchor } : {}) }
+        : null
+      if (wasHiddenRef.current && (node.scrollTop ?? 0) <= 1 && !atBottom && keepSnap && keepSnap.scrollTop > 0) {
+        rememberScrollPosition(activeSessionId, keepSnap)
         return
       }
-      const sessionChanged = activeSessionIdRef.current !== activeSessionId
-      if (sessionChanged && snap) {
-        rememberScrollPosition(activeSessionId, atBottom
-          ? { atBottom: true, scrollTop: 0 }
-          : { atBottom: false, scrollTop: snap.scrollTop, ...(snap.anchor ? { anchor: snap.anchor } : {}) })
+      if (activeSessionIdRef.current !== activeSessionId && snap) {
+        rememberScrollPosition(activeSessionId, atBottom ? { atBottom: true, scrollTop: 0 } : keepSnap)
         return
       }
       const anchor = atBottom ? null : captureScrollAnchor(node)
-      if (!atBottom && anchor === null && snap && snap.atBottom === false) {
-        rememberScrollPosition(activeSessionId, {
-          atBottom: false,
-          scrollTop: snap.scrollTop,
-          ...(snap.anchor ? { anchor: snap.anchor } : {}),
-        })
+      if (!atBottom && anchor === null && keepSnap) {
+        rememberScrollPosition(activeSessionId, keepSnap)
         return
       }
       rememberScrollPosition(activeSessionId, {
@@ -1064,7 +1048,7 @@ export const Transcript = memo(function Transcript({
         userBrokeFollowRef.current = false
         setFollowing(true)
         if (activeSessionId && !viewingSubagentRef.current) {
-          lastVisibleSnapshotRef.current = { sessionId: activeSessionId, atBottom: true, scrollTop: 0 }
+          saveSnap(true)
           rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
         }
       },
@@ -1079,7 +1063,7 @@ export const Transcript = memo(function Transcript({
         setFollowing(true)
         keep.current = null
         if (!preserveCache && activeSessionId && !viewingSubagentRef.current) {
-          lastVisibleSnapshotRef.current = { sessionId: activeSessionId, atBottom: true, scrollTop: 0 }
+          saveSnap(true)
           rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
         }
       },
@@ -1186,6 +1170,10 @@ export const Transcript = memo(function Transcript({
     // head deferral before applying or clearing `pendingRestoreRef`.
     if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return true
     const end = scrollEnd(node)
+    const finishPending = (fallbackAnchor = null) => {
+      pendingRestoreRef.current = null
+      if (!follow.current) saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node) ?? fallbackAnchor)
+    }
     if (target.anchor) {
       const found = locateAnchorInLoaded(target.anchor)
       if (found.found) {
@@ -1206,30 +1194,10 @@ export const Transcript = memo(function Transcript({
           lastScrollEndRef.current = end
           lastScrollTopRef.current = node.scrollTop
           if (found.el) {
-            pendingRestoreRef.current = null
-            if (!viewingSubagentRef.current && activeSessionId && !follow.current) {
-              const snapAnchor = captureScrollAnchor(node) ?? target.anchor
-              lastVisibleSnapshotRef.current = {
-                sessionId: activeSessionId,
-                atBottom: false,
-                scrollTop: node.scrollTop ?? 0,
-                ...(snapAnchor ? { anchor: snapAnchor } : {}),
-              }
-            }
+            finishPending(target.anchor)
           } else {
             target.positionAttempts = (target.positionAttempts ?? 0) + 1
-            if (target.positionAttempts >= MAX_ANCHOR_POSITION_ATTEMPTS) {
-              pendingRestoreRef.current = null
-              if (!viewingSubagentRef.current && activeSessionId && !follow.current) {
-                const snapAnchor = captureScrollAnchor(node) ?? target.anchor
-                lastVisibleSnapshotRef.current = {
-                  sessionId: activeSessionId,
-                  atBottom: false,
-                  scrollTop: node.scrollTop ?? 0,
-                  ...(snapAnchor ? { anchor: snapAnchor } : {}),
-                }
-              }
-            }
+            if (target.positionAttempts >= MAX_ANCHOR_POSITION_ATTEMPTS) finishPending(target.anchor)
           }
           return true
         }
@@ -1246,16 +1214,7 @@ export const Transcript = memo(function Transcript({
         keep.current = null
         lastScrollEndRef.current = end
         lastScrollTopRef.current = node.scrollTop
-        pendingRestoreRef.current = null
-        if (!viewingSubagentRef.current && activeSessionId && !follow.current) {
-          const snapAnchor = captureScrollAnchor(node)
-          lastVisibleSnapshotRef.current = {
-            sessionId: activeSessionId,
-            atBottom: false,
-            scrollTop: node.scrollTop ?? 0,
-            ...(snapAnchor ? { anchor: snapAnchor } : {}),
-          }
-        }
+        finishPending()
         return true
       }
       return true
@@ -1265,16 +1224,7 @@ export const Transcript = memo(function Transcript({
       noteScrollTop(node)
       lastScrollEndRef.current = end
       lastScrollTopRef.current = node.scrollTop
-      pendingRestoreRef.current = null
-      if (!viewingSubagentRef.current && activeSessionId && !follow.current) {
-        const snapAnchor = captureScrollAnchor(node)
-        lastVisibleSnapshotRef.current = {
-          sessionId: activeSessionId,
-          atBottom: false,
-          scrollTop: node.scrollTop ?? 0,
-          ...(snapAnchor ? { anchor: snapAnchor } : {}),
-        }
-      }
+      finishPending()
     }
     return true
   }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded])
@@ -1501,12 +1451,7 @@ export const Transcript = memo(function Transcript({
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (visible && !viewingSubagent && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
       const anchor = atBottom ? null : captureScrollAnchor(node)
-      lastVisibleSnapshotRef.current = {
-        sessionId: activeSessionId,
-        atBottom,
-        scrollTop: top,
-        ...(anchor ? { anchor } : {}),
-      }
+      saveSnap(atBottom, top, anchor)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
     }
   }
@@ -1593,7 +1538,7 @@ export const Transcript = memo(function Transcript({
     userBrokeFollowRef.current = false
     setFollowing(true)
     if (activeSessionId && !viewingSubagentRef.current) {
-      lastVisibleSnapshotRef.current = { sessionId: activeSessionId, atBottom: true, scrollTop: 0 }
+      saveSnap(true)
       rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
     }
     const node = scrollerRef.current
@@ -1812,8 +1757,7 @@ export const Transcript = memo(function Transcript({
   const maybeAdvanceAnchorRestore = useCallback(() => {
     const target = pendingRestoreRef.current
     if (!target || target.sessionId !== activeSessionId || !target.anchor || messageJump) {
-      earlierObserverRef.current?.disconnect?.()
-      earlierObserverRef.current = null
+      clearEarlierObserver()
       return
     }
     const node = scrollerRef.current
@@ -1822,20 +1766,17 @@ export const Transcript = memo(function Transcript({
     if (!isRoom && (dmVisibleRef.current.preparing || deferHeadRef.current)) return
     const located = locateAnchorInLoaded(target.anchor)
     if (located.found) {
-      earlierObserverRef.current?.disconnect?.()
-      earlierObserverRef.current = null
+      clearEarlierObserver()
       return
     }
     if (located.collapsed) {
-      earlierObserverRef.current?.disconnect?.()
-      earlierObserverRef.current = null
+      clearEarlierObserver()
       target.exhausted = true
       restorePositionRef.current?.(scrollerRef.current)
       return
     }
     if (target.exhausted) {
-      earlierObserverRef.current?.disconnect?.()
-      earlierObserverRef.current = null
+      clearEarlierObserver()
       restorePositionRef.current?.(scrollerRef.current)
       return
     }
@@ -1845,8 +1786,7 @@ export const Transcript = memo(function Transcript({
     if (crossPart && !dmChat.hasMore && !dmChat.pageFailed) {
       const ctrl = earlierCtrlRef.current
       if (ctrl && ctrl.sessionId === dmDisplaySessionId) {
-        earlierObserverRef.current?.disconnect?.()
-        earlierObserverRef.current = null
+        clearEarlierObserver()
         if (ctrl.loading) return
         if (ctrl.hasMore && !ctrl.failed) {
           if ((target.attempts ?? 0) < MAX_RESTORE_PAGES) {
@@ -1861,11 +1801,10 @@ export const Transcript = memo(function Transcript({
         const earlierEl = node.querySelector?.('.bt-earlier')
         if (earlierEl?.getAttribute?.('aria-busy') === 'true') {
           if (earlierObserverRef.current?.__target !== earlierEl) {
-            earlierObserverRef.current?.disconnect?.()
+            clearEarlierObserver()
             const observer = new MutationObserver(() => {
               if (earlierEl.getAttribute?.('aria-busy') === 'true') return
-              observer.disconnect()
-              if (earlierObserverRef.current === observer) earlierObserverRef.current = null
+              clearEarlierObserver()
               const liveNode = scrollerRef.current
               if (liveNode) restorePositionRef.current?.(liveNode)
               maybeAdvanceAnchorRestoreRef.current?.()
@@ -1878,8 +1817,7 @@ export const Transcript = memo(function Transcript({
         }
       }
     }
-    earlierObserverRef.current?.disconnect?.()
-    earlierObserverRef.current = null
+    clearEarlierObserver()
     if (!canAutoLoadEarlier || target.attempts >= MAX_RESTORE_PAGES) {
       target.exhausted = true
       restorePositionRef.current?.(scrollerRef.current)
