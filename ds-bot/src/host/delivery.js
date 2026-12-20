@@ -581,13 +581,22 @@ export function install(rt) {
       && (from === undefined || rt.botOf?.(fromId) !== undefined)
       && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
     )
+    const isSenderDeleted = () => (
+      (from !== undefined && rt.botOf?.(fromId) === undefined)
+      || (bookPeer !== undefined && rt.botOf?.(bookPeer) === undefined)
+    )
+    const checkDeliveryLive = () => {
+      if (disposed || isSenderDeleted()) return false
+      if (rt.botOf?.(toId) === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
+      return true
+    }
+    let aborted = false
     let dispatchStartedAt
     try {
       if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
         await rt.ledger.openAsync(book)
       }
-      if (disposed) return undefined
-      if (rt.botOf?.(toId) === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
+      if (!checkDeliveryLive()) return undefined
       if (book !== undefined && canWritePairBook() && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
           id: exchangeId,
@@ -605,6 +614,7 @@ export function install(rt) {
         })
         await rt.ledger.written(book)
       }
+      if (!checkDeliveryLive()) return undefined
 
       dispatchStartedAt = performance.now()
       if (wake === false && typeof rt.dispatchNote === 'function') {
@@ -669,6 +679,14 @@ export function install(rt) {
         try {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             timings.leaseMs = elapsedSince(leaseStartedAt)
+            if (!checkDeliveryLive()) {
+              aborted = true
+              timings.resolveAgentMs = 0
+              timings.capabilitiesMs = 0
+              timings.injectMs = 0
+              timings.flushMs = 0
+              return undefined
+            }
             // Activate/resolve the target Agent BEFORE ensuring capabilities so cold
             // session activation uses its own `activationTimeoutMs` budget and timing
             // attribution. Register visibility before activation so cold `agent/created`
@@ -720,6 +738,13 @@ export function install(rt) {
               }
             } finally {
               endVisible?.()
+            }
+
+            if (!checkDeliveryLive()) {
+              aborted = true
+              timings.injectMs = 0
+              timings.flushMs = 0
+              return undefined
             }
 
             const injectStartedAt = performance.now()
@@ -824,6 +849,7 @@ export function install(rt) {
       }
     }
 
+    if (aborted) return undefined
     if (enqueued && ledgerMeta !== undefined) {
       await markLedgerDelivered(ledgerMeta, targetSessionId, {
         shouldWrite: () => (

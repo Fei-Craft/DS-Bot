@@ -982,7 +982,13 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
       exchanges: [],
     }
     let readOnlyReason
-    const agent = { session: { id: 'sess-b' }, followup: () => {}, steer: () => {}, appendNote: () => {} }
+    const injected = []
+    const agent = {
+      session: { id: 'sess-b' },
+      followup: (...args) => injected.push(['followup', ...args]),
+      steer: (...args) => injected.push(['steer', ...args]),
+      appendNote: (...args) => injected.push(['appendNote', ...args]),
+    }
     const rt = {
       ctx,
       home: join(home, 'delivery-pair'),
@@ -1003,7 +1009,7 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
     const file = writeBookFile(rt.home, book, [{ id: 'rep-1', from: 'a', to: 'b', role: 'reply', replyTo: 'w-1', text: 'done' }])
     const origOpenAsync = rt.ledger.openAsync
 
-    // 2a. deliver(): bot a deleted + pair book dropped during openAsync -> must NOT resurrect pair-a-b.jsonl.
+    // 2a. deliver(): bot a deleted + pair book dropped during openAsync -> must NOT resurrect pair-a-b.jsonl or inject into agent.
     const gateDeliver = Promise.withResolvers()
     const enteredDeliver = Promise.withResolvers()
     rt.ledger.openAsync = async (b) => {
@@ -1018,8 +1024,10 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
     await rt.ledger.flush(book)
     assert.equal(existsSync(file), false)
     gateDeliver.resolve()
-    await deliverPromise
+    const deliverResult = await deliverPromise
     await rt.ledger.flush(book)
+    assert.equal(deliverResult, undefined, 'deliver() must abort cleanly when sender bot is deleted during openAsync')
+    assert.deepEqual(injected, [], 'deliver() must NOT inject into agent when sender bot is deleted during openAsync')
     assert.equal(existsSync(file), false, 'deliver() must not resurrect dropped pair book after sender bot deletion')
 
     // 2b. markReplyDelivered(): readOnly flips during openAsync -> must return false and NOT append.
@@ -1461,5 +1469,293 @@ test('ingestEvent refuses appending to shared team ledger if target Bot switches
       [],
       `allowPrivateAfterFlip=${allowPrivateAfterFlip}: shared team ledger must have zero records for newly-private bot`,
     )
+  }
+})
+
+test('deliver() aborts without injecting when recipient or sender Bot is deleted after openAsync (during ledger.written, resolveAgent, or ensureCapabilities)', async (t) => {
+  const home = makeTempHome(t, 'dsb-delivery-late-delete-')
+
+  for (const stage of ['written', 'resolveAgent', 'ensureCapabilities-steer', 'ensureCapabilities-note']) {
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: {},
+      exchanges: [],
+    }
+    const injected = []
+    const pendingDeliveries = []
+    const agent = {
+      session: { id: 'sess-b' },
+      followup: (...args) => injected.push(['followup', ...args]),
+      steer: (...args) => injected.push(['steer', ...args]),
+      appendNote: (...args) => injected.push(['appendNote', ...args]),
+    }
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+
+    const rt = {
+      ctx,
+      home: join(home, stage),
+      state,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      resolveAgent: async () => {
+        if (stage === 'resolveAgent') {
+          entered.resolve()
+          await gate.promise
+        }
+        return agent
+      },
+      ensureCapabilities: async () => {
+        if (stage.startsWith('ensureCapabilities')) {
+          entered.resolve()
+          await gate.promise
+        }
+      },
+      notePendingDelivery: (...args) => pendingDeliveries.push(args),
+      withSessionLease: async (_id, fn) => fn(),
+      warn: () => {},
+      teamTools: [],
+    }
+    installLedger(rt)
+    installDelivery(rt)
+
+    if (stage === 'written') {
+      const origWritten = rt.ledger.written
+      rt.ledger.written = async (book) => {
+        entered.resolve()
+        await gate.promise
+        return origWritten(book)
+      }
+    }
+
+    const deliverPromise = rt.deliver({
+      fromId: 'a',
+      toId: 'b',
+      text: `hello-${stage}`,
+      role: 'request',
+      steer: stage === 'ensureCapabilities-steer',
+      wake: stage !== 'ensureCapabilities-note',
+    })
+    await entered.promise
+    // Delete recipient Bot AFTER openAsync has already completed.
+    delete state.bots.b
+    gate.resolve()
+
+    await assert.rejects(
+      deliverPromise,
+      err => /Unknown Bot b/.test(String(err?.message)) && err?.delivered === false,
+      `stage=${stage}: deliver() must reject with Unknown Bot and delivered=false when recipient is deleted mid-dispatch`,
+    )
+    assert.deepEqual(injected, [], `stage=${stage}: must never inject into deleted recipient agent`)
+    assert.deepEqual(pendingDeliveries, [], `stage=${stage}: must never register pending delivery for deleted recipient`)
+  }
+
+  // Sender Bot deleted inside session lease during ensureCapabilities must abort cleanly with zero injection.
+  {
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: {},
+      exchanges: [],
+    }
+    const injected = []
+    const pendingDeliveries = []
+    const agent = {
+      session: { id: 'sess-b' },
+      followup: (...args) => injected.push(['followup', ...args]),
+      steer: (...args) => injected.push(['steer', ...args]),
+      appendNote: (...args) => injected.push(['appendNote', ...args]),
+    }
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    const rt = {
+      ctx,
+      home: join(home, 'sender-delete-in-lease'),
+      state,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      resolveAgent: async () => agent,
+      ensureCapabilities: async () => {
+        entered.resolve()
+        await gate.promise
+      },
+      notePendingDelivery: (...args) => pendingDeliveries.push(args),
+      withSessionLease: async (_id, fn) => fn(),
+      warn: () => {},
+      teamTools: [],
+    }
+    installLedger(rt)
+    installDelivery(rt)
+
+    const p = rt.deliver({ fromId: 'a', toId: 'b', text: 'hello-sender-del', role: 'request' })
+    await entered.promise
+    delete state.bots.a
+    gate.resolve()
+    const result = await p
+    assert.equal(result, undefined, 'deliver() must return undefined when sender Bot is deleted during ensureCapabilities')
+    assert.deepEqual(injected, [], 'deliver() must never inject when sender Bot is deleted inside session lease')
+    assert.deepEqual(pendingDeliveries, [], 'deliver() must never register pending delivery when sender Bot is deleted')
+  }
+
+  // System/report deliveries where fromId/bookPeer is undefined must still succeed normally.
+  {
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    const state = {
+      bots: {
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: {},
+      exchanges: [],
+    }
+    const injected = []
+    const agent = {
+      session: { id: 'sess-b' },
+      followup: (...args) => injected.push(['followup', ...args]),
+      steer: (...args) => injected.push(['steer', ...args]),
+      appendNote: (...args) => injected.push(['appendNote', ...args]),
+    }
+    const rt = {
+      ctx,
+      home: join(home, 'system-delivery'),
+      state,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      resolveAgent: async () => agent,
+      withSessionLease: async (_id, fn) => fn(),
+      warn: () => {},
+      teamTools: [],
+    }
+    installLedger(rt)
+    installDelivery(rt)
+    const id = await rt.deliver({ toId: 'b', fromName: 'System', text: 'system notice', role: 'report' })
+    assert.equal(typeof id, 'string')
+    assert.equal(injected.length, 1)
+    assert.equal(injected[0][0], 'followup')
+  }
+})
+
+test('deliverRoomReport bails out without settling as deleted/stopped when state adoption replaces room object or write lease changes during openAsync', async (t) => {
+  const home = makeTempHome(t, 'dsb-room-report-adopt-')
+
+  for (const mode of ['room-replaced-and-reclaimed-db', 'room-replaced-same-db', 'lease-epoch-changed']) {
+    const subHome = join(home, mode)
+    const db1 = openCoordinationDb({ home: subHome })
+    t.after(() => { try { db1.close() } catch {} })
+    let db2 = null
+    t.after(() => { try { db2?.close() } catch {} })
+
+    const room = { id: 'r-adopt', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+    writeBookFile(subHome, 'group-r-adopt', [{ seq: 1, who: 'Beta', botId: 'b', text: 'real report body', time: Date.now() }])
+
+    let leaseEpoch = 1
+    let currentDb = db1
+    const deliverCalls = []
+    const kickCalls = []
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: { 'r-adopt': room },
+      exchanges: [],
+      works: {},
+    }
+    const rt = {
+      home: subHome,
+      get coordDb() { return currentDb },
+      existingCoordDb: () => (currentDb && !currentDb.isClosed?.() ? currentDb : null),
+      teamWriteLease: () => Object.freeze({ epoch: leaseEpoch, serial: leaseEpoch, access: 'locked' }),
+      assertTeamWriteLease: (lease) => {
+        if (!lease || lease.epoch !== leaseEpoch) {
+          throw Object.assign(new Error('stale write lease'), { code: 'ELOCKLOST' })
+        }
+      },
+      state,
+      roomInbox: new Map(),
+      live: new Map(),
+      deletingRooms: new Set(),
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      warn: () => {},
+      deliver: async (args) => { deliverCalls.push(args); return { ok: true } },
+      kickScheduler: async (args) => { kickCalls.push(args) },
+    }
+    installLedger(rt)
+
+    const origOpenAsync = rt.ledger.openAsync
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    rt.ledger.openAsync = async (book) => {
+      entered.resolve()
+      await gate.promise
+      return origOpenAsync(book)
+    }
+
+    const reports = createRoomReports(rt, {
+      hasActiveRoomCalls: () => false,
+      exitMemberRoomCalls: () => {},
+      activeInRoom: () => false,
+      runningRound: () => undefined,
+      isFinalizing: () => false,
+      isDisposed: () => false,
+      laterPostsOf: () => [],
+      bookOf: id => `group-${id}`,
+      ensureRoomLog: () => {},
+      rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+      saveSoon: () => {},
+      nextRoomSeq: () => 1,
+    })
+
+    const opened = reports.openRoomReportCall(room, { id: `rep-${mode}`, botId: 'a', name: 'Alpha', fromSeq: 1 })
+    assert.ok(opened)
+
+    const deliverPromise = reports.deliverRoomReport(room, opened)
+    await entered.promise
+
+    if (mode === 'room-replaced-and-reclaimed-db') {
+      // Simulate store.adopt() reclaiming write lease: room object instance replaced in state.rooms,
+      // lease epoch bumped, and coordDb reopened under the new lease while the group STILL EXISTS.
+      leaseEpoch += 1
+      state.rooms['r-adopt'] = { ...room }
+      db1.close()
+      db2 = openCoordinationDb({ home: subHome })
+      currentDb = db2
+    } else if (mode === 'room-replaced-same-db') {
+      // Simulate state.rooms replacing the room object instance while group still exists.
+      state.rooms['r-adopt'] = { ...room }
+    } else if (mode === 'lease-epoch-changed') {
+      // Simulate lease epoch bump even if room reference wasn't swapped yet.
+      leaseEpoch += 1
+    }
+
+    gate.resolve()
+    await deliverPromise
+
+    const checkDb = db2 ?? db1
+    assert.equal(
+      checkDb.getWork(opened.workId)?.status,
+      'waiting',
+      `mode=${mode}: deliverRoomReport must bail out without settling still-existing group report as deleted/stopped`,
+    )
+    assert.deepEqual(kickCalls, [], `mode=${mode}: must not kickScheduler when bailing out on adopt/lease change`)
+    assert.deepEqual(deliverCalls, [], `mode=${mode}: must not fall through to rt.deliver when bailing out`)
   }
 })

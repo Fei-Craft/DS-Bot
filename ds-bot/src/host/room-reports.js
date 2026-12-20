@@ -44,6 +44,47 @@ export function createRoomReports(rt, deps) {
     if (handle === null || handle.isClosed?.() || handle.readonly) return null
     return handle
   }
+  const sameWriteLease = (left, right) => left === right || (
+    left !== undefined && right !== undefined
+    && left?.epoch === right?.epoch
+    && left?.serial === right?.serial
+    && left?.access === right?.access
+  )
+  const captureWriteLease = () => {
+    if (isDisposed() || rt.readOnly?.() !== undefined) return null
+    const expectCoordDb = hasCoordDbConfigured()
+    const handle = writableDb()
+    if (expectCoordDb && handle === null) return null
+    const hasLeaseFence = typeof rt.teamWriteLease === 'function'
+      && (typeof rt.hasLoaded !== 'function' || rt.hasLoaded() === true)
+    const lease = hasLeaseFence ? rt.teamWriteLease() : undefined
+    if (hasLeaseFence && lease === undefined) return null
+    return {
+      expectCoordDb,
+      handle,
+      isStillValid() {
+        if (isDisposed() || rt.readOnly?.() !== undefined) return false
+        if (hasLeaseFence) {
+          if (typeof rt.assertTeamWriteLease === 'function') {
+            try {
+              rt.assertTeamWriteLease(lease)
+            } catch {
+              return false
+            }
+          } else if (!sameWriteLease(lease, rt.teamWriteLease())) {
+            return false
+          }
+        }
+        if (handle !== null) {
+          return writableDb() === handle
+        }
+        if (expectCoordDb || hasCoordDbConfigured()) {
+          return writableDb() !== null
+        }
+        return true
+      },
+    }
+  }
 
   // In-memory live tracking for relays currently queued in this process (not persisted;
   // SQLite holds the durable tracker `room_work` across restarts).
@@ -644,10 +685,9 @@ export function createRoomReports(rt, deps) {
   }
 
   async function deliverRoomReport(room, report, { deleted = false, neverStarted = false } = {}) {
-    if (isDisposed() || rt.readOnly?.() !== undefined) return
-    const expectCoordDb = hasCoordDbConfigured()
-    const entryHandle = writableDb()
-    if (expectCoordDb && entryHandle === null) return
+    const writeLease = captureWriteLease()
+    if (writeLease === null) return
+    const entryHandle = writeLease.handle
     const bot = rt.botOf(report.botId)
     if (bot === undefined) {
       if (entryHandle !== null) entryHandle.stopWork(report.workId, { reason: 'Report caller deleted' })
@@ -663,13 +703,16 @@ export function createRoomReports(rt, deps) {
     } else {
       const book = bookOf(room.id)
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
-      if (isDisposed() || rt.readOnly?.() !== undefined) return
+      if (!writeLease.isStillValid()) return
+      const liveRoom = typeof rt.roomOf === 'function' ? rt.roomOf(room.id) : room
+      // State adoption replaces the `room` object instance in `state.rooms` while the group
+      // still exists; bail out without settling so the adopted state delivers in a fresh pass.
+      if (liveRoom !== undefined && liveRoom !== room) return
       if (rt.botOf(report.botId) === undefined) {
-        const liveHandle = writableDb()
-        if (liveHandle !== null) liveHandle.stopWork(report.workId, { reason: 'Report caller deleted' })
+        if (entryHandle !== null) entryHandle.stopWork(report.workId, { reason: 'Report caller deleted' })
         return
       }
-      if (rt.deletingRooms?.has(room.id) || (typeof rt.roomOf === 'function' && rt.roomOf(room.id) !== room)) {
+      if (rt.deletingRooms?.has(room.id) || liveRoom === undefined) {
         deleted = true
         text = `Group "${room.name}" was deleted before it finished.`
       } else {
@@ -742,11 +785,15 @@ export function createRoomReports(rt, deps) {
       : typeof rt.closeWorkAsync === 'function'
         ? await rt.closeWorkAsync(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
         : rt.closeWork?.(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
-    if (isDisposed() || rt.readOnly?.() !== undefined) return
+    if (!writeLease.isStillValid()) return
     const late = work === undefined && report.sub !== undefined ? rt.abandonedWork?.(report.sub) : undefined
     const rawBody = late === undefined ? text : LATE_ANSWER + text
     const long = rawBody.length > MESSAGE_INLINE_MAX ? await rt.attachLong?.(rawBody, `Group report from ${room.name}.txt`) : undefined
-    if (isDisposed() || rt.readOnly?.() !== undefined) return
+    if (!writeLease.isStillValid()) return
+    if (!deleted && typeof rt.roomOf === 'function') {
+      const liveRoom = rt.roomOf(room.id)
+      if (liveRoom !== undefined && liveRoom !== room) return
+    }
     const body = long?.text ?? rawBody
     const reportKey = report.sub ?? report.id
 
@@ -757,8 +804,9 @@ export function createRoomReports(rt, deps) {
     const replyOrigin = report.imOriginMixed === true ? { mixed: true } : report.imOrigin
     const safeOrigin = replyOrigin !== undefined && !(report.fromRoomId !== undefined && back === undefined) ? replyOrigin : undefined
 
-    const liveHandle = writableDb()
-    const coordDbExpected = expectCoordDb || hasCoordDbConfigured()
+    if (!writeLease.isStillValid()) return
+    const liveHandle = entryHandle ?? writableDb()
+    const coordDbExpected = writeLease.expectCoordDb || hasCoordDbConfigured()
     if (coordDbExpected && liveHandle === null) return
 
     if (safeOrigin !== undefined) {
@@ -856,7 +904,7 @@ export function createRoomReports(rt, deps) {
         }
       }
       for (const parentId of kickIds) {
-        if (isDisposed() || rt.readOnly?.() !== undefined) return
+        if (!writeLease.isStillValid()) return
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
       return
@@ -864,7 +912,7 @@ export function createRoomReports(rt, deps) {
 
     // Fallback path only when `dsh-adapter.js` scheduler is unavailable (e.g. isolated legacy unit test).
     // Never fall through when disposed, read-only, or when coordDb was configured/expected but became unwritable.
-    if (isDisposed() || rt.readOnly?.() !== undefined) return
+    if (!writeLease.isStillValid()) return
     if (coordDbExpected && liveHandle === null) return
     if (liveHandle !== null) {
       const settled = liveHandle.settleWork({
@@ -931,7 +979,8 @@ export function createRoomReports(rt, deps) {
   }
 
   async function settleRoomReports(roomId, { startup = false } = {}) {
-    if (writableDb() === null || isDisposed()) return
+    const writeLease = captureWriteLease()
+    if (writeLease === null || writeLease.handle === null) return
     const touchedRoomIds = new Set()
     if (roomId !== undefined) touchedRoomIds.add(roomId)
     const roomStates = new Map()
@@ -945,10 +994,10 @@ export function createRoomReports(rt, deps) {
       }
       for (const [rId, r] of queuedRooms.entries()) {
         roomStates.set(rId, await roomAgentQueuedReports(r))
-        if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
+        if (!writeLease.isStillValid()) return
       }
     }
-    if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
+    if (!writeLease.isStillValid()) return
     const ready = []
     for (const report of listActiveReports(roomId)) {
       touchedRoomIds.add(report.roomId)
@@ -984,10 +1033,10 @@ export function createRoomReports(rt, deps) {
       ready.push({ room, report, deleted: false, neverStarted })
     }
     for (const item of ready) {
-      if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
+      if (!writeLease.isStillValid()) return
       await deliverRoomReport(item.room, item.report, { deleted: item.deleted, neverStarted: item.neverStarted })
     }
-    if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
+    if (!writeLease.isStillValid()) return
     for (const id of touchedRoomIds) clearRoomOriginIfIdle(rt.roomOf(id))
   }
 
