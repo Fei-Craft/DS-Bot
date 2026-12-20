@@ -167,7 +167,7 @@ function findAll(node, pred, out = []) {
   return out
 }
 
-test('stepMenuFocus steps into open menu on ArrowDown, ArrowUp, Home, and End when trigger is omitted', () => {
+test('stepMenuFocus ignores external inputs when trigger is omitted or null, and steps from menu container or trigger', () => {
   const { exports: { stepMenuFocus }, doc } = loadHarness()
   const outside = makeFakeElement({ tagName: 'BUTTON', doc })
   const first = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
@@ -176,8 +176,21 @@ test('stepMenuFocus steps into open menu on ArrowDown, ArrowUp, Home, and End wh
   const third = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
   const menu = makeFakeElement({ tagName: 'DIV', role: 'menu', doc, children: [first, disabled, second, third] })
 
-  // Outside focus with omitted trigger: ArrowDown focuses first item.
-  doc.activeElement = outside
+  // Outside focus (e.g. unrelated input) with omitted or null trigger must NEVER be hijacked.
+  const externalInput = makeFakeElement({ tagName: 'INPUT', doc })
+  doc.activeElement = externalInput
+  const ignoredUndef = makeKeyEvent('ArrowDown')
+  assert.equal(stepMenuFocus(menu, ignoredUndef), false)
+  assert.equal(ignoredUndef.prevented, false)
+  assert.equal(doc.activeElement, externalInput)
+
+  const ignoredNull = makeKeyEvent('ArrowUp')
+  assert.equal(stepMenuFocus(menu, ignoredNull, null), false)
+  assert.equal(ignoredNull.prevented, false)
+  assert.equal(doc.activeElement, externalInput)
+
+  // Focus on the menu container itself steps into menu items even when trigger is omitted.
+  doc.activeElement = menu
   const down = makeKeyEvent('ArrowDown')
   assert.equal(stepMenuFocus(menu, down), true)
   assert.equal(down.prevented, true)
@@ -187,20 +200,18 @@ test('stepMenuFocus steps into open menu on ArrowDown, ArrowUp, Home, and End wh
   assert.equal(stepMenuFocus(menu, makeKeyEvent('ArrowDown')), true)
   assert.equal(doc.activeElement, second)
 
-  // Outside focus with omitted trigger: ArrowUp focuses last item.
-  doc.activeElement = outside
+  // Focus on menu container: ArrowUp focuses last item, Home focuses first, End focuses last.
+  doc.activeElement = menu
   assert.equal(stepMenuFocus(menu, makeKeyEvent('ArrowUp')), true)
   assert.equal(doc.activeElement, third)
-
-  // Outside focus with omitted trigger: Home focuses first, End focuses last.
-  doc.activeElement = outside
+  doc.activeElement = menu
   assert.equal(stepMenuFocus(menu, makeKeyEvent('Home')), true)
   assert.equal(doc.activeElement, first)
-  doc.activeElement = outside
+  doc.activeElement = menu
   assert.equal(stepMenuFocus(menu, makeKeyEvent('End')), true)
   assert.equal(doc.activeElement, third)
 
-  // When an explicit trigger IS passed and focus is elsewhere (e.g. a search input), stepMenuFocus returns false.
+  // When an explicit trigger IS passed and focus is elsewhere, stepMenuFocus returns false.
   const trigger = makeFakeElement({ tagName: 'BUTTON', doc })
   doc.activeElement = outside
   assert.equal(stepMenuFocus(menu, makeKeyEvent('ArrowDown'), trigger), false)

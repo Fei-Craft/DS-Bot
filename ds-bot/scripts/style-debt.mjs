@@ -138,10 +138,25 @@ const code = text => text.split(/\r?\n/)
   .join('\n')
 
 const isGenerated = name => name.endsWith('.generated.js')
+const GENERATED_BLOCK_FILES = new Set(['app/src/start/start.css', 'app/src/page-card.css'])
 // Generated token and spring blocks in app/src/start/start.css and app/src/page-card.css
-// are overwritten by scripts/start-assets.mjs from themes.js/inks.js/motion.js; strip them
-// so only hand-written CSS is frozen in style-debt.json.
-const stripGeneratedBlocks = text => text.replace(/\/\* (tokens|springs) \*\/[\s\S]*?\/\* \/\1 \*\//g, '')
+// are overwritten by scripts/start-assets.mjs (first marker pair via indexOf) from
+// themes.js/inks.js/motion.js; strip only that first managed block so hand-written CSS
+// and any other files can never bypass style-debt checks.
+function stripFirstBlock(text, kind) {
+  const open = `/* ${kind} */`
+  const close = `/* /${kind} */`
+  const start = text.indexOf(open)
+  if (start === -1) return text
+  const end = text.indexOf(close, start + open.length)
+  if (end === -1) return text
+  return text.slice(0, start) + text.slice(end + close.length)
+}
+const stripGeneratedBlocks = (file, text) => (
+  GENERATED_BLOCK_FILES.has(file)
+    ? stripFirstBlock(stripFirstBlock(text, 'tokens'), 'springs')
+    : text
+)
 
 export function findStyles(dir = CLIENT) {
   const roots = typeof dir === 'string'
@@ -149,7 +164,7 @@ export function findStyles(dir = CLIENT) {
     : { client: CLIENT, appUi: APP_UI, deepView: DEEP_VIEW, appStart: APP_START, appSrc: APP_SRC, ...dir }
   const found = Object.fromEntries(Object.keys(checks).map(kind => [kind, {}]))
   const scan = (file, absolutePath) => {
-    const text = code(stripGeneratedBlocks(readFileSync(absolutePath, 'utf8')))
+    const text = code(stripGeneratedBlocks(file, readFileSync(absolutePath, 'utf8')))
     for (const [kind, check] of Object.entries(checks)) {
       for (const value of check(file, text)) {
         const counts = (found[kind][file] ??= {})

@@ -653,7 +653,7 @@ export function stepMenuFocus(menu, event, trigger) {
   if (items.length === 0) return false
   const target = document.activeElement
   const current = items.indexOf(target)
-  if (current === -1 && target !== menu && trigger != null && target !== trigger) return false
+  if (current === -1 && target !== menu && target !== trigger) return false
   event.preventDefault()
   event.stopPropagation()
   const next = event.key === 'Home' ? 0

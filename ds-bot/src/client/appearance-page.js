@@ -364,7 +364,7 @@ export function FontField({ label, value, kind = 'ui', save, fonts = [], load, d
       if (!menu.current?.contains?.(event.target)) close()
     }
     const onKey = (event) => {
-      if (event.key === 'Tab') {
+      if (event.key === 'Tab' && !event.isComposing && event.keyCode !== 229) {
         close()
       }
     }

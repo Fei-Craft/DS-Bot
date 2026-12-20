@@ -92,25 +92,41 @@ test('--write only lowers the list', () => {
   assert.deepEqual(lowered(listed, now), { colors: { 'a.js': { '#111': 1 } }, radii: {}, springs: {} })
 })
 
-test('guardrail catches new hardcoded colors in app/ui/src, deep-view, app/src/start, and app/src while ignoring generated blocks', () => {
+test('guardrail catches new hardcoded colors in app/ui/src, deep-view, app/src/start, and app/src while stripping only the first managed block', () => {
   const root = mkdtempSync(join(tmpdir(), 'ds-bot-style-debt-'))
   try {
     const appUi = mkdtempSync(join(root, 'app-ui-'))
     const deepView = mkdtempSync(join(root, 'deep-view-'))
     const appStart = mkdtempSync(join(root, 'app-start-'))
     const appSrc = mkdtempSync(join(root, 'app-src-'))
-    writeFileSync(join(appUi, 'sample.js'), 'const css = ".x { color: #123456; }"\n')
+    writeFileSync(join(appUi, 'sample.js'), 'const css = "/* tokens */ .x { color: #123456; } /* /tokens */"\n')
     writeFileSync(join(deepView, 'card.js'), 'const css = ".y { background: #654321; }"\n')
     writeFileSync(join(deepView, 'vendor.generated.js'), 'const css = ".z { color: #abcdef; }"\n')
     writeFileSync(join(appStart, 'boot.html'), '<style>.s { color: #fedcba; }</style>\n')
+    // Non-managed CSS file with /* tokens */ markers must NOT be stripped.
     writeFileSync(join(appSrc, 'card.css'), [
+      '/* tokens */',
+      '.hand { color: #112233; }',
+      '/* /tokens */',
+    ].join('\n'))
+    // Managed page-card.css: first tokens/springs blocks are stripped.
+    writeFileSync(join(appSrc, 'page-card.css'), [
       '/* tokens */',
       ':root { --bt-accent: #4d6bfe; }',
       '/* /tokens */',
       '/* springs */',
       ':root { --spring-shape: linear(0, 1); }',
       '/* /springs */',
-      '.hand { color: #112233; }',
+      '.managed { color: #223344; }',
+    ].join('\n'))
+    // Managed start.css: only the FIRST tokens block is stripped; a second block must still be scanned.
+    writeFileSync(join(appStart, 'start.css'), [
+      '/* tokens */',
+      ':root { --bt-accent: #4d6bfe; }',
+      '/* /tokens */',
+      '/* tokens */',
+      '.sneaky { color: #ff00ff; }',
+      '/* /tokens */',
     ].join('\n'))
 
     const scanned = findStyles({
@@ -124,7 +140,9 @@ test('guardrail catches new hardcoded colors in app/ui/src, deep-view, app/src/s
     const lines = drift('colors', scanned, emptyDebt).sort()
     assert.deepEqual(lines, [
       'app/src/card.css: #112233, 1 new',
+      'app/src/page-card.css: #223344, 1 new',
       'app/src/start/boot.html: #fedcba, 1 new',
+      'app/src/start/start.css: #ff00ff, 1 new',
       'app/ui/src/sample.js: #123456, 1 new',
       'ds-bot/src/deep-view/card.js: #654321, 1 new',
     ])

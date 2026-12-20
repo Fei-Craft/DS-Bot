@@ -44465,7 +44465,7 @@ function stepMenuFocus(menu, event, trigger) {
   if (items.length === 0) return false;
   const target = document.activeElement;
   const current2 = items.indexOf(target);
-  if (current2 === -1 && target !== menu && trigger != null && target !== trigger) return false;
+  if (current2 === -1 && target !== menu && target !== trigger) return false;
   event.preventDefault();
   event.stopPropagation();
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
@@ -75505,7 +75505,7 @@ function FontField({ label, value, kind = "ui", save, fonts = [], load, disabled
       if (!menu.current?.contains?.(event.target)) close();
     };
     const onKey = (event) => {
-      if (event.key === "Tab") {
+      if (event.key === "Tab" && !event.isComposing && event.keyCode !== 229) {
         close();
       }
     };
