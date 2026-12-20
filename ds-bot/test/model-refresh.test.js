@@ -70,6 +70,18 @@ test('a smaller window cannot invalidate a saved output limit the gateway omitte
   assert.deepEqual(safe.models, stored(['a', { contextWindow: 204_800, maxTokens: 32_768, name: 'A' }]))
 })
 
+test('model refresh accepts a smaller window with the saved output limit when the new limit is unsafe', () => {
+  const initial = { contextWindow: 1_000_000, maxTokens: 16_384 }
+  const record = { baseline: { a: initial } }
+  const merged = mergeDiscovered(
+    stored(['a', initial]),
+    remote(['a', { contextWindow: 204_800, maxTokens: 131_072 }]),
+    record,
+  )
+  assert.deepEqual(merged.models, stored(['a', { contextWindow: 204_800, maxTokens: 16_384 }]))
+  assert.deepEqual(merged.baseline.a, { contextWindow: 204_800, maxTokens: 16_384 })
+})
+
 test('model refresh drops unsafe advertised limits against explicit and inherited windows', () => {
   const models = stored(['a'])
   const record = { baseline: { a: {} } }

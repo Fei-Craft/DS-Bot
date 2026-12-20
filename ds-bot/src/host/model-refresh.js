@@ -164,13 +164,12 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       if (copy[field] === undefined) delete accepted[field]
       else accepted[field] = copy[field]
     }
-    if (copy.maxTokens !== undefined && !maxTokensFitsWindow(copy.contextWindow ?? defaultContextWindow, copy.maxTokens)) {
-      for (const field of ['contextWindow', 'maxTokens']) {
-        if (Object.hasOwn(model, field)) copy[field] = model[field]
-        else delete copy[field]
-        if (Object.hasOwn(base, field)) accepted[field] = base[field]
-        else delete accepted[field]
-      }
+    for (const field of ['maxTokens', 'contextWindow']) {
+      if (copy.maxTokens === undefined || maxTokensFitsWindow(copy.contextWindow ?? defaultContextWindow, copy.maxTokens)) break
+      if (Object.hasOwn(model, field)) copy[field] = model[field]
+      else delete copy[field]
+      if (Object.hasOwn(base, field)) accepted[field] = base[field]
+      else delete accepted[field]
     }
     baseline[id] = accepted
     return copy
