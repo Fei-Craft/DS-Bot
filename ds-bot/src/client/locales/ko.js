@@ -1774,6 +1774,7 @@ export const KO = {
   'New browser tab': '새 브라우저 탭',
   Terminal: '터미널',
   Files: '파일 트리',
+  'Start page': '시작 페이지',
   'Close side chat': '사이드 채팅 닫기',
   'Delete side chat': '사이드 채팅 삭제',
   'Ask without interrupting': '현재 작업을 방해하지 않고 질문하기',
