@@ -89,7 +89,7 @@ export function createEventLedger(rt) {
       const records = rt.ledger.records(book)
       for (let i = records.length - 1; i >= 0; i -= 1) {
         const rec = records[i]
-        if (rec?.recordKind === 'event' && rec.dedupeKey === dedupeKey) {
+        if (rec?.recordKind === 'event' && rec.dryRun !== true && rec.dedupeKey === dedupeKey) {
           rememberDedupe(cacheKey, rec.id)
           return rec.id
         }
@@ -175,7 +175,7 @@ export function createEventLedger(rt) {
     }
     rt.ledger.append(book, record)
     await rt.ledger.written?.(book)
-    if (record.dedupeKey) {
+    if (record.dedupeKey && record.dryRun !== true) {
       rememberDedupe(`${privateBotId ?? 'shared'}\u0000${record.dedupeKey}`, id)
     }
     return record

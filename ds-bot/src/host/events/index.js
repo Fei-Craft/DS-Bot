@@ -307,7 +307,9 @@ export function install(rt) {
     const trust = normalizeTrust(input.trust, sourceKind)
     const privateBotId = explicitPrivateBotId ?? privateBotIdForTarget(target, watch?.createdBy, input.sourceScope, watch?.config?.botId)
 
-    const guardRes = await eventLedger.withDedupeGuard(input.dedupeKey, { privateBotId, nowMs }, async () => {
+    const effectiveDedupeKey = input.dryRun === true ? '' : input.dedupeKey
+
+    const guardRes = await eventLedger.withDedupeGuard(effectiveDedupeKey, { privateBotId, nowMs }, async () => {
       const eventId = input.id || eventLedger.newEventId()
       const title = String(input.title ?? input.summary ?? input.eventType ?? 'event').slice(0, 240)
       const summary = String(input.summary ?? title).slice(0, 500)
@@ -357,6 +359,7 @@ export function install(rt) {
         ...input,
         id: eventId,
         watchId: input.watchId ?? watch?.id ?? null,
+        dedupeKey: effectiveDedupeKey,
         trust,
         target,
         ...(deliveryPlan !== undefined ? { deliveryPlan } : {}),
@@ -517,6 +520,46 @@ export function install(rt) {
         token: opts?.token,
       })
     },
+    onPausedTrailingEvent: async (ev, watchObj, opts) => {
+      const token = opts?.token
+        ? (leaseFence.assertCurrent(opts.token, 'onPausedTrailingEvent'), opts.token)
+        : leaseFence.capture()
+      const nowMs = opts?.nowMs ?? Date.now()
+      const pauseReason = opts?.pauseReason || 'rate_limit'
+      const reason = opts?.reason || `Watch paused (${pauseReason})`
+      const target = watchObj?.target ?? ev.target ?? null
+      const sourceKind = String(ev.source?.kind ?? watchObj?.kind ?? 'external')
+      const trust = normalizeTrust(ev.trust, sourceKind)
+      const privateBotId = privateBotIdForTarget(target, watchObj?.createdBy, ev.sourceScope, watchObj?.config?.botId)
+      const outcome = pauseReason === 'causal_loop' ? 'blocked_causal_loop' : 'paused_rate_limit'
+      return await eventLedger.withDedupeGuard(ev.dedupeKey, { privateBotId, nowMs }, async () => {
+        const record = await eventLedger.recordEvent({
+          ...ev,
+          watchId: ev.watchId ?? watchObj?.id ?? null,
+          trust,
+          target,
+        }, { privateBotId, nowMs })
+        const dlqEntry = router.recordDeadLetter(record, watchObj, {
+          privateBotId,
+          reason,
+          pauseReason,
+          nowMs,
+          token,
+        })
+        const tKey = router.targetKey(target)
+        const dKey = router.deliveryKeyOf(record.id, watchObj.id, tKey)
+        await eventLedger.recordDecision({
+          eventId: record.id,
+          deliveryKey: dKey,
+          watchId: watchObj.id,
+          subId: watchObj.id,
+          outcome,
+          reason,
+          target,
+        }, { privateBotId, nowMs })
+        return { eventId: record.id, record, dlqEntry, outcome }
+      })
+    },
     onPauseAlert: async (watchObj, reason) => {
       await pushPauseAlert(watchObj, reason)
     },
@@ -647,10 +690,11 @@ export function install(rt) {
     const eventId = typeof payload.eventId === 'string' && payload.eventId.trim() !== ''
       ? payload.eventId.trim().slice(0, 200)
       : ''
-    // Strictly isolate external API idempotency keys by principal.keyId (P2-9).
-    const principalKeyId = String(principal?.keyId ?? keyId ?? '').trim() || 'anon'
-    const dedupeKey = eventId !== '' ? `api:${JSON.stringify([principalKeyId, sourceId, eventId])}` : ''
     const dryRun = payload.dryRun === true
+    // Strictly isolate external API idempotency keys by principal.keyId (P2-9).
+    // Dry-run probes must never occupy production idempotency dedupeKeys.
+    const principalKeyId = String(principal?.keyId ?? keyId ?? '').trim() || 'anon'
+    const dedupeKey = !dryRun && eventId !== '' ? `api:${JSON.stringify([principalKeyId, sourceId, eventId])}` : ''
 
     const hasTargetObj = payload.target !== undefined && payload.target !== null
     const hasBotField = payload.botId !== undefined && payload.botId !== null && String(payload.botId).trim() !== ''
@@ -784,7 +828,7 @@ export function install(rt) {
         ...item.sourceMeta,
         ...(item.idempotencyKey ? { idempotencyKey: item.idempotencyKey } : {}),
         contextId: item.id,
-        contextClaimId: claim.claimId,
+        contextClaimId: item.claimId ?? claim.claimId,
       },
     }))
     return {

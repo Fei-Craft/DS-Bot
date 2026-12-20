@@ -1341,6 +1341,33 @@ export function createEventRouter(rt, eventLedger, {
     return { entry, deduplicated: false }
   }
 
+  function recordDeadLetter(event, watch, { privateBotId, reason, pauseReason, nowMs = Date.now(), token: explicitToken } = {}) {
+    const token = captureToken(explicitToken)
+    const targetPrivate = isTargetPrivate(watch?.target)
+    const decisionPrivateBotId = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
+    const dlqEntry = {
+      id: newDlqId(),
+      eventId: event.id,
+      watchId: watch.id,
+      watchKind: watch.kind,
+      createdBy: watch.createdBy ?? 'user',
+      subId: watch.id,
+      subName: watch.name || '',
+      watchName: watch.name || '',
+      target: watch.target,
+      mode: watch.mode,
+      privateBotId: decisionPrivateBotId ?? null,
+      summary: event.summary,
+      reason: String(reason ?? pauseReason ?? 'paused').slice(0, 300),
+      ...(pauseReason ? { pauseReason } : {}),
+      time: nowMs,
+    }
+    deadLetters.unshift(dlqEntry)
+    if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
+    saveDlq(token)
+    return dlqEntry
+  }
+
   // Phase 1 of two-phase context injection (before `await next()` in `agent/pre-step`):
   // durably records a per-session staged claim WITHOUT deleting the item or mutating `consumedBy`.
   // A crash during `await next()` leaves the item intact on disk for restart recovery.
@@ -1353,7 +1380,7 @@ export function createEventRouter(rt, eventLedger, {
     const { tKey } = resolveSessionContextTarget(sessionId)
     if (!tKey) return { claimId: null, sessionId, items: [] }
 
-    const claimId = newCtxClaimId()
+    const batchClaimId = newCtxClaimId()
     const staged = []
     let mutated = false
 
@@ -1368,18 +1395,19 @@ export function createEventRouter(rt, eventLedger, {
         const seen = Array.isArray(item.consumedBy) ? item.consumedBy : []
         if (seen.includes(sessionId) || claims[sessionId] !== undefined) continue
       }
+      const itemClaimId = newCtxClaimId()
       const idempotencyKey = contextIdempotencyKey(item, sessionId)
-      claims[sessionId] = { claimId, state: 'staged', idempotencyKey, at: nowMs }
+      claims[sessionId] = { claimId: itemClaimId, batchClaimId, state: 'staged', idempotencyKey, at: nowMs }
       item.claims = claims
-      activeInFlightContextClaims.add(contextClaimFlightKey(item.id, sessionId, claimId))
-      staged.push({ ...item, claimId, idempotencyKey })
+      activeInFlightContextClaims.add(contextClaimFlightKey(item.id, sessionId, itemClaimId))
+      staged.push({ ...item, claimId: itemClaimId, batchClaimId, idempotencyKey })
       mutated = true
     }
 
     if (mutated && token !== undefined && (!leaseFence || token)) {
       saveContextQueue(token)
     }
-    return { claimId: staged.length > 0 ? claimId : null, sessionId, items: staged }
+    return { claimId: staged.length > 0 ? batchClaimId : null, sessionId, items: staged }
   }
 
   // Phase 2a (after `await next()` succeeds in `agent/pre-step`, before returning injected
@@ -1394,11 +1422,12 @@ export function createEventRouter(rt, eventLedger, {
     for (const item of contextQueue) {
       if (!idSet.has(item.id)) continue
       const existing = item.claims?.[sessionId]
-      if (existing && existing.claimId === claimId) {
+      if (existing && (existing.claimId === claimId || existing.batchClaimId === claimId)) {
         item.claims = {
           ...item.claims,
           [sessionId]: { ...existing, state: 'handed_off', handedOffAt: nowMs },
         }
+        activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, existing.claimId))
         mutated = true
       }
       activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, claimId))
@@ -1424,7 +1453,7 @@ export function createEventRouter(rt, eventLedger, {
       if (idSet && !idSet.has(item.id)) continue
       const existing = item.claims?.[sessionId]
       if (!existing) continue
-      if (claimId && existing.claimId !== claimId) continue
+      if (claimId && existing.claimId !== claimId && existing.batchClaimId !== claimId) continue
       const nextClaims = { ...item.claims }
       delete nextClaims[sessionId]
       item.claims = nextClaims
@@ -1443,16 +1472,23 @@ export function createEventRouter(rt, eventLedger, {
     if (!sessionId || contextQueue.length === 0) return false
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token)) return false
-    const { isRoomSession } = resolveSessionContextTarget(sessionId)
+    const { tKey, isRoomSession } = resolveSessionContextTarget(sessionId)
+    const hasItemKey = Boolean(contextId || idempotencyKey || deliveryKey)
     const remaining = []
     let mutated = false
 
     for (const item of contextQueue) {
       const claim = item.claims?.[sessionId]
-      const matches = (contextId && item.id === contextId)
-        || (claimId && claim?.claimId === claimId)
-        || (idempotencyKey && (claim?.idempotencyKey === idempotencyKey || contextIdempotencyKey(item, sessionId) === idempotencyKey))
-        || (deliveryKey && item.deliveryKey === deliveryKey && (claim !== undefined || item.targetKey === resolveSessionContextTarget(sessionId).tKey))
+      let matches = false
+      if (hasItemKey) {
+        const idMatched = Boolean(contextId && item.id === contextId)
+        const idemMatched = Boolean(idempotencyKey && (claim?.idempotencyKey === idempotencyKey || contextIdempotencyKey(item, sessionId) === idempotencyKey))
+        const dKeyMatched = Boolean(deliveryKey && item.deliveryKey === deliveryKey && (claim !== undefined || item.targetKey === tKey))
+        const claimOk = !claimId || !claim?.claimId || claim.claimId === claimId || claim.batchClaimId === claimId
+        matches = (idMatched || idemMatched || dKeyMatched) && claimOk
+      } else if (claimId) {
+        matches = claim?.claimId === claimId
+      }
       if (!matches) {
         remaining.push(item)
         continue
@@ -1488,13 +1524,19 @@ export function createEventRouter(rt, eventLedger, {
 
   function eventsContainContextMessage(events, { idempotencyKey, contextId, claimId }) {
     if (!Array.isArray(events)) return false
+    const hasItemKey = Boolean(idempotencyKey || contextId)
     for (const ev of events) {
       if (ev?.type !== 'user/message') continue
       const src = ev.data?.source
       if (!src || typeof src !== 'object') continue
-      if (idempotencyKey && (src.idempotencyKey === idempotencyKey || src.rpcId === idempotencyKey)) return true
-      if (claimId && src.contextClaimId === claimId) return true
-      if (contextId && src.contextId === contextId && src.silent === true) return true
+      if (hasItemKey) {
+        const idemMatched = Boolean(idempotencyKey && (src.idempotencyKey === idempotencyKey || src.rpcId === idempotencyKey))
+        const idMatched = Boolean(contextId && src.contextId === contextId && src.silent === true)
+        const claimOk = !claimId || !src.contextClaimId || src.contextClaimId === claimId
+        if ((idemMatched || idMatched) && claimOk) return true
+      } else if (claimId && src.contextClaimId === claimId) {
+        return true
+      }
     }
     return false
   }
@@ -1681,7 +1723,7 @@ export function createEventRouter(rt, eventLedger, {
             existing.consumedBy = existing.consumedBy.filter(sid => sid !== sessionId)
             mutated = true
           }
-          if (existing.claims?.[sessionId] && (!claimId || existing.claims[sessionId].claimId === claimId)) {
+          if (existing.claims?.[sessionId] && (!claimId || existing.claims[sessionId].claimId === claimId || existing.claims[sessionId].batchClaimId === claimId)) {
             const nextClaims = { ...existing.claims }
             const oldClaimId = nextClaims[sessionId]?.claimId
             delete nextClaims[sessionId]
@@ -3497,6 +3539,7 @@ export function createEventRouter(rt, eventLedger, {
     deleteSubscription,
     resetRateLimit,
     listDeadLetters,
+    recordDeadLetter,
     replayDeadLetter,
     claimContextForSession,
     markContextHandedOff,

@@ -2923,3 +2923,367 @@ test('R7-P1-6: rt.eventsIngest accepts body-only and payload-only requests, pers
     err => err?.status === 400 && err?.code === 'api/invalid',
   )
 })
+
+// =============================================================================
+// R8-P1-1: Batch context injection confirms items individually (never deleting
+// uncommitted siblings via shared claimId) and reconciles partial batch commits
+// =============================================================================
+test('R8-P1-1: Batch context injection confirms only committed items without deleting uncommitted siblings, including across restart', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r8-ctx-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r8-ctx-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'Bot context batch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ctx-batch-bot' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'Room context batch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'ctx-batch-room' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  // Queue 2 Bot context items and 2 Room context items.
+  await h1.rt.events.acceptEvent({ source: { kind: 'api', id: 'ctx-batch-bot' }, eventType: 'note', summary: 'Bot note 1', dedupeKey: 'r8-b-1' })
+  await h1.rt.events.acceptEvent({ source: { kind: 'api', id: 'ctx-batch-bot' }, eventType: 'note', summary: 'Bot note 2', dedupeKey: 'r8-b-2' })
+  await h1.rt.events.acceptEvent({ source: { kind: 'api', id: 'ctx-batch-room' }, eventType: 'note', summary: 'Room note 1', dedupeKey: 'r8-r-1' })
+  await h1.rt.events.acceptEvent({ source: { kind: 'api', id: 'ctx-batch-room' }, eventType: 'note', summary: 'Room note 2', dedupeKey: 'r8-r-2' })
+
+  // 1) Bot batch: pre-step injects both items with distinct contextClaimIds.
+  const botStep = await h1.runPreStep('b1', [])
+  const botInjected = botStep.messages.filter(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.equal(botInjected.length, 2)
+  const [bMsg1, bMsg2] = botInjected
+  assert.ok(bMsg1.source.contextId && bMsg2.source.contextId)
+  assert.notEqual(bMsg1.source.contextClaimId, bMsg2.source.contextClaimId, 'each context item claim must carry its own claimId')
+
+  // Simulate DSH committing ONLY bMsg1 (crashing before bMsg2 commits!).
+  const sessionListeners = h1.ctx.listeners.get('session/event') ?? []
+  for (const fn of sessionListeners) {
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: bMsg1.source } })
+  }
+  const botPendingAfterFirst = h1.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })
+  assert.equal(botPendingAfterFirst.length, 1, 'confirming item 1 must NOT delete uncommitted sibling item 2')
+  assert.equal(botPendingAfterFirst[0].id, bMsg2.source.contextId)
+  assert.equal(botPendingAfterFirst[0].claims?.b1?.state, 'handed_off')
+
+  // 2) Room batch: confirming room item 1 for g_b1 must NOT mark room item 2 consumedBy g_b1.
+  const roomStep = await h1.runPreStep('g_b1', [])
+  const roomInjected = roomStep.messages.filter(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.equal(roomInjected.length, 2)
+  const [rMsg1, rMsg2] = roomInjected
+  for (const fn of sessionListeners) {
+    fn({ id: 'g_b1' }, { type: 'user/message', data: { source: rMsg1.source } })
+  }
+  const roomPendingAfterFirst = h1.rt.events.router.listPendingContext('room:r1', { includeHandedOff: true })
+  const roomItem1 = roomPendingAfterFirst.find(i => i.id === rMsg1.source.contextId)
+  const roomItem2 = roomPendingAfterFirst.find(i => i.id === rMsg2.source.contextId)
+  assert.ok(roomItem1?.consumedBy?.includes('g_b1'), 'room item 1 should record g_b1 as consumed')
+  assert.equal(roomItem2?.consumedBy?.includes('g_b1') ?? false, false, 'confirming room item 1 must NOT mark uncommitted sibling item 2 consumed')
+  assert.equal(roomItem2?.claims?.g_b1?.state, 'handed_off', 'uncommitted room sibling item 2 must retain its handed_off claim')
+
+  // 3) Legacy shared-claimId defense: even if two items on disk share the exact same claimId,
+  // confirming item 1 with its contextId must leave sibling item 2 intact AND cold-restart
+  // session-log reconciliation must NOT falsely mark item 2 delivered from item 1's log event!
+  const ctxQueuePath = join(sharedHome, 'events', 'context-queue.json')
+  const diskQueue = JSON.parse(readFileSync(ctxQueuePath, 'utf8'))
+  const legacyItems = [
+    {
+      ...botPendingAfterFirst[0],
+      id: 'ctx_legacy_1',
+      text: 'Legacy item 1',
+      deliveryKey: 'dkey_legacy_1',
+      claims: { b1: { claimId: 'shared_legacy_claim', state: 'handed_off', idempotencyKey: 'idem_legacy_1', at: Date.now() } },
+    },
+    {
+      ...botPendingAfterFirst[0],
+      id: 'ctx_legacy_2',
+      text: 'Legacy item 2',
+      deliveryKey: 'dkey_legacy_2',
+      claims: { b1: { claimId: 'shared_legacy_claim', state: 'handed_off', idempotencyKey: 'idem_legacy_2', at: Date.now() } },
+    },
+  ]
+  diskQueue.items = legacyItems
+  writeFileSync(ctxQueuePath, JSON.stringify(diskQueue, null, 2))
+  await h1.dispose()
+
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  // Only ctx_legacy_1 was persisted in b1's session log (carrying the shared legacy contextClaimId).
+  // Use real DSH `sessionController.page` shape (`records: [{ event }]`).
+  h2.ctx.sessionController.page = async ({ address }) => {
+    if (address?.sessionId !== 'b1') return { records: [], hasMore: false }
+    return {
+      records: [
+        { event: { seq: 1, type: 'turn/start', data: { turn: 1 } } },
+        {
+          event: {
+            seq: 2,
+            type: 'user/message',
+            data: {
+              source: {
+                role: 'event',
+                silent: true,
+                contextId: 'ctx_legacy_1',
+                contextClaimId: 'shared_legacy_claim',
+                idempotencyKey: 'idem_legacy_1',
+              },
+            },
+          },
+        },
+        { event: { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+      ],
+      hasMore: false,
+    }
+  }
+  await h2.rt.load()
+  await h2.rt.events.router.reconcileContextClaims()
+
+  const remainingAfterRestart = h2.rt.events.router.listPendingContext('bot:b1')
+  assert.deepEqual(
+    remainingAfterRestart.map(i => i.id),
+    ['ctx_legacy_2'],
+    'reconcileContextClaims must confirm ctx_legacy_1 and release (preserve) uncommitted sibling ctx_legacy_2',
+  )
+  assert.deepEqual(remainingAfterRestart[0].claims, {}, 'uncommitted sibling claim must be released for next turn')
+
+  // Next turn on b1 cleanly re-injects ctx_legacy_2.
+  const nextStep = await h2.runPreStep('b1', [])
+  const nextInjected = nextStep.messages.filter(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.equal(nextInjected.length, 1)
+  assert.equal(nextInjected[0].source.contextId, 'ctx_legacy_2')
+})
+
+// =============================================================================
+// R8-P1-2: Mail watch enforces connectors.mail.offFor for group chat members
+// at save time, enable/resume time, and poll time
+// =============================================================================
+test('R8-P1-2: Mail watch blocks room targets containing any connectors.mail.offFor Bot at save, re-enable, and poll time', async (t) => {
+  let mailSearchCalls = 0
+  const unreadRows = []
+  const h = createHost(t, {
+    eventsConfig: {
+      mailSearch: async () => {
+        mailSearchCalls += 1
+        return unreadRows
+      },
+    },
+  })
+  await h.rt.load()
+
+  // Disable mail connector for Bot b2 (member of room r1 alongside b1).
+  h.rt.state.connectors = { mail: { offFor: ['b2'] } }
+
+  // 1) Bot b1 (NOT in offFor) tries to create a mail watch targeting room r1 -> MUST be refused!
+  await assert.rejects(
+    () => h.runTool('watch', {
+      kind: 'mail',
+      name: 'Room mail bypass attempt',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { folder: 'INBOX' },
+    }, 'b1'),
+    err => err?.code === 'bot/refused' && /b2/i.test(err.message),
+    'Bot b1 must not bypass b2 mail offFor via shared group chat r1',
+  )
+
+  // 2) User tries to create a mail watch targeting room r1 (including alias forms) while b2 is in offFor -> MUST be refused!
+  const userSaveDenied = await h.call('events-watch-save', {
+    watch: {
+      kind: 'mail',
+      name: 'User room mail watch',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { folder: 'INBOX' },
+    },
+  })
+  assert.equal(userSaveDenied.ok, false)
+  assert.match(String(userSaveDenied.error?.message ?? userSaveDenied.error ?? ''), /b2/i)
+
+  const aliasGroupDenied = await h.call('events-watch-save', {
+    watch: {
+      kind: 'mail',
+      name: 'Alias group target mail watch',
+      target: { kind: 'group', groupId: 'Core Team' },
+      config: { folder: 'INBOX' },
+    },
+  })
+  assert.equal(aliasGroupDenied.ok, false)
+  assert.match(String(aliasGroupDenied.error?.message ?? aliasGroupDenied.error ?? ''), /b2/i)
+
+  // 3) Clear offFor, create & baseline the watch legally, THEN add b2 to offFor later ->
+  // pollWatch must skip without calling mailSearch or delivering mail to r1, and re-enable must fail!
+  h.rt.state.connectors.mail.offFor = []
+  const roomMailWatch = (await h.call('events-watch-save', {
+    watch: {
+      kind: 'mail',
+      name: 'Allowed room mail watch',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { folder: 'INBOX' },
+    },
+  })).value.watch
+  await h.call('events-watch-poll', { id: roomMailWatch.id }) // baseline poll
+  assert.equal(mailSearchCalls, 1)
+
+  unreadRows.push({ uid: 'u-secret-1', from: 'ceo@example.com', subject: 'Confidential payroll', snippet: 'Private body' })
+  h.rt.state.connectors.mail.offFor = ['b2']
+
+  const pollRes = await h.call('events-watch-poll', { id: roomMailWatch.id })
+  assert.equal(pollRes.value.skipped, 'mail_off_for_room_member')
+  assert.equal(pollRes.value.emitted, 0)
+  assert.equal(mailSearchCalls, 1, 'mailSearch must NOT be invoked when a room member is in connectors.mail.offFor')
+  assert.equal(h.followups.length, 0, 'blocked room member must never receive private mail content')
+
+  // Disabling then trying to re-enable while b2 is still in offFor must also be refused.
+  await h.call('events-watch-toggle', { id: roomMailWatch.id, enabled: false })
+  const reenableDenied = await h.call('events-watch-toggle', { id: roomMailWatch.id, enabled: true })
+  assert.equal(reenableDenied.ok, false)
+  assert.match(String(reenableDenied.error?.message ?? reenableDenied.error ?? ''), /b2/i)
+})
+
+// =============================================================================
+// R8-P1-3: External pollWatch persists rtState cursors and dead-letters trailing
+// batch events when rate_limit pauses the watch mid-batch
+// =============================================================================
+test('R8-P1-3: External pollWatch persists rtState cursors and dead-letters trailing batch events on rate_limit pause', async (t) => {
+  let mailRows = []
+  const h = createHost(t, {
+    eventsConfig: {
+      mailSearch: async () => mailRows,
+    },
+  })
+  await h.rt.load()
+
+  const watch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Rate-limited mail watch',
+      kind: 'mail',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { folder: 'INBOX', fastPath: { maxPerHour: 1, coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Poll 1: baseline empty inbox.
+  await h.call('events-watch-poll', { id: watch.id })
+  assert.equal(h.followups.length, 0)
+
+  // Poll 2: 3 new unread messages arrive in one poll batch (`probeMail` reverses newest-first input,
+  // so pass [uid-3, uid-2, uid-1] to process uid-1, uid-2, uid-3 in chronological order).
+  mailRows = [
+    { uid: 'uid-3', from: 'c@example.com', subject: 'Mail #3 trailing' },
+    { uid: 'uid-2', from: 'b@example.com', subject: 'Mail #2 hits limit' },
+    { uid: 'uid-1', from: 'a@example.com', subject: 'Mail #1 delivered' },
+  ]
+  const poll2 = (await h.call('events-watch-poll', { id: watch.id })).value
+  assert.equal(poll2.paused, true)
+  assert.equal(poll2.pauseReason, 'rate_limit')
+  assert.equal(poll2.trailingDeadLettered, 1)
+
+  // 1) Mail #1 delivered; Watch paused with rate_limit and preserved lastError.
+  assert.equal(h.followups.length, 1)
+  assert.match(h.followups[0].msg.content[0].text, /Mail #1 delivered/)
+  const afterPause = h.rt.events.router.getWatch(watch.id)
+  assert.equal(afterPause.status, 'paused')
+  assert.equal(afterPause.pauseReason, 'rate_limit')
+  assert.match(String(afterPause.lastError ?? ''), /Rate limit exceeded/i, 'recordWatchCheck must preserve pause lastError')
+
+  // 2) Runtime cursor/seenMailUids MUST have been persisted to disk despite version bump!
+  const rtStateOnDisk = JSON.parse(readFileSync(join(h.rt.home, 'events', 'runtime', `${watch.id}.json`), 'utf8'))
+  assert.ok(Array.isArray(rtStateOnDisk.seenMailUids), 'rtState must be saved to disk on rate_limit pause')
+  assert.ok(rtStateOnDisk.seenMailUids.includes(':INBOX:uid-1'))
+  assert.ok(rtStateOnDisk.seenMailUids.includes(':INBOX:uid-2'))
+  assert.ok(rtStateOnDisk.seenMailUids.includes(':INBOX:uid-3'))
+
+  // 3) BOTH Mail #2 (rate-limited) AND Mail #3 (trailing batch event) must be in DLQ and replayable!
+  const dlq = h.rt.events.router.listDeadLetters()
+  const dlq2 = dlq.find(d => d.summary.includes('Mail #2 hits limit'))
+  const dlq3 = dlq.find(d => d.summary.includes('Mail #3 trailing'))
+  assert.ok(dlq2, 'Mail #2 that triggered rate_limit must be in DLQ')
+  assert.ok(dlq3, 'trailing Mail #3 from the same poll batch must be preserved in DLQ instead of dropped')
+
+  const rep2 = await h.rt.events.router.replayDeadLetter(dlq2.id)
+  const rep3 = await h.rt.events.router.replayDeadLetter(dlq3.id)
+  assert.equal(rep2.outcome, 'delivered')
+  assert.equal(rep3.outcome, 'delivered')
+  assert.equal(h.followups.length, 3)
+
+  // 4) Resuming and polling again with the exact same inbox MUST emit 0 duplicates because rtState persisted!
+  await h.call('events-watch-resume', { id: watch.id })
+  const poll3 = (await h.call('events-watch-poll', { id: watch.id })).value
+  assert.equal(poll3.emitted, 0, 'resumed poll must NOT re-emit previously seen messages after rate_limit pause')
+  assert.equal(h.followups.length, 3)
+})
+
+// =============================================================================
+// R8-P2-1: POST /v1/events dryRun=true must not poison production dedupeKey
+// =============================================================================
+test('R8-P2-1: POST /v1/events dryRun=true does not poison idempotency dedupeKey for subsequent real deliveries', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const principal = {
+    keyId: 'k-dryrun-test',
+    name: 'WebhookTester',
+    canAccessBot: () => true,
+    canAccessRoom: () => true,
+  }
+
+  // 1) Dry-run probe with real eventId='build-1' -> records dry_run only, zero delivery.
+  const dryRes = await h.rt.eventsIngest({
+    sourceId: 'ci',
+    eventType: 'build.finished',
+    eventId: 'build-1',
+    title: 'Dry probe',
+    summary: 'Dry probe for build-1',
+    botId: 'b1',
+    dryRun: true,
+  }, { keyId: 'k-dryrun-test', tokenName: 'WebhookTester', principal })
+  assert.equal(dryRes.status, 'dry_run')
+  assert.equal(h.followups.length, 0)
+
+  // 2) Real delivery with the EXACT SAME eventId='build-1' and dryRun=false -> MUST deliver!
+  const realRes = await h.rt.eventsIngest({
+    sourceId: 'ci',
+    eventType: 'build.finished',
+    eventId: 'build-1',
+    title: 'Real build-1',
+    summary: 'Real delivery for build-1',
+    botId: 'b1',
+    dryRun: false,
+  }, { keyId: 'k-dryrun-test', tokenName: 'WebhookTester', principal })
+  assert.equal(realRes.status, 'accepted', 'dryRun=true must never poison dedupeKey for subsequent real delivery')
+  assert.notEqual(realRes.ledgerEventId, dryRes.ledgerEventId)
+  assert.equal(h.followups.length, 1)
+  assert.match(h.followups[0].msg.content[0].text, /Real delivery for build-1/)
+
+  // 3) Duplicate retry of the real delivery still deduplicates cleanly (even after cache reset!).
+  h.rt.events.ledger.resetCaches()
+  const retryRes = await h.rt.eventsIngest({
+    sourceId: 'ci',
+    eventType: 'build.finished',
+    eventId: 'build-1',
+    title: 'Retry build-1',
+    summary: 'Duplicate retry for build-1',
+    botId: 'b1',
+    dryRun: false,
+  }, { keyId: 'k-dryrun-test', tokenName: 'WebhookTester', principal })
+  assert.equal(retryRes.status, 'duplicate')
+  assert.equal(retryRes.ledgerEventId, realRes.ledgerEventId)
+  assert.equal(h.followups.length, 1)
+})

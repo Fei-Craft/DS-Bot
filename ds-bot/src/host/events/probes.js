@@ -249,7 +249,7 @@ function computeRateLimitBackoffMs(res, nowMs) {
   return 60_000
 }
 
-export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAlert } = {}) {
+export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTrailingEvent, onPauseAlert } = {}) {
   const dir = join(rt.home, 'events')
   const runtimeDir = join(dir, 'runtime')
 
@@ -431,8 +431,63 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
     return { status: 'ok', secretName }
   }
 
+  function checkMailOffForAccess({ target, createdBy } = {}) {
+    const offFor = Array.isArray(rt.state?.connectors?.mail?.offFor) ? rt.state.connectors.mail.offFor : []
+    if (offFor.length === 0) return { allowed: true }
+    if (createdBy && createdBy !== 'user' && offFor.includes(createdBy)) {
+      return {
+        allowed: false,
+        skipped: 'mail_off_for_creator',
+        reason: `Mail connector access is disabled for Bot "${createdBy}"`,
+      }
+    }
+    if (target?.kind === 'bot') {
+      const rawRef = String(target.botId ?? target.id ?? '').trim()
+      const resolvedBotId = (rt.botOf?.(rawRef) ?? rt.findBot?.(rawRef))?.id ?? rawRef
+      if (resolvedBotId && offFor.includes(resolvedBotId)) {
+        return {
+          allowed: false,
+          skipped: 'mail_off_for_target',
+          reason: `Mail connector access is disabled for target Bot "${resolvedBotId}"`,
+        }
+      }
+    }
+    if (target?.kind === 'room' || target?.kind === 'group') {
+      const rawRef = String(target.roomId ?? target.groupId ?? target.id ?? '').trim()
+      const room = rt.roomOf?.(rawRef) ?? rt.findRooms?.(rawRef)?.[0]
+      if (!room) {
+        return {
+          allowed: false,
+          skipped: 'mail_target_room_missing',
+          reason: `Target group chat "${rawRef}" no longer exists`,
+        }
+      }
+      const members = Array.isArray(room.members) ? room.members : []
+      const blocked = members.find(memberId => offFor.includes(memberId))
+      if (blocked) {
+        return {
+          allowed: false,
+          skipped: 'mail_off_for_room_member',
+          reason: `Mail connector access is disabled for group member "${blocked}" in group chat "${room.id}"`,
+        }
+      }
+    }
+    return { allowed: true }
+  }
+
   function verifyWatchEnable(watchObj, { isUser = true, callerBotId } = {}) {
-    if (!watchObj || (watchObj.kind !== 'github' && watchObj.kind !== 'http')) return
+    if (!watchObj) return
+    if (watchObj.kind === 'mail') {
+      const mailAccess = checkMailOffForAccess({
+        target: watchObj.target,
+        createdBy: isUser ? watchObj.createdBy : (callerBotId ?? watchObj.createdBy),
+      })
+      if (!mailAccess.allowed) {
+        throw forbidden(mailAccess.reason)
+      }
+      return
+    }
+    if (watchObj.kind !== 'github' && watchObj.kind !== 'http') return
     const check = verifyWatchSecretAtRuntime(watchObj)
     if (check.status === 'revoked') {
       throw forbidden(check.reason)
@@ -734,6 +789,13 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
     }
 
     if (kind === 'mail') {
+      const creator = ctx.isUser === false
+        ? (ctx.callerBotId ?? ctx.existing?.createdBy)
+        : (ctx.existing?.createdBy ?? 'user')
+      const mailAccess = checkMailOffForAccess({ target: ctx.target, createdBy: creator })
+      if (!mailAccess.allowed) {
+        throw forbidden(mailAccess.reason)
+      }
       const folder = String(cfg.folder ?? 'INBOX').trim().slice(0, 80) || 'INBOX'
       const account = typeof cfg.account === 'string' && cfg.account.trim() !== '' ? cfg.account.trim().slice(0, 120) : ''
       const from = typeof cfg.from === 'string' && cfg.from.trim() !== '' ? cfg.from.trim().slice(0, 120) : ''
@@ -1652,11 +1714,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
   async function probeMail(watchObj, rtState) {
     const cfg = watchObj.config
     const offFor = Array.isArray(rt.state?.connectors?.mail?.offFor) ? rt.state.connectors.mail.offFor : []
-    if (watchObj.createdBy !== 'user' && offFor.includes(watchObj.createdBy)) {
-      return { events: [], changed: false, skipped: 'mail_off_for_creator' }
-    }
-    if (watchObj.target?.kind === 'bot' && offFor.includes(watchObj.target.botId)) {
-      return { events: [], changed: false, skipped: 'mail_off_for_target' }
+    const mailAccess = checkMailOffForAccess({ target: watchObj.target, createdBy: watchObj.createdBy })
+    if (!mailAccess.allowed) {
+      return { events: [], changed: false, skipped: mailAccess.skipped }
     }
 
     let messages = null
@@ -1834,16 +1894,43 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
 
       // Commit-after-intake: deliver every emitted event BEFORE persisting cursor/runtime state.
       let deliveredCount = 0
-      for (const ev of result.events) {
+      let pollPauseReason = null
+      let pollPauseDetail = null
+      let trailingDeadLettered = 0
+      for (let i = 0; i < result.events.length; i += 1) {
+        const ev = result.events[i]
         if (!isTokenValid(token)) {
           return { ok: false, skipped: 'stale_lease', emitted: deliveredCount }
         }
         if (!router.isWatchCurrent(id, startVersion)) break
         const intakeRes = await onEvent?.(ev, watchObj, { nowMs, expectedVersion: startVersion, token })
-        if (intakeRes?.skipped || intakeRes?.outcomes?.every(o => o.outcome === 'skipped_stale_watch')) {
+        const decisions = Array.isArray(intakeRes?.decisions) ? intakeRes.decisions : []
+        if (intakeRes?.skipped || (decisions.length > 0 && decisions.every(d => d?.outcome === 'skipped_stale_watch'))) {
           break
         }
         deliveredCount += 1
+        const pauseDecision = decisions.find(d => d?.outcome === 'paused_rate_limit' || d?.outcome === 'blocked_causal_loop')
+        if (pauseDecision) {
+          pollPauseReason = pauseDecision.pauseReason ?? (pauseDecision.outcome === 'paused_rate_limit' ? 'rate_limit' : 'causal_loop')
+          pollPauseDetail = pauseDecision.reason ?? `Watch paused (${pollPauseReason})`
+          // Preserve all trailing events from this poll batch into ledger + DLQ so advancing
+          // rtState cursor/seen-markers never silently drops remaining events from the batch.
+          for (let j = i + 1; j < result.events.length; j += 1) {
+            if (!isTokenValid(token)) {
+              return { ok: false, skipped: 'stale_lease', emitted: deliveredCount }
+            }
+            if (typeof onPausedTrailingEvent === 'function') {
+              await onPausedTrailingEvent(result.events[j], watchObj, {
+                nowMs,
+                pauseReason: pollPauseReason,
+                reason: pollPauseDetail,
+                token,
+              })
+              trailingDeadLettered += 1
+            }
+          }
+          break
+        }
       }
 
       if (!isTokenValid(token)) {
@@ -1851,19 +1938,36 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
       }
       const afterWatch = router.getWatch(id)
       const completedOneShot = Boolean(afterWatch && watchObj.persistent === false && afterWatch.status === 'completed' && deliveredCount > 0)
-      if (!afterWatch || (afterWatch.version !== startVersion && !completedOneShot)) {
+      const pausedByThisPoll = Boolean(
+        afterWatch
+        && pollPauseReason
+        && afterWatch.status === 'paused'
+        && afterWatch.pauseReason === pollPauseReason
+        && afterWatch.version === startVersion + 1,
+      )
+      if (!afterWatch || (afterWatch.version !== startVersion && !completedOneShot && !pausedByThisPoll)) {
         return { ok: true, skipped: 'stale_watch', emitted: deliveredCount, watch: afterWatch }
       }
 
       rtState.lastOkAt = nowMs
       rtState.errorCount = 0
-      rtState.lastError = null
+      if (pausedByThisPoll) {
+        rtState.pausedReason = pollPauseDetail
+      } else {
+        rtState.lastError = null
+      }
       if (!result.rateLimited) rtState.backoffUntilMs = 0
       saveRuntime(id, rtState, token)
-      router.recordWatchCheck(id, { nowMs, lastError: null, expectedVersion: afterWatch.version, token })
+      router.recordWatchCheck(id, {
+        nowMs,
+        ...(pausedByThisPoll ? {} : { lastError: null }),
+        expectedVersion: afterWatch.version,
+        token,
+      })
       return {
         ok: true,
         emitted: deliveredCount,
+        ...(pausedByThisPoll ? { paused: true, pauseReason: pollPauseReason, trailingDeadLettered } : {}),
         ...(result.skipped ? { skipped: result.skipped } : {}),
         ...(result.skippedLocked ? { skippedLocked: true } : {}),
         ...(result.rateLimited ? { rateLimited: true } : {}),
