@@ -357,23 +357,18 @@ export function ReplyGuide({ box, active }) {
     })
   }, [long, scroller])
   const activePill = view !== null
-  const outlinePendingRef = useRef(false)
-  const syncOutlineRef = useRef(null)
+  const flushOutlineRef = useRef(null)
   useEffect(() => {
     const node = box.current
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') {
-      outlinePendingRef.current = false
-      syncOutlineRef.current = null
+      flushOutlineRef.current = null
       return undefined
     }
     let alive = true
     let outlineFrame = 0
     const syncOutline = () => {
-      if (outlineFrame) {
-        cancelAnimationFrame(outlineFrame)
-        outlineFrame = 0
-      }
-      outlinePendingRef.current = false
+      if (outlineFrame) { cancelAnimationFrame(outlineFrame); outlineFrame = 0 }
+      flushOutlineRef.current = null
       if (!alive) return
       const headings = headingsIn(node)
       headingsRef.current = headings
@@ -384,26 +379,18 @@ export function ReplyGuide({ box, active }) {
         ? { current: nextCurrent, outline: nextOutline }
         : prev))
     }
-    syncOutlineRef.current = syncOutline
-    const scheduleOutline = (records) => {
-      if (Array.isArray(records) && !records.some(record => record.type === 'childList' || record.target?.parentElement?.closest?.(HEADINGS))) {
-        return
-      }
-      outlinePendingRef.current = true
+    const observer = new MutationObserver((records) => {
+      if (Array.isArray(records) && !records.some(r => r.type === 'childList' || r.target?.parentElement?.closest?.(HEADINGS))) return
+      flushOutlineRef.current = syncOutline
       if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline)
-    }
-    const observer = new MutationObserver(scheduleOutline)
+    })
     // Observe characterData so in-place streaming heading text updates never tail-drop,
     // while the callback filters out body-text characterData mutations in O(1).
     observer.observe(node, { childList: true, subtree: true, characterData: true })
     return () => {
       alive = false
-      outlinePendingRef.current = false
-      syncOutlineRef.current = null
-      if (outlineFrame) {
-        cancelAnimationFrame(outlineFrame)
-        outlineFrame = 0
-      }
+      flushOutlineRef.current = null
+      if (outlineFrame) cancelAnimationFrame(outlineFrame)
       observer.disconnect()
     }
   }, [long, scroller, activePill])
@@ -431,18 +418,10 @@ export function ReplyGuide({ box, active }) {
   }, [shown, leaving])
   if (!shown || !scroller) return null
   let outline = shown.outline ?? []
-  if (box.current && (outlinePendingRef.current || headingsRef.current.some(heading => !heading.isConnected))) {
+  if (box.current && (flushOutlineRef.current || headingsRef.current.some(heading => !heading.isConnected))) {
     const liveHeadings = headingsIn(box.current)
     headingsRef.current = liveHeadings
     outline = outlineOf(liveHeadings)
-  }
-  const openMenu = () => {
-    if (outlinePendingRef.current) syncOutlineRef.current?.()
-    setMenu(true)
-  }
-  const toggleMenu = () => {
-    if (!menu && outlinePendingRef.current) syncOutlineRef.current?.()
-    setMenu(value => !value)
   }
   const toStart = () => {
     setMenu(false)
@@ -465,8 +444,8 @@ export function ReplyGuide({ box, active }) {
         h('button', {
           key: 'sections', ref: trigger, type: 'button', className: 'bt-reading-section', 'aria-haspopup': 'menu', 'aria-expanded': menu,
           'aria-label': t('Sections in this reply: {section}', { section: label }), title: label,
-          onClick: toggleMenu,
-          onKeyDown: (event) => { if (event.key === 'ArrowDown' && !menu) { event.preventDefault(); openMenu() } },
+          onClick: () => { if (!menu) flushOutlineRef.current?.(); setMenu(value => !value) },
+          onKeyDown: (event) => { if (event.key === 'ArrowDown' && !menu) { event.preventDefault(); flushOutlineRef.current?.(); setMenu(true) } },
         }, h('span', { className: 'bt-reading-label' }, label), h(ChevronDownIcon)),
       ],
     menu && !leaving ? h('div', {
