@@ -64,7 +64,6 @@ const MAX_TIMEOUT_MS = 0x7fffffff
 const MAX_BODY_LIMIT_BYTES = Math.min(bufferConstants.MAX_STRING_LENGTH, 256 * 1024 * 1024)
 export const META_LIST_TOOLS = 'dsbot_list_tools'
 export const META_CALL_TOOL = 'dsbot_call_tool'
-export const toolSignature = tools => (Array.isArray(tools) ? tools : []).map(tool => tool?.name).filter(Boolean).sort().join('\0')
 const INLINE_DEFERRED_NAMES_MAX_BYTES = 600
 const LIST_SUMMARY_MAX_CHARS = 180
 const LIST_QUERY_FULL_SCHEMA_LIMIT = 5
@@ -111,6 +110,13 @@ const formatTool = tool => ({
   inputSchema: flattenSchema(tool.parameters ?? { type: 'object', properties: {} }),
 })
 
+export const toolSignature = tools => (Array.isArray(tools) ? tools : [])
+  .filter(tool => tool?.name)
+  .map(tool => JSON.stringify(formatTool(tool), (_key, value) => isPlainObject(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+    : value))
+  .sort().join('\0')
+
 const summarizeDescription = (description) => {
   const oneLine = String(description ?? '').replace(/\s+/gu, ' ').trim()
   if (oneLine.length <= LIST_SUMMARY_MAX_CHARS) return oneLine
@@ -131,6 +137,10 @@ const CALL_META_TOOL = {
 }
 
 const LIST_TOOL_BASE_DESC = 'List deferred DS Bot team tools or inspect a tool\'s full JSON schema before calling dsbot_call_tool.'
+const LIVE_PACK_TOOLS = [
+  { ...buildListMetaTool([], 0), description: 'Discover current DS Bot tools, including tools mounted after use_pack. Pass an exact name for its input schema.' },
+  { ...CALL_META_TOOL, description: 'Invoke a current DS Bot tool by exact name and JSON arguments. Use dsbot_list_tools to discover newly mounted tools and their schemas.' },
+]
 
 function buildListMetaTool(deferredNames, maxToolBytes) {
   const schema = {
@@ -216,7 +226,7 @@ export function packMcpTools(listed, { schemaBudget, coreTools = DEFAULT_CORE_TO
 export class LoopbackMcp {
   // onCall(name, args) -> Promise<{text, isError}> runs while the adapter waits
   // for the DSH result; it resolves when the tool call settles.
-  constructor(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools, maxBodyBytes, bodyTimeoutMs } = {}) {
+  constructor(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools, allowLivePacks, maxBodyBytes, bodyTimeoutMs } = {}) {
     this.token = randomBytes(32).toString('hex')
     this.tools = tools
     this.onCall = onCall
@@ -225,6 +235,7 @@ export class LoopbackMcp {
     this.onCallClosed = onCallClosed
     this.schemaBudget = Number.isSafeInteger(schemaBudget) && schemaBudget > 0 ? schemaBudget : undefined
     this.coreTools = Array.isArray(coreTools) ? coreTools : DEFAULT_CORE_TOOLS
+    this.allowLivePacks = allowLivePacks === true
     this.maxBodyBytes = Number.isSafeInteger(maxBodyBytes) && maxBodyBytes > 0 && maxBodyBytes <= MAX_BODY_LIMIT_BYTES
       ? maxBodyBytes
       : DEFAULT_MAX_BODY_BYTES
@@ -336,7 +347,7 @@ export class LoopbackMcp {
   }
 
   // Rebinds a retained loopback server to a resumed live session's callbacks.
-  rebind(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools } = {}) {
+  rebind(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools, allowLivePacks } = {}) {
     if (this.closed) return
     this.bindingEpoch += 1
     this.admissionEpoch += 1
@@ -350,6 +361,7 @@ export class LoopbackMcp {
     this.onCallClosed = onCallClosed
     this.schemaBudget = Number.isSafeInteger(schemaBudget) && schemaBudget > 0 ? schemaBudget : undefined
     this.coreTools = Array.isArray(coreTools) ? coreTools : DEFAULT_CORE_TOOLS
+    this.allowLivePacks = allowLivePacks === true
   }
 
   close() {
@@ -505,6 +517,10 @@ export class LoopbackMcp {
     return Array.isArray(listed) ? listed : []
   }
 
+  needsLivePackTools(listed) {
+    return this.allowLivePacks && listed.some(tool => tool?.name === 'use_pack')
+  }
+
   handleListTools(rawArgs) {
     const listed = this.liveTools()
     const { deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
@@ -615,8 +631,13 @@ export class LoopbackMcp {
       case 'tools/list': {
         const listed = this.liveTools()
         this.lastServedToolSig = toolSignature(listed)
-        this.onToolsListed?.(listed)
+        this.onToolsListed?.(listed, this.lastServedToolSig)
         const { tools } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        if (this.needsLivePackTools(listed)) {
+          for (const meta of LIVE_PACK_TOOLS) {
+            if (!tools.some(tool => tool.name === meta.name)) tools.push(meta)
+          }
+        }
         return { jsonrpc: '2.0', id, result: { tools } }
       }
       default:
@@ -648,9 +669,10 @@ export class LoopbackMcp {
 
     let targetName = params?.name
     let targetArgs = params?.arguments ?? {}
-    if (this.schemaBudget !== undefined && (targetName === META_LIST_TOOLS || targetName === META_CALL_TOOL)) {
-      const shadowed = this.liveTools().some(item => item?.name === targetName)
-      if (!shadowed) {
+    if (targetName === META_LIST_TOOLS || targetName === META_CALL_TOOL) {
+      const listed = this.liveTools()
+      if ((this.schemaBudget !== undefined || this.needsLivePackTools(listed))
+        && !listed.some(item => item?.name === targetName)) {
         if (targetName === META_LIST_TOOLS) {
           respondImmediately(this.handleListTools(params?.arguments))
           return

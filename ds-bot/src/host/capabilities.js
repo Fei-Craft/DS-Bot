@@ -2413,11 +2413,17 @@ export function install(rt) {
     const outcome = await raceWithTimeout(reconcileOne(agent), ensureTimeoutMs(), { agent })
     if (stopped || outcome === 'stopped') return ''
     const completed = outcome === 'completed'
+    const settledLibrary = library()
+    const readyMcps = []
     const summary = [...leaves].map(child => {
       const status = sessionStatuses.get(bot.id)?.get(child)?.get(sessionId)
       if (!status || status.state === 'connecting') return `${child}: error (${completed ? 'mount did not publish a status' : 'mount did not finish within the time limit'})`
+      if (status.state === 'ready' && own(settledLibrary, child)?.kind === 'mcp') readyMcps.push(child)
       return `${child}: ${status.state}${status.error ? ` (${status.error})` : ''}`
     }).join('\n') || `${name}: ready (empty pack)`
+    if (readyMcps.length > 0 && rt.localAgentCapability?.(bot)?.engineKind === 'codex') {
+      return `${summary}\n\nUse dsbot_list_tools with one of these prefixes as the query: ${readyMcps.map(child => `mcp__${child}__`).join(', ')}. Then use dsbot_call_tool to invoke a ready tool in this turn.`
+    }
     if (typeof rt.codeModeDeltaFor === 'function') {
       const prefixes = [...leaves].map(child => `mcp__${child}__`)
       const allSchemas = agent.ctx?.tools?.schemas?.(agent) ?? []

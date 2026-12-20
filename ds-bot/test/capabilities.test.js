@@ -213,6 +213,8 @@ test('use_pack tools report empty packs, always-on entries, failures and known c
   assert.match(text, /- echo: Echo service\n/)
   assert.match(text, /- empty: Includes no items\n/)
   assert.doesNotMatch(text, /\(\d+ tools\)/, 'volatile runtime toolCounts must not appear in prompt text')
+  rt.state.bots.chief.model = 'local-codex-cli/default'
+  assert.match(await rt.usePack('chief', 'echo'), /echo: ready\n\nUse dsbot_list_tools.*mcp__echo__.*dsbot_call_tool/)
   await rt.changeCapabilityAttachment('attach', { name: 'echo' }, 'chief')
   assert.match(await rt.usePack('chief', 'echo'), /already always on/)
   assert.match(await tool('use_pack').execute({ name: 'missing' }, { agent }), /not in your/)

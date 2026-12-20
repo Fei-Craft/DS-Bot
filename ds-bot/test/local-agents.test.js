@@ -1650,11 +1650,14 @@ test('codex app-server: non-SSE client refreshes tools/list on next turn after c
   const recordPath = join(dir, 'rpc.jsonl')
   const records = {}
   let hasGroup = false
-  const makeTool = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
+  let groupArg = 'name'
+  const makeTool = (name, arg) => ({ name, description: name, parameters: arg === undefined
+    ? { type: 'object', properties: {} }
+    : { type: 'object', properties: { [arg]: { type: 'string' } }, required: [arg] } })
   const adapter = makeAdapter({
     records,
     codexArgs: ['--cache-mcp-tools', '--record', recordPath],
-    toolsFor: () => (hasGroup ? [makeTool('create_group'), makeTool('update_group')] : [makeTool('create_group')]),
+    toolsFor: () => (hasGroup ? [makeTool('create_group'), makeTool('update_group', groupArg)] : [makeTool('create_group')]),
   })
   t.after(() => adapter.dispose())
 
@@ -1706,6 +1709,13 @@ test('codex app-server: non-SSE client refreshes tools/list on next turn after c
   const turn3 = await collect(adapter.stream(options('s1', turn1Msgs, { provider: 'local-codex-cli' })))
   assert.equal(turn3.text, 'create_group, update_group')
   assert.equal(adapter.live.get('s1').engine.child, secondChild)
+
+  groupArg = 'title'
+  turn1Msgs.push(user('m5', 'cached-team-schema update_group'))
+  const turn4 = await collect(adapter.stream(options('s1', turn1Msgs, { provider: 'local-codex-cli' })))
+  assert.equal(turn4.text, '["title"]')
+  assert.notEqual(adapter.live.get('s1').engine.child, secondChild, 'an argument-only edit refreshes the cached catalog')
+  assert.equal(records.s1.cliSessionId, threadId)
 })
 
 test('codex app-server: idle tool scope change without notifyToolsChanged still refreshes tools/list on next turn (#2565)', async (t) => {
@@ -3835,6 +3845,40 @@ test('OpenCode probes an uninspected model after the catalog probe times out', a
   adapter.dropModelCache(provider)
   const [, concurrent] = await Promise.all([adapter.probeModels(provider), adapter.resolveModel(provider, 'fake-large')])
   assert.deepEqual(concurrent.reasoning?.efforts.map(effort => effort.id), ['low', 'high', 'max'])
+})
+
+test('Codex uses an MCP tool loaded by use_pack in the same turn without refreshing its cached catalog', async (t) => {
+  let loaded = false
+  const adapter = makeAdapter({
+    codexArgs: ['--cache-mcp-tools'],
+    toolsFor: () => [
+      { name: 'use_pack' },
+      ...(loaded ? [{ name: 'mcp__inventory__lookup', parameters: {
+        type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'],
+      } }] : []),
+    ],
+  })
+  t.after(() => adapter.dispose())
+  const messages = [user('m1', 'call-pack-tool inventory')]
+  const stream = () => collect(adapter.stream(options('s1', messages, { provider: 'local-codex-cli' })))
+  const usePack = await stream()
+  assert.equal(usePack.finish.kind, 'tool-calls')
+  assert.equal(usePack.calls[0]?.name, 'use_pack')
+  const child = adapter.live.get('s1').engine.child
+
+  loaded = true
+  adapter.notifyToolsChanged('s1')
+  messages.push(toolResult('m2', usePack.calls[0].id, 'inventory: ready'))
+  const lookup = await stream()
+  assert.equal(lookup.finish.kind, 'tool-calls')
+  assert.equal(lookup.calls[0]?.name, 'mcp__inventory__lookup')
+  assert.deepEqual(JSON.parse(lookup.calls[0].arguments), { sku: 'sample' })
+
+  messages.push(toolResult('m3', lookup.calls[0].id, 'sample result'))
+  const done = await stream()
+  assert.equal(done.finish.kind, 'stop')
+  assert.equal(done.text, 'sample result')
+  assert.equal(adapter.live.get('s1').engine.child, child)
 })
 
 test('the loopback bridge carries the DSH schedule tools alongside the team tools', async (t) => {

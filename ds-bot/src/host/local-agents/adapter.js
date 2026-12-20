@@ -2074,8 +2074,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       const mcpOpts = {
         schemaBudget: live.spec?.mcpSchemaBudget,
-        onToolsListed: (listed) => {
-          const listedSig = toolSignature(listed)
+        allowLivePacks: live.spec?.kind === 'codex',
+        onToolsListed: (_listed, listedSig) => {
           live.servedToolSig = listedSig
           live.notifiedToolSig = listedSig
         },
