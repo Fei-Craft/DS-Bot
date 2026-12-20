@@ -936,6 +936,23 @@ test('Overlays triggers auto release notes when shellHeld is true (DSH plugin), 
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   assert.deepEqual(caseE.claimCalls, ['0.3.10'], 'Auto release notes claims automatically once the foreign modal closes')
   assert.ok(dom.window.document.querySelector('.bt-rn-dialog'), 'ReleaseNotesDialog opens after the foreign modal leaves')
+
+  // Subcase F: ui.groupActivity is open -> suppresses both auto release notes and TelemetryNotice until cleared.
+  await act(async () => { root.render(null) })
+  const caseF = makeProps({ claimResult: { claimed: true, version: '0.3.10' } })
+  caseF.uiStore.set(s => ({ ...s, groupActivity: { roomId: 'room-1', botId: 'bot-1' } }))
+  await act(async () => { root.render(React.createElement(Overlays, caseF.props)) })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
+  assert.deepEqual(caseF.claimCalls, [], 'Auto release notes is suppressed while ui.groupActivity is open')
+  assert.equal(dom.window.document.querySelector('.bt-rn-dialog'), null, 'ReleaseNotesDialog stays hidden while ui.groupActivity is open')
+  assert.equal(dom.window.document.querySelector('.bt-priv-dialog'), null, 'TelemetryNotice stays hidden while ui.groupActivity is open')
+
+  await act(async () => {
+    caseF.uiStore.set(s => ({ ...s, groupActivity: null }))
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  assert.deepEqual(caseF.claimCalls, ['0.3.10'], 'Auto release notes claims once ui.groupActivity closes')
+  assert.ok(dom.window.document.querySelector('.bt-rn-dialog'), 'ReleaseNotesDialog opens after ui.groupActivity closes')
 }))
 
 test('SettingsShell renders manual ReleaseNotesDialog in Classic Agent mode (without Overlays), holds styles, and isolates Escape', withDom(async ({ dom, root }) => {
