@@ -293,13 +293,22 @@ export function PhonePage({ roster, actions, Section, Row }) {
     }))
   }
 
+  const online = phone.on && phone.status === 'online'
+  const offline = phone.on && phone.status === 'offline'
+  const needsSignIn = offline && showCloudRow && !cloudSignedIn && phone.authRequired
+  const pairHint = mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server
+    ? t('Set a wss:// Public address first')
+    : needsSignIn ? t('Sign in required for this Relay Server')
+      : offline ? statusText(phone, mode) : null
+  const pairLabel = offline ? t('Not connected')
+    : online ? t('Show QR code') : phone.on ? t('Connecting…') : t('Turn on & pair')
+
   const startPair = () => {
-    if (readOnly || busy) return
-    if (phone.on && phone.status === 'online') {
+    if (readOnly || busy || offline) return
+    if (online) {
       void run(actions.phonePair())
       return
     }
-    if (phone.on && phone.status === 'offline') return
     wantPairRef.current = true
     setWantPair(true)
     if (!phone.on) {
@@ -320,7 +329,6 @@ export function PhonePage({ roster, actions, Section, Row }) {
     }))
   }
 
-  const online = phone.on && phone.status === 'online'
   let browserUrl = null
   if (phone.pairing?.browserUri && phone.webSupported !== false) {
     try { browserUrl = browserPairingUrl(phone.server, phone.pairing.browserUri) } catch { /* malformed server URL */ }
@@ -663,12 +671,10 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : h(Row, {
         key: 'qr',
         label: t('Show QR code'),
-        hint: mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server
-          ? t('Set a wss:// Public address first')
-          : null,
-        className: mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server ? 'bt-phone-warn' : '',
+        hint: pairHint,
+        className: pairHint ? 'bt-phone-warn' : '',
       },
-        wantPair
+        wantPair && !offline
           ? [
               h('span', { key: 'wait', className: 'bt-set-hint' }, t('Waiting for connection…')),
               h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { wantPairRef.current = false; setWantPair(false) } }, t('Cancel')),
@@ -676,9 +682,9 @@ export function PhonePage({ roster, actions, Section, Row }) {
           : h('button', {
             type: 'button',
             className: 'bt-send bt-soft-sm',
-            disabled: busy || readOnly || (phone.on && phone.status === 'offline') || (online && !phone.server),
-            onClick: startPair,
-          }, online ? t('Show QR code') : phone.on ? t('Connecting…') : t('Turn on & pair'))),
+            disabled: busy || readOnly || (offline && !needsSignIn) || (online && !phone.server),
+            onClick: needsSignIn ? () => actions.openSettings('account') : startPair,
+          }, needsSignIn ? t('Sign in') : pairLabel)),
       h(Row, { key: 'app', label: t('Android beta') },
         h('a', { className: 'bt-soft bt-soft-sm', href: APP_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
 
