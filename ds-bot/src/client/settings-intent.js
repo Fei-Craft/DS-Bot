@@ -599,8 +599,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}
 .bt-intent-lead>.bt-round{width:30px;height:30px;margin:0 -7px}
 .bt-intent-input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-family:var(--bt-font);font-size:17px;line-height:24px}
-.bt-intent-ask:has(.bt-intent-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
-@supports not selector(:has(*)){.bt-intent-ask:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}}
+html[data-bt-kbd] .bt-intent-ask:has(.bt-intent-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
+@supports not selector(:has(*)){html[data-bt-kbd] .bt-intent-ask:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}}
+@media (forced-colors:active){.bt-intent-ask:has(.bt-intent-input:focus-visible){outline:2px solid Highlight;outline-offset:-2px}@supports not selector(:has(*)){.bt-intent-ask:focus-within{outline:2px solid Highlight;outline-offset:-2px}}}
 .bt-intent-input::placeholder{color:var(--bt-ink-2)}
 .bt-intent[data-phase=thinking] .bt-intent-input{color:transparent;background:linear-gradient(90deg,var(--bt-shimmer-base) 0% 25%,var(--bt-ink) 60%,var(--bt-shimmer-base) 75% 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s linear infinite}
 .bt-intent-kbd{flex:none;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:500 11px/20px var(--bt-mono)}

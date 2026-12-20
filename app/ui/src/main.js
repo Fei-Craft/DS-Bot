@@ -184,6 +184,12 @@ void initialSystemLanguage.then(async () => {
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.
   // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.
   const runDeferredBoot = () => {
+    void import('../../../ds-bot/src/client/focus-modality.js')
+      .then(mod => mod.installFocusModality())
+      .catch((err) => {
+        console.error('ds-bot: failed to install focus modality', err)
+        noteClientError('focus-modality', err)
+      })
     void import('../../../ds-bot/src/client/motion-rest.js')
       .then(mod => mod.installMotionRest())
       .catch((err) => {

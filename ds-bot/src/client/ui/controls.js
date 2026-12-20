@@ -258,8 +258,10 @@ export function SearchInput({ value, onChange, placeholder = '', label = '', cla
 
 export const CONTROLS_CSS = `
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
-:where(.bt-ui-search:has(.bt-ui-search-input:focus-visible)){border-color:var(--bt-accent);outline:2px solid var(--bt-accent);outline-offset:2px}
-@supports not selector(:has(*)){:where(.bt-ui-search:focus-within){border-color:var(--bt-accent);outline:2px solid var(--bt-accent);outline-offset:2px}}
+:where(.bt-ui-search:focus-within){border-color:var(--bt-accent)}
+:where(html[data-bt-kbd] .bt-ui-search:has(.bt-ui-search-input:focus-visible)){border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd] .bt-ui-search:focus-within){border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}}
+@media (forced-colors:active){:where(.bt-ui-search:has(.bt-ui-search-input:focus-visible)){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){:where(.bt-ui-search:focus-within){outline:2px solid Highlight;outline-offset:2px}}}
 :where(.bt-ui-search-ico){flex:none;display:inline-flex;color:var(--bt-ink-3)}
 :where(.bt-ui-search-ico svg){width:14px;height:14px}
 :where(.bt-ui-search-input){flex:1;min-width:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;outline:none}

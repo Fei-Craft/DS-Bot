@@ -62,6 +62,9 @@ const COMPAT_CSS = `
 .dv-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--dv-line-2);color:var(--dv-ink-2);font-size:12px;line-height:18px;box-sizing:border-box;display:inline-flex;align-items:center}
 .dv-q-field{flex:1 1 0;min-width:0;display:flex;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:8px;border:.5px solid var(--dv-line-2);background:none;cursor:text;transition:border-color .12s ease}
 .dv-q-field:focus-within{border-color:color-mix(in srgb,var(--dv-ink) 30%,transparent)}
+html[data-bt-kbd] .dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid var(--dv-accent);outline-offset:2px}
+@supports not selector(:has(*)){html[data-bt-kbd] .dv-q-field:focus-within{outline:2px solid var(--dv-accent);outline-offset:2px}}
+@media (forced-colors:active){.dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.dv-q-field:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .dv-q-input{flex:1;width:100%;min-width:0;max-height:120px;margin:0;padding:0;border:0;outline:none;background:transparent;color:var(--dv-ink);font:inherit;font-size:14px;line-height:20px;resize:none;overflow-y:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
 .dv-q-input::placeholder{color:var(--dv-ink-3)}
 .dv-q-submit,.dv-q-btn{flex:none;height:34px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease}

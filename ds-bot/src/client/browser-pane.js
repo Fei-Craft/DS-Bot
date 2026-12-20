@@ -1516,8 +1516,9 @@ export const BROWSER_CSS = `
 .bt-browser-address{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:32px;margin:0 4px;padding:0 12px;border-radius:999px;background:var(--bt-hover);border:.5px solid transparent;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
 .bt-browser-address:hover{background:var(--bt-active)}
 .bt-browser-address[data-editing]{background:var(--bt-main);border-color:var(--bt-line-2);box-shadow:0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
-.bt-browser-address:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
-@supports not selector(:has(*)){.bt-browser-address:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+html[data-bt-kbd] .bt-browser-address:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){html[data-bt-kbd] .bt-browser-address:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-browser-address:has(input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-browser-address:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-browser-scheme{display:inline-flex;color:var(--bt-ink-3);flex:none}
 .bt-browser-scheme svg{width:14px;height:14px}
 .bt-browser-address input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0;text-overflow:ellipsis}

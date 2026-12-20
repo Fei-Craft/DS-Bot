@@ -320,8 +320,9 @@ export const QUEUE_CSS = `
 .bt-queue-filesize{flex:none;font-size:10px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-queue-thumb{width:24px;height:24px;border:.5px solid var(--bt-line);border-radius:var(--dsw-radius-xs,4px);background:var(--bt-main);object-fit:cover}
 .bt-queue-preview{min-width:0;flex:auto;font-size:13px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-queue-edit{min-width:0;flex:auto;box-sizing:border-box;border:0;border-radius:6px;outline:none;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;max-height:120px;padding:4px 6px}
-.bt-queue-edit:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-queue-edit{min-width:0;flex:auto;box-sizing:border-box;border:0;border-radius:6px;outline:none;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;max-height:120px;padding:4px 0}
+html[data-bt-kbd] .bt-queue-edit:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+@media (forced-colors:active){.bt-queue-edit:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 .bt-queue-actions{flex:none;display:flex;align-items:center;gap:10px}
 .bt-queue-status{flex:none;font-size:13px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-queue-action{width:28px;height:28px;border:0;border-radius:999px;background:none;color:var(--bt-ink-3);cursor:pointer;display:grid;place-items:center;padding:0}

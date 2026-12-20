@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { RADII, checks, findStyles, lowered, readDebt } from '../scripts/style-debt.mjs'
+import { RADII, checks, findFocusOutlineViolations, findStyles, findUnreplacedFocusOutlines, lowered, readDebt } from '../scripts/style-debt.mjs'
 
 const found = findStyles()
 const debt = readDebt()
@@ -79,4 +79,40 @@ test('--write only lowers the list', () => {
   const listed = { colors: { 'a.js': { '#111': 2, '#222': 1 }, 'b.js': { '#333': 1 } }, radii: {}, springs: {} }
   const now = { colors: { 'a.js': { '#111': 1, '#444': 3 }, 'c.js': { '#555': 1 } }, radii: { 'a.js': { '9px': 1 } }, springs: {} }
   assert.deepEqual(lowered(listed, now), { colors: { 'a.js': { '#111': 1 } }, radii: {}, springs: {} })
+})
+
+test('interactive selectors keep a visible focus indicator', () => {
+  const violations = findFocusOutlineViolations()
+  assert.equal(
+    violations.length,
+    0,
+    `${violations.join('\n')}\nKeep a visible :focus-visible or wrapper :has(:focus-visible)/:focus-within indicator when removing outline.`,
+  )
+})
+
+test('focus outline guard catches unreplaced resets, invisible values, and scoped fallbacks', () => {
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}'), ['.bt-foo input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:0}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:0px}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('input.bt-bar:focus{outline:none}'), ['input.bt-bar:focus'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px solid var(--bt-accent)}'), ['.bt-foo-input'])
+  // Zero-alpha colors and zero-geometry shadows must not pass as visible replacements.
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline-color:rgba(0,0,0,0)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{background-color:rgb(0 0 0 / 0)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{background:#00000000}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{box-shadow:0 0 0 0 var(--bt-accent)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{box-shadow:0 0 0 2px rgba(0,0,0,0)}'), ['.bt-foo-input'])
+  // border-color alone is invisible when the base rule sets border: 0.
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{border:0;outline:none}.bt-foo-input:focus-visible{border-color:var(--bt-accent)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{border:1px solid var(--bt-line);outline:none}.bt-foo-input:focus-visible{border-color:var(--bt-accent)}'), [])
+  // Dark-theme or @supports-not / forced-colors rules cannot mask a missing default-theme focus style.
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}body[data-ds-dark-theme] .bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@supports not selector(:has(*)){.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}@media (forced-colors:active){.bt-foo-input:focus-visible{outline:2px solid Highlight}}'), ['.bt-foo-input'])
+  // Nested CSS rules and keyboard-modality gated rules are parsed accurately.
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none;&:focus-visible{outline:2px solid var(--bt-accent)}}'), [])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}html[data-bt-kbd] .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'), [])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{/* outline:none */}'), [])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-dialog{outline:none}'), [])
 })
