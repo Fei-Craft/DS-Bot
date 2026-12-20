@@ -60,20 +60,123 @@ export function revokeBlobUrl(url, revokeObjectURL) {
 export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), revokeObjectURL } = {}) {
   const entries = new Map()
   const byUrl = new Map()
+  // Map<url, Map<key, entry>> so multiple keys sharing one URL keep independent deferred ownership.
   const deferred = new Map()
+  // Bounded per-key generation history survives eviction/delete so stale async completions
+  // cannot roll back either live cache entries or revision-scoped dimension provenance.
+  const keyGenerations = new Map()
+  const invalidationWatermarks = new Map()
+  const deferredKeyCounts = new Map()
+  const invalidationListeners = new Map()
+  const MAX_KEY_GEN_ENTRIES = 2048
+  let tombstoneCount = 0
+  let nextGen = 0
   let totalBytes = 0
 
+  const urlFingerprint = (url) => {
+    if (typeof url !== 'string' || !url.startsWith('data:')) return url
+    // Hash data URLs so generation history never pins multi-megabyte base64 strings past eviction.
+    let h1 = 0x811c9dc5
+    let h2 = 0x9e3779b9
+    for (let i = 0; i < url.length; i += 1) {
+      const c = url.charCodeAt(i)
+      h1 = Math.imul(h1 ^ c, 0x01000193)
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b)
+    }
+    return `d:${url.length}:${h1 >>> 0}:${h2 >>> 0}`
+  }
+
+  const touchKeyGen = (key) => {
+    const entry = keyGenerations.get(key)
+    if (!entry) return
+    keyGenerations.delete(key)
+    keyGenerations.set(key, entry)
+  }
+
+  const pruneKeyGenerations = (protectedKey) => {
+    // Active invalidation tombstones (fp === null) are never pruned so a late cold-load
+    // response captured at reqGen=0 can never resurrect a revoked key.
+    if (keyGenerations.size - entries.size - tombstoneCount <= MAX_KEY_GEN_ENTRIES) return
+    let unpinned = 0
+    for (const [candidate, record] of keyGenerations) {
+      if (record.fp !== null && !entries.has(candidate) && !deferredKeyCounts.has(candidate)) unpinned += 1
+    }
+    if (unpinned <= MAX_KEY_GEN_ENTRIES) return
+    for (const [candidate, record] of keyGenerations) {
+      if (unpinned <= MAX_KEY_GEN_ENTRIES) break
+      if (candidate === protectedKey || record.fp === null) continue
+      if (entries.has(candidate) || deferredKeyCounts.has(candidate)) continue
+      keyGenerations.delete(candidate)
+      unpinned -= 1
+    }
+  }
+
+  const bumpKeyGen = (key, url, rev) => {
+    const fp = urlFingerprint(url)
+    const prev = keyGenerations.get(key)
+    if (prev && prev.fp === fp && prev.rev === rev) {
+      keyGenerations.delete(key)
+      keyGenerations.set(key, prev)
+      return prev.gen
+    }
+    const gen = ++nextGen
+    const lastInvalidatedGen = prev?.lastInvalidatedGen ?? 0
+    if (prev) {
+      if (prev.fp === null) tombstoneCount -= 1
+      keyGenerations.delete(key)
+    }
+    keyGenerations.set(key, { gen, fp, rev, lastInvalidatedGen })
+    pruneKeyGenerations(key)
+    return gen
+  }
+
+  const touch = (k, e) => { entries.delete(k); entries.set(k, e) }
+  const addDeferred = (entry) => {
+    let bucket = deferred.get(entry.url)
+    if (!bucket) { bucket = new Map(); deferred.set(entry.url, bucket) }
+    const prev = bucket.get(entry.key)
+    if (prev === entry) return
+    bucket.set(entry.key, entry)
+    if (!prev) deferredKeyCounts.set(entry.key, (deferredKeyCounts.get(entry.key) ?? 0) + 1)
+  }
+  const getDeferred = (url, key) => deferred.get(url)?.get(key) ?? null
+  const anyDeferredForUrl = (url) => {
+    const bucket = deferred.get(url)
+    if (!bucket || bucket.size === 0) return null
+    return bucket.values().next().value ?? null
+  }
+  const removeDeferred = (entry) => {
+    const bucket = deferred.get(entry.url)
+    if (!bucket || bucket.get(entry.key) !== entry) return
+    bucket.delete(entry.key)
+    const count = (deferredKeyCounts.get(entry.key) ?? 1) - 1
+    if (count <= 0) deferredKeyCounts.delete(entry.key)
+    else deferredKeyCounts.set(entry.key, count)
+    if (bucket.size === 0) deferred.delete(entry.url)
+  }
+  const findLiveByUrl = (url) => {
+    for (const candidate of entries.values()) {
+      if (candidate.url === url) return candidate
+    }
+    return null
+  }
   const revokeEntry = (entry) => {
-    if (entry.isBlob) revokeBlobUrl(entry.url, revokeObjectURL)
+    if (!entry.isBlob) return
+    if (byUrl.has(entry.url) || deferred.has(entry.url)) return
+    revokeBlobUrl(entry.url, revokeObjectURL)
   }
 
   const retire = (entry) => {
     entry.evicted = true
-    if (byUrl.get(entry.url) === entry) byUrl.delete(entry.url)
+    if (byUrl.get(entry.url) === entry) {
+      const replacement = findLiveByUrl(entry.url)
+      if (replacement) byUrl.set(entry.url, replacement)
+      else byUrl.delete(entry.url)
+    }
     if (entry.refs <= 0) {
       revokeEntry(entry)
     } else {
-      deferred.set(entry.url, entry)
+      addDeferred(entry)
     }
   }
 
@@ -99,7 +202,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       released = true
       entry.refs = Math.max(0, entry.refs - 1)
       if (entry.evicted && entry.refs === 0) {
-        deferred.delete(entry.url)
+        removeDeferred(entry)
         revokeEntry(entry)
       }
     }
@@ -111,25 +214,59 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     get size() { return entries.size },
     has(key) { return entries.has(key) },
     peek(key) { return entries.get(key)?.url ?? null },
+    getGen(key) { return Math.max(keyGenerations.get(key)?.gen ?? 0, invalidationWatermarks.get(key) ?? 0) },
+    getInvalidatedGen(key) { return invalidationWatermarks.get(key) ?? 0 },
+    peekGen(key, url = null) {
+      const entry = entries.get(key)
+      if (url !== null) {
+        if (entry && entry.url === url) return entry.gen ?? 0
+        return getDeferred(url, key)?.gen ?? null
+      }
+      return entry?.gen ?? 0
+    },
+    isInvalidated(key) {
+      const entry = keyGenerations.get(key)
+      return Boolean(entry && entry.fp === null)
+    },
+    subscribeInvalidation(key, listener) {
+      if (!key || typeof listener !== 'function') return () => {}
+      let bucket = invalidationListeners.get(key)
+      if (!bucket) { bucket = new Set(); invalidationListeners.set(key, bucket) }
+      bucket.add(listener)
+      return () => {
+        bucket.delete(listener)
+        if (bucket.size === 0 && invalidationListeners.get(key) === bucket) invalidationListeners.delete(key)
+      }
+    },
+    peekRev(key, url = null) {
+      const entry = entries.get(key)
+      if (url !== null) {
+        if (entry && entry.url === url) return entry.rev ?? null
+        return getDeferred(url, key)?.rev ?? null
+      }
+      return entry?.rev ?? null
+    },
     get(key) {
       const entry = entries.get(key)
       if (!entry) return null
-      entries.delete(key)
-      entries.set(key, entry)
+      touch(key, entry)
+      touchKeyGen(key)
       return entry.url
     },
-    set(key, { url, bytes, isBlob = false }) {
+    set(key, { url, bytes, isBlob = false, rev = null }) {
       const cost = Math.max(1, Number.isFinite(bytes) ? bytes : 1)
+      const nextRev = typeof rev === 'string' && rev !== '' ? rev : null
       const existing = entries.get(key)
       if (existing && existing.url === url) {
-        entries.delete(key)
         totalBytes += cost - existing.bytes
         existing.bytes = cost
         existing.isBlob = isBlob
+        existing.rev = nextRev
         existing.evicted = false
-        deferred.delete(url)
-        entries.set(key, existing)
+        removeDeferred(existing)
+        touch(key, existing)
         byUrl.set(url, existing)
+        existing.gen = bumpKeyGen(key, existing.url, nextRev)
         evictIfNeeded(key)
         return existing.url
       }
@@ -138,47 +275,154 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
         totalBytes -= existing.bytes
         retire(existing)
       }
-      const revived = deferred.get(url)
+      const revived = getDeferred(url, key)
       let entry
       if (revived) {
-        deferred.delete(url)
+        removeDeferred(revived)
         revived.bytes = cost
         revived.isBlob = isBlob
+        revived.rev = nextRev
         revived.evicted = false
         entry = revived
       } else {
-        entry = { url, bytes: cost, isBlob, refs: 0, evicted: false }
+        entry = { key, url, bytes: cost, isBlob, rev: nextRev, gen: 0, refs: 0, evicted: false }
       }
       entries.set(key, entry)
       byUrl.set(url, entry)
       totalBytes += cost
+      entry.gen = bumpKeyGen(key, entry.url, nextRev)
       evictIfNeeded(key)
       return entry.url
     },
-    acquire(key, url) {
+    tryAcquire(key, url) {
+      if (!key || typeof url !== 'string' || url === '') return null
       const entry = entries.get(key)
       if (entry && entry.url === url) {
-        entries.delete(key)
-        entries.set(key, entry)
+        touch(key, entry)
+        touchKeyGen(key)
         return acquireEntry(entry)
       }
-      const byValue = byUrl.get(url) ?? deferred.get(url)
-      return byValue ? acquireEntry(byValue) : () => {}
+      const pending = getDeferred(url, key)
+      if (!pending) return null
+      touchKeyGen(key)
+      return acquireEntry(pending)
+    },
+    acquire(key, url) {
+      return this.tryAcquire(key, url) ?? this.acquireUrl(url)
     },
     acquireUrl(url) {
       if (typeof url !== 'string' || url === '') return () => {}
-      const entry = byUrl.get(url) ?? deferred.get(url)
+      const entry = byUrl.get(url) ?? anyDeferredForUrl(url)
       return entry ? acquireEntry(entry) : () => {}
     },
+    delete(key) {
+      const entry = entries.get(key)
+      if (!entry) return false
+      entries.delete(key)
+      totalBytes -= entry.bytes
+      retire(entry)
+      return true
+    },
+    invalidate(key) {
+      const entry = entries.get(key)
+      if (entry) {
+        entries.delete(key)
+        totalBytes -= entry.bytes
+        retire(entry)
+      }
+      const prev = keyGenerations.get(key)
+      const gen = ++nextGen
+      if (prev) {
+        if (prev.fp !== null) tombstoneCount += 1
+        keyGenerations.delete(key)
+      } else {
+        tombstoneCount += 1
+      }
+      keyGenerations.set(key, { gen, fp: null, rev: null, lastInvalidatedGen: gen })
+      invalidationWatermarks.set(key, gen)
+      pruneKeyGenerations(key)
+      const listeners = invalidationListeners.get(key)
+      if (listeners && listeners.size > 0) {
+        for (const listener of Array.from(listeners)) listener()
+      }
+      return gen
+    },
     clear() {
-      for (const entry of entries.values()) retire(entry)
+      const stale = [...entries.values()]
       entries.clear()
+      keyGenerations.clear()
+      invalidationWatermarks.clear()
+      tombstoneCount = 0
       totalBytes = 0
+      for (const entry of stale) retire(entry)
     },
   }
 }
 
 export const previewImageCache = createImageCache()
+
+const DEFAULT_IMAGE_SIZE_CACHE_MAX = 512
+const validDims = (w, h) => Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0
+
+/**
+ * Bounded LRU cache remembering intrinsic `{ width, height }` for loaded transcript images
+ * so virtualized remounts reserve the exact rendered box before decode completes.
+ */
+export function createImageSizeCache({ maxEntries = DEFAULT_IMAGE_SIZE_CACHE_MAX } = {}) {
+  const entries = new Map()
+  const revs = new Map()
+  return {
+    get size() { return entries.size },
+    peek(key) { return key ? (entries.get(key) ?? null) : null },
+    peekRev(key) { return key ? (revs.has(key) ? revs.get(key) : undefined) : undefined },
+    get(key) {
+      if (!key) return null
+      const value = entries.get(key)
+      if (!value) return null
+      entries.delete(key)
+      entries.set(key, value)
+      return value
+    },
+    set(key, width, height, rev) {
+      if (!key || !validDims(width, height)) return null
+      const dims = { width: Math.round(width), height: Math.round(height) }
+      if (entries.has(key)) entries.delete(key)
+      entries.set(key, dims)
+      if (rev !== undefined) revs.set(key, typeof rev === 'string' && rev !== '' ? rev : null)
+      else revs.delete(key)
+      if (entries.size > maxEntries) {
+        const oldest = entries.keys().next().value
+        if (oldest !== undefined) {
+          entries.delete(oldest)
+          revs.delete(oldest)
+        }
+      }
+      return dims
+    },
+    delete(key) { if (key) { entries.delete(key); revs.delete(key) } },
+    clear() { entries.clear(); revs.clear() },
+  }
+}
+
+export const imageSizeCache = createImageSizeCache()
+
+export const isInlineImageUrl = (url) => typeof url === 'string' && (url.startsWith('data:') || url.startsWith('blob:'))
+
+/**
+ * Computes an inline `{ width, aspectRatio }` style that reserves an image's exact
+ * rendered box before decode even when author CSS specifies `width: auto; height: auto`.
+ * Avoids `%` inside `width` so shrink-to-fit `<button>` / flex parents resolve a
+ * definite intrinsic width; responsive clamping comes from author `max-width`.
+ */
+export function reservedImageStyle(dims, maxHeightCss, maxWidthCss) {
+  if (!dims || !validDims(dims.width, dims.height)) return undefined
+  const ratio = dims.width / dims.height
+  const limits = [`${dims.width}px`]
+  if (maxWidthCss) limits.push(maxWidthCss)
+  if (maxHeightCss) limits.push(`calc((${maxHeightCss}) * ${ratio})`)
+  const width = limits.length > 1 ? `min(${limits.join(', ')})` : limits[0]
+  return { width, aspectRatio: `${dims.width} / ${dims.height}` }
+}
 
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB']
 export function fileSizeText(bytes) {
