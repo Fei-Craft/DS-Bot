@@ -73,10 +73,11 @@ export function expandCapabilityNames(capabilities, library) {
   return expanded
 }
 
-function tryExpandCapability(name, library) {
+function tryExpandCapability(name, library, onInvalid) {
   try {
     return expandCapabilityNames([name], library)
-  } catch {
+  } catch (error) {
+    onInvalid?.(error)
     return undefined
   }
 }
@@ -1316,12 +1317,12 @@ export function install(rt) {
     entry.promise = run()
     return entry.promise
   }
-  const desiredFor = (agent, bot) => {
+  const desiredFor = (agent, bot, onInvalidAttachment) => {
     const sessionId = agent.session.id
     const lib = library()
     const desired = new Set()
     for (const root of bot?.capabilities ?? []) {
-      for (const name of tryExpandCapability(root, lib) ?? []) desired.add(name)
+      for (const name of tryExpandCapability(root, lib, onInvalidAttachment) ?? []) desired.add(name)
     }
     for (const name of catalogOnlyIn(desired)) desired.delete(name)
     const entries = loaded.get(sessionId)
@@ -1385,7 +1386,9 @@ export function install(rt) {
     const sessionId = agent.session.id
     if (!isAgentTracked(agent, sessionId)) return 'completed'
     const generation = agentGenerations.get(agent)
-    const desired = desiredFor(agent, bot)
+    const desired = desiredFor(agent, bot, error => {
+      rt.warn('ds-bot: capability reconcile for %s failed: %s', sessionId, redact(error))
+    })
     if (desired.size === 0) {
       const existingMounts = mounts.get(agent)
       if (existingMounts?.size === 0) mounts.delete(agent)
