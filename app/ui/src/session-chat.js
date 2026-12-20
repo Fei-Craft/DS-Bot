@@ -1252,16 +1252,16 @@ const AssistantRow = memo(function AssistantRow({
     })
     return () => { alive = false }
   }, [needHostThinkingMs, thinkingKey, sessionId, row.turn])
+  const classicMdLabels = useMemo(
+    () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
+    [lang],
+  )
   if (!hasThinking && !hasActivity && !hasTexts && !hasImages) return null
   const rawLiveAt = row.thinkingLive ? thinkingAt?.[row.attemptId ?? 'live'] : undefined
   const liveAt = typeof rawLiveAt === 'number' ? rawLiveAt - (row.priorReasoningMs ?? 0) : undefined
   const settledThinkingMs = showCumulativeTurnMs ? (fetchedTurnMs ?? row.turnReasoningMs ?? row.reasoningMs) : row.reasoningMs
   const imageNodes = hasImages ? h(AssistantImages, { images: row.images, sessionId, parent, mode, ancestors, loadImage: loadAttachmentImage }) : null
   const activityViewKey = `act:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'live'}`
-  const classicMdLabels = useMemo(
-    () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
-    [lang],
-  )
   if (classic) {
     const combinedText = row.texts.join('\n\n')
     const hasTime = Number.isFinite(row.time)
@@ -1811,6 +1811,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking }) {
   if (!row) return 0
   if ((row.kind === 'compaction' || row.kind === 'context') && !classic) return 0
   if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) return 0
+  let base = 0
   switch (row.kind) {
     case 'user': {
       const text = typeof row.text === 'string' ? row.text : ''
@@ -1818,7 +1819,8 @@ function estimateCommittedRowHeight(row, { classic, showThinking }) {
       const extraLines = len > 0 ? countLines(text) - 1 : 0
       const imgCount = (Array.isArray(row.imageRefs) ? row.imageRefs.length : 0)
         + (Array.isArray(row.attachments) ? row.attachments.filter(a => a?.type === 'image').length : 0)
-      return 74 + Math.min(1200, Math.max(extraLines * 22, Math.ceil(len * 0.28))) + imgCount * 220
+      base = 74 + Math.min(1200, Math.max(extraLines * 22, Math.ceil(len * 0.28))) + imgCount * 220
+      break
     }
     case 'assistant': {
       const texts = Array.isArray(row.texts) ? row.texts : []
@@ -1836,24 +1838,29 @@ function estimateCommittedRowHeight(row, { classic, showThinking }) {
         if (matches) mdImgs += matches.length
       }
       const textH = chars > 0 ? Math.min(6000, Math.max(extraLines * 22, Math.ceil(chars * 0.34))) : 0
-      return 64 + textH + imgCount * 320 + mdImgs * 360 + (hasThink ? 40 : 0)
+      base = 64 + textH + imgCount * 320 + mdImgs * 360 + (hasThink ? 40 : 0)
+      break
     }
-    case 'tool': return 64
-    case 'changes': return 78
+    case 'tool': base = 64; break
+    case 'changes': base = 78; break
     case 'deliverables': {
       const files = Array.isArray(row.files) ? row.files : []
       let imgFiles = 0
       for (const f of files) {
         if (IMAGE_FILE_RE.test(f?.name || f?.path || '')) imgFiles += 1
       }
-      return 72 + imgFiles * 320
+      base = 72 + imgFiles * 320
+      break
     }
-    case 'event-group': return 34
-    case 'event': return 40
-    case 'part-start': return 44
+    case 'event-group': base = 34; break
+    case 'event': base = 40; break
+    case 'part-start': base = 44; break
+    // Empty on most turns (`BtwTurnTail` / `LearningTurnTail` return null); non-empty rows self-measure on mount.
     case 'turn-tail': return 0
-    default: return 54
+    default: base = 54; break
   }
+  // Match `measureMountedSlice`, which stores `hPx + VIRTUAL_ROW_GAP_PX` for non-zero rows.
+  return base > 0 ? base + VIRTUAL_ROW_GAP_PX : 0
 }
 
 function findOffsetIndex(offsets, target, upper = false) {
@@ -2075,12 +2082,18 @@ export function SessionTranscript({
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
   const measuredHeightsRef = useRef({ sessionId: null, width: 0, map: new Map() })
+  const pendingShrinkKeysRef = useRef(new Set())
   const heightsDirtyRef = useRef(false)
   const anchorRef = useRef(null)
+  const prevHeadRef = useRef({ sessionId: null, firstKey: null, len: 0 })
+  const lastObservedWidthRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
     measuredHeightsRef.current = { sessionId, width: 0, map: new Map() }
+    pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = false
     anchorRef.current = null
+    prevHeadRef.current = { sessionId, firstKey: null, len: 0 }
+    lastObservedWidthRef.current = 0
   }
   const [heightTick, setHeightTick] = useState(0)
   const earlierPartsMountedRef = useRef(null)
@@ -2177,12 +2190,16 @@ export function SessionTranscript({
       return false
     }
     const sync = () => {
-      rafId = 0
       if (preparing) {
+        rafId = 0
         initVirtualWindow(scroller)
         return
       }
       reconcileAnchorDrift()
+      // Re-measure rows whose shrink was deferred while `[data-bt-img-pending]` was mounted
+      // before clearing `rafId`, so `measureMountedSlice()` does not enqueue a redundant rAF.
+      if (pendingShrinkKeysRef.current.size > 0) measureFlowRowsRef.current?.()
+      rafId = 0
       const nextHeight = scroller.clientHeight || 0
       const nextTop = scroller.scrollTop || 0
       const nextFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
@@ -2206,19 +2223,31 @@ export function SessionTranscript({
     }
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
+      const nextWidth = scroller.clientWidth || 0
+      const widthChanged = lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
+      if (nextWidth > 0) lastObservedWidthRef.current = nextWidth
       reconcileAnchorDrift()
-      if (!isLiveFollowingRef.current) measureFlowRowsRef.current?.()
+      if (!isLiveFollowingRef.current || widthChanged) measureFlowRowsRef.current?.()
       schedule()
     }
+    const onMediaSettled = (event) => {
+      if (event?.target?.tagName === 'IMG') {
+        measureFlowRowsRef.current?.()
+        schedule()
+      }
+    }
     const onScrollerScroll = () => {
-      const curScrollHeight = scroller.scrollHeight || 0
-      const curTop = scroller.scrollTop || 0
-      const curEnd = Math.max(0, curScrollHeight - (scroller.clientHeight || 0))
+      // Only read layout when an anchor is active; refreshing immediately (before rAF) ensures
+      // a pre-rAF ResizeObserver expansion on a newly revealed row anchors to that row instead of
+      // compensating it offscreen.
       const anchor = anchorRef.current
-      if (isFollowingTail(scroller) && anchorAlive(anchor) && curEnd - curTop <= 1 && curTop > anchor.scrollTop + 0.5) {
-        anchorRef.current = null
-      } else if (anchorAlive(anchor)) {
-        if (!Number.isFinite(anchor.scrollHeight) || Math.abs(curScrollHeight - anchor.scrollHeight) <= 1) {
+      if (anchorAlive(anchor)) {
+        const curScrollHeight = scroller.scrollHeight || 0
+        const curTop = scroller.scrollTop || 0
+        const curEnd = Math.max(0, curScrollHeight - (scroller.clientHeight || 0))
+        if (isFollowingTail(scroller) && curEnd - curTop <= 1 && curTop > anchor.scrollTop + 0.5) {
+          anchorRef.current = null
+        } else if (!Number.isFinite(anchor.scrollHeight) || Math.abs(curScrollHeight - anchor.scrollHeight) <= 1) {
           if (Math.abs(curTop - anchor.scrollTop) > 0.5) {
             const next = captureViewportAnchor(scroller, flow)
             if (next) {
@@ -2242,6 +2271,10 @@ export function SessionTranscript({
     if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
     if (!preparing) sync()
     scroller.addEventListener('scroll', onScrollerScroll, { passive: true })
+    if (flow) {
+      flow.addEventListener('load', onMediaSettled, { capture: true, passive: true })
+      flow.addEventListener('error', onMediaSettled, { capture: true, passive: true })
+    }
     let ro = null
     if (typeof ResizeObserver === 'function') {
       ro = new ResizeObserver(onFlowResize)
@@ -2253,6 +2286,10 @@ export function SessionTranscript({
       if (beforeBreakFollowRef?.current === captureBreakAnchor) beforeBreakFollowRef.current = null
       if (reconcileAnchorRef?.current === reconcileAnchorDrift) reconcileAnchorRef.current = null
       scroller.removeEventListener('scroll', onScrollerScroll)
+      if (flow) {
+        flow.removeEventListener('load', onMediaSettled, { capture: true })
+        flow.removeEventListener('error', onMediaSettled, { capture: true })
+      }
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
@@ -2293,10 +2330,28 @@ export function SessionTranscript({
     const maxTop = Math.max(0, acc - vh - VIRTUAL_OVERSCAN_PX)
     let start = 0
     let end = n
+    let livePrependDelta = 0
     if (following) {
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, maxTop) - 1))
       end = n
     } else {
+      // Shift the window down on the exact commit render where older rows are prepended at the
+      // head, keeping the previously visible slice mounted and anchored across `keep.current`.
+      const prevHead = prevHeadRef.current
+      if (
+        prevHead.sessionId === sessionId
+        && prevHead.firstKey !== null
+        && n > prevHead.len
+        && rows[0]?.key !== prevHead.firstKey
+      ) {
+        const searchLimit = Math.min(n, n - prevHead.len + 2)
+        for (let i = 1; i < searchLimit; i += 1) {
+          if (rows[i]?.key === prevHead.firstKey) {
+            livePrependDelta = offsets[i]
+            break
+          }
+        }
+      }
       // On the first render after breaking follow (`true -> false`) or when `measuredHeightsRef`
       // was mutated before `sync()` flushed `viewportMetrics`, read live scrollTop and virtual
       // origin together so `relScroll` and `offsets` stay in the same coordinate frame.
@@ -2307,7 +2362,7 @@ export function SessionTranscript({
         ? (scroller?.scrollTop ?? Math.max(0, acc - vh))
         : activeMetrics.scrollTop
       const effectiveFlowTop = liveFlow ? computeVirtualOriginTop(scroller, liveFlow) : activeMetrics.flowTop
-      const relScroll = Math.max(0, effectiveTop - effectiveFlowTop)
+      const relScroll = Math.max(0, effectiveTop - effectiveFlowTop) + livePrependDelta
       const top = Math.min(maxTop, Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX))
       const bottom = relScroll + vh + VIRTUAL_OVERSCAN_PX
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, top) - 1))
@@ -2328,8 +2383,9 @@ export function SessionTranscript({
       topPx: offsets[start],
       bottomPx: Math.max(0, acc - offsets[end]),
       totalPx: acc,
+      livePrependDelta,
     }
-  }, [virtualActive, displayCommitted, classic, showThinking, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
+  }, [sessionId, virtualActive, displayCommitted, classic, showThinking, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
@@ -2344,13 +2400,20 @@ export function SessionTranscript({
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
   const prevTopRef = useRef({ sessionId: null, start: 0, topPx: 0 })
   const measureMountedSlice = useCallback(() => {
-    if (!virtualActive) return
+    if (!virtualActive) {
+      pendingShrinkKeysRef.current.clear()
+      return
+    }
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
-    if (!flow) return
+    if (!flow) {
+      pendingShrinkKeysRef.current.clear()
+      return
+    }
     const width = scroller.clientWidth || 0
     const bucket = measuredHeightsRef.current
     const map = bucket.map
+    const nextPending = new Set()
     let changed = false
     let widthChanged = false
     if (width > 0) {
@@ -2368,8 +2431,10 @@ export function SessionTranscript({
       const nextH = hPx > 0 ? hPx + VIRTUAL_ROW_GAP_PX : 0
       const prevH = map.get(key)
       // Do not overwrite a previously measured full height with a smaller loading-placeholder
-      // height while async images inside this remounted row are still loading.
+      // height while async images inside this remounted row are still loading; retain only
+      // currently mounted deferred keys so unmounted rows never leak into `sync()`.
       if (prevH !== undefined && nextH < prevH && el.querySelector?.('[data-bt-img-pending]') !== null) {
+        nextPending.add(key)
         continue
       }
       if (prevH === undefined || Math.abs(prevH - nextH) > 2) {
@@ -2378,6 +2443,7 @@ export function SessionTranscript({
         changed = true
       }
     }
+    pendingShrinkKeysRef.current = nextPending
     while (map.size > MAX_ROW_HEIGHT_ENTRIES) {
       const oldest = map.keys().next().value
       if (oldest === undefined) break
@@ -2415,11 +2481,25 @@ export function SessionTranscript({
           applyScrollDrift(scroller, drift)
         }
       }
+      if (virtualLayout.livePrependDelta > 0 && scroller) {
+        const curTop = scroller.scrollTop || 0
+        const curH = scroller.clientHeight || 0
+        const curFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
+        setViewportMetrics(prev => (
+          prev.sessionId === sessionId
+            && Math.abs(prev.scrollTop - curTop) < 1
+            && Math.abs(prev.height - curH) < 1
+            && Math.abs(prev.flowTop - curFlowTop) < 1
+            ? prev
+            : { sessionId, scrollTop: curTop, height: curH, flowTop: curFlowTop }
+        ))
+      }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx }
       measureMountedSlice()
       anchorRef.current = !followingNow && scroller && flow ? captureViewportAnchor(scroller, flow) : null
     }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, virtualActive, following, followRef, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice, applyScrollDrift])
+    prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
+  }, [mountedCount, deferHead, onTailHydrated, preparing, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.livePrependDelta, measureMountedSlice, applyScrollDrift])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })

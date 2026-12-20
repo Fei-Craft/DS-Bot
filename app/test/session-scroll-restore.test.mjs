@@ -280,9 +280,15 @@ async function leaveChat(page, records, top, messageId, id = 'A', { sweep = fals
   const cached = await page.evaluate(key => window.cached(key), id)
   assert.equal(cached.atBottom, targetTop === undefined)
   if (targetTop !== undefined) {
+    // Unmeasured rows above targetTop may shift both scrollHeight (`end`) and scrollTop by the
+    // same anchor-compensated delta, while changes below targetTop only change `end`.
+    const measuredDelta = before.end - initial.end
+    const lo = Math.min(targetTop, targetTop + measuredDelta) - 8
+    const hi = Math.max(targetTop, targetTop + measuredDelta) + 8
     assert.ok(
-      Math.abs(cached.scrollTop - before.top) <= 2 && Math.abs(cached.scrollTop - targetTop) <= 8,
-      `cached scrollTop ${cached.scrollTop} vs before.top ${before.top} / targetTop ${targetTop}`,
+      Math.abs(cached.scrollTop - before.top) <= 2
+        && cached.scrollTop >= lo && cached.scrollTop <= hi,
+      `cached scrollTop ${cached.scrollTop} vs before.top ${before.top} / targetTop ${targetTop} (measuredDelta ${measuredDelta})`,
     )
   }
   return { ...before, messageId, targetTop }
