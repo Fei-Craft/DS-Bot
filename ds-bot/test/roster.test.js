@@ -3148,6 +3148,46 @@ test('issue #3496 a Bot being deleted cannot receive an outstanding permission e
   assert.equal(host.botOf('b'), undefined)
 })
 
+test('issue #3496 a concurrent failed deletion still restores the renamed Session title', async t => {
+  const { rt: host, ctx } = await permissionEditHost(t)
+  const renames = []
+  const renamed = Promise.withResolvers()
+  const releaseRename = Promise.withResolvers()
+  ctx.sessionTitle.rename = async (session, name) => {
+    renames.push({ sessionId: session.id, name })
+    if (name === 'Renamed') {
+      renamed.resolve()
+      await releaseRename.promise
+    }
+  }
+  const deleting = Promise.withResolvers()
+  const releaseDelete = Promise.withResolvers()
+  host.onBotDelete(async id => {
+    if (id !== 'b') return
+    deleting.resolve()
+    await releaseDelete.promise
+    throw new Error('delete hook failed')
+  })
+  const editing = assert.rejects(host.updateBot('b', { name: 'Renamed', permission: 'read-only' }), /Unknown Bot/)
+  let deletion
+  try {
+    await Promise.race([renamed.promise, editing])
+    deletion = host.deleteBot('b')
+    await Promise.race([deleting.promise, deletion])
+    releaseRename.resolve()
+    await editing
+  } finally {
+    releaseRename.resolve()
+    releaseDelete.resolve()
+    if (deletion !== undefined) await deletion.catch(() => {})
+  }
+  assert.equal(host.botOf('b')?.name, 'Writer', 'the failed deletion keeps the Bot with its original name')
+  assert.deepEqual(renames, [
+    { sessionId: 'b', name: 'Renamed' },
+    { sessionId: 'b', name: 'Writer' },
+  ], 'the update catch restores the original Session title')
+})
+
 // Regression for #1095 (orphan half): buildBot/createRoom archive their Session when
 // the build fails AFTER the id is known, but a failure INSIDE createSession — after
 // sessionController.create has put the Session on disk, before it returns — leaves

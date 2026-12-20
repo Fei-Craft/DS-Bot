@@ -1047,7 +1047,9 @@ export function install(rt) {
         if (permission === undefined || permissionRestarts !== undefined) break
       }
     } catch (error) {
-      const current = liveBot(id)
+      // A deletion in flight hides this Bot from liveBot; the stored Bot still owns the
+      // name the renamed Session must return to if that deletion rolls back.
+      const current = rt.botOf(id)
       if (renamedSession !== undefined && current !== undefined) {
         try {
           await ctx.sessionTitle.rename(renamedSession, current.name)
