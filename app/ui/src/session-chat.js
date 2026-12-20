@@ -1211,16 +1211,16 @@ const AssistantRow = memo(function AssistantRow({
     })
     return () => { alive = false }
   }, [needHostThinkingMs, thinkingKey, sessionId, row.turn])
+  const classicMdLabels = useMemo(
+    () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
+    [lang],
+  )
   if (!hasThinking && !hasActivity && !hasTexts && !hasImages) return null
   const rawLiveAt = row.thinkingLive ? thinkingAt?.[row.attemptId ?? 'live'] : undefined
   const liveAt = typeof rawLiveAt === 'number' ? rawLiveAt - (row.priorReasoningMs ?? 0) : undefined
   const settledThinkingMs = showCumulativeTurnMs ? (fetchedTurnMs ?? row.turnReasoningMs ?? row.reasoningMs) : row.reasoningMs
   const imageNodes = hasImages ? h(AssistantImages, { images: row.images, sessionId, parent, mode, ancestors, loadImage: loadAttachmentImage }) : null
   const activityViewKey = `act:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'live'}`
-  const classicMdLabels = useMemo(
-    () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
-    [lang],
-  )
   if (classic) {
     const combinedText = row.texts.join('\n\n')
     const hasTime = Number.isFinite(row.time)
