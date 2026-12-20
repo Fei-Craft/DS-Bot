@@ -5,7 +5,7 @@
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderMenu } from './folder-menu.js'
-import { StatusAlert } from './ui/index.js'
+import { DeepViewActions, StatusAlert } from './ui/index.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -508,7 +508,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
       : null)
 }
 
-function LocalPluginPreview({ result, onBack, Section, Row }) {
+function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   const { preview, error } = result
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
@@ -532,10 +532,14 @@ function LocalPluginPreview({ result, onBack, Section, Row }) {
     field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
+    onInstall && preview.components.length > 0 && h(DeepViewActions, {
+      key: 'install', start: t('Installation grants no permissions and runs no code.'),
+      actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : t('Confirm installation') }],
+    }),
   ])
 }
 
-function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section, Row }) {
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
   const [name, setName] = useState('')
   const [slot, setSlot] = useState('')
@@ -566,7 +570,19 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       setResult(current => current === pending ? showError(error) : current)
     }
   }
-  if (result) return h(LocalPluginPreview, { result, onBack: () => setResult(null), Section, Row })
+  if (result) return h(LocalPluginPreview, {
+    result, busy, Section, Row,
+    onBack: () => setResult(null),
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+      if (disabled) return
+      const { sourceCandidate, fingerprint } = result.preview
+      try {
+        await onInstallManaged({ path: sourceCandidate, fingerprint })
+      } catch (error) {
+        setResult(current => current === result ? showError(error) : current)
+      }
+    } : null,
+  })
 
   const submitCustom = async (event) => {
     event.preventDefault()
@@ -1031,6 +1047,12 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         onBack: () => setSubview(null),
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body)),
         onInstallDirect: body => runInstall(body, 'custom'),
+        onInstallManaged: async body => {
+          await exec('managed', actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
+            onError: () => true,
+          })
+          setSubview('installed')
+        },
         onSaveSource: body => exec('source', actions.pluginsSourceSave(body)),
         onRemoveSource: id => exec('source', actions.pluginsSourceRemove(id)).catch(() => {}),
         Section,
@@ -1045,6 +1067,14 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(Subview, { title: t('Installed'), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? h(Section, { title: t('Managed plugins') },
+          view.managed.map(pkg => h(Row, {
+            key: pkg.sourceId, stack: true,
+            label: [pkg.packageId, pkg.version, t('Not authorized')].filter(Boolean).join(' · '),
+            hint: pkg.sourceId,
+          }, pkg.components.map(component => h('div', { key: component.type + ':' + component.id },
+            [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
+            component.conflict ? h(StatusAlert, { error: pluginErrorText(component.conflict) }) : null))))) : null,
         installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser plugins')),
@@ -1115,7 +1145,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         }, t('Engine plugins'), h(ChevronRightIcon)) : null,
         h(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview('installed'),
         }),
         h('button', {
@@ -1200,7 +1230,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onCopy: handleCopy,
               onConsent: handleConsent,
             })))) : null,
-        !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0
+        !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0 && !(category === 'all' && view?.managed?.length)
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],

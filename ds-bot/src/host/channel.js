@@ -118,7 +118,7 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     domain: 'plugins',
     prefix: 'plugins-',
     names: Object.freeze([
-      'list', 'catalog-refresh', 'preview', 'install', 'toggle', 'remove', 'update',
+      'list', 'catalog-refresh', 'preview', 'install-managed', 'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
       'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
@@ -2245,6 +2245,7 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (remote && endpoint === 'plugins-install-managed') return fail('Installation requires the local window', 'bot/refused')
             if (remote && endpoint === 'plugins-preview') return fail('Preview requires a local directory', 'bot/refused')
             if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))

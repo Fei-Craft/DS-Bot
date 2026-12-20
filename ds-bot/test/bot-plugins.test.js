@@ -87,6 +87,55 @@ test('local Agent Plugins preview returns a summary without accessing execution 
   t.mock.restoreAll()
 })
 
+test('managed install is local, lease-bound and separate from native consent and manual capabilities', async t => {
+  const { rt, call, stop, home } = startRuntime()
+  t.after(stop)
+  await rt.load()
+  const path = join(realpathSync(home), 'candidate')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.0.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: { existing: { type: 'stdio', command: 'never-start' }, fresh: { type: 'stdio', command: 'never-start' } },
+  }))
+  rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
+  const before = structuredClone(rt.state.capabilities)
+  const { preview } = (await call('plugins-preview', { path })).value
+  const payload = { path, fingerprint: preview.fingerprint, sourceId: 'forged', grants: ['all'] }
+  const endpoint = 'plugins-install-managed'
+  assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
+  const lease = t.mock.method(rt, 'teamWriteLease', () => undefined)
+  assert.equal((await call(endpoint, payload)).ok, false)
+  lease.mock.restore()
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [])
+  const { ChildProcess } = await import('node:child_process')
+  const forbidden = () => { throw new Error('Unexpected execution during install') }
+  const guards = [t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden)]
+  const result = await call(endpoint, payload)
+  assert.equal(result.ok, true, result.error?.message)
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+  const [record] = result.value.managed
+  assert.notEqual(record.sourceId, 'forged')
+  assert.equal(record.packageId, 'sample')
+  assert.ok(record.components.find(c => c.id === 'existing').conflict)
+  assert.ok(!record.components.find(c => c.id === 'fresh').conflict)
+  assert.equal(JSON.stringify(record).includes('never-start'), false)
+  assert.equal(Object.hasOwn(record, 'grants'), false)
+  assert.deepEqual((await call('plugins-list', {})).value.managed, [record])
+  assert.deepEqual(rt.state.capabilities, before)
+  assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
+  const index = join(home, 'managed-plugins', 'index.json')
+  writeFileSync(index, '{broken')
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.deepEqual(listed.value.managed, [])
+  assert.equal((await call(endpoint, payload)).ok, false)
+  assert.equal(readFileSync(index, 'utf8'), '{broken')
+})
+
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
   const b = { ...a, name: 'dsh-ego-browser', enabled: false }
