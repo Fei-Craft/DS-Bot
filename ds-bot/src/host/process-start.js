@@ -126,6 +126,10 @@ function nativeWinFileTime(pid) {
   if (process.platform !== 'win32') return WIN_NATIVE_UNAVAILABLE
   if (winNativeProbe === undefined) {
     try {
+      // `koffi` is an optional native dependency resolved from the host environment
+      // (e.g. `app/node_modules/` when `ds-bot` is copied via `install-links=true`).
+      // In standalone or symlinked dev installs where `koffi` is not reachable from
+      // this file's location, resolution throws and cleanly falls back to PowerShell.
       winNativeProbe = createWinProcessTimeProbe(createRequire(import.meta.url)('koffi'))
     } catch {
       winNativeProbe = null

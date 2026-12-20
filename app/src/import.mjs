@@ -9,7 +9,7 @@ import { dump, load } from 'js-yaml'
 import { parse } from 'yaml'
 import { copyTree, disk, within } from './copy-tree.mjs'
 
-export { createWinProcessTimeProbe, pidAlive, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE, within }
+export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE, within }
 
 const { existsSync, readdirSync, readFileSync, statSync } = disk
 const { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = disk.promises
