@@ -1774,6 +1774,14 @@ export function install(rt) {
     })
   }
 
+  // When `extra.asyncPersist` is true, `closeWork` commits `resultRef` to SQLite first and
+  // flushes the result file asynchronously via `keepResultAsync`, serving in-process reads
+  // from `unbackedWhole` until the write completes. Trade-off: unlike `closeWorkAsync`,
+  // `finalizeDone`, and `recoverStrandedRunningWorkAsync` (which strictly preserve the #2238
+  // write-before-commit invariant), a crash/power loss before the async flush finishes or a
+  // disk write failure leaves a dangling `resultRef` in SQLite (with the summary still in DB
+  // and `unbackedWhole` retained in-process). Callers that require strict crash-durability
+  // before committing SQLite state should prefer `closeWorkAsync`.
   function closeWork(id, name, text, extra = {}) {
     if (!writableCoordDb()) return undefined
     const work = findDbWork(id)

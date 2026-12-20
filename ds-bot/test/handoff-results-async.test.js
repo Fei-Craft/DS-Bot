@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
-import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
+import { busyRename } from './busy-rename.js'
 import { fakeContext } from './fake-ctx.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { install as installCoordDb } from '../src/host/coordination-db.js'
 import { install as installAdapter } from '../src/host/dsh-adapter.js'
 import { install as installHandoffs } from '../src/host/handoffs.js'
 import { install as installLedger } from '../src/host/ledger.js'
+import { install as installResume } from '../src/host/resume.js'
 
 const LONG_BODY = 'A'.repeat(2500) + '\n--END--'
 
@@ -439,4 +441,140 @@ test('closeWorkAsync pre-stages result files asynchronously and closeWork asyncP
   assert.ok(rt.answerText('parent2', 'done', 'Writer').includes(LONG_BODY), 'full text must be immediately readable via unbackedWhole')
   await rt.waitForResultPrunes()
   assert.equal(readFileSync(join(home, 'handoff-results', 'child2.txt'), 'utf8'), LONG_BODY)
+})
+
+test('recoverStrandedRunningWorkAsync retains full answerText via unbackedWhole when keepResultAsync fails', async (t) => {
+  const { rt, home, sessionController } = makeAdapterHost(t, 'reconcile-unbacked-fallback')
+  const { parentTask, childWork } = seedNestedDelegation(rt, { parentId: 'w-rec-fail-parent', childId: 'w-rec-fail-child' })
+  await rt.kickScheduler({ workId: childWork.workId })
+  assert.equal(rt.coordDb.getWork(childWork.workId).status, 'running')
+
+  // Exhaust replaceFile retries so keepResultAsync({ stage: true }) fails and returns undefined.
+  busyRename(t, join(home, 'handoff-results'), 20)
+  sessionController.deliveryStatus = async () => ({
+    status: 'completed',
+    consumed: true,
+    turn: 1,
+    assistantText: LONG_BODY,
+  })
+
+  const res = await rt.recoverStrandedRunningWorkAsync(childWork.workId, { reason: 'periodic_reconcile', kick: false })
+  assert.equal(res.settled, true)
+  assert.equal(rt.coordDb.getWork(childWork.workId).status, 'done')
+  assert.deepEqual(keptIn(home), [], 'disk write failed so no result file should exist on disk')
+  assert.ok(
+    rt.answerText(parentTask.workId, 'done', 'Writer').includes(LONG_BODY),
+    'full recovered answer must remain readable via unbackedWhole when pre-staging fails',
+  )
+})
+
+test('closeWork asyncPersist releases stagedResultFiles refcount and retains unbackedWhole when async write fails', async (t) => {
+  const home = makeTempHome('close-work-async-fail')
+  const db = openCoordinationDb({ home })
+  let settledListener
+  const rt = {
+    home,
+    coordDb: db,
+    state: {},
+    botOf: () => undefined,
+    readOnly: () => undefined,
+    warn() {},
+    save: async () => {},
+    onWorkSettled: (fn) => {
+      settledListener = fn
+      return () => { settledListener = undefined }
+    },
+  }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  busyRename(t, join(home, 'handoff-results'), 20)
+  rt.openWork('parent-fail', { from: 'a', to: 'b' })
+  rt.openWork('child-fail', { from: 'b', to: 'c', parent: 'parent-fail' })
+  rt.closeWork('child-fail', 'Tester', LONG_BODY, { asyncPersist: true })
+
+  await rt.waitForResultPrunes()
+  const resultPath = join(home, 'handoff-results', 'child-fail.txt')
+  assert.equal(existsSync(resultPath), false, 'failed async persist must not leave a file behind')
+  assert.ok(
+    rt.answerText('parent-fail', 'done', 'Writer').includes(LONG_BODY),
+    'unbackedWhole must retain full body after async persist failure',
+  )
+
+  // Close parent-fail so child-fail.txt is no longer referenced by any active parent, then
+  // plant a file with the same name; if stagedResultFiles refcount was properly released on
+  // failure, pruneOrphanResultFiles will delete it.
+  rt.closeWork('parent-fail', 'Writer', 'done')
+  writeFileSync(resultPath, 'orphan', 'utf8')
+  settledListener?.({ work: { workId: 'w-prune-trigger', status: 'done' }, outcome: 'done', settledCalls: [] })
+  await rt.waitForResultPrunes()
+  assert.equal(existsSync(resultPath), false, 'stagedResultFiles refcount must be released after async persist failure')
+})
+
+test('pendingAttachWorks protects in-flight async pre-staging from adoptQueuedDelivery and resume.js reconciliation', async (t) => {
+  const { rt, home, agentsMap, sessionController } = makeAdapterHost(t, 'pending-attach-race')
+  installResume(rt)
+  const { parentTask, childWork } = seedNestedDelegation(rt, { parentId: 'w-race-parent', childId: 'w-race-child' })
+  await rt.kickScheduler({ workId: childWork.workId })
+  const runningWork = rt.coordDb.getWork(childWork.workId)
+  assert.equal(runningWork.status, 'running')
+  const dispatchedInfo = agentsMap.get('sess-worker').calls.at(-1)[1].source
+
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const origKeepAsync = rt.keepResultAsync
+  rt.keepResultAsync = async (id, text, opts) => {
+    entered.resolve()
+    await gate.promise
+    return origKeepAsync(id, text, opts)
+  }
+
+  // Trigger primary turn settlement, which enters pendingAttachWorks while awaiting keepResultAsync.
+  rt.notifyTurnLifecycle({
+    type: 'turn/ended',
+    sessionId: 'sess-worker',
+    turn: 1,
+    reasonKind: 'completed',
+    text: LONG_BODY,
+    toolCount: 0,
+    toolNames: [],
+    workToolCount: 0,
+    uiToolCount: 0,
+    info: dispatchedInfo,
+    isUserTurn: false,
+    hadUserMessage: false,
+  })
+  await entered.promise
+  assert.equal(rt.isPendingAttachWork(childWork.workId), true, 'work must be tracked in pendingAttachWorks during pre-staging')
+
+  // Simulate D2 reporting completed while pre-staging is still in flight.
+  sessionController.deliveryStatus = async () => ({
+    status: 'completed',
+    consumed: true,
+    turn: 1,
+    assistantText: 'truncated or competing summary',
+  })
+
+  // 1) adoptQueuedDelivery must back off with stale_snapshot rather than racing settlement.
+  const adoptRes = await rt.adoptQueuedDelivery(runningWork, 'sess-worker')
+  assert.equal(adoptRes.adopted, false)
+  assert.equal(adoptRes.reconciled?.action, 'stale_snapshot')
+  assert.equal(rt.coordDb.getWork(childWork.workId).status, 'running', 'adoptQueuedDelivery must not settle while pendingAttachWorks holds work')
+
+  // 2) resume.js startup reconciliation (adoptLiveWork) must also see isPendingAttachWork and back off.
+  await rt.adoptLiveWork()
+  assert.equal(rt.coordDb.getWork(childWork.workId).status, 'running', 'resume.js reconciliation must not settle while pendingAttachWorks holds work')
+
+  // Unblock primary pre-staging and verify normal settlement with full result file.
+  gate.resolve()
+  await waitUntil(() => rt.coordDb.getWork(childWork.workId).status === 'done' && !rt.isPendingAttachWork(childWork.workId))
+
+  assert.equal(rt.coordDb.getWork(childWork.workId).status, 'done')
+  const call = rt.coordDb.listCalls({ parentWorkId: parentTask.workId }).find(c => c.childWorkId === childWork.workId)
+  assert.equal(call.resultRef, `${childWork.workId}.txt`)
+  assert.equal(readFileSync(join(home, 'handoff-results', call.resultRef), 'utf8'), LONG_BODY)
 })

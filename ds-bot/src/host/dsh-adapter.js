@@ -4924,6 +4924,8 @@ export function install(rt) {
 
       let reconciled
       let reconciledUsedStagedRef = false
+      let reconciledNeedsResultFile = false
+      let reconciledFullText
       try {
         reconciled = latestDb.transaction(() => {
           const current = latestDb.getWork(workId)
@@ -4947,6 +4949,8 @@ export function install(rt) {
           let reconcileResultMeta
           let reconcileResultRef
           let reconcileOrigLength
+          let reconcileNeedsResultFile = false
+          let reconcileFullText
           if (current.kind !== 'foreground' && (effectiveStatus.status === 'completed' || effectiveStatus.status === 'failed')) {
             if (effectiveStatus.status === 'completed') {
               const openReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
@@ -4983,6 +4987,8 @@ export function install(rt) {
                 const fullText = rt.answerText?.(workId, rawAssistantText, senderName, { consume: false }) ?? rawAssistantText
                 const parentWork = current.parentWorkId ? latestDb.getWork(current.parentWorkId) : undefined
                 const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
+                reconcileNeedsResultFile = needsResultFile && fullText.length > TEXT_KEPT
+                reconcileFullText = fullText
                 reconcileOrigLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
                 const longForResult = preAttachedLong !== undefined && fullText === preAttachText ? preAttachedLong : undefined
                 const summaryText = fullText !== '' ? headOf(fullText, TEXT_KEPT) : undefined
@@ -5014,6 +5020,8 @@ export function install(rt) {
           })
           if (result?.settled) {
             reconciledUsedStagedRef = reconcileResultRef !== undefined
+            reconciledNeedsResultFile = reconcileNeedsResultFile
+            reconciledFullText = reconcileFullText
             rt.answerText?.(workId, '', '', { consume: true })
             if (reconcileOrigLength !== undefined) {
               try { latestDb.updateApiMeta?.(workId, { resultLength: reconcileOrigLength }) } catch {}
@@ -5035,11 +5043,14 @@ export function install(rt) {
         if (isStopped(latestDb) || isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
         throw error
       }
-      if (preStagedResultRef !== undefined) {
-        if (reconciled?.settled === true && reconciledUsedStagedRef) {
-          rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
-        } else {
+      if (reconciled?.settled === true && reconciledUsedStagedRef && preStagedResultRef !== undefined) {
+        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
+      } else {
+        if (preStagedResultRef !== undefined) {
           void rt.discardStagedResultFile?.(workId, preStagedResultRef)
+        }
+        if (reconciled?.settled === true && reconciledNeedsResultFile && reconciledFullText !== undefined) {
+          rt.commitStagedResultFile?.(workId, undefined, reconciledFullText)
         }
       }
 
