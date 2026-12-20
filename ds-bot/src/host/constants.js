@@ -44,6 +44,8 @@ export const SOURCE_KIND = 'bot'
 // for the first budget, then hard-cancels initialization after the second.
 export const DISPATCH_ACTIVATION_TIMEOUT_MS = 30_000
 export const DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS = 120_000
+export const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
+export const DELIVERY_SLOW_LOG_MS = 1_000
 export const VAULT_SHELL_TOOL = 'vault_shell'
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
@@ -81,7 +83,7 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // served to one session can be shorter.
 export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'open_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
@@ -104,7 +106,7 @@ export const isWorkTool = name => typeof name === 'string' && name !== '' && !NO
 // Slow team work tools such as read_browser/open_browser and read_document stay out
 // of this set so they still yield to the 15s grace timer like any other work tool.
 export const INSTANT_WORK_TOOLS = new Set([
-  'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group',
+  'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
   'group_todo', 'group_goal', 'group_task', 'ask_user', 'show_view',
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
@@ -137,7 +139,7 @@ export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(t
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
-  'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
+  'mail_send', 'browser_handoff', 'computer_handoff', 'present', 'present_file',
   'open_canvas', 'open_reader', 'open_browser',
 ])
 

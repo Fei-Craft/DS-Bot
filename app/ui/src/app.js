@@ -27,17 +27,15 @@ import { paintMode } from './mode.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
-import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
+import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
-import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
-import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
 import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
@@ -405,14 +403,14 @@ export function App({ initialTeam } = {}) {
       void actions.refreshLocale?.()
     })
   }, [actions])
-  const dshBridge = useDshSettingsBridge(slots, {
+  const dshBridgeProps = useMemo(() => ({
     readOnly,
     surfaceMode,
     localeVersion,
     onRestoredSession: () => actions.refreshClassicSessions?.(),
     onOpenClassicSession: actions.openAgentSession,
     onStartPresetCreator: () => actions.startPresetCreator?.(),
-  })
+  }), [readOnly, surfaceMode, localeVersion, actions])
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [sidebarPanelId, setSidebarPanelId] = useState(null)
@@ -924,7 +922,7 @@ export function App({ initialTeam } = {}) {
     }
   }, [team, activeModalOf, capabilitiesOf, browserEnabled, hasSurfaceCap, hasInboxCap, inClassicMode])
 
-  useEffect(() => attachMouseNavigation({
+  useEffect(() => attachLazyMouseNavigation({
     target: typeof window === 'undefined' ? null : window,
     bridge: globalThis.dsBotApp,
     resolveEvent: (event) => {
@@ -986,30 +984,16 @@ export function App({ initialTeam } = {}) {
     }).catch(() => {})
     return () => { active = false; dispose?.() }
   }, [rightPluginEntries])
-  const workspaceTabs = useMemo(
-    () => buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) }),
-    [rightPanel, rightPluginEntries, localeVersion, chat],
-  )
-  const workspacePluginMenuItems = useMemo(
-    () => buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }),
-    [rightPluginEntries, actions, localeVersion, chat],
-  )
   useEffect(() => {
     if (terminalFocusNonce > 0 && rightPanel?.tab !== 'terminal') {
       setTerminalFocusNonce(0)
     }
   }, [terminalFocusNonce, rightPanel?.tab])
-  const workspace = useMemo(() => {
-    const rawActive = rightPanel?.tab ?? null
-    const resolvedActive = rawActive && workspaceTabs.some(tab => tab.id === rawActive)
-      ? rawActive
-      : ((rawActive === 'preview' || rawActive?.startsWith('preview:')) && workspaceTabs.some(tab => tab.id === 'files')
-        ? 'files'
-        : (workspaceTabs[0]?.id ?? null))
-    return {
-      tabs: workspaceTabs,
-      active: resolvedActive,
-      menuItems: workspacePluginMenuItems,
+  const workspace = useMemo(() => ({
+    panel: rightPanel,
+    pluginEntries: rightPluginEntries,
+    hasSubjectDetails: Boolean(chat),
+    localeVersion,
     browserId: inClassicMode && browserEnabled && typeof actions.browserShow === 'function' ? CLASSIC_BROWSER_OWNER : null,
     preload: preloadWorkspacePaneBody,
     onSelect: tabId => actions.setRightPanelTab(tabId),
@@ -1031,8 +1015,7 @@ export function App({ initialTeam } = {}) {
           refreshNonce: rightPanelRefreshNonce,
           closeActiveTerminalRef,
         }))),
-    }
-  }, [workspaceTabs, workspacePluginMenuItems, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
+  }), [rightPluginEntries, localeVersion, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
   const dialogCaps = capabilitiesOf({ browser: browserEnabled }, surfaceMode)
   // Key the conversation by stable Bot/room id so segment rollovers and initial roster
   // hydration on a rolled-over segment both preserve unsent drafts and composer focus.
@@ -1210,7 +1193,7 @@ export function App({ initialTeam } = {}) {
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, workspace, dsh: dshBridge }),
+    h(Overlays, { ...views, workspace, dshBridgeProps }),
     h(DeepSeekSignIn, views),
     shortcutsOpen ? h(Suspense, { fallback: null }, h(LazyShortcutsDialog, {
       open: shortcutsOpen,

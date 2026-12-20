@@ -10,7 +10,7 @@
 //   suggest — proposals that stop nothing.
 // Inside a group the item that has waited longest comes first.
 
-import { groupBlockSession } from './store.js'
+import { groupBlockSession, pendingPartSwitchSession } from './store.js'
 
 // The channel endpoints that act on the inbox's fix items. `dismiss-blocked` is a
 // registered route (channel.js keeps no inline case for it): a write, so read-only
@@ -185,8 +185,14 @@ export function install(rt) {
     for (const bot of Object.values(state.bots ?? {})) {
       if (bot.blocked != null) {
         const { roomId } = bot.blocked
-        const sessionId = roomId === undefined ? (rt.chatOf?.(bot.id) ?? bot.blocked.sessionId) : groupBlockSession(state.rooms, bot.id, bot.blocked)
-        if (roomId !== undefined && sessionId === undefined) continue
+        const liveSessionId = roomId === undefined
+          ? (rt.chatOf?.(bot.id) ?? bot.blocked.sessionId)
+          : groupBlockSession(state.rooms, bot.id, bot.blocked)
+        const pendingSwitchSid = roomId !== undefined && liveSessionId === undefined
+          ? pendingPartSwitchSession(state.switching, state.rooms, bot.id, bot.blocked)
+          : undefined
+        if (roomId !== undefined && liveSessionId === undefined && pendingSwitchSid === undefined) continue
+        const sessionId = liveSessionId ?? pendingSwitchSid
         // The DM repair action has always followed its current part.
         const target = roomId === undefined ? { sessionId } : { sessionId, roomId }
         add('blocked', bot.id, bot.blocked.at, { botId: bot.id, ...target }, {

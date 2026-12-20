@@ -445,16 +445,35 @@ export function install(rt) {
       const releases = await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases?per_page=100`, { 'user-agent': `${PKG.name}/${PKG.version}` })
       if (!Array.isArray(releases)) return null
       let best = null
-      for (const release of releases) {
-        if (!release || release.draft === true) continue
+      let sawCurrentOrNewerStable = false
+      const acceptRelease = (release) => {
+        if (!release || typeof release !== 'object' || release.draft === true) return
         const version = cleanVersion(release.tag_name)
-        if (!version || !isEligiblePluginUpdate(version, status.current, 'alpha')) continue
+        if (!version) return
+        const htmlUrl = release.html_url
+        if (htmlUrl !== undefined && htmlUrl !== null
+          && (typeof htmlUrl !== 'string' || !/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.test(htmlUrl))) {
+          return
+        }
+        if (release.prerelease !== true && !version.includes('-')
+          && cleanVersion(status.current) !== null && !newer(status.current, version)) {
+          sawCurrentOrNewerStable = true
+        }
+        if (!isEligiblePluginUpdate(version, status.current, 'alpha')) return
         if (best === null || newer(version, best.version)) {
-          const current = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.exec(release.html_url ?? '')
+          const current = typeof htmlUrl === 'string'
+            ? /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\//.exec(htmlUrl)
+            : null
           const [owner, repo] = current ? [current[1], current[2]] : [source.owner, source.repo]
           const fragment = [release.tag_name, ...source.rest].join('&')
           best = { version, spec: `github:${owner}/${repo}#${fragment}` }
         }
+      }
+      for (const release of releases) acceptRelease(release)
+      if (!sawCurrentOrNewerStable && releases.length >= 100) {
+        try {
+          acceptRelease(await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases/latest`, { 'user-agent': `${PKG.name}/${PKG.version}` }))
+        } catch { /* non-fatal fallback */ }
       }
       return best
     }

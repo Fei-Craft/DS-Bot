@@ -253,12 +253,16 @@ test('a working folder is a full path to a folder outside the DeepSeek Harness d
 })
 
 test('a new Bot with a folder starts its Session there; others start in the team workspace', async (t) => {
-  const { call, created, project, state, stop } = await start()
+  const { call, created, project, root, state, stop } = await start()
   t.after(stop)
-  const made = (await call('create-bot', { name: 'Builder', workDir: project })).value
+  const extra = join(root, 'shared')
+  mkdirSync(extra, { recursive: true })
+  const made = (await call('create-bot', { name: 'Builder', workDir: project, extraDirs: [extra] })).value
   assert.equal(made.workDir, project)
+  assert.deepEqual(made.extraDirs, [extra])
   assert.deepEqual(created.at(-1), { cwd: project })
   assert.equal(state().bots[made.id].workDir, project)
+  assert.deepEqual(state().bots[made.id].extraDirs, [extra])
   await call('create-bot', { name: 'Plain' })
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
   // A copy works in the same folder.
@@ -1829,17 +1833,19 @@ test('group background tasks keep the group extra-folder scope', async (t) => {
   await call('update-room', { id: 'r1', extraDirs: [shared] })
 
   const sessionId = 'group-task-b'
-  const ownTask = () => {
-    rt.chatOwners.set(sessionId, 'b')
-    rt.taskOwners.set(sessionId, { botId: 'b', taskId: 'task-1', roomId: 'r1' })
-  }
-  ownTask()
+  // Persist the active task in state.json instead of mutating in-memory owner
+  // maps directly, so background indexSessions() runs from update-room or
+  // rt.load() cannot wipe the task ownership mid-check on slower Windows I/O.
+  rt.state.bots.b.tasks = [{ id: 'task-1', sessionId, roomId: 'r1', status: 'running' }]
+  await rt.save()
   assert.deepEqual(rt.extraDirsOfSession(sessionId), [project, shared])
 
   await call('update-room', { id: 'r1', workDir: away })
-  ownTask()
-  assert.deepEqual(rt.extraDirsOfSession(sessionId), [shared])
-  assert.equal(await writeCall(env, sessionId, { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
+  const currentTaskSid = () => rt.botOf('b')?.tasks?.find(task => task.id === 'task-1')?.sessionId ?? sessionId
+  await until(() => !rt.state.switching?.[currentTaskSid()], 10_000, 'task session switch to settle')
+  const activeSid = currentTaskSid()
+  assert.deepEqual(rt.extraDirsOfSession(activeSid), [shared])
+  assert.equal(await writeCall(env, activeSid, { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
 })
 
 test('a Bot sets its extra folders with the user\'s approval, and its prompt lists them', async (t) => {
