@@ -618,6 +618,28 @@ export function install(rt) {
     secretRefs.cleanupShellFiles({ keepKeys, keepHashes })
   }
 
+  const secretsChangedListeners = new Set()
+  if (typeof rt.secretsChanged === 'function') secretsChangedListeners.add(rt.secretsChanged)
+  const onSecretsChanged = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    secretsChangedListeners.add(listener)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      secretsChangedListeners.delete(listener)
+    }
+  }
+  const secretsChanged = () => {
+    for (const listener of [...secretsChangedListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        rt.warn?.('ds-bot: secretsChanged listener failed: %s', error?.message ?? error)
+      }
+    }
+  }
+
   const notify = ({ declare = true } = {}) => {
     rebuildRedactor()
     pruneShellFiles()
@@ -2654,6 +2676,7 @@ export function install(rt) {
     })
     return () => {
       if (usedTimer !== null) clearTimeout(usedTimer)
+      secretsChangedListeners.clear()
       retiredExternalRedactions.clear()
       ephemeralRedactions.clear()
       secretRefs.dispose()
@@ -2697,6 +2720,8 @@ export function install(rt) {
     cancelGroupSecretRequests,
     forgetBotSecrets,
     loadSecrets,
+    secretsChanged,
+    onSecretsChanged,
     resolveExternalForBot,
     onSecretPrefsChanged: onPrefsChanged,
     redactSecrets: text => redact(text),
