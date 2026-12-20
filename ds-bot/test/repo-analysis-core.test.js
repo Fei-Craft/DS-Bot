@@ -581,13 +581,14 @@ test('buildModel ignores untrusted repo mailmap.file config and symlinked .mailm
 })
 
 test('friendlyGitError scrubs host filesystem paths and credentials from git stderr', async () => {
+  const fixtureRoot = '/test-fixtures/repo'
   const cases = [
-    ['fatal: bad config line 1 in file /Users/alice/secret/.git/config\n', ['/Users/alice', 'secret']],
-    ['fatal: bad config line 1 in file /Users/alice/My Projects/secret/.git/config\n', ['/Users/alice', 'My Projects', 'secret']],
-    ['error: unable to open \'/Users/alice/secret/.git/objects/pack/pack-1.idx\': Permission denied\n', ['/Users/alice', 'secret']],
+    [`fatal: bad config line 1 in file ${fixtureRoot}/secret/.git/config\n`, [fixtureRoot, 'secret']],
+    [`fatal: bad config line 1 in file ${fixtureRoot}/My Projects/secret/.git/config\n`, [fixtureRoot, 'My Projects', 'secret']],
+    [`error: unable to open '${fixtureRoot}/secret/.git/objects/pack/pack-1.idx': Permission denied\n`, [fixtureRoot, 'secret']],
     ['fatal: cannot open C:\\Users\\Alice\\My Repo\\.git\\config: Permission denied\n', ['C:\\Users', 'Alice', 'My Repo']],
     ['fatal: unable to open \\\\server\\share\\secret\\.git\\config\n', ['server', 'share', 'secret']],
-    ['fatal: failed to read file:///Users/alice/secret/repo.git\n', ['/Users/alice', 'secret']],
+    [`fatal: failed to read file://${fixtureRoot}/secret/repo.git\n`, [fixtureRoot, 'secret']],
     ['fatal: Authentication failed for https://token:secret@github.com/org/repo.git\n', ['token:secret@']],
     ['fatal: Authentication failed for ssh://alice@host.example/repo.git\n', ['alice@']],
   ]
@@ -607,7 +608,7 @@ test('friendlyGitError scrubs host filesystem paths and credentials from git std
     child.stdin = null
     child.kill = () => {}
     queueMicrotask(() => {
-      child.stderr.emit('data', Buffer.from('fatal: bad config line 1 in file /Users/alice/secret/.git/config\n'))
+      child.stderr.emit('data', Buffer.from(`fatal: bad config line 1 in file ${fixtureRoot}/secret/.git/config\n`))
       child.emit('close', 128)
     })
     return child
@@ -615,7 +616,7 @@ test('friendlyGitError scrubs host filesystem paths and credentials from git std
   const runner = createGitRunner({ spawn: spawnImpl })
   await assert.rejects(
     () => runner.git(['-C', '/repo', 'rev-parse', 'HEAD']),
-    error => error instanceof GitError && !error.message.includes('/Users/alice') && error.message.includes('<path>'),
+    error => error instanceof GitError && !error.message.includes(fixtureRoot) && error.message.includes('<path>'),
   )
 })
 
