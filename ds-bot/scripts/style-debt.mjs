@@ -1,6 +1,7 @@
-// Finds the colors, corner radii and springs in src/client that skip the shared ones,
-// plus the app's own stylesheets (`app/ui/src/**/*.css`), frozen `!important` counts,
-// CSS cubic-bezier curves and numeric z-index layer specks outside the LAYER ladder.
+// Finds the colors, corner radii and springs in src/client, src/deep-view,
+// app/ui/src/**/*.{css,js}, app/src/start/**/*.{css,js,html}, and app/src/*.css
+// that skip the shared ones, plus frozen `!important` counts, CSS cubic-bezier
+// curves and numeric z-index layer specks outside the LAYER ladder.
 // test/style-debt.json lists the ones written before the check; the test fails when a
 // file gets one more, and when one is gone but still listed.
 //
@@ -15,7 +16,10 @@ import { fileURLToPath } from 'node:url'
 const PLUGIN = resolve(import.meta.dirname, '..')
 const REPO = resolve(PLUGIN, '..')
 const CLIENT = join(PLUGIN, 'src', 'client')
-const APP_CSS = join(REPO, 'app', 'ui', 'src')
+const DEEP_VIEW = join(PLUGIN, 'src', 'deep-view')
+const APP_UI = join(REPO, 'app', 'ui', 'src')
+const APP_SRC = join(REPO, 'app', 'src')
+const APP_START = join(APP_SRC, 'start')
 export const DEBT = join(PLUGIN, 'test', 'style-debt.json')
 
 // The theme colors, the Bot colors, the characters (their models and the generated
@@ -128,12 +132,26 @@ export const checks = {
   },
 }
 
+// Generated blocks synced by app/scripts/start-assets.mjs from themes.js, motion.js,
+// and characters.js are guarded at their source files rather than frozen as debt.
+const GENERATED_BLOCKS = [
+  /\/\*\s*tokens\s*\*\/[\s\S]*?\/\*\s*\/tokens\s*\*\//g,
+  /\/\*\s*springs\s*\*\/[\s\S]*?\/\*\s*\/springs\s*\*\//g,
+  /<!--\s*whale\s*-->[\s\S]*?<!--\s*\/whale\s*-->/g,
+]
+const stripGeneratedBlocks = text => GENERATED_BLOCKS.reduce((out, re) => out.replace(re, ''), text)
+
 // Comments are not styles. A trailing comment follows a space, which a URL's `://` lacks.
-const code = text => text.split(/\r?\n/)
+const code = text => stripGeneratedBlocks(text).split(/\r?\n/)
   .map(line => (/^\s*(\/\/|\/\*|\*\/|\*\s|\*$)/.test(line) ? '' : line.replace(/\s\/\/\s.*$/, '')))
   .join('\n')
 
+const isGenerated = name => name.endsWith('.generated.js')
+
 export function findStyles(dir = CLIENT) {
+  const roots = typeof dir === 'string'
+    ? { client: dir, appUi: APP_UI, deepView: DEEP_VIEW, appStart: APP_START, appSrc: APP_SRC }
+    : { client: CLIENT, appUi: APP_UI, deepView: DEEP_VIEW, appStart: APP_START, appSrc: APP_SRC, ...dir }
   const found = Object.fromEntries(Object.keys(checks).map(kind => [kind, {}]))
   const scan = (file, absolutePath) => {
     const text = code(readFileSync(absolutePath, 'utf8'))
@@ -144,14 +162,18 @@ export function findStyles(dir = CLIENT) {
       }
     }
   }
-  for (const file of readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.js')).map(name => name.replaceAll('\\', '/'))) {
-    scan(file, join(dir, file))
+  const scanDir = (root, prefix, match, recursive = true) => {
+    if (!root) return
+    for (const entry of readdirSync(root, { recursive })) {
+      const file = entry.replaceAll('\\', '/')
+      if (!isGenerated(file) && match(file)) scan(`${prefix}${file}`, join(root, file))
+    }
   }
-  // The desktop app's own stylesheets (app.css & friends) join the same
-  // freeze: colors/radii/springs/curves/importants at their current counts.
-  for (const file of readdirSync(APP_CSS, { recursive: true }).filter(name => name.endsWith('.css')).map(name => name.replaceAll('\\', '/'))) {
-    scan(`app/ui/src/${file}`, join(APP_CSS, file))
-  }
+  scanDir(roots.client, '', name => name.endsWith('.js'))
+  scanDir(roots.appUi, 'app/ui/src/', name => name.endsWith('.css') || name.endsWith('.js'))
+  scanDir(roots.deepView, 'deep-view/', name => name.endsWith('.js'))
+  scanDir(roots.appStart, 'app/src/start/', name => name.endsWith('.css') || name.endsWith('.js') || name.endsWith('.html'))
+  scanDir(roots.appSrc, 'app/src/', name => name.endsWith('.css'), false)
   return found
 }
 
