@@ -566,6 +566,7 @@ export const FR = {
   "URL": "URL",
   "Skill instructions": "Instructions de la compétence",
   "New skill": "Nouvelle compétence",
+  'This Bot cannot edit this skill. Decline the update or retry after access is restored.': 'Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.',
   "Awaiting approval": "En attente d’approbation",
   "Added": "Ajouté",
   "Modified": "Modifié",

@@ -569,6 +569,7 @@ export const DE = {
   URL: 'URL',
   'Skill instructions': 'Skill-Anweisungen',
   'New skill': 'Neuer Skill',
+  'This Bot cannot edit this skill. Decline the update or retry after access is restored.': 'Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.',
   'Awaiting approval': 'Wartet auf Freigabe',
   Added: 'Hinzugefügt',
   Modified: 'Geändert',

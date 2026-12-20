@@ -569,6 +569,7 @@ export const KO = {
   URL: 'URL',
   'Skill instructions': '스킬 지침',
   'New skill': '새 스킬',
+  'This Bot cannot edit this skill. Decline the update or retry after access is restored.': '이 Bot은 이 스킬을 수정할 수 없습니다. 업데이트를 거절하거나 권한이 복원되면 다시 시도하세요.',
   'Awaiting approval': '승인 대기 중',
   Added: '추가됨',
   Modified: '수정됨',

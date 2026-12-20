@@ -566,6 +566,7 @@ export const JA = {
   "URL": "URL",
   "Skill instructions": "スキルの指示",
   "New skill": "新しいスキル",
+  'This Bot cannot edit this skill. Decline the update or retry after access is restored.': 'この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。',
   "Awaiting approval": "承認待ち",
   "Added": "追加",
   "Modified": "変更",

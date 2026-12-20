@@ -429,6 +429,7 @@ export const ZH = {
   URL: 'URL',
   'Skill instructions': '技能说明',
   'New skill': '新技能',
+  'This Bot cannot edit this skill. Decline the update or retry after access is restored.': '此 Bot 当前无权修改该技能。可拒绝更新，或在权限恢复后重试。',
   'Awaiting approval': '等待批准',
   Added: '新增',
   Modified: '已修改',

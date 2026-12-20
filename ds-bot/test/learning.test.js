@@ -1220,6 +1220,9 @@ test('a skill shared after its update was proposed fails approval cleanly at wri
   // Another Bot starts using the skill after the card was issued: the write-time check
   // in capabilitySave blocks the approval, and the card stays open without a faked outcome.
   await runtime.call('bot-capability', { botId: 'b3', name: 'release-checks', attached: true })
+  const pending = async () => (await runtime.call('state')).value.learning.b2[0]
+  assert.equal((await pending()).approvalBlocked, true)
+  assert.equal(runtime.learningState().proposals[proposal.id].approvalBlocked, undefined, 'permission is not persisted')
   const blocked = await runtime.call('learning-answer', { id: proposal.id, approve: true })
   assert.equal(blocked.ok, false)
   assert.match(JSON.stringify(blocked), /Another Bot uses release-checks, so only a Main Bot can change it/)
@@ -1229,6 +1232,7 @@ test('a skill shared after its update was proposed fails approval cleanly at wri
 
   // Once the skill is private to the Bot again the same card approves.
   await runtime.call('bot-capability', { botId: 'b3', name: 'release-checks', attached: false })
+  assert.equal((await pending()).approvalBlocked, undefined)
   assert.equal((await runtime.call('learning-answer', { id: proposal.id, approve: true })).value?.applied, true)
   assert.equal(runtime.teamState().capabilities.items['release-checks'].content, 'Run the new release checks.')
 })

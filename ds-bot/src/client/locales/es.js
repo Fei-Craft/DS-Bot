@@ -569,6 +569,7 @@ export const ES = {
   URL: 'URL',
   'Skill instructions': 'Instrucciones de la habilidad',
   'New skill': 'Nueva habilidad',
+  'This Bot cannot edit this skill. Decline the update or retry after access is restored.': 'Este Bot no puede editar esta habilidad. Rechaza la actualización o vuelve a intentarlo cuando se restablezca el acceso.',
   'Awaiting approval': 'Esperando aprobación',
   Added: 'Añadido',
   Modified: 'Modificado',
