@@ -11,7 +11,7 @@ import { MainStarIcon } from './icons.tsx'
 import { isAfterWorkState, shouldCelebrateSettle } from '../team/mark-state.ts'
 
 // The Bot's own mascot, drawn by the same generator as the desktop mark
-// (ds-bot/src/client/characters.js). CSS ink variables resolve to the mode's color.
+// (ds-bot/src/shared/characters.js). CSS ink variables resolve to the mode's color.
 // A mark that moves (a state, life at rest, a touch) turns into a live mark
 // (avatar/LiveMark.tsx): the character's model moved by the desktop's avatar engine.
 

@@ -1,4 +1,4 @@
-// The phone's avatar badges follow the desktop's rule (ds-bot/src/client/mark-states.js
+// The phone's avatar badges follow the desktop's rule (ds-bot/src/shared/mark-states.js
 // avatarBadge: alert, then working, then admin, then main; the phone has no admin badge
 // on a Bot's own avatar).
 import assert from 'node:assert/strict'
