@@ -1667,6 +1667,8 @@ export function assembleTeamActions({
     openFiles: () => host.openFiles?.(actions),
     canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
     newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
 
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
