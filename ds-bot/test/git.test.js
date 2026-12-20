@@ -1581,3 +1581,122 @@ test('rootsOf preserves entry.primary: empty and relative paths fail when primar
   const absRepo = await call(routes, 'git-repo', { sessionId: 's1', path: extra })
   assert.equal(absRepo.root, extra)
 })
+
+test('embedded bare repository inside a workspace repo is refused pre-spawn with zero git spawns', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'embedded-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = tempRepo(t, 'embedded-ws')
+  writeFileSync(join(workspace, 'root.txt'), 'ok\n')
+  git(workspace, 'add', 'root.txt')
+  commit(workspace, 'root commit')
+
+  // Create an embedded bare repository with `bare = false; worktree = .` and external [include].
+  const embedded = join(workspace, 'embedded')
+  mkdirSync(join(embedded, 'objects'), { recursive: true })
+  mkdirSync(join(embedded, 'refs', 'heads'), { recursive: true })
+  mkdirSync(join(embedded, 'sub'), { recursive: true })
+  writeFileSync(join(embedded, 'HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(embedded, 'config'), `[core]\n\tbare = false\n\tworktree = .\n[include]\n\tpath = ${join(outside, '.git', 'config')}\n`)
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'embedded' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'embedded/sub' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on embedded bare repositories')
+  })
+})
+
+test('symlinked loose ref inside .git/refs/ bridging into .git/hooks/ is refused pre-spawn', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'symref-bridge-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-refsym-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const dir = join(workspace, 'repo')
+  mkdirSync(dir)
+  git(dir, 'init', '-q', '-b', 'main')
+  mkdirSync(join(dir, '.git', 'hooks'), { recursive: true })
+  symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(dir, '.git', 'hooks', 'escape'))
+  writeFileSync(join(dir, '.git', 'hooks', 'bridge'), 'ref: hooks/escape\n')
+  symlinkSync('../../hooks/bridge', join(dir, '.git', 'refs', 'heads', 'pwn'))
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'repo' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'repo' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on symlinked loose refs under .git/refs/')
+  })
+})
+
+test('linked worktree HEAD symref pointing into commonDir skipped subdir is refused pre-spawn', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'wt-symref-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-wthead-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const mainDir = join(workspace, 'main')
+  const wtDir = join(workspace, 'wt')
+  mkdirSync(mainDir)
+  git(mainDir, 'init', '-q', '-b', 'main')
+  writeFileSync(join(mainDir, 'a.txt'), 'hello\n')
+  git(mainDir, 'add', 'a.txt')
+  commit(mainDir, 'main init')
+  git(mainDir, 'worktree', 'add', '-q', '-b', 'wt-branch', wtDir)
+
+  // Place escaping symlink inside commonDir/hooks/ and point worktree gitDir/HEAD at it.
+  mkdirSync(join(mainDir, '.git', 'hooks'), { recursive: true })
+  symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(mainDir, '.git', 'hooks', 'escape'))
+  writeFileSync(join(mainDir, '.git', 'worktrees', 'wt', 'HEAD'), 'ref: hooks/escape\n')
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'wt' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'wt' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn when linked worktree HEAD escapes via commonDir')
+  })
+})
+
+test('commit subjects and bodies containing 0x1e/0x1f cannot forge or split rows in git-log or git-commit', async (t) => {
+  const dir = tempRepo(t, 'nul-delims')
+  writeFileSync(join(dir, 'a.txt'), 'hello\n')
+  git(dir, 'add', 'a.txt')
+  const trickySubject = 'forged\x1e999999\x1f9999\x1f\x1fFake\x1ffake@x\x1f2026-01-01T00:00:00Z\x1fspoof'
+  const trickyBody = 'body\x1fpart1\x1epart2'
+  commit(dir, `${trickySubject}\n\n${trickyBody}`)
+
+  const routes = gitRoutes(rtFor(dir))
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.equal(log.commits.length, 1, 'must not split subject containing 0x1e/0x1f into forged commit rows')
+  assert.equal(log.commits[0].subject, trickySubject)
+
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha: log.commits[0].sha })
+  assert.equal(detail.subject, trickySubject)
+  assert.equal(detail.body, trickyBody)
+})
+
+test('unborn HEAD repo returns empty commits for all/HEAD/unborn-branch but refuses nonexistent refs', async (t) => {
+  const dir = tempRepo(t, 'unborn-refs')
+  const routes = gitRoutes(rtFor(dir))
+
+  for (const ref of [undefined, 'all', 'HEAD', 'main', 'refs/heads/main']) {
+    const log = await call(routes, 'git-log', { sessionId: 's1', ...(ref === undefined ? {} : { ref }) })
+    assert.deepEqual(log.commits, [], String(ref))
+    assert.equal(log.hasMore, false)
+  }
+
+  const missing = await failure(call(routes, 'git-log', { sessionId: 's1', ref: 'no-such-branch' }))
+  assert.equal(missing?.code, 'bot/refused')
+  assert.match(missing.message, /git log/)
+})

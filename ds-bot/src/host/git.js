@@ -30,6 +30,8 @@ const SYMREF_MAX_HOPS = 10
 const GIT_STORE_MAX_DEPTH = 32
 const GIT_STORE_MAX_DIRS = 10_000
 const GIT_STORE_MAX_SYMLINKS = 256
+const GIT_STORE_MAX_REF_READS = 10_000
+const GIT_STORE_SCAN_TIMEOUT_MS = 10_000
 const GIT_ALTERNATES_MAX_DEPTH = 8
 const GIT_CONFIG_INCLUDE_MAX_DEPTH = 10
 const GIT_CONFIG_INCLUDE_MAX_FILES = 64
@@ -50,10 +52,13 @@ const GIT_NON_REF_FILES = new Set([
 ])
 const REF_FORBIDDEN_RE = /[~^:?*[\\]/
 const SHA_RE = /^[0-9a-fA-F]{4,64}$/
-const LOG_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e'
+// Git commit objects cannot contain NUL bytes, so NUL-delimited fields (`%x00` + `log -z`)
+// cannot be forged by commit subjects/messages carrying ASCII control chars (0x1e/0x1f).
+const LOG_FIELD_COUNT = 7
+const LOG_FORMAT = '%H%x00%h%x00%P%x00%an%x00%ae%x00%aI%x00%s'
 // %b is the body git itself separates from the subject, so a subject that spans several
 // lines cannot come back inside it.
-const COMMIT_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b'
+const COMMIT_FORMAT = '%H%x00%h%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%b'
 // for-each-ref has no %x1f atom, so these records are tab/NUL separated; a ref name holds neither.
 const BRANCH_FORMAT = '%(refname)\t%(upstream:short)\t%(HEAD)'
 const REMOTE_FORMAT = '%(refname)\t%(refname:short)'
@@ -202,6 +207,7 @@ const SAFE_GIT_ARGS = [
   '-c', 'gpg.ssh.program=false',
   '-c', 'submodule.recurse=false',
   '-c', 'status.submoduleSummary=false',
+  '-c', 'safe.bareRepository=explicit',
   '-c', 'gc.auto=0',
 ]
 
@@ -329,15 +335,19 @@ const tryGit = async (dir, subcommand, args, weight, options) => {
   }
 }
 
-// A repository whose branch has no commit yet makes log exit 128 whatever ref is asked
-// for; that is an empty history, not a failure. Any other failure stays a failure.
-const logText = async (root, args, options) => {
+// A repository whose branch has no commit yet makes `git log` exit 128 when asked for
+// `--all`, `HEAD`, or the unborn symbolic branch name; that is an empty history, not a
+// failure. An explicit unknown/misspelled ref or any other failure stays a failure.
+const logText = async (root, args, ref, options) => {
   try {
     return await runGit(root, 'log', args, 'medium', options)
   } catch (error) {
     if (error?.gitTimedOut === true || isAbortError(error, options?.signal)) throw error
     const head = await tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', options)
-    if ((head?.trim() ?? '') === '') return ''
+    if ((head?.trim() ?? '') !== '') throw error
+    if (ref === 'all' || ref === 'HEAD') return ''
+    const unbornBranch = (await tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', options))?.trim() ?? ''
+    if (unbornBranch !== '' && (ref === unbornBranch || ref === `refs/heads/${unbornBranch}`)) return ''
     throw error
   }
 }
@@ -893,61 +903,74 @@ const hasControlOrAsciiSpace = (text) => {
   return false
 }
 
-const followSymrefChain = async (rt, roots, self, storeDir, startRef, signal, {
+const followSymrefChain = async (rt, roots, self, storeDirs, startRef, signal, {
   allowDirCollision = false,
   allowMetadataCollision = false,
   platform = process.platform,
 } = {}) => {
-  let curRef = startRef
-  for (let hops = 0; hops < SYMREF_MAX_HOPS; hops += 1) {
+  // Validate every symref hop against ALL store dirs in `[gitDir, commonDir]`: in a
+  // linked worktree, `gitDir/HEAD` can point to a ref resolved under `commonDir`.
+  const queue = [{ refName: startRef, hops: 0 }]
+  while (queue.length > 0) {
+    const { refName, hops } = queue.pop()
     signal?.throwIfAborted?.()
-    const candidate = joinFor(storeDir, curRef, platform)
-    const checked = await assertEntryReadable(rt, roots, self, candidate, STORE_OUTSIDE, { platform })
-    if (checked === null) return
-    if (!withinRoot(checked.real, storeDir, platform)) throw refused(STORE_OUTSIDE)
-    if (checked.isDir) {
-      // A top-level or namespace probe colliding with a real subdirectory (e.g. a
-      // branch named `logs`/`info`/`hooks`/`refs`, or a tag `feature` alongside a
-      // branch `feature/x`) is not a loose ref file. A symref pointing to a dir is invalid.
-      if (hops === 0 && allowDirCollision) return
-      throw refused(STORE_OUTSIDE)
+    for (const storeDir of storeDirs) {
+      const candidate = joinFor(storeDir, refName, platform)
+      const checked = await assertEntryReadable(rt, roots, self, candidate, STORE_OUTSIDE, { platform })
+      if (checked === null) continue
+      if (!withinRoot(checked.real, storeDir, platform)) throw refused(STORE_OUTSIDE)
+      if (checked.isDir) {
+        // A top-level or namespace probe colliding with a real subdirectory (e.g. a
+        // branch named `logs`/`info`/`hooks`/`refs`, or a tag `feature` alongside a
+        // branch `feature/x`) is not a loose ref file. A symref pointing to a dir is invalid.
+        if (hops === 0 && allowDirCollision) continue
+        throw refused(STORE_OUTSIDE)
+      }
+      if (!checked.isFile) throw refused(STORE_OUTSIDE)
+      if (hops === 0 && allowMetadataCollision) {
+        if (GIT_NON_REF_FILES.has(refName.toLowerCase()) || checked.size > GIT_POINTER_MAX_BYTES) continue
+      }
+      const raw = await readBoundedText(checked.real, GIT_POINTER_MAX_BYTES)
+      if (!raw.startsWith('ref:')) continue
+      const nextRef = raw.slice('ref:'.length).trim()
+      if (
+        nextRef === ''
+        || nextRef.length > 200
+        || nextRef.startsWith('-')
+        || nextRef.startsWith('/')
+        || nextRef.startsWith('.')
+        || nextRef.includes('..')
+        || nextRef.includes('\0')
+        || isWindowsDeviceNamespace(nextRef, platform)
+        || isUncLike(nextRef, platform)
+        || hasControlOrAsciiSpace(nextRef)
+        || REF_FORBIDDEN_RE.test(nextRef)
+      ) {
+        throw refused(STORE_OUTSIDE)
+      }
+      if (hops + 1 >= SYMREF_MAX_HOPS) throw refused(STORE_OUTSIDE)
+      queue.push({ refName: nextRef, hops: hops + 1 })
     }
-    if (!checked.isFile) throw refused(STORE_OUTSIDE)
-    if (hops === 0 && allowMetadataCollision) {
-      if (GIT_NON_REF_FILES.has(curRef.toLowerCase()) || checked.size > GIT_POINTER_MAX_BYTES) return
-    }
-    const raw = await readBoundedText(checked.real, GIT_POINTER_MAX_BYTES)
-    if (!raw.startsWith('ref:')) return
-    const nextRef = raw.slice('ref:'.length).trim()
-    if (
-      nextRef === ''
-      || nextRef.length > 200
-      || nextRef.startsWith('-')
-      || nextRef.startsWith('/')
-      || nextRef.startsWith('.')
-      || nextRef.includes('..')
-      || nextRef.includes('\0')
-      || isWindowsDeviceNamespace(nextRef, platform)
-      || isUncLike(nextRef, platform)
-      || hasControlOrAsciiSpace(nextRef)
-      || REF_FORBIDDEN_RE.test(nextRef)
-    ) {
-      throw refused(STORE_OUTSIDE)
-    }
-    curRef = nextRef
-    if (hops === SYMREF_MAX_HOPS - 1) throw refused(STORE_OUTSIDE)
+  }
+}
+
+const checkScanDeadline = (budget, signal) => {
+  signal?.throwIfAborted?.()
+  if (budget.deadline !== undefined && Date.now() > budget.deadline) {
+    throw refused('That repository took too long to inspect')
   }
 }
 
 const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budget, signal, {
   allowedRoot = rootDir,
   storeDir = rootDir,
+  storeDirs = [storeDir],
   checkLooseSymrefs = false,
   platform = process.platform,
 } = {}) => {
   const stack = [{ dir: rootDir, depth: 0 }]
   while (stack.length > 0) {
-    signal?.throwIfAborted?.()
+    checkScanDeadline(budget, signal)
     const { dir, depth } = stack.pop()
     if (depth > GIT_STORE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
     const pathKey = foldKey(dir, platform)
@@ -973,9 +996,14 @@ const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budg
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue
       throw refused(STORE_OUTSIDE)
     }
+    let seenInDir = 0
     for (const entry of entries) {
-      signal?.throwIfAborted?.()
+      seenInDir += 1
+      if ((seenInDir & 0xff) === 0) checkScanDeadline(budget, signal)
       if (entry.isSymbolicLink()) {
+        // Git never creates OS symlinks inside `.git/refs/`; refusing them outright
+        // prevents symlinked loose refs from bridging into skipped `$GIT_DIR` subdirs.
+        if (checkLooseSymrefs) throw refused(STORE_OUTSIDE)
         budget.symlinks += 1
         if (budget.symlinks > GIT_STORE_MAX_SYMLINKS) throw refused(STORE_OUTSIDE)
         const full = joinFor(dir, entry.name, platform)
@@ -993,13 +1021,16 @@ const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budg
         if (depth + 1 > GIT_STORE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
         stack.push({ dir: joinFor(dir, entry.name, platform), depth: depth + 1 })
       } else if (checkLooseSymrefs && entry.isFile()) {
+        checkScanDeadline(budget, signal)
+        budget.refReads += 1
+        if (budget.refReads > GIT_STORE_MAX_REF_READS) throw refused('That repository took too long to inspect')
         // Validate any loose symref under `.git/refs/` even when it points into a
         // skipped directory like `.git/logs/escape` or `.git/hooks/escape`.
         const full = joinFor(dir, entry.name, platform)
         const prefix = await readFilePrefix(full, 512)
         if (prefix.startsWith('ref:')) {
           const relRef = (platform === 'win32' ? win32Path.relative(storeDir, full) : relative(storeDir, full)).replace(/\\/g, '/')
-          await followSymrefChain(rt, roots, self, storeDir, relRef, signal, { platform })
+          await followSymrefChain(rt, roots, self, storeDirs, relRef, signal, { platform })
         }
       }
     }
@@ -1008,7 +1039,7 @@ const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budg
 
 const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
   const { visitedStores, visitedDirs, budget, depth, storeDir, foundTop, signal, platform = process.platform } = state
-  signal?.throwIfAborted?.()
+  checkScanDeadline(budget, signal)
   if (depth > GIT_ALTERNATES_MAX_DEPTH) throw refused(STORE_OUTSIDE)
   assertSafeCandidateBeforeRealpath(objectDir, roots, platform, STORE_OUTSIDE)
   const checked = await assertEntryReadable(rt, roots, self, objectDir, STORE_OUTSIDE, {
@@ -1031,6 +1062,7 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
     await assertDirTreeReadable(rt, roots, self, realObjects, visitedDirs, budget, signal, {
       allowedRoot: realObjects,
       storeDir: realObjects,
+      storeDirs: [realObjects],
       platform,
     })
   }
@@ -1040,7 +1072,7 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
   if (!altEntry.isFile) throw refused(STORE_OUTSIDE)
   const rawAlternates = await readBoundedText(altEntry.real, GIT_CONFIG_MAX_BYTES)
   for (const rawLine of rawAlternates.split('\n')) {
-    signal?.throwIfAborted?.()
+    checkScanDeadline(budget, signal)
     const line = rawLine.replace(/\r$/, '')
     if (line === '' || line.startsWith('#')) continue
     const altRaw = parseAlternateEntry(line)
@@ -1060,52 +1092,52 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
 }
 
 const assertRefPathReadable = async (rt, roots, self, storeDirs, ref, signal, platform = process.platform) => {
-  for (const storeDir of storeDirs) {
-    // Always validate `HEAD` symref chains on every endpoint (`git-repo`, `git-log`, `git-commit`).
-    await followSymrefChain(rt, roots, self, storeDir, 'HEAD', signal, { platform })
-    if (ref === undefined || ref === 'all' || ref === 'HEAD') continue
-    // Follow Git's `gitrevisions(7)` ref lookup order, ignoring non-symlink directory
-    // and non-ref metadata collisions at `$GIT_DIR/<ref>` (e.g. branches named `logs` or `index`).
-    await followSymrefChain(rt, roots, self, storeDir, ref, signal, {
-      allowDirCollision: true,
-      allowMetadataCollision: !ref.startsWith('refs/'),
-      platform,
-    })
-    if (!ref.startsWith('refs/')) {
-      for (const prefix of ['refs/', 'refs/tags/', 'refs/heads/', 'refs/remotes/']) {
-        await followSymrefChain(rt, roots, self, storeDir, `${prefix}${ref}`, signal, {
-          allowDirCollision: true,
-          platform,
-        })
-      }
-      await followSymrefChain(rt, roots, self, storeDir, `refs/remotes/${ref}/HEAD`, signal, {
+  // Always validate `HEAD` symref chains across the full `[gitDir, commonDir]` pair.
+  await followSymrefChain(rt, roots, self, storeDirs, 'HEAD', signal, { platform })
+  if (ref === undefined || ref === 'all' || ref === 'HEAD') return
+  // Follow Git's `gitrevisions(7)` ref lookup order across `[gitDir, commonDir]`, ignoring
+  // non-symlink directory and non-ref metadata collisions at `$GIT_DIR/<ref>`.
+  await followSymrefChain(rt, roots, self, storeDirs, ref, signal, {
+    allowDirCollision: true,
+    allowMetadataCollision: !ref.startsWith('refs/'),
+    platform,
+  })
+  if (!ref.startsWith('refs/')) {
+    for (const prefix of ['refs/', 'refs/tags/', 'refs/heads/', 'refs/remotes/']) {
+      await followSymrefChain(rt, roots, self, storeDirs, `${prefix}${ref}`, signal, {
         allowDirCollision: true,
         platform,
       })
     }
+    await followSymrefChain(rt, roots, self, storeDirs, `refs/remotes/${ref}/HEAD`, signal, {
+      allowDirCollision: true,
+      platform,
+    })
   }
 }
 
 const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, ref, signal, platform = process.platform } = {}) => {
   const seenStoreDirs = new Set()
   const uniqueStoreDirs = []
-  const visitedStores = new Set()
-  const visitedDirs = new Set()
-  const budget = { dirs: 0, symlinks: 0 }
-  const seenConfigFiles = new Set()
-  const configBudget = { count: 0 }
   for (const storeDir of storeDirs) {
-    signal?.throwIfAborted?.()
     const key = foldKey(storeDir, platform)
     if (seenStoreDirs.has(key)) continue
     seenStoreDirs.add(key)
     uniqueStoreDirs.push(storeDir)
+  }
+  const visitedStores = new Set()
+  const visitedDirs = new Set()
+  const budget = { dirs: 0, symlinks: 0, refReads: 0, deadline: Date.now() + GIT_STORE_SCAN_TIMEOUT_MS }
+  const seenConfigFiles = new Set()
+  const configBudget = { count: 0 }
+  for (const storeDir of uniqueStoreDirs) {
+    checkScanDeadline(budget, signal)
 
     // Enumerate all top-level entries of `$GIT_DIR` so arbitrary symlinks (`.git/EVIL`,
     // `.git/sharedindex.<oid>`, `.git/logs` symlink, etc.) are refused pre-spawn, and
     // recursively scan active subdirectories (skipping `modules`, `logs`, `hooks`,
     // `worktrees`, which read-only commands never walk unless referenced via a symref
-    // that `followSymrefChain` validates explicitly).
+    // that `followSymrefChain` validates explicitly across `[gitDir, commonDir]`).
     let topEntries
     try {
       topEntries = await readdir(storeDir, { withFileTypes: true })
@@ -1131,6 +1163,7 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
         await assertDirTreeReadable(rt, roots, self, full, visitedDirs, budget, signal, {
           allowedRoot: storeDir,
           storeDir,
+          storeDirs: uniqueStoreDirs,
           checkLooseSymrefs: entry.name === 'refs',
           platform,
         })
@@ -1165,6 +1198,21 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
   await assertRefPathReadable(rt, roots, self, uniqueStoreDirs, ref, signal, platform)
 }
 
+// Detects directories carrying Git's bare-repository discovery markers (`HEAD` plus
+// `objects`/`commondir` plus `refs`/`reftable`/`packed-refs`/`commondir`) so an
+// embedded bare repository inside a workspace can never bypass `preFenceGitRepo`.
+const hasBareGitMarkers = async (dirPath, platform) => {
+  const hasHead = await lstat(joinFor(dirPath, 'HEAD', platform)).then(() => true, () => false)
+  if (!hasHead) return false
+  const hasObjectsOrCommon = await lstat(joinFor(dirPath, 'objects', platform)).then(() => true, () => false)
+    || await lstat(joinFor(dirPath, 'commondir', platform)).then(() => true, () => false)
+  if (!hasObjectsOrCommon) return false
+  return await lstat(joinFor(dirPath, 'refs', platform)).then(() => true, () => false)
+    || await lstat(joinFor(dirPath, 'reftable', platform)).then(() => true, () => false)
+    || await lstat(joinFor(dirPath, 'packed-refs', platform)).then(() => true, () => false)
+    || await lstat(joinFor(dirPath, 'commondir', platform)).then(() => true, () => false)
+}
+
 // Mirrors Git's `is_git_directory()` check so an empty decoy `sub/.git` directory cannot
 // fool `preFenceGitRepo` into skipping validation of an enclosing ancestor `.git`.
 const isCompleteGitDir = async (gitDir, commonDir, platform) => {
@@ -1194,6 +1242,9 @@ const preFenceGitRepo = async (rt, roots, self, dir, signal, { ref, platform = p
   const discovered = []
   for (let cur = dir; ; ) {
     signal?.throwIfAborted?.()
+    if (await hasBareGitMarkers(cur, platform)) {
+      throw refused(STORE_OUTSIDE)
+    }
     const candidate = joinFor(cur, '.git', platform)
     let info
     try {
@@ -1278,6 +1329,7 @@ const preFenceGitRepo = async (rt, roots, self, dir, signal, { ref, platform = p
       signal?.throwIfAborted?.()
       if (cur === matchedRoot) break
       const hasParentGit = await lstat(joinFor(cur, '.git', platform)).then(() => true, () => false)
+        || await hasBareGitMarkers(cur, platform)
       if (hasParentGit) throw refused('That repository reaches outside the working folder')
       const parent = dirnameFor(cur, platform)
       if (parent === cur) break
@@ -1419,11 +1471,20 @@ const buildRefMap = (text) => {
 }
 
 const parseCommits = (text, refMap, headSha) => {
+  if (text === '') return []
+  const trimmed = text.endsWith('\0') ? text.slice(0, -1) : text
+  if (trimmed === '') return []
+  const fields = trimmed.split('\0')
+  if (fields.length % LOG_FIELD_COUNT !== 0) throw refused('git log returned malformed commit records')
   const commits = []
-  for (const record of text.split('\x1e')) {
-    const row = record.replace(/^\n+/, '')
-    if (row === '') continue
-    const [sha, short, parents, authorName, authorEmail, date, subject] = row.split('\x1f')
+  for (let index = 0; index < fields.length; index += LOG_FIELD_COUNT) {
+    const sha = fields[index]
+    const short = fields[index + 1]
+    const parents = fields[index + 2]
+    const authorName = fields[index + 3]
+    const authorEmail = fields[index + 4]
+    const date = fields[index + 5]
+    const subject = fields[index + 6]
     const mapped = refMap.get(sha)
     commits.push({
       sha,
@@ -1570,13 +1631,13 @@ async function gitLog(rt, body, signal, platform) {
   const author = checkFilter(body?.author, 'author')
   const { root, configOverrides, ceilingDirs } = await repoOf(rt, body, signal, { ref, platform })
   const opts = { configOverrides, ceilingDirs, signal }
-  const args = ['--topo-order', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
+  const args = ['-z', '--topo-order', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
   if (q !== undefined || author !== undefined) args.push('--fixed-strings')
   if (q !== undefined) args.push('-i', `--grep=${q}`)
   if (author !== undefined) args.push(`--author=${author}`)
   args.push(ref === 'all' ? '--all' : ref, '--')
   const [logOut, refMapText, headRaw] = await Promise.all([
-    logText(root, args, opts),
+    logText(root, args, ref, opts),
     runGit(root, 'for-each-ref', [`--format=${REF_MAP_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], 'quick', opts),
     tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', opts),
   ])
@@ -1602,7 +1663,7 @@ async function gitCommit(rt, body, signal, platform) {
   const [
     fullSha, short, parents, authorName, authorEmail, authorDate,
     committerName, committerEmail, committerDate, subject, ...bodyParts
-  ] = meta.split('\x1f')
+  ] = meta.split('\0')
   const files = parseNumstat(numstat)
   return {
     sha: fullSha,
@@ -1615,7 +1676,7 @@ async function gitCommit(rt, body, signal, platform) {
     committerEmail,
     committerDate,
     subject,
-    body: bodyParts.join('\x1f').replace(/^\s+/, '').replace(/\s+$/, ''),
+    body: bodyParts.join('\0').replace(/^\s+/, '').replace(/\s+$/, ''),
     files,
     stats: {
       files: files.length,
