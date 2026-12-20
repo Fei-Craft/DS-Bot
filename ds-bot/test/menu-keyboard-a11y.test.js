@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+
+const PLUGIN = fileURLToPath(new URL('..', import.meta.url))
+const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness'), 'package.json'))('jsdom')
 
 const code = await loadClientBundle(`
   export { MENU_ITEM_SELECTOR, focusFirstMenuItem, restoreFocus, stepMenuFocus } from './src/client/motion.js'
-  export { PopoverMenu, useAnchoredMenu, useInlineMenu } from './src/client/ui/popover.js'
+  export { useModalFocusTrap } from './src/client/overlay-hooks.js'
+  export { PopoverMenu, handleMenuTab, useAnchoredMenu, useInlineMenu } from './src/client/ui/popover.js'
   export { ContextMenu } from './src/client/context-menu.js'
   export { ImportMenu } from './src/client/cookie-import-ui.js'
 `)
@@ -597,4 +604,293 @@ test('ImportMenu scopes stepMenuFocus to menuRef or triggerRef so sibling inputs
   win.dispatch('keydown', triggerEv)
   assert.equal(triggerEv.prevented, true)
   assert.equal(doc.activeElement, firstItem)
+})
+
+function loadJsdomHarness() {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
+  const { window: win } = dom
+  const { document: doc } = win
+  const fake = makeStatefulReact()
+  const mod = { exports: {} }
+  const ReactDOM = { createPortal: node => node }
+  const fn = new Function(
+    'module', 'exports', 'require', 'document', 'window', 'Element', 'Node', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame',
+    code,
+  )
+  fn(
+    mod,
+    mod.exports,
+    id => (id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : fake.React),
+    doc,
+    win,
+    win.Element,
+    win.Node,
+    win.MutationObserver,
+    cb => { cb(); return 1 },
+    () => {},
+  )
+  const render = (Component, props, ...children) => fake.render(fake.React.createElement(Component, props, ...children))
+  const dispatchTab = (target, extra = {}) => {
+    const ev = new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...extra })
+    if (extra.keyCode !== undefined) Object.defineProperty(ev, 'keyCode', { value: extra.keyCode })
+    target.dispatchEvent(ev)
+    return ev
+  }
+  const dispatchKey = (target, key, extra = {}) => {
+    const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra })
+    if (extra.keyCode !== undefined) Object.defineProperty(ev, 'keyCode', { value: extra.keyCode })
+    target.dispatchEvent(ev)
+    return ev
+  }
+  return { dom, win, doc, exports: mod.exports, render, dispatchTab, dispatchKey, cleanup: () => dom.window.close() }
+}
+
+test('CJK IME composition (isComposing / keyCode 229) is ignored by stepMenuFocus, handleMenuTab, ContextMenu, SectionMenu, and AgentMenu', () => {
+  const { exports: { stepMenuFocus, handleMenuTab, ContextMenu }, render, doc, win } = loadHarness()
+  const triggerEl = makeFakeElement({ tagName: 'BUTTON', doc })
+  const searchInput = makeFakeElement({ tagName: 'INPUT', doc })
+  const firstItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
+  const secondItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
+  const menuEl = makeFakeElement({ tagName: 'DIV', role: 'menu', doc, children: [searchInput, firstItem, secondItem] })
+
+  // stepMenuFocus ignores ArrowDown/ArrowUp/Home/End during IME composition (with or without trigger).
+  doc.activeElement = searchInput
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+      const ev = makeKeyEvent(key, extra)
+      assert.equal(stepMenuFocus(menuEl, ev), false)
+      assert.equal(ev.prevented, false)
+      assert.equal(doc.activeElement, searchInput)
+    }
+  }
+
+  // handleMenuTab ignores Tab during IME composition.
+  let dismissed = 0
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+    const ev = makeKeyEvent('Tab', extra)
+    assert.equal(handleMenuTab(menuEl, triggerEl, ev, () => { dismissed += 1 }), false)
+    assert.equal(ev.prevented, false)
+    assert.equal(dismissed, 0)
+    assert.equal(doc.activeElement, searchInput)
+  }
+
+  // ContextMenu, SectionMenu, and AgentMenu ignore Tab during IME composition.
+  const bot = { id: 'b1', name: 'Writer', createdAt: 1 }
+  const agent = { id: 'a1', name: 'Agent', pinned: false }
+  const section = { id: 'sec1', name: 'Work', color: 'blue' }
+  const roster = {
+    bots: [bot],
+    rooms: [],
+    byId: { b1: bot },
+    roomsById: {},
+    agentsById: { a1: agent },
+    mainBotIds: [],
+    sections: [section],
+  }
+  const useWork = selector => selector({ waiting: {} })
+
+  for (const menu of [
+    { kind: 'bot', id: 'b1', x: 10, y: 10 },
+    { kind: 'section', id: 'sec1', x: 10, y: 10 },
+    { kind: 'agent', id: 'a1', x: 10, y: 10 },
+  ]) {
+    let closed = 0
+    const actions = { closeMenu() { closed += 1 }, reportError() {}, setFlags() {}, markUnread() {}, removeAgent() {}, saveSection() {}, deleteSection() {}, beginSectionRename() {}, openNewChat() {}, reorderSections() {} }
+    doc.activeElement = triggerEl
+    const tree = render(ContextMenu, { menu, roster, actions, useWork, leaving: false })
+    const menuNode = findAll(tree, n => n.props?.role === 'menu')[0]
+    menuNode.props.ref.current = menuEl
+    doc.activeElement = firstItem
+
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      const ev = makeKeyEvent('Tab', extra)
+      win.dispatch('keydown', ev)
+      assert.equal(closed, 0, `${menu.kind} must not close on Tab during IME composition`)
+      assert.equal(doc.activeElement, firstItem)
+    }
+
+    // Normal Tab still closes and restores trigger focus.
+    const normalTab = makeKeyEvent('Tab')
+    win.dispatch('keydown', normalTab)
+    assert.equal(closed, 1, `${menu.kind} should close on non-composing Tab`)
+    assert.equal(doc.activeElement, triggerEl)
+  }
+})
+
+test('JSDOM: handleMenuTab navigates FolderMenu Done button and typeView controls before exiting menu', () => {
+  const { doc, exports: { handleMenuTab }, dispatchTab, cleanup } = loadJsdomHarness()
+  try {
+    const trigger = doc.createElement('button')
+    trigger.textContent = 'Folder'
+    const menu = doc.createElement('div')
+    menu.setAttribute('role', 'menu')
+
+    const multiSwitch = doc.createElement('button')
+    multiSwitch.setAttribute('role', 'switch')
+    multiSwitch.textContent = 'Multiple'
+
+    const doneBtn = doc.createElement('button')
+    doneBtn.className = 'bt-folder-mode-done'
+    doneBtn.textContent = 'Done'
+
+    const folderA = doc.createElement('button')
+    folderA.setAttribute('role', 'menuitemcheckbox')
+    folderA.textContent = 'Folder A'
+
+    const folderB = doc.createElement('button')
+    folderB.setAttribute('role', 'menuitemcheckbox')
+    folderB.textContent = 'Folder B'
+
+    menu.append(multiSwitch, doneBtn, folderA, folderB)
+    doc.body.append(trigger, menu)
+
+    let dismissed = 0
+    const onDismiss = () => { dismissed += 1 }
+    const tabFrom = (el, extra = {}) => {
+      el.focus()
+      const ev = dispatchTab(el, extra)
+      handleMenuTab(menu, trigger, ev, onDismiss)
+      return ev
+    }
+
+    // Switch -> Done (non-menuitem neighbor keeps menu open).
+    let ev = tabFrom(multiSwitch)
+    assert.equal(ev.defaultPrevented, true)
+    assert.equal(dismissed, 0)
+    assert.equal(doc.activeElement, doneBtn)
+
+    // Done -> Folder A (does NOT close menu!).
+    ev = tabFrom(doneBtn)
+    assert.equal(ev.defaultPrevented, true)
+    assert.equal(dismissed, 0)
+    assert.equal(doc.activeElement, folderA)
+
+    // Shift+Tab from Folder A -> Done -> Switch.
+    ev = tabFrom(folderA, { shiftKey: true })
+    assert.equal(ev.defaultPrevented, true)
+    assert.equal(dismissed, 0)
+    assert.equal(doc.activeElement, doneBtn)
+
+    ev = tabFrom(doneBtn, { shiftKey: true })
+    assert.equal(ev.defaultPrevented, true)
+    assert.equal(dismissed, 0)
+    assert.equal(doc.activeElement, multiSwitch)
+
+    // Tab from Folder A (next neighbor is also a menuitem) exits menu and restores trigger focus.
+    ev = tabFrom(folderA)
+    assert.equal(ev.defaultPrevented, false)
+    assert.equal(dismissed, 1)
+    assert.equal(doc.activeElement, trigger)
+
+    // FolderMenu typeView: Back -> input -> Use this folder -> exits at boundaries.
+    const typeMenu = doc.createElement('div')
+    typeMenu.setAttribute('role', 'menu')
+    const backBtn = doc.createElement('button')
+    backBtn.className = 'bt-folder-back'
+    const pathInput = doc.createElement('input')
+    const useBtn = doc.createElement('button')
+    useBtn.className = 'bt-folder-use'
+    typeMenu.append(backBtn, pathInput, useBtn)
+    doc.body.append(typeMenu)
+
+    dismissed = 0
+    backBtn.focus()
+    ev = dispatchTab(backBtn)
+    handleMenuTab(typeMenu, trigger, ev, onDismiss)
+    assert.equal(doc.activeElement, pathInput)
+    assert.equal(dismissed, 0)
+
+    ev = dispatchTab(pathInput)
+    handleMenuTab(typeMenu, trigger, ev, onDismiss)
+    assert.equal(doc.activeElement, useBtn)
+    assert.equal(dismissed, 0)
+
+    // Tab at last control in typeView dismisses and restores trigger.
+    ev = dispatchTab(useBtn)
+    handleMenuTab(typeMenu, trigger, ev, onDismiss)
+    assert.equal(dismissed, 1)
+    assert.equal(doc.activeElement, trigger)
+  } finally {
+    cleanup()
+  }
+})
+
+test('JSDOM: open useAnchoredMenu inside a Dialog with useModalFocusTrap handles Tab priority and IME cleanly', () => {
+  const { doc, exports: { useAnchoredMenu, useModalFocusTrap }, render, dispatchTab, cleanup } = loadJsdomHarness()
+  try {
+    const dialog = doc.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    const prevBtn = doc.createElement('button')
+    prevBtn.textContent = 'Previous'
+    const triggerBtn = doc.createElement('button')
+    triggerBtn.textContent = 'Choose model'
+    const nextBtn = doc.createElement('button')
+    nextBtn.textContent = 'Next'
+    dialog.append(prevBtn, triggerBtn, nextBtn)
+
+    const menuEl = doc.createElement('div')
+    menuEl.setAttribute('role', 'menu')
+    const searchInput = doc.createElement('input')
+    searchInput.type = 'search'
+    const optAlpha = doc.createElement('button')
+    optAlpha.setAttribute('role', 'menuitemradio')
+    optAlpha.textContent = 'Alpha'
+    const optBeta = doc.createElement('button')
+    optBeta.setAttribute('role', 'menuitemradio')
+    optBeta.textContent = 'Beta'
+    menuEl.append(searchInput, optAlpha, optBeta)
+    doc.body.append(dialog)
+
+    const dismissed = []
+    let menuApi
+    function ModalWithMenu() {
+      const dialogRef = { current: dialog }
+      useModalFocusTrap(dialogRef, true)
+      menuApi = useAnchoredMenu(240, 'right', reason => dismissed.push(reason))
+      menuApi.button.current = triggerBtn
+      if (menuApi.isOpen) {
+        if (!menuEl.isConnected) doc.body.append(menuEl)
+        menuApi.menu.current = menuEl
+      } else {
+        if (menuEl.isConnected) menuEl.remove()
+        menuApi.menu.current = null
+      }
+      return null
+    }
+
+    render(ModalWithMenu, {})
+    triggerBtn.focus()
+
+    // Open menu and place focus in embedded search input.
+    menuApi.open()
+    render(ModalWithMenu, {})
+    render(ModalWithMenu, {})
+    assert.equal(menuApi.isOpen, true)
+    searchInput.focus()
+    assert.equal(doc.activeElement, searchInput)
+
+    // CJK IME Tab in search input is ignored by both useModalFocusTrap and handleMenuTab.
+    const imeEv = dispatchTab(searchInput, { isComposing: true })
+    assert.equal(imeEv.defaultPrevented, false)
+    assert.equal(doc.activeElement, searchInput)
+    assert.equal(menuApi.isOpen, true)
+
+    // Normal Tab from search input moves to first menu item (menu wins over modal trap).
+    const tabToItem = dispatchTab(searchInput)
+    render(ModalWithMenu, {})
+    assert.equal(tabToItem.defaultPrevented, true)
+    assert.equal(menuApi.isOpen, true)
+    assert.equal(doc.activeElement, optAlpha)
+
+    // Tab from menu item dismisses menu, restores trigger, and modal trap advances to nextBtn.
+    const tabOut = dispatchTab(optAlpha)
+    render(ModalWithMenu, {})
+    assert.equal(tabOut.defaultPrevented, true)
+    assert.equal(menuApi.isOpen, false)
+    assert.deepEqual(dismissed, ['tab'])
+    assert.equal(doc.activeElement, nextBtn)
+  } finally {
+    cleanup()
+  }
 })

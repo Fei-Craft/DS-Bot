@@ -44456,7 +44456,7 @@ function restoreFocus(el) {
   if (el && el.isConnected !== false) el.focus?.({ preventScroll: true });
 }
 function stepMenuFocus(menu, event, trigger) {
-  if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
+  if (!menu || event.isComposing || event.keyCode === 229 || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
   const items = Array.from(menu.querySelectorAll(MENU_ITEM_SELECTOR));
   if (items.length === 0) return false;
   const target = document.activeElement;
@@ -47964,10 +47964,11 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       });
     };
     const onKeyDown = (event) => {
-      if (event.key !== "Tab") return;
-      if (hasHigherModalThan(container, doc)) return;
+      if (!isTabKey(event) || hasHigherModalThan(container, doc) || container.querySelector?.(".bt-tour-layer:not([data-leaving])")) return;
+      const { handled, dismissed } = dispatchMenuTab(event);
+      if (handled || event.defaultPrevented) return;
       sync2();
-      const controls2 = collectFocusableControls(allowedRoots, doc);
+      const controls2 = collectFocusableControls(allowedRoots, doc).filter((c) => !dismissed.some((el) => el === c || el.contains?.(c)));
       event.preventDefault();
       event.stopPropagation();
       if (controls2.length === 0) {
@@ -48036,94 +48037,87 @@ function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? nu
   }
   return true;
 }
-var topEscapeLayer = () => {
-  let top = null;
-  for (const layer of escapeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer;
-  }
-  return top;
-};
+var topOf = (stack) => stack.reduce((t2, l) => !t2 || l.priority >= t2.priority ? l : t2, null);
 function topEscapePriority() {
-  const top = topEscapeLayer();
-  return top === null ? -Infinity : top.priority;
+  return topOf(escapeLayers)?.priority ?? -Infinity;
 }
 var isEscapeEvent = (event) => !event.defaultPrevented && event.key === "Escape" && !event.isComposing && event.keyCode !== 229;
-var onCaptureEscapeKey = (event) => {
+var runEscape = (event, minPriority) => {
   if (!isEscapeEvent(event)) return;
-  const top = topEscapeLayer();
-  if (!top || top.priority < CAPTURE_ESCAPE_MIN_PRIORITY) return;
+  const top = topOf(escapeLayers);
+  if (!top || top.priority < minPriority) return;
   event.preventDefault?.();
   event.stopPropagation?.();
   top.ref.current();
 };
-var onBubbleEscapeKey = (event) => {
-  if (!isEscapeEvent(event)) return;
-  const top = topEscapeLayer();
-  if (!top) return;
-  event.preventDefault?.();
-  event.stopPropagation?.();
-  top.ref.current();
-};
+var onCaptureEscapeKey = (event) => runEscape(event, CAPTURE_ESCAPE_MIN_PRIORITY);
+var onBubbleEscapeKey = (event) => runEscape(event, -Infinity);
 var listening = false;
 var captureTarget = null;
 var attachEscapeListeners = () => {
   if (listening) return;
   listening = true;
   captureTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
-  if (captureTarget) captureTarget.addEventListener("keydown", onCaptureEscapeKey, true);
-  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("keydown", onBubbleEscapeKey, false);
-  }
+  captureTarget?.addEventListener("keydown", onCaptureEscapeKey, true);
+  if (typeof window !== "undefined") window.addEventListener?.("keydown", onBubbleEscapeKey, false);
 };
 var detachEscapeListeners = () => {
   if (!listening) return;
   listening = false;
-  if (captureTarget) captureTarget.removeEventListener("keydown", onCaptureEscapeKey, true);
+  captureTarget?.removeEventListener("keydown", onCaptureEscapeKey, true);
   captureTarget = null;
-  if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-    window.removeEventListener("keydown", onBubbleEscapeKey, false);
-  }
+  if (typeof window !== "undefined") window.removeEventListener?.("keydown", onBubbleEscapeKey, false);
 };
-function useEscape(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react6.useRef)(onClose);
-  ref.current = onClose;
+function useStackLayer(stack, fn2, active, priority = 0, onFirst, onEmpty) {
+  const ref = (0, import_react6.useRef)(fn2);
+  ref.current = fn2;
   (0, import_react6.useEffect)(() => {
     if (!active) return void 0;
     const layer = { ref, priority };
-    if (escapeLayers.length === 0) attachEscapeListeners();
-    escapeLayers.push(layer);
+    if (stack.length === 0) onFirst?.();
+    stack.push(layer);
     return () => {
-      const index = escapeLayers.indexOf(layer);
-      if (index !== -1) escapeLayers.splice(index, 1);
-      if (escapeLayers.length === 0) detachEscapeListeners();
+      const i = stack.indexOf(layer);
+      if (i !== -1) stack.splice(i, 1);
+      if (stack.length === 0) onEmpty?.();
     };
   }, [active, priority]);
+}
+function useEscape(onClose, active = true, { priority = 0 } = {}) {
+  useStackLayer(escapeLayers, onClose, active, priority, attachEscapeListeners, detachEscapeListeners);
 }
 var closeLayers = [];
 function hasCloseLayer() {
   return closeLayers.length > 0;
 }
 function closeTopCloseLayer() {
-  let top = null;
-  for (const layer of closeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer;
-  }
+  const top = topOf(closeLayers);
   if (!top) return false;
   top.ref.current?.();
   return true;
 }
 function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react6.useRef)(onClose);
-  ref.current = onClose;
-  (0, import_react6.useEffect)(() => {
-    if (!active) return void 0;
-    const layer = { ref, priority };
-    closeLayers.push(layer);
-    return () => {
-      const index = closeLayers.indexOf(layer);
-      if (index !== -1) closeLayers.splice(index, 1);
-    };
-  }, [active, priority]);
+  useStackLayer(closeLayers, onClose, active, priority);
+}
+var menuTabLayers = [];
+var isTabKey = (e) => !e.defaultPrevented && e.key === "Tab" && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey;
+function dispatchMenuTab(event) {
+  if (!isTabKey(event) || !menuTabLayers.length) return { handled: false, dismissed: [] };
+  const r = menuTabLayers[menuTabLayers.length - 1]?.ref.current?.(event);
+  return event.defaultPrevented ? { handled: true, dismissed: [] } : { handled: false, dismissed: r?.dismissed ?? [] };
+}
+var onBubbleMenuTab = (e) => {
+  dispatchMenuTab(e);
+};
+function useMenuTab(onTab, active = true) {
+  useStackLayer(
+    menuTabLayers,
+    onTab,
+    active,
+    0,
+    () => window?.addEventListener?.("keydown", onBubbleMenuTab, false),
+    () => window?.removeEventListener?.("keydown", onBubbleMenuTab, false)
+  );
 }
 
 // src/client/ui/scroll-fade.js
@@ -50845,22 +50839,42 @@ var import_react16 = require("react");
 var import_react_dom5 = require("react-dom");
 var MENU_EXIT_MS2 = 120;
 function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
-  if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false;
-  const active = typeof document === "undefined" ? null : document.activeElement;
+  if (!isTabKey(event)) return false;
+  const doc = menuEl?.ownerDocument ?? (typeof document === "undefined" ? null : document);
+  const active = doc?.activeElement ?? null;
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)));
   const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)));
-  if (!event.shiftKey && inMenu && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
-    const first = menuEl.querySelector?.(MENU_ITEM_SELECTOR);
-    if (first) {
+  if (inMenu) {
+    const isItem = (el) => Boolean(el && (typeof el.matches === "function" ? el.matches(MENU_ITEM_SELECTOR) : Array.from(menuEl.querySelectorAll?.(MENU_ITEM_SELECTOR) ?? []).includes(el)));
+    const controls2 = collectFocusableControls([menuEl], doc).filter((el) => el !== menuEl);
+    const idx = controls2.indexOf(active);
+    const neighbor = idx !== -1 ? controls2[idx + (event.shiftKey ? -1 : 1)] : !event.shiftKey && (active.tagName === "INPUT" || active.tagName === "TEXTAREA") ? menuEl.querySelector?.(MENU_ITEM_SELECTOR) : null;
+    if (neighbor && (idx === -1 || !isItem(active) || !isItem(neighbor))) {
       event.preventDefault();
       event.stopPropagation();
-      first.focus?.({ preventScroll: true });
+      neighbor.focus?.({ preventScroll: true });
       return true;
     }
   }
   if (inMenu || inTrigger) restoreFocus(triggerEl);
   onDismiss();
-  return true;
+  return { dismissed: menuEl ? [menuEl] : [] };
+}
+function useMenuKeyboard(isOpen, menu, button, onTabDismiss, onEscDismiss) {
+  (0, import_react16.useEffect)(() => {
+    if (!isOpen) return void 0;
+    focusFirstMenuItem(menu.current);
+    const onKey = (event) => {
+      stepMenuFocus(menu.current, event, button.current);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [isOpen, menu, button]);
+  useMenuTab((event) => handleMenuTab(menu.current, button.current, event, onTabDismiss), isOpen);
+  useEscape(() => {
+    onEscDismiss();
+    restoreFocus(button.current);
+  }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
 }
 function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const [anchor, setAnchor] = (0, import_react16.useState)(null);
@@ -50883,16 +50897,9 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   };
   (0, import_react16.useEffect)(() => {
     if (!isOpen) return void 0;
-    focusFirstMenuItem(menu.current);
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return;
       dismiss("outside");
-    };
-    const onKey = (event) => {
-      stepMenuFocus(menu.current, event, button.current);
-    };
-    const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, () => dismiss("tab"));
     };
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return;
@@ -50900,20 +50907,13 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
       if (target === document || target === document.scrollingElement || target.contains(button.current)) dismiss("scroll");
     };
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("keydown", onTab);
     window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("keydown", onTab);
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [isOpen]);
-  useEscape(() => {
-    dismiss("escape");
-    restoreFocus(button.current);
-  }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
+  useMenuKeyboard(isOpen, menu, button, () => dismiss("tab"), () => dismiss("escape"));
   const open = () => setAnchor({});
   (0, import_react16.useLayoutEffect)(() => {
     if (anchor === null || !button.current) return;
@@ -50935,29 +50935,13 @@ function useInlineMenu() {
   const close = () => setOpen(false);
   (0, import_react16.useEffect)(() => {
     if (!isOpen) return void 0;
-    focusFirstMenuItem(menu.current);
     const onDown = (event) => {
       if (!root.current?.contains(event.target)) close();
     };
-    const onKey = (event) => {
-      stepMenuFocus(menu.current, event, button.current);
-    };
-    const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, close);
-    };
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("keydown", onTab);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("keydown", onTab);
-    };
+    return () => window.removeEventListener("mousedown", onDown);
   }, [isOpen]);
-  useEscape(() => {
-    close();
-    restoreFocus(button.current);
-  }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
+  useMenuKeyboard(isOpen, menu, button, close, close);
   return { isOpen, root, button, menu, open: () => setOpen(true), close };
 }
 function Collapse({ open, children }) {
@@ -120905,6 +120889,42 @@ function renderSectionSubmenu(entry, roster, actions, sub2, leaving, onError) {
 }
 var useNullWork = () => "null";
 var useNullSessions = () => null;
+function useMenuPlace(ref, menu, tick) {
+  const [place, setPlace] = (0, import_react138.useState)({ left: menu.x, top: menu.y });
+  (0, import_react138.useLayoutEffect)(() => {
+    const box = ref.current?.getBoundingClientRect();
+    if (!box) return;
+    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
+  }, [menu.x, menu.y, tick, ref]);
+  return place;
+}
+function useContextMenuKeyboard({ menuRef, triggerRef, active, sub: sub2 = null, onClose }) {
+  const refs = (0, import_react138.useRef)({ onClose, sub: sub2 });
+  refs.current = { onClose, sub: sub2 };
+  (0, import_react138.useEffect)(() => {
+    if (!active) return void 0;
+    focusFirstMenuItem(menuRef.current);
+    const onKey = (event) => {
+      const s = refs.current.sub;
+      if (s?.handleKey(event)) return;
+      if (stepMenuFocus(menuRef.current, event, triggerRef.current) && document.activeElement !== s?.triggerRef?.current) s?.closeNow(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active, menuRef, triggerRef]);
+  useMenuTab((event) => {
+    if (event.key !== "Tab" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return null;
+    const doc = menuRef.current?.ownerDocument ?? (typeof document === "undefined" ? null : document);
+    const activeEl = doc?.activeElement ?? null;
+    const s = refs.current.sub;
+    const subEl = s?.subRef?.current ?? null;
+    const has2 = (root) => Boolean(activeEl && root && (activeEl === root || root.contains?.(activeEl)));
+    s?.closeNow(false);
+    if (has2(menuRef.current) || has2(subEl) || has2(triggerRef.current)) restoreFocus(triggerRef.current);
+    refs.current.onClose();
+    return { dismissed: [menuRef.current, subEl].filter(Boolean) };
+  }, active);
+}
 function transcriptOf(list, id, name, hiddenTurns = []) {
   const outline2 = list?.projectionsBySession?.[id]?.values?.turnOutline ?? list?.byId?.[id]?.projectionValues?.turnOutline;
   if (!Array.isArray(outline2)) return "";
@@ -120924,45 +120944,19 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     restoreFocus(trigger.current);
   }, !leaving, { priority: ESCAPE_PRIORITY.MENU });
   const [armedDelete, setArmedDelete] = (0, import_react138.useState)(false);
-  const [place, setPlace] = (0, import_react138.useState)({ left: menu.x, top: menu.y });
   const tick = useViewport();
+  const place = useMenuPlace(ref, menu, tick);
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
   const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
+  useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving && !isSpecial, sub: sub2, onClose: actions.closeMenu });
   (0, import_react138.useEffect)(() => {
     if (leaving) return void 0;
-    if (!isSpecial) focusFirstMenuItem(ref.current);
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
     };
-    const onKey = (event) => {
-      if (sub2.handleKey(event)) return;
-      if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
-        sub2.closeNow(false);
-      }
-    };
-    const onTab = (event) => {
-      if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      const active = typeof document === "undefined" ? null : document.activeElement;
-      const inMenu = Boolean(active && (active === ref.current || ref.current?.contains?.(active) || active === sub2.subRef.current || sub2.subRef.current?.contains?.(active) || active.closest?.(".bt-menu")));
-      const inTrigger = Boolean(active && trigger.current && (active === trigger.current || trigger.current.contains?.(active)));
-      if (!isSpecial) sub2.closeNow(false);
-      if (inMenu || inTrigger) restoreFocus(trigger.current);
-      actions.closeMenu();
-    };
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("keydown", onTab);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("keydown", onTab);
-    };
-  }, [isSpecial, leaving]);
-  (0, import_react138.useLayoutEffect)(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [leaving]);
   const bot = isSpecial ? void 0 : roster.byId[menu.id];
   const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
   const useReadWork = useWork ?? useNullWork;
@@ -120974,8 +120968,8 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     sessionsRef.current = list;
     return null;
   });
-  if (menu.kind === "agent" || menu.kind === "agent-session") return (0, import_react138.createElement)(AgentMenu, { menu, roster, actions, leaving });
-  if (menu.kind === "section" || menu.kind === "section-add") return (0, import_react138.createElement)(SectionMenu, { menu, roster, actions, leaving });
+  if (menu.kind === "agent" || menu.kind === "agent-session") return (0, import_react138.createElement)(AgentMenu, { menu, roster, actions, leaving, triggerRef: trigger });
+  if (menu.kind === "section" || menu.kind === "section-add") return (0, import_react138.createElement)(SectionMenu, { menu, roster, actions, leaving, triggerRef: trigger });
   const entry = bot ?? room2;
   if (entry === void 0) return null;
   const isMainBot2 = isMainOf(roster, menu.id);
@@ -121063,26 +121057,13 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   );
   return hasSectionSubmenu ? (0, import_react138.createElement)(import_react138.Fragment, null, mainMenu, renderSectionSubmenu(entry, roster, actions, sub2, leaving, (error) => actions.reportError(error, "menu"))) : mainMenu;
 }
-function SectionMenu({ menu, roster, actions, leaving }) {
+function SectionMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = (0, import_react138.useRef)(null);
-  const trigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const localTrigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const trigger = triggerRef ?? localTrigger;
   const colorHeadingId = (0, import_react138.useId)();
-  (0, import_react138.useEffect)(() => {
-    if (leaving) return void 0;
-    focusFirstMenuItem(ref.current);
-    const onKey = (event) => {
-      stepMenuFocus(ref.current, event, trigger.current);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [leaving]);
-  const [place, setPlace] = (0, import_react138.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
-  (0, import_react138.useLayoutEffect)(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving, onClose: actions.closeMenu });
+  const place = useMenuPlace(ref, menu, useViewport());
   const sections = roster.sections ?? [];
   const index = sections.findIndex((sec2) => sec2.id === menu.id);
   const sec = sections[index];
@@ -121222,37 +121203,14 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     }, (0, import_react138.createElement)(TrashIcon), (0, import_react138.createElement)("span", { className: "bt-menu-label" }, t("Ungroup section")))
   );
 }
-function AgentMenu({ menu, roster, actions, leaving }) {
+function AgentMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = (0, import_react138.useRef)(null);
-  const trigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
-  const [place, setPlace] = (0, import_react138.useState)({ left: menu.x, top: menu.y });
+  const localTrigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const trigger = triggerRef ?? localTrigger;
   const tick = useViewport();
+  const place = useMenuPlace(ref, menu, tick);
   const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick });
-  (0, import_react138.useEffect)(() => {
-    if (leaving) return void 0;
-    focusFirstMenuItem(ref.current);
-    const onKey = (event) => {
-      if (sub2.handleKey(event)) return;
-      if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
-        sub2.closeNow(false);
-      }
-    };
-    const onTab = (event) => {
-      if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      sub2.closeNow(false);
-    };
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("keydown", onTab);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("keydown", onTab);
-    };
-  }, [leaving]);
-  (0, import_react138.useLayoutEffect)(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving, sub: sub2, onClose: actions.closeMenu });
   const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
   if (agent === void 0) return null;
   const moveEntry = menu.kind === "agent" ? sectionMoveEntry(agent, roster, actions) : null;

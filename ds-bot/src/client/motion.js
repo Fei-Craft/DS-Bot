@@ -648,7 +648,7 @@ export function restoreFocus(el) {
 
 // Moves keyboard focus through enabled menu items on ArrowDown, ArrowUp, Home and End.
 export function stepMenuFocus(menu, event, trigger) {
-  if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
+  if (!menu || event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
   const items = Array.from(menu.querySelectorAll(MENU_ITEM_SELECTOR))
   if (items.length === 0) return false
   const target = document.activeElement

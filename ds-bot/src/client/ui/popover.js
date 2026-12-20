@@ -4,7 +4,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MENU_ITEM_SELECTOR, SPRING_SLIDE, focusFirstMenuItem, restoreFocus, stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
-import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, collectFocusableControls, isTabKey, useEscape, useMenuTab } from '../overlay-hooks.js'
 import { registerPopupOwner } from '../popup-ownership.js'
 import { measureScrollFade, useScrollFade } from './scroll-fade.js'
 
@@ -13,26 +13,41 @@ export { measureScrollFade, useScrollFade }
 
 export const MENU_EXIT_MS = 120
 
-// Handles Tab inside an open menu: moving forward from an embedded filter input lands
-// on the first enabled menu item; otherwise dismisses the menu and restores trigger focus
-// without preventDefault so sequential tabbing continues in logical DOM order.
-function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
-  if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false
-  const active = typeof document === 'undefined' ? null : document.activeElement
+export function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
+  if (!isTabKey(event)) return false
+  const doc = menuEl?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
+  const active = doc?.activeElement ?? null
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)))
   const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)))
-  if (!event.shiftKey && inMenu && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
-    const first = menuEl.querySelector?.(MENU_ITEM_SELECTOR)
-    if (first) {
+  if (inMenu) {
+    const isItem = (el) => Boolean(el && (typeof el.matches === 'function' ? el.matches(MENU_ITEM_SELECTOR) : Array.from(menuEl.querySelectorAll?.(MENU_ITEM_SELECTOR) ?? []).includes(el)))
+    const controls = collectFocusableControls([menuEl], doc).filter(el => el !== menuEl)
+    const idx = controls.indexOf(active)
+    const neighbor = idx !== -1
+      ? controls[idx + (event.shiftKey ? -1 : 1)]
+      : (!event.shiftKey && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') ? menuEl.querySelector?.(MENU_ITEM_SELECTOR) : null)
+    if (neighbor && (idx === -1 || !isItem(active) || !isItem(neighbor))) {
       event.preventDefault()
       event.stopPropagation()
-      first.focus?.({ preventScroll: true })
+      neighbor.focus?.({ preventScroll: true })
       return true
     }
   }
   if (inMenu || inTrigger) restoreFocus(triggerEl)
   onDismiss()
-  return true
+  return { dismissed: menuEl ? [menuEl] : [] }
+}
+
+function useMenuKeyboard(isOpen, menu, button, onTabDismiss, onEscDismiss) {
+  useEffect(() => {
+    if (!isOpen) return undefined
+    focusFirstMenuItem(menu.current)
+    const onKey = (event) => { stepMenuFocus(menu.current, event, button.current) }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [isOpen, menu, button])
+  useMenuTab((event) => handleMenuTab(menu.current, button.current, event, onTabDismiss), isOpen)
+  useEscape(() => { onEscDismiss(); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
 }
 
 // A menu that opens under its trigger, or above when the window has no room below.
@@ -55,16 +70,9 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
   }
   useEffect(() => {
     if (!isOpen) return undefined
-    focusFirstMenuItem(menu.current)
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return
       dismiss('outside')
-    }
-    const onKey = (event) => {
-      stepMenuFocus(menu.current, event, button.current)
-    }
-    const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, () => dismiss('tab'))
     }
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return
@@ -72,17 +80,13 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
       if (target === document || target === document.scrollingElement || target.contains(button.current)) dismiss('scroll')
     }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('keydown', onTab)
     window.addEventListener('scroll', onScroll, true)
     return () => {
       window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('keydown', onTab)
       window.removeEventListener('scroll', onScroll, true)
     }
   }, [isOpen])
-  useEscape(() => { dismiss('escape'); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
+  useMenuKeyboard(isOpen, menu, button, () => dismiss('tab'), () => dismiss('escape'))
   const open = () => setAnchor({})
   useLayoutEffect(() => {
     if (anchor === null || !button.current) return
@@ -108,24 +112,11 @@ export function useInlineMenu() {
   const close = () => setOpen(false)
   useEffect(() => {
     if (!isOpen) return undefined
-    focusFirstMenuItem(menu.current)
     const onDown = (event) => { if (!root.current?.contains(event.target)) close() }
-    const onKey = (event) => {
-      stepMenuFocus(menu.current, event, button.current)
-    }
-    const onTab = (event) => {
-      handleMenuTab(menu.current, button.current, event, close)
-    }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('keydown', onTab)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('keydown', onTab)
-    }
+    return () => window.removeEventListener('mousedown', onDown)
   }, [isOpen])
-  useEscape(() => { close(); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
+  useMenuKeyboard(isOpen, menu, button, close, close)
   return { isOpen, root, button, menu, open: () => setOpen(true), close }
 }
 

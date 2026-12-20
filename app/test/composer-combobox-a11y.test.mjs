@@ -254,6 +254,19 @@ test('Composer textarea exposes full ARIA combobox semantics synced with Compose
   assert.equal(options[0].props.id, composerOptionId(listbox.props.id, 0))
   assert.equal(options[1].props.id, composerOptionId(listbox.props.id, 1))
 
+  // IME composition (isComposing / keyCode 229) must not hijack ArrowDown, Tab, Enter, or Escape.
+  for (const extra of [{ isComposing: true }, { nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
+    for (const key of ['ArrowDown', 'Tab', 'Enter', 'Escape']) {
+      let imePrevented = false
+      textarea.props.onKeyDown({ key, ...extra, preventDefault() { imePrevented = true }, stopPropagation() {} })
+      assert.equal(imePrevented, false, `Composer must not intercept ${key} during IME composition`)
+    }
+  }
+  tree = render()
+  textarea = findAll(tree, n => n.type === 'textarea')[0]
+  assert.equal(textarea.props['aria-expanded'], true)
+  assert.equal(textarea.props['aria-activedescendant'], options[0].props.id)
+
   // ArrowDown advances active option and updates aria-activedescendant to option 1.
   let prevented = false
   textarea.props.onKeyDown({ key: 'ArrowDown', preventDefault() { prevented = true }, stopPropagation() {} })

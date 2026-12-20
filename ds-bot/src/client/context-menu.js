@@ -5,7 +5,7 @@ import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
 import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, ChevronDownIcon, PeopleIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
-import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape, useMenuTab } from './overlay-hooks.js'
 import { focusFirstMenuItem, restoreFocus, stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -220,6 +220,45 @@ function renderSectionSubmenu(entry, roster, actions, sub, leaving, onError) {
 const useNullWork = () => 'null'
 const useNullSessions = () => null
 
+function useMenuPlace(ref, menu, tick) {
+  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
+  useLayoutEffect(() => {
+    const box = ref.current?.getBoundingClientRect()
+    if (!box) return
+    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
+  }, [menu.x, menu.y, tick, ref])
+  return place
+}
+
+function useContextMenuKeyboard({ menuRef, triggerRef, active, sub = null, onClose }) {
+  const refs = useRef({ onClose, sub })
+  refs.current = { onClose, sub }
+  useEffect(() => {
+    if (!active) return undefined
+    focusFirstMenuItem(menuRef.current)
+    const onKey = (event) => {
+      const s = refs.current.sub
+      if (s?.handleKey(event)) return
+      if (stepMenuFocus(menuRef.current, event, triggerRef.current) && document.activeElement !== s?.triggerRef?.current) s?.closeNow(false)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [active, menuRef, triggerRef])
+
+  useMenuTab((event) => {
+    if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return null
+    const doc = menuRef.current?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
+    const activeEl = doc?.activeElement ?? null
+    const s = refs.current.sub
+    const subEl = s?.subRef?.current ?? null
+    const has = (root) => Boolean(activeEl && root && (activeEl === root || root.contains?.(activeEl)))
+    s?.closeNow(false)
+    if (has(menuRef.current) || has(subEl) || has(triggerRef.current)) restoreFocus(triggerRef.current)
+    refs.current.onClose()
+    return { dismissed: [menuRef.current, subEl].filter(Boolean) }
+  }, active)
+}
+
 function transcriptOf(list, id, name, hiddenTurns = []) {
   const outline = list?.projectionsBySession?.[id]?.values?.turnOutline ?? list?.byId?.[id]?.projectionValues?.turnOutline
   if (!Array.isArray(outline)) return ''
@@ -240,47 +279,17 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     restoreFocus(trigger.current)
   }, !leaving, { priority: ESCAPE_PRIORITY.MENU })
   const [armedDelete, setArmedDelete] = useState(false)
-  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
   const tick = useViewport()
+  const place = useMenuPlace(ref, menu, tick)
   const isSpecial = menu.kind === 'agent' || menu.kind === 'agent-session' || menu.kind === 'section' || menu.kind === 'section-add'
   const sub = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick })
+  useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving && !isSpecial, sub, onClose: actions.closeMenu })
   useEffect(() => {
     if (leaving) return undefined
-    if (!isSpecial) focusFirstMenuItem(ref.current)
     const onDown = (event) => { if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) actions.closeMenu() }
-    const onKey = (event) => {
-      if (sub.handleKey(event)) return
-      if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub.triggerRef.current) {
-        sub.closeNow(false)
-      }
-    }
-    const onTab = (event) => {
-      if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
-      const active = typeof document === 'undefined' ? null : document.activeElement
-      const inMenu = Boolean(active && (
-        active === ref.current || ref.current?.contains?.(active)
-        || active === sub.subRef.current || sub.subRef.current?.contains?.(active)
-        || active.closest?.('.bt-menu')
-      ))
-      const inTrigger = Boolean(active && trigger.current && (active === trigger.current || trigger.current.contains?.(active)))
-      if (!isSpecial) sub.closeNow(false)
-      if (inMenu || inTrigger) restoreFocus(trigger.current)
-      actions.closeMenu()
-    }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('keydown', onTab)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('keydown', onTab)
-    }
-  }, [isSpecial, leaving])
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
-    if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [leaving])
   const bot = isSpecial ? undefined : roster.byId[menu.id]
   const room = isSpecial ? undefined : roster.roomsById[menu.id]
   // Only a Bot that is waiting on a hand-off offers to give one up. Keep hook order unconditional.
@@ -290,8 +299,8 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
   const sessionsRef = useRef(null)
   const useReadSessions = useSessions ?? useNullSessions
   useReadSessions((list) => { sessionsRef.current = list; return null })
-  if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving })
-  if (menu.kind === 'section' || menu.kind === 'section-add') return h(SectionMenu, { menu, roster, actions, leaving })
+  if (menu.kind === 'agent' || menu.kind === 'agent-session') return h(AgentMenu, { menu, roster, actions, leaving, triggerRef: trigger })
+  if (menu.kind === 'section' || menu.kind === 'section-add') return h(SectionMenu, { menu, roster, actions, leaving, triggerRef: trigger })
   const entry = bot ?? room
   if (entry === undefined) return null
   const isMainBot = isMainOf(roster, menu.id)
@@ -369,24 +378,13 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     : mainMenu
 }
 
-function SectionMenu({ menu, roster, actions, leaving }) {
+function SectionMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = useRef(null)
-  const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const localTrigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const trigger = triggerRef ?? localTrigger
   const colorHeadingId = useId()
-  useEffect(() => {
-    if (leaving) return undefined
-    focusFirstMenuItem(ref.current)
-    const onKey = (event) => { stepMenuFocus(ref.current, event, trigger.current) }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [leaving])
-  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
-  const tick = useViewport()
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
-    if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+  useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving, onClose: actions.closeMenu })
+  const place = useMenuPlace(ref, menu, useViewport())
   const sections = roster.sections ?? []
   const index = sections.findIndex(sec => sec.id === menu.id)
   const sec = sections[index]
@@ -464,37 +462,14 @@ function SectionMenu({ menu, roster, actions, leaving }) {
 }
 
 // Menus for the DSH Agent row and its Sessions; none of the Bot entries apply.
-function AgentMenu({ menu, roster, actions, leaving }) {
+function AgentMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = useRef(null)
-  const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
-  const [place, setPlace] = useState({ left: menu.x, top: menu.y })
+  const localTrigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const trigger = triggerRef ?? localTrigger
   const tick = useViewport()
+  const place = useMenuPlace(ref, menu, tick)
   const sub = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === 'agent', leaving, tick })
-  useEffect(() => {
-    if (leaving) return undefined
-    focusFirstMenuItem(ref.current)
-    const onKey = (event) => {
-      if (sub.handleKey(event)) return
-      if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub.triggerRef.current) {
-        sub.closeNow(false)
-      }
-    }
-    const onTab = (event) => {
-      if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
-      sub.closeNow(false)
-    }
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('keydown', onTab)
-    return () => {
-      window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('keydown', onTab)
-    }
-  }, [leaving])
-  useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect()
-    if (!box) return
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) })
-  }, [menu.x, menu.y, tick])
+  useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving, sub, onClose: actions.closeMenu })
   const agent = roster.agentsById[menu.kind === 'agent' ? menu.id : menu.agentId]
   if (agent === undefined) return null
   const moveEntry = menu.kind === 'agent' ? sectionMoveEntry(agent, roster, actions) : null

@@ -219,10 +219,12 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const onKeyDown = (event) => {
-      if (event.key !== 'Tab') return
-      if (hasHigherModalThan(container, doc)) return
+      if (!isTabKey(event) || hasHigherModalThan(container, doc) || container.querySelector?.('.bt-tour-layer:not([data-leaving])')) return
+      const { handled, dismissed } = dispatchMenuTab(event)
+      if (handled || event.defaultPrevented) return
       sync()
       const controls = collectFocusableControls(allowedRoots, doc)
+        .filter(c => !dismissed.some(el => el === c || el.contains?.(c)))
       event.preventDefault()
       event.stopPropagation()
       if (controls.length === 0) {
@@ -307,73 +309,60 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
   }
   return true
 }
-const topEscapeLayer = () => {
-  let top = null
-  for (const layer of escapeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer
-  }
-  return top
-}
+const topOf = (stack) => stack.reduce((t, l) => (!t || l.priority >= t.priority ? l : t), null)
 export function topEscapePriority() {
-  const top = topEscapeLayer()
-  return top === null ? -Infinity : top.priority
+  return topOf(escapeLayers)?.priority ?? -Infinity
 }
 const isEscapeEvent = (event) => !event.defaultPrevented && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229
 
+const runEscape = (event, minPriority) => {
+  if (!isEscapeEvent(event)) return
+  const top = topOf(escapeLayers)
+  if (!top || top.priority < minPriority) return
+  event.preventDefault?.()
+  event.stopPropagation?.()
+  top.ref.current()
+}
 // Transient menus, popovers, selects, shortcuts, lightboxes, and shortcut recording
 // handle Escape during `document` capture so they run BEFORE DSH's `Modal` (`useModalLayer`
 // listens on `document` bubble in plugin mode). Lower dialog/tour/panel layers stay on
 // `window` bubble so a DSH `Modal` or `Menu` opened above Settings still closes first.
-const onCaptureEscapeKey = (event) => {
-  if (!isEscapeEvent(event)) return
-  const top = topEscapeLayer()
-  if (!top || top.priority < CAPTURE_ESCAPE_MIN_PRIORITY) return
-  event.preventDefault?.()
-  event.stopPropagation?.()
-  top.ref.current()
-}
-const onBubbleEscapeKey = (event) => {
-  if (!isEscapeEvent(event)) return
-  const top = topEscapeLayer()
-  if (!top) return
-  event.preventDefault?.()
-  event.stopPropagation?.()
-  top.ref.current()
-}
+const onCaptureEscapeKey = (event) => runEscape(event, CAPTURE_ESCAPE_MIN_PRIORITY)
+const onBubbleEscapeKey = (event) => runEscape(event, -Infinity)
 let listening = false
 let captureTarget = null
 const attachEscapeListeners = () => {
   if (listening) return
   listening = true
   captureTarget = typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : null
-  if (captureTarget) captureTarget.addEventListener('keydown', onCaptureEscapeKey, true)
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('keydown', onBubbleEscapeKey, false)
-  }
+  captureTarget?.addEventListener('keydown', onCaptureEscapeKey, true)
+  if (typeof window !== 'undefined') window.addEventListener?.('keydown', onBubbleEscapeKey, false)
 }
 const detachEscapeListeners = () => {
   if (!listening) return
   listening = false
-  if (captureTarget) captureTarget.removeEventListener('keydown', onCaptureEscapeKey, true)
+  captureTarget?.removeEventListener('keydown', onCaptureEscapeKey, true)
   captureTarget = null
-  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-    window.removeEventListener('keydown', onBubbleEscapeKey, false)
-  }
+  if (typeof window !== 'undefined') window.removeEventListener?.('keydown', onBubbleEscapeKey, false)
 }
-export function useEscape(onClose, active = true, { priority = 0 } = {}) {
-  const ref = useRef(onClose)
-  ref.current = onClose
+function useStackLayer(stack, fn, active, priority = 0, onFirst, onEmpty) {
+  const ref = useRef(fn)
+  ref.current = fn
   useEffect(() => {
     if (!active) return undefined
     const layer = { ref, priority }
-    if (escapeLayers.length === 0) attachEscapeListeners()
-    escapeLayers.push(layer)
+    if (stack.length === 0) onFirst?.()
+    stack.push(layer)
     return () => {
-      const index = escapeLayers.indexOf(layer)
-      if (index !== -1) escapeLayers.splice(index, 1)
-      if (escapeLayers.length === 0) detachEscapeListeners()
+      const i = stack.indexOf(layer)
+      if (i !== -1) stack.splice(i, 1)
+      if (stack.length === 0) onEmpty?.()
     }
   }, [active, priority])
+}
+
+export function useEscape(onClose, active = true, { priority = 0 } = {}) {
+  useStackLayer(escapeLayers, onClose, active, priority, attachEscapeListeners, detachEscapeListeners)
 }
 
 // Separate close-surface stack for Cmd/Ctrl+W (lightboxes, modals, drawers) so transient
@@ -384,24 +373,31 @@ export function hasCloseLayer() {
   return closeLayers.length > 0
 }
 export function closeTopCloseLayer() {
-  let top = null
-  for (const layer of closeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer
-  }
+  const top = topOf(closeLayers)
   if (!top) return false
   top.ref.current?.()
   return true
 }
 export function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
-  const ref = useRef(onClose)
-  ref.current = onClose
-  useEffect(() => {
-    if (!active) return undefined
-    const layer = { ref, priority }
-    closeLayers.push(layer)
-    return () => {
-      const index = closeLayers.indexOf(layer)
-      if (index !== -1) closeLayers.splice(index, 1)
-    }
-  }, [active, priority])
+  useStackLayer(closeLayers, onClose, active, priority)
+}
+
+const menuTabLayers = []
+export const isTabKey = (e) => !e.defaultPrevented && e.key === 'Tab' && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey
+export function dispatchMenuTab(event) {
+  if (!isTabKey(event) || !menuTabLayers.length) return { handled: false, dismissed: [] }
+  const r = menuTabLayers[menuTabLayers.length - 1]?.ref.current?.(event)
+  return event.defaultPrevented ? { handled: true, dismissed: [] } : { handled: false, dismissed: r?.dismissed ?? [] }
+}
+const onBubbleMenuTab = (e) => { dispatchMenuTab(e) }
+
+export function useMenuTab(onTab, active = true) {
+  useStackLayer(
+    menuTabLayers,
+    onTab,
+    active,
+    0,
+    () => window?.addEventListener?.('keydown', onBubbleMenuTab, false),
+    () => window?.removeEventListener?.('keydown', onBubbleMenuTab, false),
+  )
 }
