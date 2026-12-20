@@ -259,6 +259,26 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         const page = pages[part] ?? { sessionId: pages[0].sessionId, items: [], cursor: null }
         return { sessionId: pages[0].sessionId, items: page.items, cursor: page.cursor }
       }
+      case 'new-part': {
+        const bot = state.bots.find(entry => entry.id === String(body.botId ?? ''))
+        if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+        if (state.work?.bots?.[bot.id] !== undefined) throw new Error('Wait for the current turn to finish before starting a new part')
+        const sessionId = `s-${bot.id}-${Math.random().toString(36).slice(2, 8)}`
+        const earlier = chatsRef.current[bot.id] ?? []
+        // The new part goes on top; earlier parts stay readable through Load earlier.
+        chatsRef.current[bot.id] = [
+          { sessionId, items: [], cursor: earlier.length > 0 ? { part: 1 } : null },
+          ...earlier.map(page => ({ ...page, cursor: page.cursor === null ? null : { ...page.cursor, part: page.cursor.part + 1 } })),
+        ]
+        if (bot.sessionId !== undefined) bot.parts = [...(bot.parts ?? []), bot.sessionId]
+        bot.sessionId = sessionId
+        bot.preview = undefined
+        bot.lastAt = Date.now()
+        delete bot.blocked
+        state.revision += 1
+        touch()
+        return { ok: true, sessionId }
+      }
       case 'send': {
         const id = String(body.sessionId ?? '')
         const pages = chatOf(id) ?? chatsRef.current[id]
@@ -415,12 +435,6 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'local-agent-models': {
         const route = String(body.route ?? '')
         return (state.models ?? []).filter(m => m.ref.startsWith(`${route}/`))
-      }
-      case 'new-part': {
-        const bot = state.bots.find(b => b.id === String(body.botId ?? ''))
-        if (bot !== undefined) delete bot.blocked
-        state.revision += 1; touch()
-        return { ok: true }
       }
       case 'efforts': {
         const ref = String(body.ref ?? '')
