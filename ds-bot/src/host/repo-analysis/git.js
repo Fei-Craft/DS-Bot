@@ -32,10 +32,17 @@ function subcommandOf(args) {
 }
 
 // Configuration a repository's own .git/config, or the user's global config, could set that
-// would start another program or change what the analysis parses: signature verification
-// (which runs gpg.program), coloured output, and merge diffs. They are turned off on every
-// call, whatever the config says.
-const HARDENING = ['-c', 'log.showSignature=false', '-c', 'color.ui=false', '-c', 'log.diffMerges=off'];
+// would start another program, read outside files (mailmap), or change what the analysis
+// parses: signature verification (which runs gpg.program), coloured output, merge diffs,
+// and mailmap resolution. They are turned off on every call, whatever the config says.
+const HARDENING = [
+  '-c', 'log.showSignature=false',
+  '-c', 'color.ui=false',
+  '-c', 'log.diffMerges=off',
+  '-c', 'mailmap.file=',
+  '-c', 'mailmap.blob=',
+  '-c', 'log.mailmap=false',
+];
 
 /** The argument vector every call runs, hardening included. */
 export function gitArgv(args) {
@@ -46,7 +53,7 @@ export function gitArgv(args) {
 // Inherited variables that would point git at another repository or inject config (git's own
 // list, `git rev-parse --local-env-vars`, plus the numbered GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n
 // pairs), and GIT_TRACE*, which can print requests. Everything else (PATH, HOME, and the
-// GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM that mailmap and safe.directory need) passes through.
+// GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM that safe.directory needs) passes through.
 const SCRUBBED = new Set(['GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_OBJECT_DIRECTORY', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR']);
 // Values the runner always sets, whatever the environment says.
 const FIXED = Object.freeze({ GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', GCM_INTERACTIVE: 'never', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' });
@@ -232,17 +239,18 @@ export function createGitRunner({ spawn: spawnImpl = spawn } = {}) {
       let err = '';
       let killedFor = '';
       const max = opts.maxBuffer ?? 32 * 1024 * 1024;
-      const streamMax = opts.streamLimit ?? Infinity;
+      const streamMax = opts.streamLimit ?? max;
       const timer = setTimeout(() => {
-        killedFor = 'timeout';
+        if (!killedFor) killedFor = 'timeout';
         killTree(child);
       }, opts.timeout ?? 60_000);
       const onAbort = () => {
-        killedFor = 'aborted';
+        if (!killedFor) killedFor = 'aborted';
         killTree(child);
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
       child.stdout.on('data', (chunk) => {
+        if (killedFor) return;
         if (opts.onStdout) {
           streamLen += chunk.length;
           if (streamLen > streamMax) {
@@ -325,12 +333,22 @@ function classify(stderr) {
   return 'git';
 }
 
-// Never echo a remote address or a credential that git put in its own message.
-function friendly(stderr) {
+// Never echo a remote credential or a host filesystem path that git put in its own message.
+export function friendlyGitError(stderr) {
   const code = classify(stderr);
   if (code === 'not_repo') return 'This folder is not a git repository';
   if (code === 'empty') return 'This repository has no commits yet';
   if (code === 'unsafe') return 'git refused this repository because it belongs to another user';
   const line = stderr.split('\n').map((s) => s.trim()).find((s) => /^(fatal|error):/.test(s));
-  return line ? line.replace(/https?:\/\/[^\s@]*@/g, 'https://').slice(0, 200) : 'git failed';
+  if (!line) return 'git failed';
+  return line
+    .slice(0, 4096)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]+@/gi, '$1')
+    .replace(/(['"])(?:file:\/\/\/?|[A-Za-z]:[\\/]|\\\\|\/|~[\\/])[^'"]*\1/g, '$1<path>$1')
+    .replace(/\bfile:\/\/[^\s'"]+/gi, '<path>')
+    .replace(/(?<=\bin file )(?:[A-Za-z]:[\\/]|\\\\|\/|~[\\/])(?:[^:\n]|:(?! ))+/gi, '<path>')
+    .replace(/(?<=^|[\s(=])(?:[A-Za-z]:[\\/][^\s:'"]*|\\\\[^\s:'"]+|(?:\/|~[\\/])[^\s:'"]+)(?: (?=[^:'"\n]*[\\/])[^\s:'"]+)*/g, '<path>')
+    .slice(0, 200);
 }
+
+const friendly = friendlyGitError;

@@ -6,6 +6,8 @@ export const ALGO_VERSION = 8;
 // A repository larger than these is refused with a clear error instead of read without bound.
 export const MAX_COMMITS = 200_000;
 export const MAX_PATHS = 100_000;
+export const MAX_FILE_ENTRIES = 500_000;
+export const MAX_STREAM_BYTES = 64 * 1024 * 1024;
 const tooLarge = (message) => Object.assign(new Error(message), { code: 'bot/too-large' });
 const FIX_RE = 'fix|bug|broken'; // skill 2c (git --grep, case-insensitive, full message)
 const FIRE_RE = /revert|hotfix|emergency|rollback/i; // skill 2e (oneline subject)
@@ -18,10 +20,12 @@ const SEP = '\x1f';
  * A repository that is being committed to while the model is built therefore cannot tear the
  * history, the fix list and the tree across two commits.
  * @param {string} dir
- * @param {{ signal?: AbortSignal, onProgress?: (n: number) => void, run: Function, head?: string }} opts
+ * @param {{ signal?: AbortSignal, onProgress?: (n: number) => void, run: Function, head?: string, streamLimit?: number, maxFileEntries?: number }} opts
  */
-export async function buildModel(dir, { signal, onProgress, run, head: pinned } = {}) {
+export async function buildModel(dir, { signal, onProgress, run, head: pinned, streamLimit = MAX_STREAM_BYTES, maxFileEntries = MAX_FILE_ENTRIES } = {}) {
   if (typeof run !== 'function') throw new TypeError('buildModel needs the git function of a runner');
+  const maxStreamBytes = Number.isFinite(streamLimit) && streamLimit > 0 ? streamLimit : MAX_STREAM_BYTES;
+  const maxEntries = Number.isFinite(maxFileEntries) && maxFileEntries > 0 ? maxFileEntries : MAX_FILE_ENTRIES;
   const head = pinned ?? (await run(['-C', dir, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim();
   if (!/^[0-9a-f]{40}$/.test(head)) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
   const commitCount = Number((await run(['-C', dir, 'rev-list', '--count', head], { signal, timeout: 60_000 })).trim());
@@ -48,6 +52,8 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
   const commits = [];
   let cur = null;
   let rest = '';
+  let totalFileEntries = 0;
+  let streamBytes = 0;
   const decoder = new StringDecoder('utf8');
   const internAuthor = (name, email) => {
     const key = `${name}\x00${email}`;
@@ -68,15 +74,19 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
     }
     return i;
   };
-  const handleLine = (line) => {
-    if (commits.length > MAX_COMMITS || paths.length > MAX_PATHS) {
-      if (!overflow) {
-        overflow = true;
-        pass.abort();
-      }
-      return;
+  const triggerOverflow = () => {
+    if (!overflow) {
+      overflow = true;
+      pass.abort();
     }
+  };
+  const handleLine = (line) => {
+    if (overflow) return;
     if (line.charCodeAt(0) === 0x1e) {
+      if (commits.length >= MAX_COMMITS) {
+        triggerOverflow();
+        return;
+      }
       const f = line.slice(1).split(SEP);
       cur = { sha: f[0], a: internAuthor(f[1] || '(unknown)', (f[2] || '').toLowerCase()), ad: f[3], at: Number(f[4]), ct: Number(f[5]), merge: (f[6] || '').trim().includes(' '), subj: f.slice(7).join(SEP), files: [] };
       commits.push(cur);
@@ -89,15 +99,27 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
     const status = line[0];
     let p = line.slice(tab + 1);
     if (status === 'R' || status === 'C') p = p.split('\t').pop() || p;
+    if (totalFileEntries >= maxEntries || (!pathIdx.has(p) && paths.length >= MAX_PATHS)) {
+      triggerOverflow();
+      return;
+    }
+    totalFileEntries++;
     cur.files.push(internPath(p), status.charCodeAt(0));
   };
   try {
     await run(
-      ['-C', dir, '-c', 'core.quotePath=false', 'log', '--no-show-signature', '--no-color', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%aN${SEP}%aE${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', head],
+      ['-C', dir, '-c', 'core.quotePath=false', 'log', '--no-show-signature', '--no-color', '--no-use-mailmap', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%an${SEP}%ae${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', head],
       {
         signal: pass.signal,
         timeout: 180_000,
+        streamLimit: maxStreamBytes,
         onStdout: (chunk) => {
+          if (overflow) return;
+          streamBytes += typeof chunk === 'string' ? Buffer.byteLength(chunk, 'utf8') : chunk.length;
+          if (streamBytes > maxStreamBytes) {
+            triggerOverflow();
+            return;
+          }
           const text = rest + (typeof chunk === 'string' ? chunk : decoder.write(chunk));
           const lines = text.split('\n');
           rest = lines.pop() || '';
@@ -106,16 +128,18 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
       },
     );
   } catch (error) {
-    if (!overflow) throw error;
+    if (error?.code === 'overflow') overflow = true;
+    else if (!overflow) throw error;
   } finally {
     signal?.removeEventListener('abort', onOuterAbort);
   }
-  if (overflow) throw tooLarge(`This repository is larger than the analysis reads (at most ${MAX_COMMITS} commits and ${MAX_PATHS} paths).`);
+  const tooLargeError = () => tooLarge(`This repository is larger than the analysis reads (at most ${MAX_COMMITS} commits, ${MAX_PATHS} paths, ${maxEntries} file changes, and ${Math.max(1, Math.round(maxStreamBytes / (1024 * 1024)))} MiB of history).`);
+  if (overflow) throw tooLargeError();
   const tail = rest + decoder.end();
   if (tail) {
     for (const l of tail.split('\n')) if (l) handleLine(l);
   }
-  if (overflow) throw tooLarge(`This repository is larger than the analysis reads (at most ${MAX_COMMITS} commits and ${MAX_PATHS} paths).`);
+  if (overflow) throw tooLargeError();
   if (!commits.length) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
 
   const fixOut = await run(['-C', dir, 'log', '--no-show-signature', '--no-color', '-i', '-E', `--grep=${FIX_RE}`, '--format=%H', head], { signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
@@ -145,7 +169,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
 
 // ---------------------------------------------------------------------------
 // Identities
-// raw    = skill parity: one identity per %aN (mailmap-aware, case-sensitive)
+// raw    = skill parity: one identity per %an (case-sensitive)
 // merged = union by case-insensitive name and by email; bot-like identities
 //          (project tokens, [bot], agent accounts) form their own groups
 // ---------------------------------------------------------------------------

@@ -422,12 +422,22 @@ test('internal .git symlinks pointing outside the authorized root are rejected',
     rmSync(external, { recursive: true, force: true, maxRetries: 5 })
   })
 
-  // External secret repository outside the session's root (packed so objects/pack has real files too).
+  // External secret repository outside the session's root (packed so objects/pack has real files too),
+  // plus a second unpacked external repo so objects/<hex2>/<hex38> has real loose object files.
   git(external, ['init', '-q', '-b', 'main'])
   commit(external, ADA, 'secret work', { 'secret.js': 'export const secret = 1\n' })
   git(external, ['repack', '-ad', '-q'])
   const extGraft = join(external, 'ext-grafts')
   writeFileSync(extGraft, '')
+
+  const externalLoose = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-symloose-')))
+  t.after(() => rmSync(externalLoose, { recursive: true, force: true, maxRetries: 5 }))
+  git(externalLoose, ['init', '-q', '-b', 'main'])
+  commit(externalLoose, ADA, 'loose secret', { 'loose-secret.js': 'export const s = 1\n' })
+  const looseHead = git(externalLoose, ['rev-parse', 'HEAD']).toString().trim()
+  const looseFanout = looseHead.slice(0, 2)
+  const looseRest = looseHead.slice(2)
+  const extLooseObj = join(externalLoose, '.git', 'objects', looseFanout, looseRest)
 
   // Control: one clean repo inside the workspace that MUST still be listed.
   const ok = join(work, 'ok')
@@ -489,6 +499,24 @@ test('internal .git symlinks pointing outside the authorized root are rejected',
   commit(symGrafts, ADA, 'local grafts', { 'g.js': 'export const g = 1\n' })
   if (canFileLink) trySymlink(extGraft, join(symGrafts, '.git', 'info', 'grafts'), 'file')
 
+  // 7. Regular `.git/objects/<hex2>/` directory containing a loose-object file symlink to an external object.
+  const symLooseObj = join(work, 'sym-loose-obj')
+  mkdirSync(symLooseObj, { recursive: true })
+  git(symLooseObj, ['init', '-q', '-b', 'main'])
+  mkdirSync(join(symLooseObj, '.git', 'objects', looseFanout), { recursive: true })
+  if (canFileLink) trySymlink(extLooseObj, join(symLooseObj, '.git', 'objects', looseFanout, looseRest), 'file')
+  copyFileSync(join(externalLoose, '.git', 'refs', 'heads', 'main'), join(symLooseObj, '.git', 'refs', 'heads', 'main'))
+
+  // 8. `.git/objects/<hex2>` symlinked to an in-scope directory containing an escaping loose-object symlink.
+  const symFanoutIndir = join(work, 'sym-fanout-indir')
+  const inScopeFanout = join(work, '.proxy-fanout')
+  mkdirSync(symFanoutIndir, { recursive: true })
+  mkdirSync(inScopeFanout, { recursive: true })
+  git(symFanoutIndir, ['init', '-q', '-b', 'main'])
+  if (canFileLink) trySymlink(extLooseObj, join(inScopeFanout, looseRest), 'file')
+  if (canDirLink) trySymlink(inScopeFanout, join(symFanoutIndir, '.git', 'objects', looseFanout), 'junction')
+  copyFileSync(join(externalLoose, '.git', 'refs', 'heads', 'main'), join(symFanoutIndir, '.git', 'refs', 'heads', 'main'))
+
   const { call } = start(t, work)
   const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
   const names = listed.repos.map(repo => repo.name)
@@ -499,9 +527,12 @@ test('internal .git symlinks pointing outside the authorized root are rejected',
     }
   }
   if (canFileLink) {
-    for (const escaped of ['sym-head', 'sym-grafts']) {
+    for (const escaped of ['sym-head', 'sym-grafts', 'sym-loose-obj']) {
       assert.equal(names.includes(escaped), false, `${escaped} must be rejected`)
     }
+  }
+  if (canDirLink && canFileLink) {
+    assert.equal(names.includes('sym-fanout-indir'), false, 'sym-fanout-indir must be rejected')
   }
 })
 

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { buildModel, buildReport, personDetail } from '../src/host/repo-analysis/analyze.js'
+import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, personDetail } from '../src/host/repo-analysis/analyze.js'
 import { MAX_MONTH_BUCKETS, mapView, maxTs, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
 import { createFlights } from '../src/host/repo-analysis/flights.js'
-import { GitError, abortedError, childEnv, createGitRunner, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
+import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
 
 // The repository x-ray core without a window: what every git call runs with, what a failure
@@ -52,8 +52,16 @@ after(() => {
 
 test('every git call carries the hardening options', () => {
   const argv = gitArgv(['-C', '/repo', 'log', '--name-status', 'HEAD'])
-  assert.deepEqual(argv.slice(0, 7), ['--no-optional-locks', '-c', 'log.showSignature=false', '-c', 'color.ui=false', '-c', 'log.diffMerges=off'])
-  assert.deepEqual(argv.slice(7), ['-C', '/repo', 'log', '--name-status', 'HEAD'])
+  assert.deepEqual(argv.slice(0, 13), [
+    '--no-optional-locks',
+    '-c', 'log.showSignature=false',
+    '-c', 'color.ui=false',
+    '-c', 'log.diffMerges=off',
+    '-c', 'mailmap.file=',
+    '-c', 'mailmap.blob=',
+    '-c', 'log.mailmap=false',
+  ])
+  assert.deepEqual(argv.slice(13), ['-C', '/repo', 'log', '--name-status', 'HEAD'])
 })
 
 test('the child environment drops every spelling of a scrubbed or fixed name', () => {
@@ -468,4 +476,137 @@ test('buildModel decodes multi-byte UTF-8 characters split across streaming stdo
   assert.equal(model.treeSet.has(cjkPath), true)
   assert.equal(model.treeSet.has(emojiPath), true)
   assert.equal(JSON.stringify({ authors: model.authors, paths: model.paths, subj: model.commits[0].subj }).includes('\uFFFD'), false)
+})
+
+test('buildModel aborts with bot/too-large when maxFileEntries or streamLimit is exceeded', { skip }, async (t) => {
+  const head = 'a'.repeat(40)
+  const sep = '\x1f'
+  // 20 commits touching only 5 unique paths (well below MAX_COMMITS and MAX_PATHS),
+  // producing 100 changed-file entries total.
+  const lines = []
+  for (let i = 0; i < 20; i++) {
+    const sha = String(i).padStart(40, '0')
+    lines.push(`\x1e${sha}${sep}Ada${sep}ada@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}commit ${i}`)
+    for (let j = 0; j < 5; j++) lines.push(`M\tsrc/file-${j}.js`)
+  }
+  const logBuf = Buffer.from(`${lines.join('\n')}\n`, 'utf8')
+
+  let sawStreamLimit
+  let abortedOnEntries = false
+  const makeRun = () => async (args, opts = {}) => {
+    const cmd = args.find(a => ['rev-parse', 'rev-list', 'symbolic-ref', 'for-each-ref', 'log', 'ls-tree'].includes(a))
+    if (cmd === 'rev-parse') return `${head}\n`
+    if (cmd === 'rev-list') return '20\n'
+    if (cmd === 'symbolic-ref') return 'main\n'
+    if (cmd === 'for-each-ref') return 'refs/heads/main\n'
+    if (cmd === 'log' && opts.onStdout) {
+      sawStreamLimit = opts.streamLimit
+      // Stream in small chunks so abort can stop mid-stream.
+      for (let off = 0; off < logBuf.length; off += 64) {
+        if (opts.signal?.aborted) {
+          abortedOnEntries = true
+          throw abortedError()
+        }
+        opts.onStdout(logBuf.subarray(off, off + 64))
+      }
+      if (opts.signal?.aborted) {
+        abortedOnEntries = true
+        throw abortedError()
+      }
+      return ''
+    }
+    if (cmd === 'log') return ''
+    if (cmd === 'ls-tree') return ''
+    throw new Error(`unexpected git args: ${args.join(' ')}`)
+  }
+
+  // Exceeding global changed-file entry budget aborts streaming and throws bot/too-large.
+  assert.equal(MAX_FILE_ENTRIES > 0, true)
+  await assert.rejects(
+    () => buildModel('/virtual-repo', { run: makeRun(), head, maxFileEntries: 25 }),
+    error => error?.code === 'bot/too-large',
+  )
+  assert.equal(sawStreamLimit, MAX_STREAM_BYTES)
+  assert.equal(abortedOnEntries, true)
+
+  // Exceeding streamLimit in buildModel aborts and throws bot/too-large.
+  abortedOnEntries = false
+  await assert.rejects(
+    () => buildModel('/virtual-repo', { run: makeRun(), head, streamLimit: 256 }),
+    error => error?.code === 'bot/too-large',
+  )
+  assert.equal(sawStreamLimit, 256)
+  assert.equal(abortedOnEntries, true)
+
+  // End-to-end against real git runner: streamLimit overflow kills git and surfaces bot/too-large.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-streamlimit-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  git(dir, ['init', '-q', '-b', 'main'])
+  commit(dir, 'first commit with enough metadata to exceed 64 bytes', { 'src/a.js': 'export const a = 1\n', 'src/b.js': 'export const b = 2\n' })
+  const runner = createGitRunner()
+  await assert.rejects(
+    () => buildModel(dir, { run: runner.git, streamLimit: 64 }),
+    error => error?.code === 'bot/too-large',
+  )
+  assert.equal(runner.running, 0)
+})
+
+test('buildModel ignores untrusted repo mailmap.file config and symlinked .mailmap', { skip }, async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-mailmap-')))
+  const ext = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-mailmap-ext-')))
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(ext, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const extMailmap = join(ext, 'secret.mailmap')
+  writeFileSync(extMailmap, 'Mapped Secret <mapped@outside.test> <ada@example.test>\n')
+
+  git(dir, ['init', '-q', '-b', 'main'])
+  commit(dir, 'initial commit', { 'a.js': 'export const a = 1\n' })
+  execFileSync('git', ['-C', dir, 'config', '--local', 'mailmap.file', extMailmap], { stdio: 'pipe' })
+  try { symlinkSync(extMailmap, join(dir, '.mailmap'), 'file') } catch {}
+
+  const runner = createGitRunner()
+  const model = await buildModel(dir, { run: runner.git })
+  assert.equal(model.authors[0].name, 'Ada')
+  assert.equal(model.authors[0].email, 'ada@example.test')
+})
+
+test('friendlyGitError scrubs host filesystem paths and credentials from git stderr', async () => {
+  const cases = [
+    ['fatal: bad config line 1 in file /Users/alice/secret/.git/config\n', ['/Users/alice', 'secret']],
+    ['fatal: bad config line 1 in file /Users/alice/My Projects/secret/.git/config\n', ['/Users/alice', 'My Projects', 'secret']],
+    ['error: unable to open \'/Users/alice/secret/.git/objects/pack/pack-1.idx\': Permission denied\n', ['/Users/alice', 'secret']],
+    ['fatal: cannot open C:\\Users\\Alice\\My Repo\\.git\\config: Permission denied\n', ['C:\\Users', 'Alice', 'My Repo']],
+    ['fatal: unable to open \\\\server\\share\\secret\\.git\\config\n', ['server', 'share', 'secret']],
+    ['fatal: failed to read file:///Users/alice/secret/repo.git\n', ['/Users/alice', 'secret']],
+    ['fatal: Authentication failed for https://token:secret@github.com/org/repo.git\n', ['token:secret@']],
+    ['fatal: Authentication failed for ssh://alice@host.example/repo.git\n', ['alice@']],
+  ]
+  for (const [stderr, forbidden] of cases) {
+    const msg = friendlyGitError(stderr)
+    for (const needle of forbidden) {
+      assert.equal(msg.includes(needle), false, `expected "${needle}" to be scrubbed from "${msg}"`)
+    }
+  }
+  assert.equal(friendlyGitError('fatal: bad object refs/heads/main\n'), 'fatal: bad object refs/heads/main')
+
+  // Verify the runner itself surfaces the scrubbed message on git exit failure.
+  const spawnImpl = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdin = null
+    child.kill = () => {}
+    queueMicrotask(() => {
+      child.stderr.emit('data', Buffer.from('fatal: bad config line 1 in file /Users/alice/secret/.git/config\n'))
+      child.emit('close', 128)
+    })
+    return child
+  }
+  const runner = createGitRunner({ spawn: spawnImpl })
+  await assert.rejects(
+    () => runner.git(['-C', '/repo', 'rev-parse', 'HEAD']),
+    error => error instanceof GitError && !error.message.includes('/Users/alice') && error.message.includes('<path>'),
+  )
 })

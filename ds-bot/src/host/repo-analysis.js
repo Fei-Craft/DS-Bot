@@ -30,6 +30,8 @@ const GIT_WALK_DEPTH_MAX = 16
 const GIT_WALK_ENTRIES_MAX = 16_384
 const GIT_OBJECTS_TOP_MAX = 2048
 const GIT_OBJECTS_SUB_ENTRIES_MAX = 4096
+const GIT_LOOSE_OBJECTS_MAX = 65_536
+const GIT_FANOUT_DIR = /^[0-9a-f]{2}$/i
 const GIT_ALTERNATES_BYTES_MAX = 256 * 1024
 const GIT_ALTERNATES_DEPTH_MAX = 8
 const GIT_ALTERNATES_COUNT_MAX = 64
@@ -262,6 +264,7 @@ export function repoAnalysisRoutes(rt) {
   // Verify an object directory (the repo's own `objects/` or a transitive alternate):
   // - the directory itself is readable inside `scope`
   // - top-level entries (`pack`, `info`, fan-out `00`-`ff`, etc.) have no escaping symlinks
+  // - loose-object fan-out dirs (`[0-9a-f]{2}`) contain only regular files within the entry cap
   // - `info/` and `pack/` subtrees have no escaping symlinks
   // - `info/alternates` (if present) only names existing directories inside `scope`, followed transitively
   async function objectsDirInside(objectsReal, scope, signal, altState) {
@@ -282,16 +285,49 @@ export function repoAnalysisRoutes(rt) {
       return false
     }
     if (topEntries.length > GIT_OBJECTS_TOP_MAX) return false
+    let looseSeen = 0
     for (const entry of topEntries) {
       if (signal?.aborted) throw abortedError()
       const full = join(objectsReal, entry.name)
       let isSymlink = entry.isSymbolicLink()
-      if (!isSymlink && !entry.isDirectory() && !entry.isFile()) {
+      let isDir = entry.isDirectory()
+      if (!isSymlink && !isDir && !entry.isFile()) {
         const st = await lstat(full).catch(() => undefined)
         if (st === undefined) return false
         isSymlink = st.isSymbolicLink()
+        isDir = st.isDirectory()
       }
-      if (isSymlink && (await entryReadable(full, scope)) === undefined) return false
+      let fanoutDir
+      if (isSymlink) {
+        const targetReal = await entryReadable(full, scope)
+        if (targetReal === undefined) return false
+        if (GIT_FANOUT_DIR.test(entry.name)) {
+          const targetStat = await stat(targetReal).catch(() => undefined)
+          if (targetStat === undefined) return false
+          if (targetStat.isDirectory()) fanoutDir = targetReal
+        }
+      } else if (isDir && GIT_FANOUT_DIR.test(entry.name)) {
+        fanoutDir = full
+      }
+      if (fanoutDir !== undefined) {
+        let looseEntries
+        try {
+          looseEntries = await readdir(fanoutDir, { withFileTypes: true })
+        } catch {
+          return false
+        }
+        for (const item of looseEntries) {
+          if (signal?.aborted) throw abortedError()
+          looseSeen++
+          if (looseSeen > GIT_LOOSE_OBJECTS_MAX) return false
+          let isRegular = item.isFile()
+          if (!isRegular && !item.isSymbolicLink() && !item.isDirectory()) {
+            const st = await lstat(join(fanoutDir, item.name)).catch(() => undefined)
+            isRegular = st !== undefined && st.isFile()
+          }
+          if (!isRegular) return false
+        }
+      }
     }
 
     for (const sub of ['info', 'pack']) {
