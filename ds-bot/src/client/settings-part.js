@@ -574,7 +574,9 @@ export function settingsPage(page, id, env) {
 export function settingsRoutePage(route, env) {
   const { roster, actions, run, dsh, close } = env
   const { bot, room, section, provider } = route
-  if (section) return h('div', { className: 'bt-dsh-section', 'data-page': section.id }, dsh.renderSlot('settings.section', { close, subTarget: route.sub, openModels: () => actions.openSettings('models') }, { only: section.id }))
+  if (section) return h('div', { className: 'bt-dsh-section', 'data-page': section.id }, dsh.renderSlot('settings.section', {
+    close, subTarget: route.sub, jump: env.jump, openModels: () => actions.openSettings('models'),
+  }, { only: section.id }))
   if (route.engine) return h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', {
     close, subTarget: route.sub, jump: env.jump, roster,
     extensionSettings: dsh.extensionSettings, renderExtensionSetting: dsh.renderExtensionSetting,

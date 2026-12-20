@@ -42595,6 +42595,10 @@ var GENERIC = /* @__PURE__ */ new Set(["serif", "sans-serif", "monospace", "curs
 function fontStack(value) {
   return String(value ?? "").split(",").map((name) => name.trim().replace(/^["']+|["']+$/g, "").trim()).filter(Boolean).map((name) => GENERIC.has(name.toLowerCase()) ? name.toLowerCase() : `"${name.replace(/[\\"]/g, "\\$&")}"`).join(",");
 }
+var fontSizeField = (label, range) => (value) => {
+  if (!whole(value, range)) refuse(`${label} is a whole number from ${range.min} to ${range.max}`);
+  return value === range.initial ? void 0 : value;
+};
 var FIELDS = {
   radius: (value) => {
     if (!whole(value, RADIUS)) refuse(`Corner size is a whole percent from ${RADIUS.min} to ${RADIUS.max}`);
@@ -42617,18 +42621,9 @@ var FIELDS = {
   uiFont: (value) => fontText(value, "The interface font") || void 0,
   codeFont: (value) => fontText(value, "The code font") || void 0,
   terminalFont: (value) => fontText(value, "The terminal font") || void 0,
-  codeFontSize: (value) => {
-    if (!whole(value, CODE_FONT_SIZE)) refuse(`Code font size is a whole number from ${CODE_FONT_SIZE.min} to ${CODE_FONT_SIZE.max}`);
-    return value === CODE_FONT_SIZE.initial ? void 0 : value;
-  },
-  terminalFontSize: (value) => {
-    if (!whole(value, TERMINAL_FONT_SIZE)) refuse(`Terminal font size is a whole number from ${TERMINAL_FONT_SIZE.min} to ${TERMINAL_FONT_SIZE.max}`);
-    return value === TERMINAL_FONT_SIZE.initial ? void 0 : value;
-  },
-  fontSize: (value) => {
-    if (!whole(value, FONT_SIZE)) refuse(`Font size is a whole number from ${FONT_SIZE.min} to ${FONT_SIZE.max}`);
-    return value === FONT_SIZE.initial ? void 0 : value;
-  },
+  codeFontSize: fontSizeField("Code font size", CODE_FONT_SIZE),
+  terminalFontSize: fontSizeField("Terminal font size", TERMINAL_FONT_SIZE),
+  fontSize: fontSizeField("Font size", FONT_SIZE),
   lineHeight: (value) => {
     if (!inRange(value, LINE_HEIGHT)) refuse(`Line height is from ${LINE_HEIGHT.min} to ${LINE_HEIGHT.max}`);
     const rounded = Math.round(value * 20) / 20;
@@ -87276,13 +87271,17 @@ function ReviewReport({ report, pending, onDelete }) {
   );
 }
 function ExtensionReview({ target, readOnly, request: request2 = call }) {
+  if (!target || readOnly) return (0, import_react74.createElement)("p", { className: "bt-plg-note" }, t("AI review is available only for installed extensions on this computer."));
+  return (0, import_react74.createElement)(ActiveExtensionReview, { key: JSON.stringify([target.kind, target.id]), target, request: request2 });
+}
+function ActiveExtensionReview({ target, request: request2 }) {
   const [snapshot, setSnapshot] = (0, import_react74.useState)(null);
   const [busy, setBusy] = (0, import_react74.useState)(false);
   const [error, setError] = (0, import_react74.useState)("");
   const flight = (0, import_react74.useRef)(null);
   (0, import_react74.useEffect)(() => () => flight.current?.abort(), []);
   const perform = async (action, params = {}) => {
-    if (!target || readOnly || flight.current) return;
+    if (flight.current) return;
     const controller = new AbortController();
     flight.current = controller;
     setBusy(true);
@@ -87313,7 +87312,6 @@ function ExtensionReview({ target, readOnly, request: request2 = call }) {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
-  if (!target || readOnly) return (0, import_react74.createElement)("p", { className: "bt-plg-note" }, t("AI review is available only for installed extensions on this computer."));
   return (0, import_react74.createElement)(
     SettingSection,
     { title: t("AI Review") },
@@ -97640,7 +97638,7 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, mana
       fallback: connector && typeof openExtensionSettings === "function" ? (0, import_react95.createElement)(
         Section2,
         { title: t("MCP server configuration") },
-        (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => openExtensionSettings({ page: "connectors", id: connector.id }) }, t("Open Connectors"))
+        (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => openExtensionSettings({ page: "connectors", id: `app:${connector.id}` }) }, t("Open Connectors"))
       ) : plugin.kind === "mcp" && (plugin.custom || plugin.installed) ? (0, import_react95.createElement)(
         Section2,
         { title: t("MCP server configuration") },
@@ -97666,8 +97664,8 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, mana
       })
     ) : null
   );
-  const review = connector ? connector.custom || connector.state !== "off" ? { kind: "mcp", id: connector.id } : null : plugin.kind === "mcp" ? plugin.custom || plugin.installed ? { kind: "mcp", id: plugin.id } : null : plugin.custom && plugin.kind === "dsh" ? { kind: "plugin", id: plugin.id } : plugin.installed && plugin.kind === "dsh" && plugin.packageName ? { kind: "bundle", id: plugin.packageName } : null;
-  return (0, import_react95.createElement)(Subview3, { title: name, onBack }, (0, import_react95.createElement)(ExtensionDetail, { overview, settings, review, readOnly }));
+  const review = connector ? connector.custom || connector.state !== "off" ? { kind: "mcp", id: connector.id } : null : plugin.kind === "mcp" ? plugin.custom || plugin.installed ? { kind: "mcp", id: plugin.id } : null : plugin.installed && plugin.kind === "dsh" && plugin.packageName ? { kind: "bundle", id: plugin.packageName } : plugin.custom && plugin.kind === "dsh" ? { kind: "plugin", id: plugin.id } : null;
+  return (0, import_react95.createElement)(Subview3, { title: name, onBack }, (0, import_react95.createElement)(ExtensionDetail, { key: plugin.id, overview, settings, review, readOnly }));
 }
 function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react95.useState)("dsh");
@@ -98259,7 +98257,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             key: server.id,
             type: "button",
             className: "bt-set-row",
-            onClick: () => openExtensionSettings?.({ page: "connectors", id: server.id })
+            onClick: () => openExtensionSettings?.({ page: "connectors", id: `app:${server.id}` })
           }, (0, import_react95.createElement)("span", null, server.name), (0, import_react95.createElement)(ChevronRightIcon))),
           (0, import_react95.createElement)(
             "button",
@@ -107906,7 +107904,12 @@ function settingsPage(page, id, env) {
 function settingsRoutePage(route, env) {
   const { roster, actions, run: run2, dsh, close } = env;
   const { bot, room: room2, section, provider } = route;
-  if (section) return (0, import_react108.createElement)("div", { className: "bt-dsh-section", "data-page": section.id }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, openModels: () => actions.openSettings("models") }, { only: section.id }));
+  if (section) return (0, import_react108.createElement)("div", { className: "bt-dsh-section", "data-page": section.id }, dsh.renderSlot("settings.section", {
+    close,
+    subTarget: route.sub,
+    jump: env.jump,
+    openModels: () => actions.openSettings("models")
+  }, { only: section.id }));
   if (route.engine) return (0, import_react108.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", {
     close,
     subTarget: route.sub,

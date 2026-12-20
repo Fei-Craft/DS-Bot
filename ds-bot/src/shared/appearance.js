@@ -134,6 +134,11 @@ export function fontStack(value) {
     .join(',')
 }
 
+const fontSizeField = (label, range) => value => {
+  if (!whole(value, range)) refuse(`${label} is a whole number from ${range.min} to ${range.max}`)
+  return value === range.initial ? undefined : value
+}
+
 // Each field of an appearance change and how it is kept. `null` removes a field, so it reads as
 // its default again; a default value is not stored either.
 const FIELDS = {
@@ -158,18 +163,9 @@ const FIELDS = {
   uiFont: value => fontText(value, 'The interface font') || undefined,
   codeFont: value => fontText(value, 'The code font') || undefined,
   terminalFont: value => fontText(value, 'The terminal font') || undefined,
-  codeFontSize: value => {
-    if (!whole(value, CODE_FONT_SIZE)) refuse(`Code font size is a whole number from ${CODE_FONT_SIZE.min} to ${CODE_FONT_SIZE.max}`)
-    return value === CODE_FONT_SIZE.initial ? undefined : value
-  },
-  terminalFontSize: value => {
-    if (!whole(value, TERMINAL_FONT_SIZE)) refuse(`Terminal font size is a whole number from ${TERMINAL_FONT_SIZE.min} to ${TERMINAL_FONT_SIZE.max}`)
-    return value === TERMINAL_FONT_SIZE.initial ? undefined : value
-  },
-  fontSize: (value) => {
-    if (!whole(value, FONT_SIZE)) refuse(`Font size is a whole number from ${FONT_SIZE.min} to ${FONT_SIZE.max}`)
-    return value === FONT_SIZE.initial ? undefined : value
-  },
+  codeFontSize: fontSizeField('Code font size', CODE_FONT_SIZE),
+  terminalFontSize: fontSizeField('Terminal font size', TERMINAL_FONT_SIZE),
+  fontSize: fontSizeField('Font size', FONT_SIZE),
   lineHeight: (value) => {
     if (!inRange(value, LINE_HEIGHT)) refuse(`Line height is from ${LINE_HEIGHT.min} to ${LINE_HEIGHT.max}`)
     const rounded = Math.round(value * 20) / 20

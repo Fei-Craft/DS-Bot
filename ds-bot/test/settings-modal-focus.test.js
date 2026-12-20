@@ -16,6 +16,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { SettingsDialog } from './src/client/settings-home.js'
+      export { ExtensionReview } from './src/client/extension-detail.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
@@ -55,6 +56,60 @@ const baseRoster = {
   prefs: { enterToSend: true },
   browser: true,
 }
+
+test('AI Review resets preview, errors and in-flight work when its target or access changes', async () => {
+  const dom = new JSDOM('<div id="root"></div>')
+  const { window, document, IS_REACT_ACT_ENVIRONMENT } = globalThis
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const { ExtensionReview } = loadSettingsModule()
+  const container = dom.window.document.getElementById('root')
+  const root = createRoot(container)
+  const requests = []
+  const request = (endpoint, payload, signal) => new Promise((resolve, reject) => {
+    requests.push({ endpoint, payload, signal, resolve, reject })
+  })
+  const a = { kind: 'bundle', id: 'first' }
+  const b = { kind: 'bundle', id: 'second' }
+  const render = (target, readOnly = false) => act(() => root.render(React.createElement(ExtensionReview, { target, readOnly, request })))
+  const click = label => act(() => [...container.querySelectorAll('button')].find(button => button.textContent === label).click())
+  const empty = () => {
+    assert.equal(container.querySelector('pre, [role="alert"], [role="status"]'), null)
+    assert.equal(container.querySelector('button').textContent, 'Preview data and history')
+    assert.equal(container.querySelector('button').disabled, false)
+  }
+  try {
+    render(a)
+    click('Preview data and history')
+    await act(async () => requests[0].resolve({ model: 'model', fingerprint: 'first-fingerprint', payload: 'first preview' }))
+    click('Send data and run review')
+    render(b)
+    empty()
+    assert.equal(requests[1].signal.aborted, true)
+    click('Preview data and history')
+    await act(async () => requests[1].reject(new Error('stale first error')))
+    assert.equal(container.querySelector('[role="alert"]'), null)
+    await act(async () => requests[2].reject(new Error('second error')))
+    assert.equal(container.querySelector('[role="alert"]').textContent, 'second error')
+    render(b, true)
+    assert.equal(container.querySelector('button'), null)
+    render(b)
+    empty()
+    click('Preview data and history')
+    render(null)
+    assert.equal(requests[3].signal.aborted, true)
+    render(b)
+    empty()
+    await act(async () => requests[3].resolve({ payload: 'stale second preview' }))
+    empty()
+  } finally {
+    act(() => root.unmount())
+    Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT })
+    dom.window.close()
+  }
+})
 
 test('covered surfaces release only their own inert lock on close', async () => {
   const dom = new JSDOM('<div id="root"></div>')

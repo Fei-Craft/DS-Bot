@@ -21,7 +21,7 @@ async function loadBundle(contents) {
 
 const bundleCode = await loadBundle("export { PluginsPage } from './src/client/plugins-page.js'")
 
-function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null } = {}) {
+function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null, openExtensionSettings, fetch = globalThis.fetch } = {}) {
   const states = new Map()
   const effects = new Map()
   const memos = new Map()
@@ -99,10 +99,10 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
     writeClipboard: async (text) => { copied.push(text); return true },
   }
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', bundleCode)(mod, mod.exports, (id) => {
+  new Function('module', 'exports', 'require', 'fetch', bundleCode)(mod, mod.exports, (id) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     return React
-  })
+  }, fetch)
   const { PluginsPage } = mod.exports
 
   const calls = []
@@ -132,7 +132,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, windowPlugins, openEnginePlugins, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, windowPlugins, openEnginePlugins, openExtensionSettings, ...(ownWindow === undefined ? {} : { ownWindow }) }))
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
@@ -294,6 +294,53 @@ test('PluginsPage renders borderless tiles with switch knobs, switches browser s
   assert.equal(links[0].props.href, 'https://example.com/ego')
   assert.equal(links[0].props.rel, 'noopener noreferrer')
   assert.equal(links[1].props.href, 'https://github.com/example/ego')
+})
+
+test('PluginsPage links to the specific connector from MCP services and plugin settings', async () => {
+  const destinations = []
+  const connector = { id: 'mcp:notes', name: 'Notes connector', mcp: true, state: 'ready', custom: true }
+  const { draw, unmount } = mountPluginsPage({
+    roster: { ...DEFAULT_ROSTER, connectors: { connectors: [connector] } },
+    openExtensionSettings: destination => destinations.push(destination),
+  })
+  const click = title => findAll(draw(), n => n.type === 'button' && textOf(n) === title)[0].props.onClick()
+  try {
+    draw()
+    await flush()
+    click('MCP services')
+    click('Notes connector')
+    click('Notes MCP')
+    click('Settings')
+    click('Open Connectors')
+    assert.deepEqual(destinations, [
+      { page: 'connectors', id: 'app:mcp:notes' },
+      { page: 'connectors', id: 'app:mcp:notes' },
+    ])
+  } finally { unmount() }
+})
+
+test('PluginsPage previews an installed custom DSH plugin using its bundle inventory', async () => {
+  const requests = []
+  const plugin = {
+    id: 'dsh:custom-plugin', name: 'Custom DSH', kind: 'dsh', installed: true, custom: true,
+    packageName: '@example/custom-plugin',
+  }
+  const { draw, unmount } = mountPluginsPage({
+    view: { ...SAMPLE_VIEW, plugins: [plugin] },
+    fetch: async (_route, { body }) => {
+      requests.push(JSON.parse(body))
+      return { ok: true, json: async () => ({ ok: true, value: { payload: {} } }) }
+    },
+  })
+  try {
+    draw()
+    await flush()
+    findAll(draw(), n => n.type === 'button' && n.props.className === 'bt-plg-main' && textOf(n).includes(plugin.name))[0].props.onClick()
+    findAll(draw(), n => n.type === 'button' && textOf(n) === 'AI Review')[0].props.onClick()
+    findAll(draw(), n => n.type === 'button' && textOf(n) === 'Preview data and history')[0].props.onClick()
+    await flush()
+    assert.deepEqual(requests, [{ endpoint: 'extension-review-preview', payload: { kind: 'bundle', id: plugin.packageName } }])
+  } finally { unmount() }
 })
 
 test('PluginsPage handles pendingBuilds approval flow and retries with approvedBuilds', async () => {

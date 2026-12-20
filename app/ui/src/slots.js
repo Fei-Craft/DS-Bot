@@ -72,10 +72,9 @@ function installInjection(callback) {
   return dispose
 }
 
-const SETTINGS_SLOTS = new Set([SETTINGS_SECTION_SLOT, SETTINGS_SECTION_ICON_SLOT, SETTINGS_GENERAL_ITEM_SLOT, PLUGINS_BUNDLE_CONFIG_SLOT])
-
-export const settingsChildAnchor = (section, childName, entry) =>
-  'dsh-row-' + encodeURIComponent(JSON.stringify([section.id, childName, entry.pluginId ?? null, entry.id]))
+const SETTINGS_SLOTS = new Set([
+  SETTINGS_SECTION_SLOT, SETTINGS_SECTION_ICON_SLOT, SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS, PLUGINS_BUNDLE_CONFIG_SLOT,
+])
 
 const identity = value => value
 const sourceHookCache = new WeakMap()
@@ -230,9 +229,11 @@ export function createSlotRegistry() {
   const listeners = new Map()
   const versions = new Map()
   const settingsListeners = new Set()
-  const settingsChildren = new Map()
   let settingsVersion = 0
   let seq = 0
+
+  const isSettingsSlot = name => SETTINGS_SLOTS.has(name)
+    || (bySlot.get(SETTINGS_SECTION_SLOT)?.some(entry => entry.children && Object.hasOwn(entry.children, name)) ?? false)
 
   const notify = (name) => {
     versions.set(name, (versions.get(name) ?? 0) + 1)
@@ -240,7 +241,7 @@ export function createSlotRegistry() {
     snapshots.set(name, entries && entries.length > 0 ? Object.freeze(entries.slice()) : EMPTY_LIST)
     const group = listeners.get(name)
     if (group) for (const listener of group) listener()
-    if (SETTINGS_SLOTS.has(name) || settingsChildren.has(name)) {
+    if (isSettingsSlot(name)) {
       settingsVersion += 1
       for (const listener of settingsListeners) listener()
     }
@@ -256,7 +257,7 @@ export function createSlotRegistry() {
   }
 
   const registry = {
-    isSettingsSlot: name => SETTINGS_SLOTS.has(name) || settingsChildren.has(name),
+    isSettingsSlot,
     subscribeSettings(listener) {
       settingsListeners.add(listener)
       return () => { settingsListeners.delete(listener) }
@@ -368,9 +369,6 @@ export function createSlotRegistry() {
         onRetry,
         component,
       }
-      if (name === SETTINGS_SECTION_SLOT && entry.children) {
-        for (const child of Object.keys(entry.children)) settingsChildren.set(child, (settingsChildren.get(child) ?? 0) + 1)
-      }
       const entries = listOf(name)
       entries.push(entry)
       entries.sort((a, b) => (a.priority - b.priority)
@@ -383,13 +381,6 @@ export function createSlotRegistry() {
         disposed = true
         while (childDisposers.length > 0) {
           try { childDisposers.pop()() } catch { /* ignore child undeclare failure */ }
-        }
-        if (name === SETTINGS_SECTION_SLOT && entry.children) {
-          for (const child of Object.keys(entry.children)) {
-            const count = settingsChildren.get(child)
-            if (count > 1) settingsChildren.set(child, count - 1)
-            else settingsChildren.delete(child)
-          }
         }
         try { storeHandle?.dispose?.() } catch { /* ignore store dispose failure */ }
         const current = bySlot.get(name)
@@ -561,15 +552,13 @@ export function SlotOutlet({ registry = slots, name, slotKey, resetKey, props, f
   }, typeof fallback === 'function' ? h(SlotFallback, { render: fallback }) : fallback)
 }
 
-function makeChildRenderSlot(registry, settingsSection) {
+function makeChildRenderSlot(registry, wrapChild) {
   return function renderChildSlot(childName, childOwner = {}, opts = {}) {
     const spec = registry.spec?.(childName)
     const list = registry.list(childName)
     const render = (entry) => {
       const view = h(SlotEntryView, { name: childName, entry, owner: childOwner, registry })
-      return settingsSection && Object.hasOwn(settingsSection.children, childName) && typeof entry.id === 'string'
-        ? h('div', { key: entry.order, tabIndex: -1, 'data-dsh-settings-anchor': settingsChildAnchor(settingsSection, childName, entry) }, view)
-        : h(Fragment, { key: entry.order }, view)
+      return wrapChild?.(childName, entry, view) ?? h(Fragment, { key: entry.order }, view)
     }
     if (opts.only !== undefined || opts.entryKey !== undefined) {
       const targetId = opts.only ?? opts.entryKey
@@ -589,7 +578,7 @@ const BASE_STANDARD_PROPS = {
   useResource: useDefaultResource,
 }
 
-export function SlotComponent({ entry, owner, registry = slots, children, settingsSection = false }) {
+export function SlotComponent({ entry, owner, registry = slots, children, wrapChild }) {
   const boundT = useEntryLocale(entry.locale)
   const rawInjected = typeof entry.inject === 'function'
     ? entry.inject(owner?.sessionId)
@@ -601,7 +590,7 @@ export function SlotComponent({ entry, owner, registry = slots, children, settin
       ...(entry.store.actions ? { actions: entry.store.actions } : {}),
     }
     : undefined
-  const childProps = entry.children ? { renderSlot: makeChildRenderSlot(registry, settingsSection ? entry : null) } : undefined
+  const childProps = entry.children ? { renderSlot: makeChildRenderSlot(registry, wrapChild) } : undefined
   const merged = {
     ...BASE_STANDARD_PROPS,
     useDocumentPortal: makeDocumentPortalHook(entry.pluginId),

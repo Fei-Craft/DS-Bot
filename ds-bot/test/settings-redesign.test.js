@@ -2405,6 +2405,23 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
   })
 })
 
+test('a DSH section receives each jump token when reopening the same row', async () => {
+  const code = await loadBundle("export { settingsRoutePage } from './src/client/settings-part.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, dep => (
+    dep === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : dep === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const calls = []
+  const route = { section: { id: 'fixture' }, sub: 'dsh-row-fixture' }
+  const dsh = { renderSlot: (name, props, options) => calls.push([name, options.only, props.subTarget, props.jump]) }
+  for (const jump of [1, 2]) mod.exports.settingsRoutePage(route, { dsh, jump })
+  assert.deepEqual(calls, [
+    ['settings.section', 'fixture', 'dsh-row-fixture', 1],
+    ['settings.section', 'fixture', 'dsh-row-fixture', 2],
+  ])
+})
+
 test('SettingsDialog opens connector detail as a clean depth-1 subpage without sibling sections', async () => {
   const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async () => {

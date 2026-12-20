@@ -27,7 +27,6 @@ import { paintMode } from './mode.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
-import { createDshFontPreferences } from './dsh-font-preferences.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
@@ -387,11 +386,6 @@ export function App({ initialTeam } = {}) {
   const readOnly = hooks.useRoster(value => Boolean(value.readOnly))
   const rosterReady = hooks.useRoster(value => Boolean(value.ready))
   const registryVersion = hooks.useRegistry(value => value)
-  useLayoutEffect(() => pluginRuntime.provide('settings.fontPreferences', createDshFontPreferences({
-    getRoster: team.snapshots.roster,
-    subscribeRoster: team.subscribeRoster,
-    setPrefs: actions.setPrefs,
-  })), [team, actions])
   // Activate page-scoped UI plugins lazily as their pages open.
   usePluginPage('chat', Boolean(shown), pluginRuntime)
   usePluginPage('settings', settingsOpen, pluginRuntime)

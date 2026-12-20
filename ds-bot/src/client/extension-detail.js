@@ -38,6 +38,11 @@ function ReviewReport({ report, pending, onDelete }) {
 }
 
 export function ExtensionReview({ target, readOnly, request = call }) {
+  if (!target || readOnly) return h('p', { className: 'bt-plg-note' }, t('AI review is available only for installed extensions on this computer.'))
+  return h(ActiveExtensionReview, { key: JSON.stringify([target.kind, target.id]), target, request })
+}
+
+function ActiveExtensionReview({ target, request }) {
   const [snapshot, setSnapshot] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -45,7 +50,7 @@ export function ExtensionReview({ target, readOnly, request = call }) {
   useEffect(() => () => flight.current?.abort(), [])
 
   const perform = async (action, params = {}) => {
-    if (!target || readOnly || flight.current) return
+    if (flight.current) return
     const controller = new AbortController()
     flight.current = controller
     setBusy(true)
@@ -74,8 +79,6 @@ export function ExtensionReview({ target, readOnly, request = call }) {
       if (!controller.signal.aborted) setBusy(false)
     }
   }
-
-  if (!target || readOnly) return h('p', { className: 'bt-plg-note' }, t('AI review is available only for installed extensions on this computer.'))
 
   return h(SettingSection, { title: t('AI Review') },
     h('p', { className: 'bt-plg-note' }, t('Reviews use the approval model you configured. They do not start the extension, verify remote behavior, or change permissions.')),

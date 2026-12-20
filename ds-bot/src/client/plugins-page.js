@@ -498,7 +498,7 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, mana
       open: openExtensionSettings,
       fallback: connector && typeof openExtensionSettings === 'function'
         ? h(Section, { title: t('MCP server configuration') },
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => openExtensionSettings({ page: 'connectors', id: connector.id }) }, t('Open Connectors')))
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => openExtensionSettings({ page: 'connectors', id: `app:${connector.id}` }) }, t('Open Connectors')))
         : plugin.kind === 'mcp' && (plugin.custom || plugin.installed)
           ? h(Section, { title: t('MCP server configuration') },
             h(Row, { label: t('Transport'), hint: t('This plugin’s connection is set when it is added.') }, plugin.mcp?.transport || t('Unknown')))
@@ -520,10 +520,10 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, mana
       : null)
   const review = connector ? (connector.custom || connector.state !== 'off' ? { kind: 'mcp', id: connector.id } : null)
     : plugin.kind === 'mcp' ? ((plugin.custom || plugin.installed) ? { kind: 'mcp', id: plugin.id } : null)
-      : (plugin.custom && plugin.kind === 'dsh') ? { kind: 'plugin', id: plugin.id }
-        : (plugin.installed && plugin.kind === 'dsh' && plugin.packageName) ? { kind: 'bundle', id: plugin.packageName }
+      : (plugin.installed && plugin.kind === 'dsh' && plugin.packageName) ? { kind: 'bundle', id: plugin.packageName }
+        : (plugin.custom && plugin.kind === 'dsh') ? { kind: 'plugin', id: plugin.id }
           : null
-  return h(Subview, { title: name, onBack }, h(ExtensionDetail, { overview, settings, review, readOnly }))
+  return h(Subview, { title: name, onBack }, h(ExtensionDetail, { key: plugin.id, overview, settings, review, readOnly }))
 }
 
 
@@ -1020,7 +1020,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         h(Section, { title: t('Connectors') },
           servers.map(server => h('button', {
             key: server.id, type: 'button', className: 'bt-set-row',
-            onClick: () => openExtensionSettings?.({ page: 'connectors', id: server.id }),
+            onClick: () => openExtensionSettings?.({ page: 'connectors', id: `app:${server.id}` }),
           }, h('span', null, server.name), h(ChevronRightIcon))),
           h('button', { type: 'button', className: 'bt-set-row', onClick: () => openExtensionSettings?.({ page: 'connectors' }) },
             h('span', null, t('Open Connectors')), h(ChevronRightIcon))),

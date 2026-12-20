@@ -15,7 +15,6 @@ import {
   SlotComponent,
   SlotErrorBoundary,
   slots as defaultSlots,
-  settingsChildAnchor,
   useSlotEntries,
 } from './slots.js'
 
@@ -23,14 +22,22 @@ export const SETTINGS_ACTION_SLOT = 'settings.action'
 
 const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
 
+const settingsChildAnchor = (section, childName, entry) =>
+  'dsh-row-' + encodeURIComponent(JSON.stringify([section.id, childName, entry.pluginId ?? null, entry.id]))
+
 const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'status', [PAGE_LOADING]: '' }, t('Loading…'))
 
 function renderSlotComponent(entry, props, slotName, isLazy = true, registry = defaultSlots) {
   const Component = entry.component
   const needsAdapter = Boolean(entry.inject || entry.locale || entry.store || entry.children)
   const isExternalSection = slotName.startsWith(`${SETTINGS_SECTION_SLOT}:`) && entry.pluginId !== 'ds-bot.engine-settings'
+  const wrapChild = isExternalSection && entry.children ? (name, child, view) =>
+    Object.hasOwn(entry.children, name) && typeof child.id === 'string'
+      ? h('div', { key: child.order, tabIndex: -1, 'data-dsh-settings-anchor': settingsChildAnchor(entry, name, child) }, view)
+      : null
+    : undefined
   const inner = needsAdapter
-    ? h(SlotComponent, { entry, owner: props, registry, settingsSection: isExternalSection })
+    ? h(SlotComponent, { entry, owner: props, registry, wrapChild })
     : h(Component, props)
   const child = isExternalSection
     ? h(PluginSettingsSurface, { anchor: props.subTarget, jump: props.jump }, inner)
@@ -101,16 +108,12 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
         }
       }
     }
-    const seenItems = new Set()
-    for (const item of itemEntries) {
-      if (seenItems.has(item.id)) continue
-      seenItems.add(item.id)
-      // The active first entry is what General/Appearance actually displays.
+    for (const { slot, entry: item } of itemEntries) {
       // Some contributions intentionally override native rows with a null view.
       if (item.id === 'font-size' && sectionEntries.some(section => section.id === 'font' && section.pluginId === item.pluginId)) continue
       const page = ['appearance', 'font-size'].includes(item.id) ? 'appearance' : 'general'
       const destination = item.id === 'session-log-deepseek' ? { page: 'privacy' } : { page, id: item.id, anchor: item.id }
-      add(item, SETTINGS_GENERAL_ITEM_SLOT, 'general', destination)
+      add(item, slot, 'general', destination)
     }
     for (const bundle of bundleEntries) add(bundle, PLUGINS_BUNDLE_CONFIG_SLOT, 'bundle')
   }
@@ -205,7 +208,6 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     const visibleSectionEntries = effectiveEntries(sectionEntries, entry =>
       canShowEntry(entry) && (!entry.meta?.surface || entry.meta.surface === surfaceMode))
     const visibleGeneralLists = ALL_GENERAL_SLOTS.map((slot, i) => [slot, effectiveEntries(groupItemLists[i], canShowEntry)])
-    const visibleItemEntries = visibleGeneralLists[0][1]
     const failedEnginePlugin = plugins.find(p => p.id === 'ds-bot.engine-settings' && p.status === 'error')
     const sections = visibleSectionEntries.map(entry => ({
       id: entry.id,
@@ -214,14 +216,15 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
     }
-    const seenItems = new Map()
+    const itemsById = new Map()
     for (const [slot, list] of visibleGeneralLists) {
-      for (const entry of list) seenItems.set(entry.id, { id: entry.id, slot })
+      for (const entry of list) itemsById.set(entry.id, { slot, entry })
     }
-    const items = [...seenItems.values()]
+    const itemEntries = [...itemsById.values()]
+    const items = itemEntries.map(({ slot, entry }) => ({ id: entry.id, slot }))
 
     const directory = createExtensionSettingsDirectory({
-      registry, sectionEntries: visibleSectionEntries, itemEntries: visibleItemEntries, bundleEntries, plugins, readOnly,
+      registry, sectionEntries: visibleSectionEntries, itemEntries, bundleEntries, plugins, readOnly,
     })
 
     const byName = {

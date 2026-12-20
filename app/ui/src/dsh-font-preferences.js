@@ -15,6 +15,14 @@ const snapshotOf = (look) => Object.freeze({
 })
 export const DEFAULT_FONT_PREFERENCES = snapshotOf({})
 
+export function installDshFontPreferences(runtime, team) {
+  return runtime.provide('settings.fontPreferences', createDshFontPreferences({
+    getRoster: team.snapshots.roster,
+    subscribeRoster: team.subscribeRoster,
+    setPrefs: team.actions.setPrefs,
+  }))
+}
+
 export function createDshFontPreferences({ getRoster, subscribeRoster, setPrefs }) {
   let signature
   let snapshot

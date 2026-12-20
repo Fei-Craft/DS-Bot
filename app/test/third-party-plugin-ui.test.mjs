@@ -42,7 +42,7 @@ const entryCode = `
   } from './ui/src/slots.js'
   export { createLocale, setAppLocaleService } from './ui/src/locale.js'
   export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
-  export { createDshFontPreferences } from './ui/src/dsh-font-preferences.js'
+  export { createDshFontPreferences, installDshFontPreferences } from './ui/src/dsh-font-preferences.js'
   export { appearanceCss } from '../ds-bot/src/client/appearance.js'
   export { patchAppearance, COMPUTER_APPEARANCE_FIELDS } from '../ds-bot/src/shared/appearance.js'
   export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
@@ -998,6 +998,51 @@ test('DSH font preferences update canonical DS Bot appearance, notify and respec
   assert.equal(subscriptions.size, 0)
 })
 
+test('grouped General slots support root seats and list plugin-owned extension settings', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const packageName = '@settings/grouped'
+  const slot = 'settings.general.group.interaction.item'
+  const id = 'fixture-grouped-setting'
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({ id: packageName, factory: () => ({
+        apply(ctx) {
+          const removeRoot = ctx.root.slots.inject(slot, () => ctx.root.slots.register(
+            { name: slot, id: 'shared-grouped-setting' }, () => null,
+          ))
+          const removeItem = ctx.slots.inject(slot, () => ctx.slots.register(
+            { name: slot, id, label: 'Grouped setting' }, () => h('p', null, 'Grouped setting body'),
+          ))
+          return () => { removeItem(); removeRoot() }
+        },
+      }) })
+    },
+  })
+  const before = registry.getSettingsVersion()
+  const remove = runtime.use({ id: packageName, packageName }, await loader.loadDshClientPlugin({ packageName }, { url: '/grouped.js', runtime }))
+  const render = () => mod.renderToStaticMarkup(h(function Page() {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime })
+    const entries = dsh.extensionSettings({ packageName })
+    assert.equal(entries.length, 1)
+    assert.equal(dsh.settingsDirectory.includes(entries[0]), true)
+    assert.equal(entries[0].kind, 'general')
+    assert.equal(entries[0].destination.page, 'general')
+    assert.equal(entries[0].destination.anchor, id)
+    assert.equal(dsh.items.find(item => item.id === id)?.slot, slot)
+    return dsh.renderSlot(slot, {}, { only: id })
+  }))
+  try {
+    assert.ok(registry.getSettingsVersion() > before)
+    assert.ok(registry.list(slot).some(entry => entry.id === 'shared-grouped-setting'))
+    assert.match(render(), /Grouped setting body/)
+  } finally { remove() }
+  assert.equal(registry.list(slot).length, 0)
+})
+
 test('session-log-deepseek routes to Privacy page and general items cannot mount inline', async () => {
   const { mod } = loadBundleModule()
   const h = mod.React.createElement
@@ -1173,6 +1218,11 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     runtime.provide('uiSession', { id: 'svc-ui-session' })
     runtime.provide('sessions', { id: 'svc-sessions' })
     runtime.provide('workspaces', { id: 'svc-workspaces' })
+    mod.installDshFontPreferences(runtime, {
+      snapshots: { roster: () => ({ prefs: { appearance: { fontSize: 18 } } }) },
+      subscribeRoster: () => () => {},
+      actions: { setPrefs: () => {} },
+    })
   })
   const fetchImpl = async () => ({
     ok: true,
@@ -1195,6 +1245,7 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
         uiSession: rt.get('uiSession')?.id ?? null,
         sessions: rt.get('sessions')?.id ?? null,
         workspaces: rt.get('workspaces')?.id ?? null,
+        fontSize: rt.get('settings.fontPreferences')?.getTheme().fontSizes.text,
       })
       return () => {}
     },
@@ -1212,6 +1263,7 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     uiSession: 'svc-ui-session',
     sessions: 'svc-sessions',
     workspaces: 'svc-workspaces',
+    fontSize: 18,
   }])
   mod.resetExternalUiPluginsForTest()
 })
