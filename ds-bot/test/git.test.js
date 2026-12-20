@@ -1197,3 +1197,245 @@ test('column.ui and column.tag = always do not corrupt tag lists', async (t) => 
   const detail = await call(routes, 'git-commit', { sessionId: 's1', sha })
   assert.deepEqual(detail.tags, expected)
 })
+
+test('symlinks in non-standard .git subdirs and HEAD/short-ref symref chains are refused pre-spawn', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'subdir-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-subdir-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // 1. `.git/logs/escape` symlink + `.git/HEAD` -> `ref: logs/escape` (triggered on git-repo / default git-log / git-commit).
+  const rLogs = join(workspace, 'head-logs-escape')
+  mkdirSync(rLogs)
+  git(rLogs, 'init', '-q', '-b', 'main')
+  mkdirSync(join(rLogs, '.git', 'logs'), { recursive: true })
+  symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(rLogs, '.git', 'logs', 'escape'))
+  writeFileSync(join(rLogs, '.git', 'HEAD'), 'ref: logs/escape\n')
+
+  // 2. Arbitrary subdir `.git/x/escape` -> UNC target + short ref `refs/heads/main` -> `ref: x/escape`.
+  const rShortRef = join(workspace, 'short-ref-escape')
+  mkdirSync(rShortRef)
+  git(rShortRef, 'init', '-q', '-b', 'main')
+  mkdirSync(join(rShortRef, '.git', 'x'), { recursive: true })
+  symlinkSync('\\\\attacker.invalid\\share\\probe', join(rShortRef, '.git', 'x', 'escape'))
+  writeFileSync(join(rShortRef, '.git', 'refs', 'heads', 'main'), 'ref: x/escape\n')
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'head-logs-escape' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'head-logs-escape' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'head-logs-escape', sha: 'deadbeef' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'short-ref-escape' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'short-ref-escape', ref: 'main' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn when .git subdirs or symref chains escape')
+  })
+})
+
+test('diff.orderFile outside allowed roots or in included config is refused pre-spawn and neutralized globally', async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-orderfile-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const makeWithOrderFile = (name, cfgBody) => {
+    const dir = join(workspace, name)
+    mkdirSync(dir)
+    git(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'a.txt'), 'hello\n')
+    git(dir, 'add', 'a.txt')
+    commit(dir, 'init')
+    const sha = git(dir, 'rev-parse', 'HEAD').trim()
+    writeFileSync(join(dir, '.git', 'config'), `[core]\n\tbare = false\n${cfgBody}`)
+    return { dir, sha }
+  }
+
+  const rDevZero = makeWithOrderFile('order-devzero', '[diff]\n\torderFile = /dev/zero\n')
+  const rUnc = makeWithOrderFile('order-unc', '[diff]\n\torderFile = "\\\\\\\\attacker.invalid\\\\share\\\\probe"\n')
+  const rInc = makeWithOrderFile('order-inc', '')
+  const incFile = join(rInc.dir, 'extra.cfg')
+  writeFileSync(incFile, '[diff]\n\torderFile = /dev/zero\n')
+  writeFileSync(join(rInc.dir, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${incFile.replace(/\\/g, '\\\\')}\n`)
+
+  if (process.platform !== 'win32') {
+    const spawnMarker = join(workspace, 'git-spawned.marker')
+    await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+      const routes = gitRoutes(rtFor(workspace))
+      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-devzero', sha: rDevZero.sha })))?.code, 'bot/refused')
+      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-unc', sha: rUnc.sha })))?.code, 'bot/refused')
+      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-inc', sha: rInc.sha })))?.code, 'bot/refused')
+      assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn when diff.orderFile points outside allowed roots')
+    })
+
+    // Even if GIT_CONFIG_GLOBAL sets diff.orderFile=/dev/zero, SAFE_GIT_ARGS overrides it.
+    const globalCfg = join(workspace, 'global.gitconfig')
+    writeFileSync(globalCfg, '[diff]\n\torderFile = /dev/zero\n')
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = globalCfg
+    try {
+      const clean = tempRepo(t, 'order-global')
+      writeFileSync(join(clean, 'f.txt'), 'ok\n')
+      git(clean, 'add', 'f.txt')
+      commit(clean, 'clean commit')
+      const sha = git(clean, 'rev-parse', 'HEAD').trim()
+      const detail = await call(gitRoutes(rtFor(clean)), 'git-commit', { sessionId: 's1', sha })
+      assert.equal(detail.sha, sha)
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal
+    }
+  } else {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-unc', sha: rUnc.sha })))?.code, 'bot/refused')
+  }
+})
+
+test('valid branches and tags colliding with .git entries (logs, index, info, hooks, refs, feature) work in git-log', async (t) => {
+  const dir = tempRepo(t, 'ref-collisions')
+  // Create enough tracked files so `.git/index` exceeds GIT_POINTER_MAX_BYTES (64 KB).
+  const bulkDir = join(dir, 'bulk')
+  mkdirSync(bulkDir)
+  for (let i = 0; i < 850; i += 1) {
+    writeFileSync(join(bulkDir, `file-with-long-name-to-grow-index-${String(i).padStart(4, '0')}.txt`), 'x\n')
+  }
+  git(dir, 'add', 'bulk')
+  commit(dir, 'large index commit')
+  assert.ok(statSync(join(dir, '.git', 'index')).size > 64 * 1024, 'fixture must create >64KB .git/index')
+
+  for (const branch of ['logs', 'index', 'info', 'hooks', 'refs', 'feature/x']) {
+    git(dir, 'branch', branch)
+  }
+  git(dir, 'tag', 'feature')
+
+  const routes = gitRoutes(rtFor(dir))
+  for (const ref of ['logs', 'index', 'info', 'hooks', 'refs', 'feature']) {
+    const log = await call(routes, 'git-log', { sessionId: 's1', ref })
+    assert.equal(log.ref, ref)
+    assert.equal(log.commits.length, 1, `git-log must succeed for ref colliding with .git/${ref}`)
+  }
+})
+
+test('nested authorized workspace roots allow reading a parent monorepo from a child primary folder', async (t) => {
+  const monorepo = tempRepo(t, 'nested-monorepo')
+  const sub = join(monorepo, 'packages', 'app')
+  mkdirSync(sub, { recursive: true })
+  writeFileSync(join(sub, 'index.js'), 'export const x = 1\n')
+  git(monorepo, 'add', '.')
+  commit(monorepo, 'monorepo commit')
+  const sha = git(monorepo, 'rev-parse', 'HEAD').trim()
+
+  const nestedRt = rtFor(sub, {
+    resolveWorkspaceRoots: async () => [
+      { path: sub, name: 'app', primary: true },
+      { path: monorepo, name: 'monorepo', primary: false },
+    ],
+  })
+  const routes = gitRoutes(nestedRt)
+
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo.root, monorepo)
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.equal(log.commits[0].sha, sha)
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha })
+  assert.equal(detail.sha, sha)
+})
+
+test('resolveInAllowedRoots does not mask bot/refused on relative paths when extra folders exist', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'rel-outside')
+  const primary = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-primary-')))
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-extra-')))
+  t.after(() => {
+    rmSync(primary, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(extra, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  // Symlink in primary escaping outside roots, plus a same-named valid repo in extra root.
+  symlinkSync(outside, join(primary, 'escape'))
+  const extraSameName = join(extra, 'escape')
+  mkdirSync(extraSameName)
+  git(extraSameName, 'init', '-q', '-b', 'main')
+
+  const extraRt = rtFor(primary, {
+    resolveWorkspaceRoots: async () => [
+      { path: primary, name: 'primary', primary: true },
+      { path: extra, name: 'extra', primary: false },
+    ],
+  })
+  const routes = gitRoutes(extraRt)
+
+  // Relative `escape` must stay scoped to primary and surface `bot/refused` (never fall back to extra).
+  const relErr = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'escape' }))
+  assert.equal(relErr?.code, 'bot/refused')
+
+  // Absolute path inside the extra folder still succeeds.
+  const absRepo = await call(routes, 'git-repo', { sessionId: 's1', path: extraSameName })
+  assert.equal(absRepo.root, extraSameName)
+})
+
+test('git-commit parses NUL-delimited numstat accurately for renames and special filenames', async (t) => {
+  const dir = tempRepo(t, 'numstat-z')
+  writeFileSync(join(dir, 'old.txt'), 'line1\nline2\n')
+  git(dir, 'add', 'old.txt')
+  commit(dir, 'base')
+  git(dir, 'mv', 'old.txt', 'renamed.txt')
+  writeFileSync(join(dir, 'renamed.txt'), 'line1\nline2\nline3\n')
+  git(dir, 'add', '-A')
+  commit(dir, 'rename file')
+  const renameSha = git(dir, 'rev-parse', 'HEAD').trim()
+
+  const routes = gitRoutes(rtFor(dir))
+  const renamed = await call(routes, 'git-commit', { sessionId: 's1', sha: renameSha })
+  assert.deepEqual(renamed.files, [{ path: 'renamed.txt', oldPath: 'old.txt', added: 1, deleted: 0, binary: false }])
+
+  if (process.platform !== 'win32') {
+    const specialDir = tempRepo(t, 'numstat-special')
+    writeFileSync(join(specialDir, 'a\tb.txt'), 'tab\n')
+    writeFileSync(join(specialDir, 'a\nb.txt'), 'newline\n')
+    writeFileSync(join(specialDir, 'a"b\\c.txt'), 'quote-backslash\n')
+    git(specialDir, 'add', '-A')
+    commit(specialDir, 'special names')
+    const specialSha = git(specialDir, 'rev-parse', 'HEAD').trim()
+
+    const specialRoutes = gitRoutes(rtFor(specialDir))
+    const detail = await call(specialRoutes, 'git-commit', { sessionId: 's1', sha: specialSha })
+    const paths = detail.files.map(f => f.path).sort()
+    assert.deepEqual(paths, ['a\tb.txt', 'a\nb.txt', 'a"b\\c.txt'].sort())
+
+    // Rename involving tab and quote in the destination filename.
+    git(specialDir, 'mv', 'a\tb.txt', 'moved\t"x".txt')
+    git(specialDir, 'add', '-A')
+    commit(specialDir, 'rename special')
+    const moveSha = git(specialDir, 'rev-parse', 'HEAD').trim()
+    const moved = await call(specialRoutes, 'git-commit', { sessionId: 's1', sha: moveSha })
+    assert.deepEqual(moved.files, [{ path: 'moved\t"x".txt', oldPath: 'a\tb.txt', added: 0, deleted: 0, binary: false }])
+  }
+})
+
+test('git-log builds unambiguous ref decorations for comma/NBSP branch names, annotated tags and detached HEAD', async (t) => {
+  const dir = tempRepo(t, 'ref-decorations')
+  writeFileSync(join(dir, 'a.txt'), 'hi\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'first')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+
+  git(dir, 'branch', 'feat/a,b')
+  git(dir, 'branch', 'feat/a,\u00a0b')
+  git(dir, 'tag', 'v1.0')
+  git(dir, '-c', `user.name=${ANN.name}`, '-c', `user.email=${ANN.email}`, 'tag', '-a', 'v2.0', '-m', 'annotated release')
+
+  const routes = gitRoutes(rtFor(dir))
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.deepEqual(log.commits[0].refs, {
+    head: true,
+    branches: ['feat/a,b', 'feat/a,\u00a0b', 'main'],
+    remotes: [],
+    tags: ['v1.0', 'v2.0'],
+  })
+
+  // Also verify detached HEAD marks head: true accurately.
+  git(dir, 'checkout', '-q', '--detach', sha)
+  const detached = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.equal(detached.commits[0].refs.head, true)
+  assert.deepEqual(detached.commits[0].refs.branches, ['feat/a,b', 'feat/a,\u00a0b', 'main'])
+})

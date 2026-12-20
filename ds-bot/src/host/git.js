@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process'
 import { lstat, readdir, readFile, readlink, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, parse, relative, resolve, win32 as win32Path } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, win32 as win32Path } from 'node:path'
 import { promisify } from 'node:util'
 import { within } from './folders.js'
 
@@ -28,24 +28,30 @@ const LIMIT_MAX = 400
 const SYMLINK_MAX_HOPS = 40
 const SYMREF_MAX_HOPS = 10
 const GIT_STORE_MAX_DEPTH = 32
-const GIT_STORE_MAX_ENTRIES = 20_000
+const GIT_STORE_MAX_ENTRIES = 50_000
 const GIT_ALTERNATES_MAX_DEPTH = 8
 const GIT_CONFIG_INCLUDE_MAX_DEPTH = 10
 const GIT_CONFIG_INCLUDE_MAX_FILES = 64
 const GIT_CONFIG_MAX_BYTES = 2 * 1024 * 1024
 const GIT_POINTER_MAX_BYTES = 64 * 1024
+const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null'
 const STORE_OUTSIDE = 'That repository keeps its objects outside the working folder'
 const GIT_INTERNAL_FILES = ['HEAD', 'config', 'config.worktree', 'commondir', 'gitdir', 'packed-refs', 'index', 'shallow']
-const GIT_INTERNAL_DIRS = ['refs', 'reftable', 'info']
-const REF_FORBIDDEN_RE = /[\s~^:?*[\\]/
+const GIT_NON_REF_FILES = new Set([
+  'index', 'config', 'config.worktree', 'description', 'packed-refs',
+  'shallow', 'commondir', 'gitdir', 'commit_editmsg', 'merge_msg',
+  'squash_msg', 'edit_description', 'auto_merge', 'bisect_log',
+])
+const REF_FORBIDDEN_RE = /[~^:?*[\\]/
 const SHA_RE = /^[0-9a-fA-F]{4,64}$/
-const LOG_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D%x1e'
+const LOG_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e'
 // %b is the body git itself separates from the subject, so a subject that spans several
 // lines cannot come back inside it.
 const COMMIT_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b'
-// for-each-ref has no %x1f atom, so these records are tab separated; a ref name holds no tab.
+// for-each-ref has no %x1f atom, so these records are tab/NUL separated; a ref name holds neither.
 const BRANCH_FORMAT = '%(refname)\t%(upstream:short)\t%(HEAD)'
 const REMOTE_FORMAT = '%(refname)\t%(refname:short)'
+const REF_MAP_FORMAT = '%(objectname)%00%(*objectname)%00%(refname)'
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
@@ -106,12 +112,31 @@ const deepestContainingRoot = (target, roots, platform = process.platform) => {
   return best
 }
 
+// Collapses nested authorized roots (e.g. `['/ws/monorepo/sub', '/ws/monorepo']`) to
+// their outermost maximal ancestors so upward `.git` lookup and `GIT_CEILING_DIRECTORIES`
+// never stop inside an authorized parent root.
+const maximalRootsOf = (roots, platform = process.platform) => {
+  const maximal = []
+  for (let index = 0; index < roots.length; index += 1) {
+    const candidate = roots[index]
+    const coveredByOuter = roots.some((other, otherIndex) => (
+      otherIndex !== index
+      && foldKey(other, platform) !== foldKey(candidate, platform)
+      && withinRoot(candidate, other, platform)
+    ))
+    if (!coveredByOuter) maximal.push(candidate)
+  }
+  return maximal
+}
+
 const ceilingDirsOf = (roots, platform = process.platform) => {
+  const maximal = maximalRootsOf(roots, platform)
   const seen = new Set()
   const ceilings = []
-  for (const root of roots) {
+  for (const root of maximal) {
     const parent = dirnameFor(root, platform)
     if (parent === root) continue
+    if (maximal.some(other => withinRoot(parent, other, platform))) continue
     const key = foldKey(parent, platform)
     if (seen.has(key)) continue
     seen.add(key)
@@ -159,7 +184,10 @@ const SAFE_GIT_ARGS = [
   '-c', 'core.alternateRefsCommand=',
   '-c', 'credential.helper=',
   '-c', 'diff.external=',
+  '-c', `diff.orderFile=${NULL_DEVICE}`,
   '-c', 'diff.submodule=short',
+  '-c', 'log.mailmap=false',
+  '-c', 'mailmap.file=',
   '-c', 'log.showSignature=false',
   '-c', 'gpg.program=false',
   '-c', 'gpg.openpgp.program=false',
@@ -397,11 +425,26 @@ const resolveInRoot = async (rt, root, self, raw) => {
   return checked?.real ?? candidate
 }
 
+const isAbsoluteInput = (input, platform) => (
+  isWindowsDeviceNamespace(input, platform)
+  || isUncLike(input, platform)
+  || (platform === 'win32' ? win32Path.isAbsolute(input) : isAbsolute(input))
+)
+
 const resolveInAllowedRoots = async (rt, roots, self, raw) => {
+  const input = String(raw ?? '').trim()
+  if (input === '') throw invalid('No folder named')
+  const platform = platformOf(rt)
+  // Resolve relative paths strictly against the primary root (`roots[0]`), matching
+  // `workspace-panel.js`'s `resolveSelectedRoot`, so extra roots never mask `bot/refused`
+  // on escaping symlinks or redirect a relative lookup to a sibling folder.
+  if (!isAbsoluteInput(input, platform)) {
+    return await resolveInRoot(rt, roots[0], self, input)
+  }
   let lastError
   for (const root of roots) {
     try {
-      return await resolveInRoot(rt, root, self, raw)
+      return await resolveInRoot(rt, root, self, input)
     } catch (error) {
       // The root that actually holds the path gives the most specific reason.
       lastError = error
@@ -744,6 +787,8 @@ const parseGitConfigPathEntries = (rawText) => {
       entries.push({ kind: 'worktree', value })
     } else if (section === 'core' && !hasSubsection && (key === 'attributesfile' || key === 'excludesfile')) {
       entries.push({ kind: 'path', value })
+    } else if (section === 'diff' && !hasSubsection && key === 'orderfile') {
+      entries.push({ kind: 'path', value })
     } else if (section === 'mailmap' && !hasSubsection && key === 'file') {
       entries.push({ kind: 'path', value })
     }
@@ -797,21 +842,33 @@ const assertGitConfigFileReadable = async (rt, roots, self, configPath, state) =
       if (entry.value === '') continue
       if (typeof entry.value !== 'string') throw refused(STORE_OUTSIDE)
       const resolved = expandGitConfigPath(entry.value, foundTop ?? gitDir, platform)
-      await assertEntryReadable(rt, roots, self, resolved, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+      const pathChecked = await assertEntryReadable(rt, roots, self, resolved, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+      if (pathChecked !== null && !pathChecked.isFile) throw refused(STORE_OUTSIDE)
     }
   }
 }
 
-const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budget, signal) => {
+const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budget, signal, { allowedRoot = rootDir } = {}) => {
   const platform = platformOf(rt)
   const stack = [{ dir: rootDir, depth: 0 }]
   while (stack.length > 0) {
     signal?.throwIfAborted?.()
     const { dir, depth } = stack.pop()
     if (depth > GIT_STORE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
-    const key = foldKey(dir, platform)
-    if (visitedDirs.has(key)) continue
-    visitedDirs.add(key)
+    const pathKey = foldKey(dir, platform)
+    if (visitedDirs.has(pathKey)) continue
+    let dirInfo
+    try {
+      dirInfo = await lstat(dir)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue
+      throw refused(STORE_OUTSIDE)
+    }
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw refused(STORE_OUTSIDE)
+    const inodeKey = dirInfo.ino ? `ino:${dirInfo.dev}:${dirInfo.ino}` : null
+    if (inodeKey !== null && visitedDirs.has(inodeKey)) continue
+    visitedDirs.add(pathKey)
+    if (inodeKey !== null) visitedDirs.add(inodeKey)
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
@@ -820,15 +877,16 @@ const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budg
       throw refused(STORE_OUTSIDE)
     }
     for (const entry of entries) {
+      signal?.throwIfAborted?.()
       budget.entries += 1
       if (budget.entries > GIT_STORE_MAX_ENTRIES) throw refused(STORE_OUTSIDE)
       const full = joinFor(dir, entry.name, platform)
       if (entry.isSymbolicLink()) {
-        // Symlinks inside `.git/{refs,reftable,info,objects}` must stay strictly inside
-        // the validated internal subtree and never redirect directory traversal out into
-        // the workspace or outside allowed roots.
+        // Symlinks inside `$GIT_DIR` subdirectories must stay strictly inside
+        // `allowedRoot` (and inside authorized non-private roots) and never
+        // redirect directory traversal out into the workspace or outside roots.
         const checked = await assertEntryReadable(rt, roots, self, full, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
-        if (checked === null || checked.isDir || !withinRoot(checked.real, rootDir, platform)) {
+        if (checked === null || checked.isDir || !withinRoot(checked.real, allowedRoot, platform)) {
           throw refused(STORE_OUTSIDE)
         }
       } else if (entry.isDirectory()) {
@@ -886,48 +944,80 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
   }
 }
 
-const hasControlChar = (text) => {
+const hasControlOrAsciiSpace = (text) => {
   for (let index = 0; index < text.length; index += 1) {
     const code = text.charCodeAt(index)
-    if (code <= 0x1f || code === 0x7f) return true
+    if (code <= 0x20 || code === 0x7f) return true
   }
   return false
 }
 
-const assertRefPathReadable = async (rt, roots, self, storeDirs, ref, signal) => {
-  if (ref === undefined || ref === 'all') return
+const followSymrefChain = async (rt, roots, self, storeDir, startRef, signal, {
+  allowDirCollision = false,
+  allowMetadataCollision = false,
+} = {}) => {
   const platform = platformOf(rt)
+  let curRef = startRef
+  for (let hops = 0; hops < SYMREF_MAX_HOPS; hops += 1) {
+    signal?.throwIfAborted?.()
+    const candidate = joinFor(storeDir, curRef, platform)
+    const checked = await assertEntryReadable(rt, roots, self, candidate, STORE_OUTSIDE)
+    if (checked === null) return
+    if (!withinRoot(checked.real, storeDir, platform)) throw refused(STORE_OUTSIDE)
+    if (checked.isDir) {
+      // A top-level or namespace probe colliding with a real subdirectory (e.g. a
+      // branch named `logs`/`info`/`hooks`/`refs`, or a tag `feature` alongside a
+      // branch `feature/x`) is not a loose ref file. A symref pointing to a dir is invalid.
+      if (hops === 0 && allowDirCollision) return
+      throw refused(STORE_OUTSIDE)
+    }
+    if (!checked.isFile) throw refused(STORE_OUTSIDE)
+    if (hops === 0 && allowMetadataCollision) {
+      if (GIT_NON_REF_FILES.has(curRef.toLowerCase()) || checked.size > GIT_POINTER_MAX_BYTES) return
+    }
+    const raw = await readBoundedText(checked.real, GIT_POINTER_MAX_BYTES)
+    if (!raw.startsWith('ref:')) return
+    const nextRef = raw.slice('ref:'.length).trim()
+    if (
+      nextRef === ''
+      || nextRef.length > 200
+      || nextRef.startsWith('-')
+      || nextRef.startsWith('/')
+      || nextRef.startsWith('.')
+      || nextRef.includes('..')
+      || nextRef.includes('\0')
+      || isWindowsDeviceNamespace(nextRef, platform)
+      || isUncLike(nextRef, platform)
+      || hasControlOrAsciiSpace(nextRef)
+      || REF_FORBIDDEN_RE.test(nextRef)
+    ) {
+      throw refused(STORE_OUTSIDE)
+    }
+    curRef = nextRef
+    if (hops === SYMREF_MAX_HOPS - 1) throw refused(STORE_OUTSIDE)
+  }
+}
+
+const assertRefPathReadable = async (rt, roots, self, storeDirs, ref, signal) => {
   for (const storeDir of storeDirs) {
-    let curRef = ref
-    for (let hops = 0; hops < SYMREF_MAX_HOPS; hops += 1) {
-      signal?.throwIfAborted?.()
-      const candidate = joinFor(storeDir, curRef, platform)
-      const checked = await assertEntryReadable(rt, roots, self, candidate, STORE_OUTSIDE)
-      if (checked === null) break
-      if (checked.isDir || !withinRoot(checked.real, storeDir, platform)) {
-        throw refused(STORE_OUTSIDE)
+    // Always validate `HEAD` symref chains on every endpoint (`git-repo`, `git-log`, `git-commit`).
+    await followSymrefChain(rt, roots, self, storeDir, 'HEAD', signal)
+    if (ref === undefined || ref === 'all' || ref === 'HEAD') continue
+    // Follow Git's `gitrevisions(7)` ref lookup order, ignoring non-symlink directory
+    // and non-ref metadata collisions at `$GIT_DIR/<ref>` (e.g. branches named `logs` or `index`).
+    await followSymrefChain(rt, roots, self, storeDir, ref, signal, {
+      allowDirCollision: true,
+      allowMetadataCollision: !ref.startsWith('refs/'),
+    })
+    if (!ref.startsWith('refs/')) {
+      for (const prefix of ['refs/', 'refs/tags/', 'refs/heads/', 'refs/remotes/']) {
+        await followSymrefChain(rt, roots, self, storeDir, `${prefix}${ref}`, signal, {
+          allowDirCollision: true,
+        })
       }
-      if (!checked.isFile) throw refused(STORE_OUTSIDE)
-      const raw = await readBoundedText(checked.real, GIT_POINTER_MAX_BYTES)
-      if (!raw.startsWith('ref:')) break
-      const nextRef = raw.slice('ref:'.length).trim()
-      if (
-        nextRef === ''
-        || nextRef.length > 200
-        || nextRef.startsWith('-')
-        || nextRef.startsWith('/')
-        || nextRef.startsWith('.')
-        || nextRef.includes('..')
-        || nextRef.includes('\0')
-        || isWindowsDeviceNamespace(nextRef, platform)
-        || isUncLike(nextRef, platform)
-        || hasControlChar(nextRef)
-        || REF_FORBIDDEN_RE.test(nextRef)
-      ) {
-        throw refused(STORE_OUTSIDE)
-      }
-      curRef = nextRef
-      if (hops === SYMREF_MAX_HOPS - 1) throw refused(STORE_OUTSIDE)
+      await followSymrefChain(rt, roots, self, storeDir, `refs/remotes/${ref}/HEAD`, signal, {
+        allowDirCollision: true,
+      })
     }
   }
 }
@@ -948,9 +1038,9 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
     seenStoreDirs.add(key)
     uniqueStoreDirs.push(storeDir)
 
-    // Enumerate all top-level entries of `$GIT_DIR` so arbitrary symlinks (such as
-    // `.git/EVIL`, `.git/evil_dir`, or split-index `.git/sharedindex.<oid>`) are
-    // refused before spawning `git`.
+    // Enumerate all top-level entries and recursively scan every subdirectory of
+    // `$GIT_DIR` (not only `refs`/`reftable`/`info`) so symlinks under `.git/EVIL`,
+    // `.git/sharedindex.<oid>`, `.git/logs/`, `.git/x/`, etc. are refused pre-spawn.
     let topEntries
     try {
       topEntries = await readdir(storeDir, { withFileTypes: true })
@@ -961,11 +1051,15 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
       signal?.throwIfAborted?.()
       budget.entries += 1
       if (budget.entries > GIT_STORE_MAX_ENTRIES) throw refused(STORE_OUTSIDE)
-      if (!entry.isSymbolicLink() || entry.name === 'objects') continue
+      if (entry.name === 'objects') continue
       const full = joinFor(storeDir, entry.name, platform)
-      const checked = await assertEntryReadable(rt, roots, self, full, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
-      if (checked === null || checked.isDir || !withinRoot(checked.real, storeDir, platform)) {
-        throw refused(STORE_OUTSIDE)
+      if (entry.isSymbolicLink()) {
+        const checked = await assertEntryReadable(rt, roots, self, full, STORE_OUTSIDE, { requireInsideEvenIfMissing: true })
+        if (checked === null || checked.isDir || !withinRoot(checked.real, storeDir, platform)) {
+          throw refused(STORE_OUTSIDE)
+        }
+      } else if (entry.isDirectory()) {
+        await assertDirTreeReadable(rt, roots, self, full, visitedDirs, budget, signal, { allowedRoot: storeDir })
       }
     }
 
@@ -981,14 +1075,6 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
         fileBudget: configBudget,
         signal,
       })
-    }
-    for (const dirName of GIT_INTERNAL_DIRS) {
-      const checked = await assertEntryReadable(rt, roots, self, joinFor(storeDir, dirName, platform), STORE_OUTSIDE)
-      if (checked === null) continue
-      // Internal directories (`refs`, `reftable`, `info`) must stay inside `storeDir`
-      // so a symlink like `.git/info -> ../..` cannot crawl the workspace.
-      if (!withinRoot(checked.real, storeDir, platform)) throw refused(STORE_OUTSIDE)
-      if (checked.isDir) await assertDirTreeReadable(rt, roots, self, checked.real, visitedDirs, budget, signal)
     }
     await assertObjectStoreReadable(rt, roots, self, joinFor(storeDir, 'objects', platform), {
       visitedStores,
@@ -1008,7 +1094,8 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
 // spawning any `git` subprocess.
 const preFenceGitRepo = async (rt, roots, self, dir, signal, { ref } = {}) => {
   const platform = platformOf(rt)
-  const matchedRoot = deepestContainingRoot(dir, roots, platform)
+  const boundaryRoots = maximalRootsOf(roots, platform)
+  const matchedRoot = deepestContainingRoot(dir, boundaryRoots, platform)
   if (matchedRoot === undefined) throw refused('That path leaves the working folder')
 
   let foundTop
@@ -1189,37 +1276,39 @@ const parseRemotes = (text) => lines(text).map((line) => {
   return { name, short }
 })
 
-// `--decorate=full` prints whole ref names, so a local branch is never confused with a
-// remote-tracking ref that happens to share its short name.
-const parseRefs = (decoration) => {
-  // git prints decorations in an order that differs between platforms and versions, so
-  // each list is sorted: the panel and its tests can then rely on the answer.
-  const refs = { head: false, branches: [], remotes: [], tags: [] }
-  for (const entry of decoration.split(', ')) {
-    if (entry === '') continue
-    if (entry === 'HEAD') {
-      refs.head = true
-      continue
+// Machine-readable commit-to-ref decoration map built from NUL-delimited `for-each-ref`
+// output (peeling annotated tags via `%(*objectname)`), avoiding ambiguous `%D` splitting
+// when ref names contain commas.
+const buildRefMap = (text) => {
+  const bySha = new Map()
+  for (const line of lines(text)) {
+    const [objectname, peeled, refname] = line.split('\0')
+    const sha = peeled || objectname
+    if (!sha || !refname) continue
+    let entry = bySha.get(sha)
+    if (entry === undefined) {
+      entry = { branches: [], remotes: [], tags: [] }
+      bySha.set(sha, entry)
     }
-    const pointsAtHead = entry.startsWith('HEAD -> ')
-    const name = pointsAtHead ? entry.slice('HEAD -> '.length) : entry
-    if (pointsAtHead) refs.head = true
-    if (name.startsWith('refs/heads/')) refs.branches.push(name.slice('refs/heads/'.length))
-    else if (name.startsWith('refs/remotes/')) refs.remotes.push(name.slice('refs/remotes/'.length))
-    else if (name.startsWith('tag: ')) refs.tags.push(name.slice('tag: '.length).replace(/^refs\/tags\//, ''))
+    if (refname.startsWith('refs/heads/')) entry.branches.push(refname.slice('refs/heads/'.length))
+    else if (refname.startsWith('refs/remotes/')) entry.remotes.push(refname.slice('refs/remotes/'.length))
+    else if (refname.startsWith('refs/tags/')) entry.tags.push(refname.slice('refs/tags/'.length))
   }
-  refs.branches.sort()
-  refs.remotes.sort()
-  refs.tags.sort()
-  return refs
+  for (const entry of bySha.values()) {
+    entry.branches.sort()
+    entry.remotes.sort()
+    entry.tags.sort()
+  }
+  return bySha
 }
 
-const parseCommits = (text) => {
+const parseCommits = (text, refMap, headSha) => {
   const commits = []
   for (const record of text.split('\x1e')) {
     const row = record.replace(/^\n+/, '')
     if (row === '') continue
-    const [sha, short, parents, authorName, authorEmail, date, subject, decoration = ''] = row.split('\x1f')
+    const [sha, short, parents, authorName, authorEmail, date, subject] = row.split('\x1f')
+    const mapped = refMap.get(sha)
     commits.push({
       sha,
       short,
@@ -1228,27 +1317,57 @@ const parseCommits = (text) => {
       authorEmail,
       date,
       subject,
-      refs: parseRefs(decoration),
+      refs: {
+        head: headSha !== '' && sha === headSha,
+        branches: mapped ? [...mapped.branches] : [],
+        remotes: mapped ? [...mapped.remotes] : [],
+        tags: mapped ? [...mapped.tags] : [],
+      },
     })
   }
   return commits
 }
 
+// `show --numstat -z` emits NUL-terminated records without C-quoting:
+//   normal:      `<added>\t<deleted>\t<path>\0`
+//   rename/copy: `<added>\t<deleted>\t\0<oldPath>\0<newPath>\0`
 const parseNumstat = (text) => {
   const files = []
-  for (const line of lines(text)) {
-    const [added, deleted, ...rest] = line.split('\t')
-    const filePath = rest.join('\t')
+  const tokens = text.split('\0')
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]
+    if (token === '') continue
+    const firstTab = token.indexOf('\t')
+    if (firstTab === -1) continue
+    const secondTab = token.indexOf('\t', firstTab + 1)
+    if (secondTab === -1) continue
+    const added = token.slice(0, firstTab).replace(/^\n+/, '')
+    const deleted = token.slice(firstTab + 1, secondTab)
+    let filePath = token.slice(secondTab + 1)
+    let oldPath
+    if (filePath === '') {
+      oldPath = tokens[index + 1]
+      filePath = tokens[index + 2] ?? ''
+      index += 2
+    }
     if (filePath === '') continue
     const binary = added === '-' || deleted === '-'
-    files.push({ path: filePath, added: binary ? null : Number(added), deleted: binary ? null : Number(deleted), binary })
+    const row = {
+      path: filePath,
+      added: binary ? null : Number(added),
+      deleted: binary ? null : Number(deleted),
+      binary,
+    }
+    if (oldPath !== undefined && oldPath !== '') row.oldPath = oldPath
+    files.push(row)
   }
   return files
 }
 
-// Valid Git ref name (git-check-ref-format): allows non-ASCII and `@` (e.g. `feat/中文`,
-// `user@host/topic`), while forbidding leading `-`, whitespace, ASCII control chars,
-// NUL, `..`, `@{`, `//`, `/.`, `~`, `^`, `:`, `?`, `*`, `[`, and `\`.
+// Valid Git ref name (git-check-ref-format): allows non-ASCII, `@`, and `,` (e.g.
+// `feat/中文`, `user@host/topic`, `feat/a,b`), while forbidding leading `-`/`/`/`.`,
+// trailing `/`/`.`, bare `@`, ASCII control chars/space, NUL, `..`, `@{`, `//`, `/.`,
+// `~`, `^`, `:`, `?`, `*`, `[`, and `\`.
 const checkRef = (value) => {
   if (value === undefined || value === null || value === '') return 'all'
   if (typeof value !== 'string') throw invalid('ref must be a string')
@@ -1266,7 +1385,7 @@ const checkRef = (value) => {
     || ref.includes('@{')
     || ref.includes('//')
     || ref.includes('/.')
-    || hasControlChar(ref)
+    || hasControlOrAsciiSpace(ref)
     || REF_FORBIDDEN_RE.test(ref)
   ) throw invalid('That ref name is not allowed')
   return ref
@@ -1334,12 +1453,18 @@ async function gitLog(rt, body, signal) {
   const q = checkFilter(body?.q, 'q')
   const author = checkFilter(body?.author, 'author')
   const { root, configOverrides, ceilingDirs } = await repoOf(rt, body, signal, { ref })
-  const args = ['--topo-order', '--decorate=full', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
+  const opts = { configOverrides, ceilingDirs, signal }
+  const args = ['--topo-order', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
   if (q !== undefined || author !== undefined) args.push('--fixed-strings')
   if (q !== undefined) args.push('-i', `--grep=${q}`)
   if (author !== undefined) args.push(`--author=${author}`)
   args.push(ref === 'all' ? '--all' : ref, '--')
-  const rows = parseCommits(await logText(root, args, { configOverrides, ceilingDirs, signal }))
+  const [logOut, refMapText, headRaw] = await Promise.all([
+    logText(root, args, opts),
+    runGit(root, 'for-each-ref', [`--format=${REF_MAP_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], 'quick', opts),
+    tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', opts),
+  ])
+  const rows = parseCommits(logOut, buildRefMap(refMapText), headRaw?.trim() ?? '')
   const hasMore = rows.length > limit
   return { root, ref, limit, offset, hasMore, commits: hasMore ? rows.slice(0, limit) : rows }
 }
@@ -1353,8 +1478,8 @@ async function gitCommit(rt, body, signal) {
   const [meta, numstat, branchText, tagText] = await Promise.all([
     runGit(root, 'show', ['-s', `--format=${COMMIT_FORMAT}`, verified, '--'], 'heavy', opts),
     // A merge prints a combined diff, which has no numstat rows at all; the first parent
-    // is the diff the panel means to show.
-    runGit(root, 'show', ['--numstat', '--format=', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy', opts),
+    // is the diff the panel means to show. `-z` avoids C-quoting and preserves tabs/newlines/renames.
+    runGit(root, 'show', ['--numstat', '-z', '--format=', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy', opts),
     runGit(root, 'for-each-ref', ['--format=%(refname:short)', `--contains=${verified}`, 'refs/heads'], 'quick', opts),
     runGit(root, 'tag', ['--contains', verified, '--no-column'], 'quick', opts),
   ])
