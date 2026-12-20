@@ -2922,8 +2922,19 @@ export function install(rt) {
   let pendingPumpAll = false
   const pendingBotIds = new Set()
   const pendingWorkIds = new Set()
-  /** @type {Set<string>} workIds currently awaiting async `attachLong` before SQLite settlement */
-  const pendingAttachWorks = new Set()
+  /** @type {Map<string, number>} workId -> refcount of in-flight async `attachLong` / `keepResultAsync` pre-stages before SQLite settlement */
+  const pendingAttachWorks = new Map()
+  const hasPendingAttachWork = workId => (pendingAttachWorks.get(workId) ?? 0) > 0
+  const retainPendingAttachWork = (workId) => {
+    if (typeof workId !== 'string' || workId === '') return
+    pendingAttachWorks.set(workId, (pendingAttachWorks.get(workId) ?? 0) + 1)
+  }
+  const releasePendingAttachWork = (workId) => {
+    if (typeof workId !== 'string' || workId === '') return
+    const next = (pendingAttachWorks.get(workId) ?? 0) - 1
+    if (next <= 0) pendingAttachWorks.delete(workId)
+    else pendingAttachWorks.set(workId, next)
+  }
   /** @type {Map<string, number>} workId -> refcount of in-flight dispatches (scheduler, direct continuation, adopt) */
   const dispatchingWorkCounts = new Map()
   const beginWorkDispatch = (workId) => {
@@ -4475,7 +4486,7 @@ export function install(rt) {
     if (isStopped(coordDb) || typeof coordDb.requeueStrandedRunningWork !== 'function') {
       return { requeued: false, reason: 'stopped' }
     }
-    if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, coordDb) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+    if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, coordDb) || rt.isAdoptingLiveWork?.() === true || hasPendingAttachWork(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
       return { requeued: false, reason: 'in_flight' }
     }
     const work = coordDb.getWork(workId)
@@ -4587,7 +4598,7 @@ export function install(rt) {
         if (!hasDispatchLease(db, dispatchLease) || typeof db.requeueStrandedRunningWork !== 'function') {
           return { ok: false, result: { requeued: false, reason: 'stopped' } }
         }
-        if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, db) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+        if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, db) || rt.isAdoptingLiveWork?.() === true || hasPendingAttachWork(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
           return { ok: false, result: { requeued: false, reason: 'in_flight' } }
         }
         const current = db.getWork(workId)
@@ -4881,7 +4892,7 @@ export function install(rt) {
           && candidateFullText.length > TEXT_KEPT
           && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
         if (needsAttach || needsResultStage) {
-          pendingAttachWorks.add(workId)
+          retainPendingAttachWork(workId)
           try {
             const [attached, stagedRef] = await Promise.all([
               needsAttach
@@ -4909,13 +4920,13 @@ export function install(rt) {
               preStagedResultText = candidateFullText
             }
           } finally {
-            pendingAttachWorks.delete(workId)
+            releasePendingAttachWork(workId)
           }
           if (disposed || isStopped(latestDb) || rt.readOnly?.() !== undefined || !hasDispatchLease(latestDb, dispatchLease)) {
             if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'stopped' }
           }
-          if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, latestDb) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+          if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, latestDb) || rt.isAdoptingLiveWork?.() === true || hasPendingAttachWork(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
             if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'in_flight' }
           }
@@ -6496,7 +6507,7 @@ export function install(rt) {
             && fullText.length > TEXT_KEPT
             && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
           if (needsAttachLong || needsStageResult) {
-            pendingAttachWorks.add(active.workId)
+            retainPendingAttachWork(active.workId)
             void Promise.all([
               needsAttachLong
                 ? rt.attachLong(fullText, `Answer from ${senderName}.txt`).catch((error) => {
@@ -6514,10 +6525,10 @@ export function install(rt) {
                   })
                 : undefined,
             ]).then(([long, stagedResultRef]) => {
-              pendingAttachWorks.delete(active.workId)
+              releasePendingAttachWork(active.workId)
               finalizeDone(long, stagedResultRef)
             }).catch((error) => {
-              pendingAttachWorks.delete(active.workId)
+              releasePendingAttachWork(active.workId)
               rt.warn?.('ds-bot: settling long answer for %s failed: %s', active.workId, error?.message ?? error)
             })
             return
@@ -6764,7 +6775,7 @@ export function install(rt) {
       // (duplicate delivery): fail closed to `needs_verification` and unblock waiting parents (#2808).
       if (rechecked?.status === 'queued' && agent.status !== 'running') {
         const paused = coordDb.transaction(() => {
-          if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
+          if (!snapshotStillMatches() || hasPendingAttachWork(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
             status: 'needs_verification',
             reason: 'parked_delivery_missing_from_inbox',
@@ -6782,7 +6793,7 @@ export function install(rt) {
         return { adopted: false, woken: false, paused }
       }
       const reconciled = coordDb.transaction(() => {
-        if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return { action: 'stale_snapshot' }
+        if (!snapshotStillMatches() || hasPendingAttachWork(work.workId)) return { action: 'stale_snapshot' }
         return coordDb.reconcileDeliveryStatus({
           workId: work.workId,
           deliveryStatus: rechecked,
@@ -7396,7 +7407,7 @@ export function install(rt) {
     reconcileScheduler,
     recoverStrandedRunningWork,
     recoverStrandedRunningWorkAsync,
-    isPendingAttachWork: workId => pendingAttachWorks.has(workId),
+    isPendingAttachWork: workId => hasPendingAttachWork(workId),
     awaitPendingTurnVerification: async (workId) => {
       if (typeof workId !== 'string' || workId === '') return
       const pending = pendingTurnVerifications.get(workId)

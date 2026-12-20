@@ -92,7 +92,12 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     || (rt.deliveredReplyOf === undefined && rt.wasReplyDelivered?.(fromId, toId, source.exchangeId) === true)
   if (alreadySent) {
     if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
-      rt.closeWork?.(source.exchangeId, name, deliveredReply?.text || text, { asyncPersist: true })
+      const deliveredBody = deliveredReply?.text || text
+      if (typeof rt.closeWorkAsync === 'function') {
+        void rt.closeWorkAsync(source.exchangeId, name, deliveredBody).catch(error => rt.warn?.('ds-bot: closing delivered work %s failed: %s', source.exchangeId, error))
+      } else {
+        rt.closeWork?.(source.exchangeId, name, deliveredBody)
+      }
     }
     return false
   }
@@ -109,7 +114,6 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ...(options.aborted === true ? { abandoned: true } : {}),
     ...(options.failure !== undefined ? { failed: true, error: options.failure } : {}),
     deliverDirect: true,
-    asyncPersist: true,
   })
   if (workBeforeClose !== undefined && options.failure === undefined && options.aborted !== true) {
     rt.noteWorkCompleted?.(workBeforeClose.from, workBeforeClose.to, { worked: workWorked, id: source.exchangeId, text })
@@ -3848,7 +3852,12 @@ export function install(rt) {
               : undefined
             if (callerKey !== undefined && notifiedFailureCallers.has(callerKey)) {
               if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
-                rt.closeWork?.(source.exchangeId, name, failureText, { failed: true, error: failure, deliverDirect: true, asyncPersist: true })
+                const closeOpts = { failed: true, error: failure, deliverDirect: true }
+                if (typeof rt.closeWorkAsync === 'function') {
+                  void rt.closeWorkAsync(source.exchangeId, name, failureText, closeOpts).catch(error => rt.warn?.('ds-bot: closing failed work %s failed: %s', source.exchangeId, error))
+                } else {
+                  rt.closeWork?.(source.exchangeId, name, failureText, closeOpts)
+                }
               }
               return
             }
@@ -4272,7 +4281,8 @@ export function install(rt) {
   })
   ctx.on('subagent/end', (info) => {
     if (typeof info?.id !== 'string') return
-    rt.settleSubWork?.(typeof info.runId === 'string' ? info.runId : info.id, subEndText(info), info.id)
+    void Promise.resolve(rt.settleSubWork?.(typeof info.runId === 'string' ? info.runId : info.id, subEndText(info), info.id))
+      .catch(error => rt.warn?.('ds-bot: settling subagent work failed: %s', error))
   })
   ctx.on('tools/result', (exec, result) => {
     if (!SUBAGENT_TOOLS.has(exec?.name) || result?.isError || typeof result?.value?.subagentId !== 'string') return

@@ -346,6 +346,26 @@ export function install(rt) {
     const text = String(id)
     return `${/^[A-Za-z0-9_-]{1,80}$/.test(text) ? text : createHash('sha256').update(text).digest('hex')}.txt`
   }
+  // Per-filename serialization queue and generation counter so keepResultAsync and
+  // discardStagedResultFile on the same deterministic `${id}.txt` never race on disk
+  // and a delayed discard can never unlink a newer or committed result file.
+  const resultFileQueues = new Map()
+  const resultFileGen = new Map()
+  const bumpResultFileGen = (name) => {
+    const next = (resultFileGen.get(name) ?? 0) + 1
+    resultFileGen.set(name, next)
+    return next
+  }
+  const enqueueResultFileOp = (name, fn) => {
+    const prev = resultFileQueues.get(name) ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    const settled = next.then(
+      () => { if (resultFileQueues.get(name) === settled) resultFileQueues.delete(name) },
+      () => { if (resultFileQueues.get(name) === settled) resultFileQueues.delete(name) },
+    )
+    resultFileQueues.set(name, settled)
+    return next
+  }
   const keptName = (file) => {
     if (typeof file !== 'string') return undefined
     const base = file.startsWith('handoff-results/') ? file.slice('handoff-results/'.length) : file
@@ -390,13 +410,23 @@ export function install(rt) {
     const unreferenced = releaseStagedResult(name)
     uncommittedStartupResults.delete(name)
     if (!unreferenced) return Promise.resolve(false)
-    if (id !== undefined && hasCoordDb()) {
+    const expectedGen = resultFileGen.get(name) ?? 0
+    const run = enqueueResultFileOp(name, async () => {
+      if ((stagedResultFiles.get(name) ?? 0) > 0) return false
+      if ((resultFileGen.get(name) ?? 0) !== expectedGen) return false
+      if (id !== undefined && hasCoordDb()) {
+        try {
+          const work = rt.coordDb.getWork(id)
+          if (keptName(work?.resultRef) === name) return false
+        } catch {}
+      }
       try {
-        const work = rt.coordDb.getWork(id)
-        if (keptName(work?.resultRef) === name) return Promise.resolve(false)
-      } catch {}
-    }
-    const run = unlink(resultPath(name)).then(() => true, () => false)
+        await unlink(resultPath(name))
+        return true
+      } catch {
+        return false
+      }
+    })
     activeResultWrites.add(run)
     run.then(
       () => activeResultWrites.delete(run),
@@ -411,105 +441,111 @@ export function install(rt) {
     }
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || disposed || !writes()) return Promise.resolve(undefined)
-    const run = (async () => {
-      const name = resultName(id)
-      const path = resultPath(name)
-      const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-      let deepestExisting = resultsDir
-      while (true) {
-        try {
-          await access(deepestExisting)
-          break
-        } catch {
-          const parent = dirname(deepestExisting)
-          if (parent === deepestExisting) break
-          deepestExisting = parent
-        }
-      }
-      if (disposed || !writes()) return undefined
-      if (deepestExisting !== resultsDir) {
-        for (let dir = homeDir; ;) {
-          syncedDirs.delete(dir)
-          pendingSyncDirs.add(dir)
-          if (dir === deepestExisting) break
-          const parent = dirname(dir)
-          if (parent === dir) break
-          dir = parent
-        }
-      }
-      let createdDir
+    const name = resultName(id)
+    // Retain synchronously before yielding so any queued discardStagedResultFile or
+    // concurrent pruneOrphanResultFiles immediately sees this in-flight write.
+    retainStagedResult(name)
+    let retained = true
+    const run = enqueueResultFileOp(name, async () => {
       try {
-        createdDir = await mkdir(resultsDir, { recursive: true })
-      } catch (error) {
-        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
-        if (!stage) setUnbackedWhole(id, body)
-        return undefined
-      }
-      if (createdDir !== undefined) {
-        const stop = dirname(resolve(createdDir))
-        for (let dir = homeDir; ;) {
-          syncedDirs.delete(dir)
-          pendingSyncDirs.add(dir)
-          if (dir === stop) break
-          const parent = dirname(dir)
-          if (parent === dir) break
-          dir = parent
+        const path = resultPath(name)
+        const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+        let deepestExisting = resultsDir
+        while (true) {
+          try {
+            await access(deepestExisting)
+            break
+          } catch {
+            const parent = dirname(deepestExisting)
+            if (parent === deepestExisting) break
+            deepestExisting = parent
+          }
         }
-      }
-      if (!ancestorChainSeeded) {
-        ancestorChainSeeded = true
-        for (let dir = homeDir; ;) {
-          if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
-          const parent = dirname(dir)
-          if (parent === dir) break
-          dir = parent
+        if (disposed || !writes()) return undefined
+        if (deepestExisting !== resultsDir) {
+          for (let dir = homeDir; ;) {
+            syncedDirs.delete(dir)
+            pendingSyncDirs.add(dir)
+            if (dir === deepestExisting) break
+            const parent = dirname(dir)
+            if (parent === dir) break
+            dir = parent
+          }
         }
-      } else if (!syncedDirs.has(homeDir)) {
-        pendingSyncDirs.add(homeDir)
-      }
-      for (const dir of [...pendingSyncDirs]) {
-        if (!pendingSyncDirs.has(dir)) continue
+        let createdDir
         try {
-          const proven = await syncDir(dir)
-          if (proven === true || process.platform === 'win32') {
-            pendingSyncDirs.delete(dir)
-            syncedDirs.add(dir)
-          } else {
-            rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+          createdDir = await mkdir(resultsDir, { recursive: true })
+        } catch (error) {
+          rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+          if (!stage) setUnbackedWhole(id, body)
+          return undefined
+        }
+        if (createdDir !== undefined) {
+          const stop = dirname(resolve(createdDir))
+          for (let dir = homeDir; ;) {
+            syncedDirs.delete(dir)
+            pendingSyncDirs.add(dir)
+            if (dir === stop) break
+            const parent = dirname(dir)
+            if (parent === dir) break
+            dir = parent
+          }
+        }
+        if (!ancestorChainSeeded) {
+          ancestorChainSeeded = true
+          for (let dir = homeDir; ;) {
+            if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
+            const parent = dirname(dir)
+            if (parent === dir) break
+            dir = parent
+          }
+        } else if (!syncedDirs.has(homeDir)) {
+          pendingSyncDirs.add(homeDir)
+        }
+        for (const dir of [...pendingSyncDirs]) {
+          if (!pendingSyncDirs.has(dir)) continue
+          try {
+            const proven = await syncDir(dir)
+            if (proven === true || process.platform === 'win32') {
+              pendingSyncDirs.delete(dir)
+              syncedDirs.add(dir)
+            } else {
+              rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+            }
+          } catch (error) {
+            rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+          }
+        }
+        if (disposed || !writes()) return undefined
+        bumpResultFileGen(name)
+        try {
+          await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
+          await replaceFile(temp, path)
+        } catch (error) {
+          rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+          try { await rm(temp, { force: true }) } catch {}
+          if (!stage) setUnbackedWhole(id, body)
+          return undefined
+        }
+        try {
+          const resultsProven = await syncDir(resultsDir)
+          if (resultsProven !== true && process.platform !== 'win32') {
+            rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
           }
         } catch (error) {
-          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+          rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
         }
-      }
-      if (disposed || !writes()) return undefined
-      // Protect the target filename before publishing so concurrent orphan pruning
-      // cannot delete it between replaceFile and the subsequent SQLite commit.
-      retainStagedResult(name)
-      try {
-        await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
-        await replaceFile(temp, path)
-      } catch (error) {
-        releaseStagedResult(name)
-        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
-        try { await rm(temp, { force: true }) } catch {}
-        if (!stage) setUnbackedWhole(id, body)
-        return undefined
-      }
-      try {
-        const resultsProven = await syncDir(resultsDir)
-        if (resultsProven !== true && process.platform !== 'win32') {
-          rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
+        if (!startupSweepDone) uncommittedStartupResults.add(name)
+        if (!stage) {
+          setWhole(id, body)
+        } else {
+          retained = false
         }
-      } catch (error) {
-        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
+        return name
+      } finally {
+        if (retained) releaseStagedResult(name)
       }
-      if (!startupSweepDone) uncommittedStartupResults.add(name)
-      if (!stage) {
-        setWhole(id, body)
-        releaseStagedResult(name)
-      }
-      return name
-    })()
+    })
     activeResultWrites.add(run)
     run.then(
       () => activeResultWrites.delete(run),
@@ -607,6 +643,7 @@ export function install(rt) {
         rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
       }
     }
+    bumpResultFileGen(name)
     try {
       // Flushed before the rename publishes it: after a crash or power loss, a
       // renamed result file whose bytes never reached the disk can come back
@@ -1774,29 +1811,17 @@ export function install(rt) {
     })
   }
 
-  // When `extra.asyncPersist` is true, `closeWork` commits `resultRef` to SQLite first and
-  // flushes the result file asynchronously via `keepResultAsync`, serving in-process reads
-  // from `unbackedWhole` until the write completes. Trade-off: unlike `closeWorkAsync`,
-  // `finalizeDone`, and `recoverStrandedRunningWorkAsync` (which strictly preserve the #2238
-  // write-before-commit invariant), a crash/power loss before the async flush finishes or a
-  // disk write failure leaves a dangling `resultRef` in SQLite (with the summary still in DB
-  // and `unbackedWhole` retained in-process). Callers that require strict crash-durability
-  // before committing SQLite state should prefer `closeWorkAsync`.
   function closeWork(id, name, text, extra = {}) {
     if (!writableCoordDb()) return undefined
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
     const body = String(text ?? '')
     const hasPreStaged = typeof extra?.resultRef === 'string' && extra.resultRef !== ''
-    const useAsyncPersist = !hasPreStaged && extra?.asyncPersist === true && body.length > TEXT_KEPT && writes()
+    const skipResultWrite = !hasPreStaged && extra?.skipResultWrite === true
     let file
     if (hasPreStaged) {
       file = extra.resultRef
-    } else if (useAsyncPersist) {
-      file = resultName(work.workId)
-      retainStagedResult(file)
-      setUnbackedWhole(work.workId, body)
-    } else {
+    } else if (!skipResultWrite) {
       file = keepResult(work.workId, body)
     }
     if (body.length > TEXT_KEPT) {
@@ -1836,50 +1861,22 @@ export function install(rt) {
         },
       }
     }
-    let res
-    try {
-      res = rt.coordDb.settleWork({
-        workId: work.workId,
-        outcome,
-        force: true,
-        summary: headOf(body, TEXT_KEPT),
-        ...(file ? { resultRef: file } : {}),
-        ...(extra?.error ? { error: extra.error } : {}),
-        ...(resultMeta !== undefined ? { resultMeta } : {}),
-        ...(extra?.deliverDirect === true ? { notifyParents: false } : {}),
-      })
-    } catch (error) {
-      if (useAsyncPersist) {
-        releaseStagedResult(file)
-        deleteWhole(work.workId)
+    const res = rt.coordDb.settleWork({
+      workId: work.workId,
+      outcome,
+      force: true,
+      summary: headOf(body, TEXT_KEPT),
+      ...(file ? { resultRef: file } : {}),
+      ...(extra?.error ? { error: extra.error } : {}),
+      ...(resultMeta !== undefined ? { resultMeta } : {}),
+      ...(extra?.deliverDirect === true ? { notifyParents: false } : {}),
+    })
+    if (res.settled) {
+      if (file !== undefined) {
+        uncommittedStartupResults.delete(file)
+      } else if (skipResultWrite && body.length > TEXT_KEPT) {
+        setUnbackedWhole(work.workId, body)
       }
-      throw error
-    }
-    if (useAsyncPersist) {
-      if (res.settled) {
-        const write = keepResultAsync(work.workId, body, { stage: true })
-          .then((written) => {
-            if (written !== undefined) {
-              commitStagedResultFile(work.workId, written, body)
-            }
-            releaseStagedResult(file)
-            uncommittedStartupResults.delete(file)
-          })
-          .catch(() => {
-            releaseStagedResult(file)
-            uncommittedStartupResults.delete(file)
-          })
-        activeResultWrites.add(write)
-        write.then(
-          () => activeResultWrites.delete(write),
-          () => activeResultWrites.delete(write),
-        )
-      } else {
-        releaseStagedResult(file)
-        deleteWhole(work.workId)
-      }
-    } else if (res.settled && file !== undefined) {
-      uncommittedStartupResults.delete(file)
     }
     if (res.wokenAskers?.length > 0 || (extra?.deliverDirect !== true && res.wokenParents?.length > 0)) {
       void rt.kickScheduler?.().catch(() => {})
@@ -1893,13 +1890,16 @@ export function install(rt) {
     if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
     const body = String(text ?? '')
     let stagedRef
+    let attemptedStage = false
     if (body.length > TEXT_KEPT && (typeof extra?.resultRef !== 'string' || extra.resultRef === '')) {
+      attemptedStage = true
       stagedRef = await keepResultAsync(work.workId, body, { stage: true })
     }
     try {
       const parentWorkId = closeWork(work.workId, name, body, {
         ...extra,
         ...(stagedRef !== undefined ? { resultRef: stagedRef } : {}),
+        ...(attemptedStage && stagedRef === undefined ? { skipResultWrite: true } : {}),
       })
       if (stagedRef !== undefined) {
         const latest = hasCoordDb() ? rt.coordDb.getWork(work.workId) : undefined
@@ -2626,7 +2626,7 @@ export function install(rt) {
       }
       return undefined
     }
-    return closeWork(work.workId, work.apiMeta?.name ?? work.meta?.name ?? 'subagent', text, { deliverDirect: true, asyncPersist: true })
+    return closeWorkAsync(work.workId, work.apiMeta?.name ?? work.meta?.name ?? 'subagent', text, { deliverDirect: true })
   }
   const subWorkRun = (childId, seen) => {
     const work = findSubWork(childId, { activeOnly: false, exclude: seen })
@@ -2706,6 +2706,8 @@ export function install(rt) {
       offAdopted?.()
       await waitForResultPrunes()
       stagedResultFiles.clear()
+      resultFileQueues.clear()
+      resultFileGen.clear()
       whole.clear()
     unbackedWhole.clear()
     wholeChars = 0

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -416,7 +416,7 @@ test('delivery reconciliation pre-stages via keepResultAsync before latestDb.tra
   assert.equal(readFileSync(join(home, 'handoff-results', call.resultRef), 'utf8'), LONG_BODY)
 })
 
-test('closeWorkAsync pre-stages result files asynchronously and closeWork asyncPersist backs unbackedWhole until async flush finishes', async (t) => {
+test('closeWorkAsync and settleSubWork pre-stage result files before SQLite commit (#2238)', async (t) => {
   const home = makeTempHome('close-work-async')
   const db = openCoordinationDb({ home })
   const rt = { home, coordDb: db, state: {}, botOf: () => undefined, readOnly: () => undefined, warn() {}, save: async () => {} }
@@ -431,16 +431,20 @@ test('closeWorkAsync pre-stages result files asynchronously and closeWork asyncP
   rt.openWork('parent1', { from: 'a', to: 'b' })
   rt.openWork('child1', { from: 'b', to: 'c', parent: 'parent1' })
   await rt.closeWorkAsync('child1', 'Tester', LONG_BODY)
-  assert.equal(readFileSync(join(home, 'handoff-results', 'child1.txt'), 'utf8'), LONG_BODY)
+  const child1Work = db.getWork('child1')
+  assert.equal(child1Work.resultRef, 'child1.txt')
+  assert.equal(readFileSync(join(home, 'handoff-results', child1Work.resultRef), 'utf8'), LONG_BODY)
   assert.ok(rt.answerText('parent1', 'done', 'Writer').includes(LONG_BODY))
 
-  // 2) closeWork with asyncPersist: true immediately serves full text via unbackedWhole, then flushes to disk asynchronously
+  // 2) settleSubWork uses closeWorkAsync (write-before-commit) for long subagent results
   rt.openWork('parent2', { from: 'a', to: 'b' })
-  rt.openWork('child2', { from: 'b', to: 'c', parent: 'parent2' })
-  rt.closeWork('child2', 'Tester', LONG_BODY, { asyncPersist: true })
-  assert.ok(rt.answerText('parent2', 'done', 'Writer').includes(LONG_BODY), 'full text must be immediately readable via unbackedWhole')
-  await rt.waitForResultPrunes()
-  assert.equal(readFileSync(join(home, 'handoff-results', 'child2.txt'), 'utf8'), LONG_BODY)
+  rt.openWork('sub-run-2', { from: 'b', parent: 'parent2', name: 'subagent', child: 'sub-child-2' })
+  await rt.settleSubWork('sub-run-2', LONG_BODY, 'sub-child-2')
+  const subWork = db.getWork('sub-run-2')
+  assert.equal(subWork.status, 'done')
+  assert.equal(subWork.resultRef, 'sub-run-2.txt')
+  assert.equal(readFileSync(join(home, 'handoff-results', subWork.resultRef), 'utf8'), LONG_BODY)
+  assert.ok(rt.answerText('parent2', 'done', 'Writer').includes(LONG_BODY))
 })
 
 test('recoverStrandedRunningWorkAsync retains full answerText via unbackedWhole when keepResultAsync fails', async (t) => {
@@ -468,10 +472,9 @@ test('recoverStrandedRunningWorkAsync retains full answerText via unbackedWhole 
   )
 })
 
-test('closeWork asyncPersist releases stagedResultFiles refcount and retains unbackedWhole when async write fails', async (t) => {
+test('closeWorkAsync does not fall back to synchronous keepResult when keepResultAsync fails, leaves no dangling resultRef, and retains unbackedWhole', async (t) => {
   const home = makeTempHome('close-work-async-fail')
   const db = openCoordinationDb({ home })
-  let settledListener
   const rt = {
     home,
     coordDb: db,
@@ -480,10 +483,6 @@ test('closeWork asyncPersist releases stagedResultFiles refcount and retains unb
     readOnly: () => undefined,
     warn() {},
     save: async () => {},
-    onWorkSettled: (fn) => {
-      settledListener = fn
-      return () => { settledListener = undefined }
-    },
   }
   installHandoffs(rt)
   t.after(async () => {
@@ -493,26 +492,44 @@ test('closeWork asyncPersist releases stagedResultFiles refcount and retains unb
   })
 
   busyRename(t, join(home, 'handoff-results'), 20)
+
+  const syncOps = []
+  const origWriteSync = fs.writeFileSync
+  const origRenameSync = fs.renameSync
+  const origFsyncSync = fs.fsyncSync
+  const patchWrite = t.mock.method(fs, 'writeFileSync', (...args) => {
+    syncOps.push(['writeFileSync', String(args[0])])
+    return origWriteSync(...args)
+  })
+  const patchRename = t.mock.method(fs, 'renameSync', (...args) => {
+    syncOps.push(['renameSync', String(args[0])])
+    return origRenameSync(...args)
+  })
+  const patchFsync = t.mock.method(fs, 'fsyncSync', (...args) => {
+    syncOps.push(['fsyncSync'])
+    return origFsyncSync(...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    patchWrite.mock.restore()
+    patchRename.mock.restore()
+    patchFsync.mock.restore()
+    syncBuiltinESMExports()
+  })
+
   rt.openWork('parent-fail', { from: 'a', to: 'b' })
   rt.openWork('child-fail', { from: 'b', to: 'c', parent: 'parent-fail' })
-  rt.closeWork('child-fail', 'Tester', LONG_BODY, { asyncPersist: true })
+  await rt.closeWorkAsync('child-fail', 'Tester', LONG_BODY)
 
-  await rt.waitForResultPrunes()
-  const resultPath = join(home, 'handoff-results', 'child-fail.txt')
-  assert.equal(existsSync(resultPath), false, 'failed async persist must not leave a file behind')
+  assert.deepEqual(syncOps, [], 'closeWorkAsync must not fall back to synchronous keepResult on async disk failure')
+  const settledChild = db.getWork('child-fail')
+  assert.equal(settledChild.status, 'done')
+  assert.equal(settledChild.resultRef ?? null, null, 'failed async stage must not commit a dangling resultRef to SQLite')
+  assert.deepEqual(keptIn(home), [], 'failed async stage must not leave any result file behind')
   assert.ok(
     rt.answerText('parent-fail', 'done', 'Writer').includes(LONG_BODY),
-    'unbackedWhole must retain full body after async persist failure',
+    'unbackedWhole must retain full body when closeWorkAsync staging fails',
   )
-
-  // Close parent-fail so child-fail.txt is no longer referenced by any active parent, then
-  // plant a file with the same name; if stagedResultFiles refcount was properly released on
-  // failure, pruneOrphanResultFiles will delete it.
-  rt.closeWork('parent-fail', 'Writer', 'done')
-  writeFileSync(resultPath, 'orphan', 'utf8')
-  settledListener?.({ work: { workId: 'w-prune-trigger', status: 'done' }, outcome: 'done', settledCalls: [] })
-  await rt.waitForResultPrunes()
-  assert.equal(existsSync(resultPath), false, 'stagedResultFiles refcount must be released after async persist failure')
 })
 
 test('pendingAttachWorks protects in-flight async pre-staging from adoptQueuedDelivery and resume.js reconciliation', async (t) => {
@@ -577,4 +594,114 @@ test('pendingAttachWorks protects in-flight async pre-staging from adoptQueuedDe
   const call = rt.coordDb.listCalls({ parentWorkId: parentTask.workId }).find(c => c.childWorkId === childWork.workId)
   assert.equal(call.resultRef, `${childWork.workId}.txt`)
   assert.equal(readFileSync(join(home, 'handoff-results', call.resultRef), 'utf8'), LONG_BODY)
+})
+
+test('concurrent pre-staging on the same workId keeps pendingAttachWorks refcounted and loser discardStagedResultFile never deletes winner file', async (t) => {
+  const { rt, home, agentsMap, sessionController } = makeAdapterHost(t, 'concurrent-same-workid')
+  const { parentTask, childWork } = seedNestedDelegation(rt, { parentId: 'w-conc-parent', childId: 'w-conc-child' })
+  await rt.kickScheduler({ workId: childWork.workId })
+  assert.equal(rt.coordDb.getWork(childWork.workId).status, 'running')
+  const dispatchedInfo = agentsMap.get('sess-worker').calls.at(-1)[1].source
+
+  const WINNER_BODY = 'W'.repeat(2500) + '\n--WINNER--'
+  const LOSER_BODY = 'L'.repeat(2500) + '\n--LOSER--'
+
+  sessionController.deliveryStatus = async () => ({
+    status: 'completed',
+    consumed: true,
+    turn: 1,
+    assistantText: LOSER_BODY,
+  })
+
+  const gates = []
+  const stagedRefs = []
+  const bothStaged = Promise.withResolvers()
+  const origKeepAsync = rt.keepResultAsync
+  rt.keepResultAsync = async (id, text, opts) => {
+    const ref = await origKeepAsync(id, text, opts)
+    const gate = Promise.withResolvers()
+    gates.push(gate)
+    stagedRefs.push(ref)
+    if (stagedRefs.length === 2) bothStaged.resolve()
+    await gate.promise
+    return ref
+  }
+
+  // Start reconciliation first (enters keepResultAsync and holds pendingAttachWorks refcount = 1).
+  const reconcilePromise = rt.recoverStrandedRunningWorkAsync(childWork.workId, { reason: 'periodic_reconcile', kick: false })
+  await waitUntil(() => stagedRefs.length === 1)
+  assert.equal(rt.isPendingAttachWork(childWork.workId), true)
+
+  // Concurrently fire primary turn settlement for the SAME workId (holds pendingAttachWorks refcount = 2).
+  rt.notifyTurnLifecycle({
+    type: 'turn/ended',
+    sessionId: 'sess-worker',
+    turn: 1,
+    reasonKind: 'completed',
+    text: WINNER_BODY,
+    toolCount: 0,
+    toolNames: [],
+    workToolCount: 0,
+    uiToolCount: 0,
+    info: dispatchedInfo,
+    isUserTurn: false,
+    hadUserMessage: false,
+  })
+  await bothStaged.promise
+
+  const [loserRef, winnerRef] = stagedRefs
+  assert.equal(loserRef, `${childWork.workId}.txt`)
+  assert.equal(winnerRef, `${childWork.workId}.txt`)
+
+  // Unblock winner (finalizeDone) first: it releases its refcount (2 -> 1) and commits winnerRef.
+  gates[1].resolve()
+  await waitUntil(() => rt.coordDb.getWork(childWork.workId).status === 'done')
+  // pendingAttachWorks must STILL be true because reconcilePromise has not released its refcount yet!
+  assert.equal(rt.isPendingAttachWork(childWork.workId), true, 'ref-counted pendingAttachWorks must stay active until all concurrent pre-stages release')
+
+  // Now unblock loser (reconcilePromise): it releases refcount (1 -> 0), sees work already settled, and calls discardStagedResultFile.
+  gates[0].resolve()
+  await reconcilePromise
+  await rt.waitForResultPrunes()
+
+  assert.equal(rt.isPendingAttachWork(childWork.workId), false, 'pendingAttachWorks must clear once all concurrent pre-stages finish')
+  assert.equal(existsSync(join(home, 'handoff-results', winnerRef)), true, 'loser discardStagedResultFile must NEVER delete winner committed file')
+  assert.equal(readFileSync(join(home, 'handoff-results', winnerRef), 'utf8'), WINNER_BODY)
+
+  const call = rt.coordDb.listCalls({ parentWorkId: parentTask.workId }).find(c => c.childWorkId === childWork.workId)
+  assert.equal(call.resultRef, winnerRef)
+  assert.ok(rt.answerText(parentTask.workId, 'done', 'Writer').includes(WINNER_BODY))
+})
+
+test('queued discardStagedResultFile is fenced by generation counter and per-name queue when a newer keepResultAsync starts', async (t) => {
+  const home = makeTempHome('discard-gen-fence')
+  const db = openCoordinationDb({ home })
+  const rt = { home, coordDb: db, state: {}, botOf: () => undefined, readOnly: () => undefined, warn() {}, save: async () => {} }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const FIRST_BODY = '1'.repeat(2500) + '\n--FIRST--'
+  const SECOND_BODY = '2'.repeat(2500) + '\n--SECOND--'
+
+  const ref1 = await rt.keepResultAsync('w-fence', FIRST_BODY, { stage: true })
+  assert.equal(ref1, 'w-fence.txt')
+
+  // Enqueue discard of ref1 and immediately start a second keepResultAsync for the same workId
+  // in the same tick; the synchronous retainStagedResult + per-name queue serialization must
+  // prevent the stale discard from deleting the newer file.
+  const discardPromise = rt.discardStagedResultFile('w-fence', ref1)
+  const write2Promise = rt.keepResultAsync('w-fence', SECOND_BODY, { stage: true })
+
+  const [discarded, ref2] = await Promise.all([discardPromise, write2Promise])
+  assert.equal(discarded, false, 'stale discard must abort when a newer keepResultAsync retains the same filename')
+  assert.equal(ref2, 'w-fence.txt')
+  assert.equal(readFileSync(join(home, 'handoff-results', ref2), 'utf8'), SECOND_BODY)
+
+  rt.commitStagedResultFile('w-fence', ref2, SECOND_BODY)
+  await rt.waitForResultPrunes()
+  assert.equal(readFileSync(join(home, 'handoff-results', ref2), 'utf8'), SECOND_BODY)
 })
