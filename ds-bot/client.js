@@ -117215,6 +117215,7 @@ function SessionRecoveryCard({
         { className: "bt-sr-drawer", "data-sr-drawer": "" },
         (0, import_react126.createElement)("p", { className: "bt-sr-note" }, repairable ? t("Quit DS Bot first, then run this command in {shell}. A verified .bak backup is saved before replacing the log.", { shell: shellLabel }) : t("Quit DS Bot first, then run this check command in {shell} to inspect format errors.", { shell: shellLabel })),
         (0, import_react126.createElement)(DeepViewCode, {
+          key: primaryCommand,
           label: repairable ? t("Repair command ({shell})", { shell: shellLabel }) : t("Check command ({shell})", { shell: shellLabel }),
           text: primaryCommand,
           foldLines: 4,

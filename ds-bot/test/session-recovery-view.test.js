@@ -740,6 +740,12 @@ test('recover-session refuses to replace a usable foreground session on unrelate
       if (eventsMode === 'eacces-corrupt') {
         throw Object.assign(new Error('cache is corrupt'), { code: 'EACCES' })
       }
+      if (eventsMode === 'loose-missing') {
+        throw new Error('Session backend not found')
+      }
+      if (eventsMode === 'dsh-not-found-text') {
+        throw new Error('session "s-healthy-bot" not found')
+      }
       if (eventsMode === 'timeout') {
         const err = new Error('The operation was aborted due to timeout')
         err.name = 'TimeoutError'
@@ -748,19 +754,19 @@ test('recover-session refuses to replace a usable foreground session on unrelate
       return { cursor: 1, records: [], hasMore: false }
     },
     resolveAgent: async (id) => {
-      if (resolveMode === 'eacces') {
+      if (id === 's-healthy-bot' && resolveMode === 'eacces') {
         return { error: Object.assign(new Error('cache is corrupt'), { code: 'EACCES' }) }
       }
-      if (resolveMode === 'codeless-unrelated') {
+      if (id === 's-healthy-bot' && resolveMode === 'codeless-unrelated') {
         return { error: new Error('plugin config is corrupt') }
       }
-      if (resolveMode === 'startup-format-text') {
+      if (id === 's-healthy-bot' && resolveMode === 'startup-format-text') {
         // Non-persistence startup error with no explicit corruption code/name whose text
         // hits the SessionFormatError message fallback; session-pool decorates it into an
         // `unverified` quarantine record even though the persisted log on disk is valid.
         return { error: new Error('startup plugin threw SessionFormatError while booting') }
       }
-      if (resolveMode === 'startup-missing-text') {
+      if (id === 's-healthy-bot' && resolveMode === 'startup-missing-text') {
         // Non-persistence startup error with no explicit code whose message matches the
         // loose `session ... not found` regex even though the session log is readable.
         return { error: new Error('Session startup failed: plugin not found') }
@@ -842,6 +848,67 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   assert.equal(createdSeq, 0, 'missing probe timeout must not replace the foreground session')
   assert.equal(rt.chatOf('m1'), 's-healthy-bot')
 
+  // 3d) Shared codeless loose-regex error (e.g. "Session backend not found") from events()
+  //     must NOT be treated as a missing session.
+  eventsMode = 'loose-missing'
+  const looseMissingRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(looseMissingRes.ok, false)
+  assert.equal(createdSeq, 0, 'codeless loose-regex error from events probe must not replace the foreground session')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+
+  // 3e) Both `read-error` (from inspectSessionLogFile catching readFile errors) and synthetic
+  //     `inspection-error` unrepairable records (from inspectAndRecord's catch branch) must NOT
+  //     satisfy isStructuralCorrupt or bypass passive events() verification.
+  resolveMode = 'startup-format-text'
+  eventsMode = 'ok'
+  const origStat = ctx.sessionPersistence.stat
+  ctx.sessionPersistence.stat = async (id) => (id === 's-healthy-bot' ? { header: validHeader, location: { kind: 'jsonl', path: home } } : undefined)
+  try {
+    const readErrRec = await rt.noteCorruptSession('s-healthy-bot', new Error('startup plugin threw SessionFormatError while booting'))
+    assert.equal(readErrRec?.status, 'read-error')
+    const readErrRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(readErrRes.ok, false)
+    assert.equal(createdSeq, 0, 'read-error record must not bypass passive events check')
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+    assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined)
+  } finally {
+    ctx.sessionPersistence.stat = origStat
+  }
+
+  const origCorruptOf = rt.corruptSessionOf
+  const origInspect = rt.inspectCorruptSession
+  const syntheticInspectionError = {
+    sessionId: 's-healthy-bot',
+    status: 'unrepairable',
+    repairable: false,
+    violations: [{ code: 'inspection-error', seq: -1, type: 'session', message: 'EACCES: permission denied' }],
+  }
+  let inspectCalls = 0
+  rt.corruptSessionOf = id => (id === 's-healthy-bot' ? syntheticInspectionError : origCorruptOf(id))
+  rt.inspectCorruptSession = async (_id, opts) => {
+    assert.equal(opts?.bypassCache, true)
+    inspectCalls += 1
+    return eventsMode === 'message-only-corrupt' ? syntheticInspectionError : undefined
+  }
+  try {
+    eventsMode = 'ok'
+    const syntheticOkRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(syntheticOkRes.ok, false)
+    assert.equal(inspectCalls, 1, 'synthetic inspection-error must NOT bypass inspectCorruptSession')
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+
+    eventsMode = 'message-only-corrupt'
+    const syntheticMsgRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(syntheticMsgRes.ok, false)
+    assert.equal(inspectCalls, 2, 'synthetic inspection-error + message-only events error must not replace')
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+  } finally {
+    rt.corruptSessionOf = origCorruptOf
+    rt.inspectCorruptSession = origInspect
+  }
+
   // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
   eventsMode = 'ok'
@@ -855,6 +922,14 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   } finally {
     rt.save = origSave
   }
+
+  // 5) Exact DSH not-found shape from events() (e.g. `session "<id>" not found`) MUST still recover.
+  resolveMode = 'startup-missing-text'
+  eventsMode = 'dsh-not-found-text'
+  const dshNotFoundRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(dshNotFoundRes.ok, true)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
 })
 
 test('recover-session recovers pathless corrupt session confirmed by events while refusing cached unknown alone', async (t) => {
@@ -1172,4 +1247,23 @@ test('SessionRecoveryCard ignores stale clipboard copy resolution after switchin
   copyOutcome = false
   await act(async () => { flakyPrimaryBtn.click() })
   assert.equal(flakyPrimaryBtn.textContent?.trim(), 'Copy repair command', 'failed second copy must clear stale Copied state')
+
+  // Embedded DeepViewCode inline copy button must reset Copied when primaryCommand upgrades on the same session.
+  let resolveInlineCopy
+  const inlineCopyText = () => new Promise((resolve) => { resolveInlineCopy = resolve })
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: fallbackSame, loading: true, copyText: inlineCopyText }))
+  })
+  const inlineBtnBefore = container.querySelector('.dsb-tool-copy')
+  assert.ok(inlineBtnBefore, 'expected embedded DeepViewCode copy button')
+  await act(async () => { inlineBtnBefore.click() })
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, loading: false, copyText: inlineCopyText }))
+  })
+  await act(async () => {
+    resolveInlineCopy(true)
+    await Promise.resolve()
+  })
+  const inlineBtnAfter = container.querySelector('.dsb-tool-copy')
+  assert.equal(inlineBtnAfter?.getAttribute('aria-label'), 'Copy', 'embedded DeepViewCode copy button must not show Copied after command upgrade')
 })

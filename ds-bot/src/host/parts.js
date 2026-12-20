@@ -10043,7 +10043,8 @@ export function install(rt) {
             missing = false
             rt.clearCorruptSession?.(lostId)
           } catch (probeError) {
-            missing = isMissingSessionError(probeError)
+            missing = isExplicitMissingError(probeError)
+              || /^session "[^"]+" not found$/.test(String(probeError?.message ?? ''))
           }
         } else if (typeof persistence?.stat === 'function') {
           try {
@@ -10068,8 +10069,13 @@ export function install(rt) {
           // itself may have synthesized for this same startup failure. Require either
           // concrete structural corruption or an independent passive log read that
           // explicitly confirms DSH corruption (even when no local log path is available).
+          const isInspectionFailure = rec => rec.status === 'unrepairable'
+            && Array.isArray(rec.violations)
+            && rec.violations.length > 0
+            && rec.violations.every(v => v?.code === 'inspection-error')
           const isStructuralCorrupt = rec => rec !== undefined
             && (rec.status === 'repairable' || rec.status === 'unrepairable' || rec.status === 'parse-error')
+            && !isInspectionFailure(rec)
           const existing = rt.corruptSessionOf?.(lostId)
           if (isStructuralCorrupt(existing)) {
             sourceCorrupt = true

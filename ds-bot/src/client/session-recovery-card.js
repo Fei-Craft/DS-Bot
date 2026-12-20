@@ -259,6 +259,7 @@ export function SessionRecoveryCard({
             ? t('Quit DS Bot first, then run this command in {shell}. A verified .bak backup is saved before replacing the log.', { shell: shellLabel })
             : t('Quit DS Bot first, then run this check command in {shell} to inspect format errors.', { shell: shellLabel })),
           h(DeepViewCode, {
+            key: primaryCommand,
             label: repairable
               ? t('Repair command ({shell})', { shell: shellLabel })
               : t('Check command ({shell})', { shell: shellLabel }),
