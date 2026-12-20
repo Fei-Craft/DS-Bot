@@ -300,7 +300,7 @@ function resolveSendIdentity(snap, options) {
       return { files, previous, request, mode: storedPending.pendingSend.mode ?? options?.mode, isFreshRequest: false }
     }
   }
-  return { files, previous, request: { requestId: newSendRequestId() }, mode: options?.mode, isFreshRequest: true }
+  return { files, previous, request: { requestId: newSendRequestId(), fresh: true }, mode: options?.mode, isFreshRequest: true }
 }
 
 function clearComposerOptimistically(ctx, snap, identity) {
@@ -442,7 +442,7 @@ function handleSendFailure(ctx, snap, failure, { identity, draft, sentAt }) {
     return
   }
 
-  const errMsg = failure?.message ?? String(failure)
+  const errMsg = hostText(failure?.message ?? String(failure))
   const { code: errCode, transport: isTransport, phase: failurePhase, aborted } = classifyRpcFailure(failure)
   const phase = request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? DELIVERY_PHASE.DELIVERED_UNKNOWN : failurePhase
   if (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN

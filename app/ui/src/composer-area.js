@@ -351,7 +351,7 @@ export const Composer = memo(function Composer({
     try {
       await onStop()
     } catch (failure) {
-      setError(failure?.message ?? String(failure))
+      setError(hostText(failure?.message ?? String(failure)))
     } finally {
       setStopping(false)
     }

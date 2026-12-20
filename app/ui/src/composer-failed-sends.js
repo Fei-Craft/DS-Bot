@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { readDraftLocalEditId } from '../../../ds-bot/src/client/draft-keep.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
-import { t } from '../../../ds-bot/src/client/i18n.js'
+import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { lruSet } from '../../../ds-bot/src/client/lru.js'
 import { mergeRescuedDraft } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
@@ -213,7 +213,7 @@ export function useComposerFailedSends({
         }
         return
       }
-      const msg = failure?.message ?? String(failure)
+      const msg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase } = classifyRpcFailure(failure)
       const phase = retryRequest.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN

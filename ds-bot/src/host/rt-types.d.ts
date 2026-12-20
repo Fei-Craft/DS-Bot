@@ -1372,6 +1372,8 @@ export interface HostRuntime {
   reconcileWedgedRoomWorks: any
   /** @owner src/host/handoffs.js */
   recordPairExchange: any
+  /** @owner src/host/bot-tasks.js */
+  recordSendAttempt: any
   /** @owner src/host/usage.js */
   recordUsage: any
   /** @owner src/host/handoffs.js */
