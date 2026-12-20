@@ -439,11 +439,21 @@ export function createOwnPrimitivesPlugin(paths = {}) {
 
 const ownPrimitives = createOwnPrimitivesPlugin()
 
+const PURE_LAZY_MODEL_RE = /(?:ds-bot[\\/]src[\\/]client[\\/](?:bot-browsers-model|turn-error-model|turn-error-text|text-annotation-model|todo-island-model)|app[\\/]ui[\\/]src[\\/](?:image-lightbox-model|classic-model|classic-feedback-hook))\.js$/
+
+const pureLazyModels = {
+  name: 'ds-bot-pure-lazy-models',
+  transform(code, id) {
+    if (!PURE_LAZY_MODEL_RE.test(id)) return null
+    return { code, moduleSideEffects: false }
+  },
+}
+
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
   root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
-  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
+  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly, pureLazyModels],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.
   resolve: { dedupe: ['react', 'react-dom'] },
@@ -466,7 +476,7 @@ export default defineConfig({
             { name: 'vendor-deep-view', test: /node_modules[\\/](@dagrejs[\\/]dagre|jsonrepair)[\\/]/, priority: 23 },
             {
               name: 'ds-bot-core',
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|open-window|diagnostics|i18n|text|icons|inks|motion|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|card-hold|request-registry|transcript-tail|approval-match|ui[\\/](?:deep-view-row|dialog|layers|hover|scroll-fade|index)|avatar[\\/]stage)|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|group-replies|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|open-window|diagnostics|i18n|text|icons|inks|motion|effects|overlay-hooks|popup-ownership|shortcuts-model|goal-model|themes|theme-css|question-draft|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|card-hold|request-registry|transcript-tail|approval-match|ui[\\/](?:deep-view-row|dialog|layers|hover|scroll-fade|index)|avatar[\\/]stage)|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|group-replies|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {

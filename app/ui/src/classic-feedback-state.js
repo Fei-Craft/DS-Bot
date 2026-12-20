@@ -1,9 +1,9 @@
 // State hook and error formatting for Classic Agent reply feedback.
 // Kept separate from the modal/action components so Bot-mode cold start never
 // downloads or parses Classic feedback dialogs.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
+import { useSessionFeedbackState } from './classic-feedback-hook.js'
 
 export const FEEDBACK_CATEGORIES = [
   { id: 'task-result', labelKey: 'Task result' },
@@ -124,101 +124,16 @@ export async function retractSessionFeedbackRpc(sessionId, messageId, current) {
   }
 }
 
+const directFeedbackRpc = () => Promise.resolve({
+  listSessionFeedbackRpc,
+  submitSessionFeedbackRpc,
+  retractSessionFeedbackRpc,
+})
+
 /**
  * Manages per-session classic reply feedback state, serialized CAS mutations, and
  * version-conflict reconciliation for a single Classic Agent session.
  */
 export function useSessionFeedback(sessionId, enabled) {
-  const [available, setAvailable] = useState(false)
-  const [items, setItems] = useState(() => new Map())
-  const [pendingIds, setPendingIds] = useState(() => new Set())
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const queuesRef = useRef(new Map())
-  const sessionRef = useRef(sessionId)
-  sessionRef.current = sessionId
-
-  useEffect(() => {
-    setItems(new Map())
-    setPendingIds(new Set())
-    queuesRef.current.clear()
-    if (!enabled || !sessionId) {
-      setAvailable(false)
-      return undefined
-    }
-    let alive = true
-    void listSessionFeedbackRpc(sessionId).then((res) => {
-      if (!alive) return
-      setAvailable(res.available)
-      setItems(res.items)
-    })
-    return () => { alive = false }
-  }, [sessionId, enabled])
-
-  const enqueue = useCallback((messageId, fn) => {
-    const prev = queuesRef.current.get(messageId) ?? Promise.resolve()
-    const run = prev.catch(() => {}).then(async () => {
-      setPendingIds(set => new Set(set).add(messageId))
-      try {
-        return await fn()
-      } finally {
-        if (sessionRef.current === sessionId) {
-          setPendingIds((set) => {
-            const next = new Set(set)
-            next.delete(messageId)
-            return next
-          })
-        }
-      }
-    })
-    queuesRef.current.set(messageId, run)
-    return run
-  }, [sessionId])
-
-  const submit = useCallback((messageId, payload) => enqueue(messageId, async () => {
-    const current = itemsRef.current.get(messageId) ?? null
-    const outcome = await submitSessionFeedbackRpc(sessionId, messageId, payload, current)
-    if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-    if (outcome.ok && outcome.item) {
-      setItems((prev) => {
-        const next = new Map(prev)
-        next.set(messageId, outcome.item)
-        return next
-      })
-    } else if (outcome.code === 'version-conflict') {
-      setItems((prev) => {
-        const next = new Map(prev)
-        if (outcome.current) next.set(messageId, outcome.current)
-        else next.delete(messageId)
-        return next
-      })
-    }
-    return outcome
-  }), [sessionId, enqueue])
-
-  const retract = useCallback((messageId) => enqueue(messageId, async () => {
-    const current = itemsRef.current.get(messageId) ?? null
-    const outcome = await retractSessionFeedbackRpc(sessionId, messageId, current)
-    if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-    if (outcome.ok && outcome.absent) {
-      setItems((prev) => {
-        const next = new Map(prev)
-        next.delete(messageId)
-        return next
-      })
-    } else if (outcome.code === 'version-conflict') {
-      setItems((prev) => {
-        const next = new Map(prev)
-        if (outcome.current) next.set(messageId, outcome.current)
-        else next.delete(messageId)
-        return next
-      })
-    }
-    return outcome
-  }), [sessionId, enqueue])
-
-  return useMemo(
-    () => ({ available, items, pendingIds, submit, retract }),
-    [available, items, pendingIds, submit, retract],
-  )
+  return useSessionFeedbackState(sessionId, enabled, directFeedbackRpc)
 }

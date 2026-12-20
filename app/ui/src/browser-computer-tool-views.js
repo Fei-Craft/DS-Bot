@@ -13,6 +13,8 @@ import { ToolImageThumb } from './image-lightbox.js'
 import { CodeSection, formatArgs, formatResult, formatToolDuration } from './tool-card.js'
 import { ToolCardShell, compact, errorLineOf, readArgText, readArgValue, safeWebHref, shortPath } from './tool-view-shared.js'
 
+export { isComputerToolName } from './classic-model.js'
+
 export const BROWSER_TOOL_NAMES = [
   'read_browser',
   'open_browser',
@@ -390,8 +392,6 @@ function computerTargetDetail(toolName, method, args) {
   if (method === 'getApp' && typeof params.selector === 'string') return params.selector
   return ''
 }
-
-export const isComputerToolName = name => name === 'cua' || name === 'cua_run_code' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
 
 /**
  * Tool card for Computer Use tools (`cua`, `cua_driver_native__*`, `computer_handoff`).

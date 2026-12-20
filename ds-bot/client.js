@@ -39563,6 +39563,22 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
+// src/client/bot-browsers-model.js
+var SEARCH_URL = "https://www.bing.com/search?q=";
+var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
+var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
+function browserAddress(input) {
+  const text = String(input ?? "").trim();
+  if (text === "") return null;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
+  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
+  const host = text.split(/[/?#]/)[0];
+  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
+  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
+  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
+  return `${SEARCH_URL}${encodeURIComponent(text)}`;
+}
+
 // src/client/bot-browsers.js
 var readPageScriptPromise;
 var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
@@ -39577,7 +39593,6 @@ var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;
 var PREVIEW_TIMEOUT_MS = 3e3;
 var RESIZE_LATER_MS = 200;
-var SEARCH_URL = "https://www.bing.com/search?q=";
 var PREVIEW_SCRIPT = `(() => {
   const meta = key => document.querySelector('meta[name="' + key + '"],meta[property="' + key + '"]')?.content ?? ''
   const paragraph = [...document.querySelectorAll('main p, article p, p')].map(node => node.innerText ?? '').find(text => text.trim().length > 40) ?? ''
@@ -39711,20 +39726,7 @@ function createAppViewProxy(bridge3, botId, tabId) {
     }
   };
 }
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
-function browserAddress(input) {
-  const text = String(input ?? "").trim();
-  if (text === "") return null;
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
-  const host = text.split(/[/?#]/)[0];
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
-  return `${SEARCH_URL}${encodeURIComponent(text)}`;
-}
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
@@ -79625,22 +79627,9 @@ function isConsecutiveRecoverableCode(code, status) {
   return true;
 }
 
-// src/client/turn-error.js
-var import_react63 = require("react");
-init_text();
+// src/client/turn-error-text.js
 init_i18n();
-var OFFICIAL = "deepseek-official";
-var ACCOUNT = "deepseek-account";
-var TOP_UP_URL = "https://platform.deepseek.com/top_up";
-var ACCOUNT_MODELS_WAIT_MS = 2e4;
-var SIGNED_OUT = /* @__PURE__ */ new Set(["ACCOUNT_SIGN_IN_REQUIRED", "ACCOUNT_SIGNED_OUT", "ACCOUNT_TOKEN_INVALID"]);
-var KEY_CODES = /* @__PURE__ */ new Set(["MISSING_CREDENTIAL", "INVALID_CREDENTIAL", "AUTH"]);
-var CREDENTIAL_CODES = /* @__PURE__ */ new Set([...KEY_CODES, ...SIGNED_OUT]);
-var PAUSED_CODES = /* @__PURE__ */ new Set(["TURN_PAUSED_LOOP", "TURN_PAUSED_SWITCH_LIMIT"]);
-var INPUT_CONTENT_BLOCKED = "INPUT_CONTENT_BLOCKED";
-var REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE";
-var TOOL_HISTORY_INVALID = "TOOL_HISTORY_INVALID";
-function failureText(code, { name, provider, status }) {
+function failureText(code, { name, provider, status } = {}) {
   switch (code) {
     case "MISSING_CREDENTIAL":
       return t("{name}'s model has no API key yet.", { name });
@@ -79652,7 +79641,7 @@ function failureText(code, { name, provider, status }) {
       return status === void 0 ? t("{provider} blocked this request with its content filter. The API key is not the problem; edit the input or start a new chat.", { provider }) : t("{provider} blocked this request with its content filter ({status}). The API key is not the problem; edit the input or start a new chat.", { provider, status });
     case "CONTENT_REFUSED":
       return status === void 0 ? t("{provider} refused this request under its content safety policy. Edit the input or start a new chat.", { provider }) : t("{provider} refused this request under its content safety policy ({status}). Edit the input or start a new chat.", { provider, status });
-    case INPUT_CONTENT_BLOCKED:
+    case "INPUT_CONTENT_BLOCKED":
       return t("The model service blocked this input.");
     case "QUOTA":
       return status === void 0 ? t("{provider} is out of balance or quota.", { provider }) : t("{provider} is out of balance or quota ({status}).", { provider, status });
@@ -79678,9 +79667,9 @@ function failureText(code, { name, provider, status }) {
       return t("This conversation no longer fits in the context window. Start a new part to continue.");
     case "IMAGE_REQUEST_TOO_LARGE":
       return t("Image too large for {provider}. Send a smaller image or switch models.", { provider });
-    case REQUEST_TOO_LARGE:
+    case "REQUEST_TOO_LARGE":
       return status === void 0 ? t("This request is too large for {provider}. Start a new part or send less content.", { provider }) : t("{provider} rejected this request because it is too large ({status}). Start a new part or send less content.", { provider, status });
-    case TOOL_HISTORY_INVALID:
+    case "TOOL_HISTORY_INVALID":
       return t("This conversation has an incomplete tool call in its history. Start a new part to continue.");
     case "INVALID_REPLAY_STATE":
       return t("The conversation history could not be replayed. Start a new part to continue.");
@@ -79731,6 +79720,44 @@ function failureText(code, { name, provider, status }) {
       return knownFailure(code) ?? t("This turn failed.");
   }
 }
+
+// src/client/turn-error-model.js
+init_i18n();
+var SIGNED_OUT = /* @__PURE__ */ new Set(["ACCOUNT_SIGN_IN_REQUIRED", "ACCOUNT_SIGNED_OUT", "ACCOUNT_TOKEN_INVALID"]);
+var KEY_CODES = /* @__PURE__ */ new Set(["MISSING_CREDENTIAL", "INVALID_CREDENTIAL", "AUTH"]);
+var CREDENTIAL_CODES = /* @__PURE__ */ new Set([...KEY_CODES, ...SIGNED_OUT]);
+var INPUT_CONTENT_BLOCKED = "INPUT_CONTENT_BLOCKED";
+var REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE";
+var TOOL_HISTORY_INVALID = "TOOL_HISTORY_INVALID";
+var retryShown = (code, blocked) => code !== INPUT_CONTENT_BLOCKED && (!CREDENTIAL_CODES.has(code) || blocked === void 0);
+function failureFacts(data, blocked) {
+  const facts2 = [];
+  if (data.code) facts2.push(["Code", t("Code"), data.code]);
+  const status = data.status ?? blocked?.status;
+  if (status !== void 0) facts2.push(["HTTP status", t("HTTP status"), String(status)]);
+  const requestId = data.requestId ?? blocked?.requestId;
+  if (requestId) facts2.push(["Request ID", t("Request ID"), requestId]);
+  if (!isAuthLikeFailure(data.code, status) && data.message) facts2.push(["Message", t("Provider message"), data.message]);
+  return facts2;
+}
+function blockedForFailure(bot, code, sessionId) {
+  const blocked = bot?.blocked;
+  return blocked != null && blocked.code === code && (blocked.sessionId === void 0 || blocked.sessionId === sessionId) ? blocked : void 0;
+}
+function retryShownForFailure(bot, code, sessionId) {
+  const blocked = CREDENTIAL_CODES.has(code) && bot?.blocked?.code === code ? bot.blocked : blockedForFailure(bot, code, sessionId);
+  return retryShown(code, blocked);
+}
+
+// src/client/turn-error.js
+var import_react63 = require("react");
+init_text();
+init_i18n();
+var OFFICIAL = "deepseek-official";
+var ACCOUNT = "deepseek-account";
+var TOP_UP_URL = "https://platform.deepseek.com/top_up";
+var ACCOUNT_MODELS_WAIT_MS = 2e4;
+var PAUSED_CODES = /* @__PURE__ */ new Set(["TURN_PAUSED_LOOP", "TURN_PAUSED_SWITCH_LIMIT"]);
 function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
   if (onAccount && KEY_CODES.has(code)) return [];
   if (SIGNED_OUT.has(code)) return canSignIn ? ["sign-in-again"] : ["model"];
@@ -79773,7 +79800,6 @@ function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
       return [];
   }
 }
-var retryShown = (code, blocked) => code !== INPUT_CONTENT_BLOCKED && (!CREDENTIAL_CODES.has(code) || blocked === void 0);
 var FIX_LABELS = {
   key: () => t("Enter API key"),
   "model-settings": () => t("Open model settings"),
@@ -79810,16 +79836,6 @@ var providerOf = (bot, roster) => {
 };
 var KNOWN_PROVIDERS = { "deepseek-official": "DeepSeek", "deepseek-account": "DeepSeek account" };
 var providerName = (roster, provider) => provider === void 0 ? t("The model service") : (roster.models ?? []).find((model) => model.provider === provider)?.providerName ?? (KNOWN_PROVIDERS[provider] ? t(KNOWN_PROVIDERS[provider]) : provider);
-function failureFacts(data, blocked) {
-  const facts2 = [];
-  if (data.code) facts2.push(["Code", t("Code"), data.code]);
-  const status = data.status ?? blocked?.status;
-  if (status !== void 0) facts2.push(["HTTP status", t("HTTP status"), String(status)]);
-  const requestId = data.requestId ?? blocked?.requestId;
-  if (requestId) facts2.push(["Request ID", t("Request ID"), requestId]);
-  if (!isAuthLikeFailure(data.code, status) && data.message) facts2.push(["Message", t("Provider message"), data.message]);
-  return facts2;
-}
 function TechnicalDetails({ facts: facts2 }) {
   const [copied, setCopied] = (0, import_react63.useState)(false);
   if (facts2.length === 0) return null;
@@ -79840,14 +79856,6 @@ function TechnicalDetails({ facts: facts2 }) {
   );
 }
 var FAILURE_ROSTER_FIELDS = ["byId", "rooms", "models", "defaultModel", "exchangeTurns"];
-function blockedForFailure(bot, code, sessionId) {
-  const blocked = bot?.blocked;
-  return blocked != null && blocked.code === code && (blocked.sessionId === void 0 || blocked.sessionId === sessionId) ? blocked : void 0;
-}
-function retryShownForFailure(bot, code, sessionId) {
-  const blocked = CREDENTIAL_CODES.has(code) && bot?.blocked?.code === code ? bot.blocked : blockedForFailure(bot, code, sessionId);
-  return retryShown(code, blocked);
-}
 function renderRepeatBadge(count, key) {
   if (!Number.isInteger(count) || count <= 1) return null;
   const label = t("Repeated {count} times", { count });
@@ -114561,9 +114569,7 @@ var MEMBER_CSS = `
 @media (prefers-reduced-motion:reduce){.bt-member{animation:none}.bt-member-stop{transition:opacity .12s ease,background-color .12s ease,color .12s ease}}
 `;
 
-// src/client/todo-island.js
-var import_react122 = require("react");
-init_i18n();
+// src/client/todo-island-model.js
 function normalizeTodoItems(todos) {
   if (!Array.isArray(todos)) return [];
   const items = [];
@@ -114578,6 +114584,10 @@ function hasActiveTodos(todos) {
   const items = normalizeTodoItems(todos);
   return items.length > 0 && items.some((item) => item.status !== "completed");
 }
+
+// src/client/todo-island.js
+var import_react122 = require("react");
+init_i18n();
 function TodoIslandPod({ todos, open = false, onToggle }) {
   const items = normalizeTodoItems(todos);
   const activeItems = items.filter((item) => item.status !== "completed");
@@ -127845,6 +127855,27 @@ function singleFlight(map, key, run2) {
   return tracked;
 }
 
+// src/client/text-annotation-model.js
+var quoteMarkdown = (text) => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => `> ${line}`).join("\n");
+var annotatedMessage = (text, annotation) => [quoteMarkdown(text), annotation.trim()].filter(Boolean).join("\n\n");
+function composeQuotedMessage(quotes, text = "") {
+  const parts = [];
+  for (const item of Array.isArray(quotes) ? quotes : []) {
+    const excerpt = typeof item?.quote === "string" ? item.quote.trim() : "";
+    if (excerpt === "") continue;
+    const note = typeof item?.note === "string" ? item.note : "";
+    parts.push(annotatedMessage(excerpt, note));
+  }
+  const body = typeof text === "string" ? text.trim() : "";
+  if (body !== "") parts.push(body);
+  return parts.join("\n\n");
+}
+function quotePreviewText(text, maxChars = 72) {
+  const compact2 = String(text ?? "").replace(/\s+/gu, " ").trim();
+  if (compact2.length <= maxChars) return compact2;
+  return `${compact2.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
 // src/client/text-annotation.js
 var import_react152 = require("react");
 init_i18n();
@@ -127876,26 +127907,7 @@ function useAnnotationFieldSize(ref, value, active) {
     return () => observer2.disconnect();
   }, [ref, active]);
 }
-var quoteMarkdown = (text) => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => `> ${line}`).join("\n");
-var annotatedMessage = (text, annotation) => [quoteMarkdown(text), annotation.trim()].filter(Boolean).join("\n\n");
 var annotationKey = (event) => event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.nativeEvent?.isComposing && event.keyCode !== 229 ? event.ctrlKey || event.metaKey ? "send" : "add" : null;
-function composeQuotedMessage(quotes, text = "") {
-  const parts = [];
-  for (const item of Array.isArray(quotes) ? quotes : []) {
-    const excerpt = typeof item?.quote === "string" ? item.quote.trim() : "";
-    if (excerpt === "") continue;
-    const note = typeof item?.note === "string" ? item.note : "";
-    parts.push(annotatedMessage(excerpt, note));
-  }
-  const body = typeof text === "string" ? text.trim() : "";
-  if (body !== "") parts.push(body);
-  return parts.join("\n\n");
-}
-function quotePreviewText(text, maxChars = 72) {
-  const compact2 = String(text ?? "").replace(/\s+/gu, " ").trim();
-  if (compact2.length <= maxChars) return compact2;
-  return `${compact2.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
-}
 function insertAnnotation(inputActions, text, annotation) {
   const note = annotation.trim();
   if (typeof inputActions.insertAnnotation === "function") return inputActions.insertAnnotation(text, note);
