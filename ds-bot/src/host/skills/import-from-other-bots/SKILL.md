@@ -13,6 +13,8 @@ Two-phase workflow. Phase 1 is a copy-paste export from the source, or an offici
 - Never copy passwords, API keys, tokens, cookies, private keys, recovery codes, or payment details into memory, Bot instructions, skills, or chat.
 - If a paste or file still contains a secret, stop, redact it in your reply, and send credentials only through `request_secret` or **Settings → Tools → Secrets**.
 - Show an import plan and wait for confirmation before writing. In your own chat, use `ask_user`.
+- Show the exact redacted text that would become active instructions and get separate approval for each item. A general plan approval does not approve that text.
+- In a group, never show credential names or purposes. Show only a reconnect count; continue in your own chat or use the private Inbox for vault delivery.
 - Name clashes default to keep the existing Bot or skill; ask before replacing or saving under a new name.
 - Connectors, MCP servers, and hooks are a reconnect list only. Do not enable them unless the user asks.
 - Recurring tasks: list first; create only the ones the user picks. Neither `schedule_create` nor `group_schedule_create` can create a task paused.
@@ -23,7 +25,7 @@ If the user has not yet given export text or a file, load [references/export-pro
 
 ## Phase 2 — review, then write
 
-1. Load [references/review-plan.md](references/review-plan.md). Read the paste, attached text/JSON, or inner files of an official ZIP. Denoise, redact, classify resident `MEMORY.md` vs topic, and show the plan. Wait.
+1. Load [references/review-plan.md](references/review-plan.md). Read the paste, attached text/JSON, or inner files of an official ZIP. Denoise, redact, classify memory scope and resident `MEMORY.md` vs topic, and show the plan. Wait.
 2. After the user confirms, load [references/write-to-ds-bot.md](references/write-to-ds-bot.md) and write only the confirmed items with the tools and UI paths there. Re-running the same export must not duplicate entries.
 3. End with a counted receipt (written, skipped, conflicts, connectors and secrets still to reconnect). Suggest they ask “你现在记住了我哪些信息？” or “What do you remember about me now?”, and that later imports can be incremental.
 

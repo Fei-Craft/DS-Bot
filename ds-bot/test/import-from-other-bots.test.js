@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { TEAM_TOOLS } from '../src/host/constants.js'
-import { goalProvider, install } from '../src/host/goal-skills.js'
+import { goalProvider, goalSkillPath, install } from '../src/host/goal-skills.js'
 
 const SKILL = 'import-from-other-bots'
 const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'host', 'skills')
@@ -35,6 +35,7 @@ test('goal provider lists import-from-other-bots as a bundled invocable skill', 
   assert.deepEqual(items.map(item => item.name), ['goal-grill', 'report-ds-bot-issue', 'import-from-other-bots'])
   const item = items.find(entry => entry.name === SKILL)
   assert.equal(item.source, 'bundled')
+  assert.equal(item.locator, resolve(SKILL_DIR, 'SKILL.md'))
   assert.equal(item.rank, 550)
   assert.deepEqual(item.invocation, { modelInvocable: true, userInvocable: true })
   assert.ok(item.description.length > 80 && item.description.length <= 2000)
@@ -54,6 +55,14 @@ test('goal provider lists import-from-other-bots as a bundled invocable skill', 
   assert.match(loaded.content, /## Safety/)
   assert.match(loaded.content, /## Phase 1/)
   assert.match(loaded.content, /## Phase 2/)
+})
+
+test('direct read and skill loader resolve the same unpacked skill file', async () => {
+  const provider = goalProvider()
+  const item = (await provider.list()).find(entry => entry.name === SKILL)
+  assert.equal(goalSkillPath(SKILL), item.locator)
+  assert.equal(goalSkillPath(SKILL, join('resources', 'app.asar', 'skills')),
+    join('resources', 'app.asar.unpacked', 'skills', SKILL, 'SKILL.md'))
 })
 
 test('install registers the goal provider including import-from-other-bots', async () => {
@@ -196,6 +205,35 @@ test('review and write distinguish resident MEMORY.md from topics, keep imports 
   assert.match(write, /counted receipt|Written:/)
   assert.match(write, /incremental/)
   assert.match(skill, /counted receipt/)
+})
+
+test('review and write require per-item instruction approval and catalog attachment by default', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /full, exact redacted text/)
+  assert.match(review, /separate, explicit approval for each item's final text/)
+  assert.match(write, /write only the exact redacted text separately approved for that item/)
+  assert.match(write, /mode: 'catalog'` by default/)
+  assert.match(write, /mode: 'always'` only if the user separately opts into always-on/)
+})
+
+test('group imports keep reconnect details private and require explicit memory scope', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /group plan, question, progress message, or receipt, show only reconnect counts, never credential names or purposes/)
+  assert.match(write, /In a group receipt, give only reconnect counts, never names or purposes/)
+  assert.match(write, /delivery: "vault"` so the secure card goes to the private Inbox/)
+  for (const text of [review, write]) {
+    assert.match(text, /scope: "own".*group/)
+    assert.match(text, /scope: "group".*scope: "team".*explicit/)
+  }
+})
+
+test('official ZIP imports inspect paths and types and stream only selected regular members', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  assert.match(review, /inspect entry types before reading/)
+  assert.match(review, /Reject absolute paths, paths with a `\.\.` component, and links/)
+  assert.match(review, /Stream only selected, regular `\.json` or `\.md` members by exact name; never extract the archive to disk/)
 })
 
 test('import skill docs name only real tools and never the old memory names', () => {

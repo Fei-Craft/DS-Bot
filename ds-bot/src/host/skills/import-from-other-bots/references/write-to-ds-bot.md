@@ -2,18 +2,20 @@
 
 Use only the tools and settings pages below. Check each tool's result. A pending approval card is not success. Do not edit `bot/state.json`, `bot/secrets.json`, or DSH files. Re-running the same export must not duplicate entries: `bot_recall` / `list_bots` / `list_capabilities` first, then skip what is already there.
 
+For active instructions, write only the exact redacted text separately approved for that item in your own chat. A plan approval is not enough. If the text or destination changes, show the update and ask again before writing.
+
 ## Memory, profile facts, rules, projects
 
 UI: **Settings → Bots**, select the Bot, **Memory → Manage**.
 
 - `bot_remember` saves one fact. One line, at most 300 characters, in the user's language. Separate facts (a name and a city) are separate entries. Prefer the export's verbatim wording, trimmed to fit.
 - **Resident vs topic:** omit `topic` for lasting identity and standing rules so they go in always-read `MEMORY.md`. Pass `topic` for active project context or other details not every conversation needs. Do not put incidental project details in resident memory.
-- Default `scope` is `"own"` in your own chat (your memory across conversations) and `"group"` in a group you speak in. `"team"` is for facts every Bot may read; only Main Bots and group admins can write it. Ask before a team-wide preference. Set `always: true` on team writes only when the user wants every Bot to always load that fact; otherwise it waits in the shared topic for `bot_recall`.
+- Always pass the approved `scope`. Use `scope: "own"` for personal imports across conversations, even from a group. Use `scope: "group"` or `scope: "team"` only after explicit approval for that item. Only Main Bots and group admins can write team memory. Set `always: true` on team writes only when the user wants every Bot to always load that fact; otherwise it waits in the shared topic for `bot_recall`.
 - `pin: true` only when the user says to always keep it. `until` is `YYYY-MM-DD` for a temporary fact.
 - `replace` updates an existing entry when the user confirmed the fact changed. Skip when `bot_recall` already has the same line. `bot_forget` removes a whole entry that is wrong.
 - Process dated lines **oldest first**. A newer dated line that supersedes an older one uses `replace` only after the user confirmed that update.
 - Ordinary Bots manage their own memory. A Main Bot may change another public Bot's memory when the user asks. Private Bot memory stays with that Bot.
-- Never save keys. If `bot_remember` refuses a secret-looking line, drop the value and put the credential name on the reconnect list.
+- Never save keys. If `bot_remember` refuses a secret-looking line, drop the value and put the credential name on the private reconnect list.
 
 ## Bot persona and duties
 
@@ -31,7 +33,7 @@ UI: **Settings → Tools → Capabilities**, or a Bot's **Capabilities**.
 
 - `list_capabilities` first (pass `name` to read existing skill text). If the kebab-case name is already taken, **do not overwrite**; ask, or pick a new name.
 - `save_capability` with `kind: 'skill'`, a kebab-case `name` (lowercase letters, digits, single hyphens, max 32 characters; ids such as `github` and `mail` are reserved), `description`, and `content` (the skill instructions). Changes apply from the next message.
-- `attach_capability` with `mode: 'always'` (default) or `mode: 'catalog'` (`use_pack` / `drop_pack` later). Only a Main Bot may pass `bot` to attach to someone else.
+- `attach_capability` with explicit `mode: 'catalog'` by default (`use_pack` / `drop_pack` later). Use `mode: 'always'` only if the user separately opts into always-on attachment for that approved skill. Only a Main Bot may pass `bot` to attach to someone else.
 - Keep credentials out of skill text. Shared capability edits can affect other Bots: say so before saving.
 - Do not import MCP servers or hooks from the export beyond a name and purpose. Do not enable them unless the user asks. A local-command MCP needs `save_capability` with `kind: 'mcp'`, `transport: 'stdio'`, and `$DSH_SECRET_<NAME>` in `env` or `headers`; it starts unapproved until the user **Allow**s it in **Settings → Tools → Capabilities**. HTTP MCP uses `transport: 'streamable-http'`. Prefer reconnecting a catalog connector (next section) over inventing an MCP.
 
@@ -50,10 +52,11 @@ UI: **Settings → Scheduled tasks**. Scheduling needs DSH's optional schedule s
 
 UI: **Settings → Extensions → Connectors**, **Settings → Tools → Secrets**, **Settings → Tools → Capabilities**.
 
-- List catalog names and purpose only. Do **not** call `request_connector` or save an MCP capability unless the user asked to reconnect that one.
+- In your own chat, list catalog names and purpose only. Do **not** call `request_connector` or save an MCP capability unless the user asked to reconnect that one.
 - `list_connectors` shows the catalog (GitHub, Notion, Linear, mail, X, and the rest), connection status, and per-Bot availability.
 - When they do ask: `request_connector` opens a sign-in card in your own chat. Wait for the user's result. Do not retry in a loop. User sign-in and per-Bot access are not bypassed by Main Bot rights.
 - `list_secrets` lists metadata, not values. `request_secret` opens a secure card (`name` like `GITHUB_TOKEN`, plus `purpose`). Default `delivery` `"vault"` stores it for the shell as `$DSH_SECRET_<NAME>` (PowerShell: `$env:DSH_SECRET_<NAME>`). Never ask them to paste a key into ordinary chat. Never put a key in memory or instructions.
+- In a group, show only reconnect counts in any message or card shown to the group. Never reveal credential names, purposes, or service details that identify them. Continue named reconnect work in your own chat. If the user already asked for a specific credential from the group, call `request_secret` with `delivery: "vault"` so the secure card goes to the private Inbox, without naming it in the group.
 - Mail, GitHub, and other catalog services reconnect through Connectors, not by copying old tokens into a skill.
 
 ## After writing
@@ -63,6 +66,6 @@ Give a counted receipt, then a check prompt:
 - Written: resident `MEMORY.md` N, topic N (name the topics), Bots created or updated (names), skills saved and attached (names), schedules created (titles) vs left pending.
 - Skipped: duplicates already in memory or capabilities (count).
 - Conflicts still open: same-name Bots or skills not overwritten (names).
-- Still the user's: connector names and secret **names** to reconnect.
+- Still the user's: connector and secret names to reconnect in your own chat only. In a group receipt, give only reconnect counts, never names or purposes.
 
 Suggest they send one check in their language, for example 中文「你现在记住了我哪些信息？」 or English “What do you remember about me now?”. Later imports of the same source can be incremental: only new or changed facts, same skip-on-duplicate rules. They can also open **Settings → Bots → Memory**, **Instructions**, **Settings → Tools → Capabilities**, and **Settings → Scheduled tasks**.
