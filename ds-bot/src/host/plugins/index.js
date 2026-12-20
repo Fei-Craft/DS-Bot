@@ -1457,10 +1457,12 @@ export function install(rt) {
     let needsHash = hasHashKillRuleForTarget([targetId, nativeId], pkg)
     let contentHash = null
     let hashError = null
+    let hashedDir = null
     if (needsHash) {
       const hashed = await contentHashForPackage(pkg, bundle?.source ?? null, { allowOversized: true, requireInstalledDir: true })
       contentHash = hashed.contentHash
       hashError = hashed.hashError
+      hashedDir = hashed.dir ?? null
     }
     // Re-check in case a concurrent catalog refresh introduced a hash-based kill rule mid-await.
     if (!needsHash && hasHashKillRuleForTarget([targetId, nativeId], pkg)) {
@@ -1468,7 +1470,9 @@ export function install(rt) {
       const hashed = await contentHashForPackage(pkg, bundle?.source ?? null, { allowOversized: true, requireInstalledDir: true })
       contentHash = hashed.contentHash
       hashError = hashed.hashError
+      hashedDir = hashed.dir ?? null
     }
+    const shippedWithApp = bundle?.availability === 'installation' || isAsarPath(hashedDir)
     const inputs = {
       kind: spec?.activationKind === 'provider' ? 'provider' : 'dsh',
       packageName: pkg,
@@ -1477,12 +1481,13 @@ export function install(rt) {
       contentHash,
       hashError,
       slot: spec?.slot ?? spec?.descriptor?.slot ?? spec?.entry?.slot ?? null,
+      shippedWithApp,
     }
     if (hashError) {
       return {
         blocked: {
           status: 'unverifiable',
-          error: unverifiableMessage(hashError),
+          error: unverifiableMessage(hashError, { shippedWithApp }),
         },
         inputs,
       }
@@ -1864,12 +1869,14 @@ function oversizedConsentMessage(hashError) {
   // (fail closed for symlink escapes / unreadable trees — never bind consent to them),
   // then the kill list (absolute refusal, circuit breaker), then the consent fingerprint
   // (updated external plugins and oversized unhashed trees never run without explicit approval).
-  // Returns null for clear-or-exempt activations, otherwise `{ blocked?, inputs, fingerprint?, consentState? }`.
+  // Returns null for builtin activations, otherwise `{ blocked?, inputs, fingerprint?, consentState? }`.
   async function activationSecurityCheck(targetId, spec) {
     const backingBundle = backingBundleOfSpec(targetId, spec)
     if (isHostTrustedBundle(backingBundle)) {
       const check = await evaluateHostTrustedKill(targetId, spec, backingBundle)
-      return check.blocked ? { blocked: check.blocked, inputs: check.inputs, ...(check.kill ? { kill: check.kill } : {}) } : null
+      return check.blocked
+        ? { blocked: check.blocked, inputs: check.inputs, ...(check.kill ? { kill: check.kill } : {}) }
+        : { inputs: check.inputs, fingerprint: null, consentState: null }
     }
     const store = pluginStore()
     const consentRecords = consentRecordsForTarget(store, targetId)
@@ -3173,17 +3180,24 @@ function oversizedConsentMessage(hashError) {
           }
           continue
         }
-        if (bundle.enabled || hostTrusted) {
+        if (hostTrusted) {
           clearBlockedStatusForKeys(matchedKeys)
         } else {
-          // Preserve explicit activation refusal statuses (`consent-required`,
-          // `invalid-manifest`) recorded by `plugins-toggle` on a disabled unmanaged
-          // bundle so Settings keeps offering the Approve action across retries/reconciles.
+          // For unmanaged third-party bundles in a shared DSH host, we did NOT run
+          // consent or directory verification unless `needsHashKill` actually hashed
+          // the tree cleanly. Never wipe `consent-required`, `invalid-manifest`, or
+          // locally-recorded `unverifiable` statuses (e.g. from
+          // `reconcileGeneralPluginsInner` on a drifted/symlink-escaping native plugin,
+          // or a failed `plugins-toggle`), and never clear blocked statuses on unmounted
+          // native keys.
+          const isNativeKey = k => nativePlugins.has(k) || Boolean(resolveIsolatedNativeDescriptor(k))
           for (const key of matchedKeys) {
             if (!key) continue
             const mountKey = `plugin:${key}`
+            if (isNativeKey(key) && !activeMounts.has(mountKey)) continue
             const cur = runtimeStatus.get(mountKey)
-            if (cur && (cur.status === 'killed' || cur.status === 'unverifiable')) {
+            if (!cur) continue
+            if (cur.status === 'killed' || (cur.status === 'unverifiable' && needsHashKill && !unverifiableError)) {
               runtimeStatus.delete(mountKey)
             }
           }
@@ -5334,6 +5348,7 @@ function oversizedConsentMessage(hashError) {
       if (!enabled && boundPkg && !bundle) {
         throw Object.assign(new Error(`Plugin "${boundPkg}" is not installed.`), { code: 'bot/not-found' })
       }
+      let toggleGate = null
       if (enabled) {
         // The full activation gate rules before enablement starts the bundle's code —
         // a drifted (consent-required), unverifiable, or unresolvable bundle must never
@@ -5349,7 +5364,7 @@ function oversizedConsentMessage(hashError) {
           runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
         }
-        if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? pkgName)
+        toggleGate = gate
         const togglePreInputs = gate?.inputs ?? {
           kind: 'dsh',
           packageName: pkgName,
@@ -5375,6 +5390,7 @@ function oversizedConsentMessage(hashError) {
         throw Object.assign(new Error(formatBundleError(res.error) || 'Could not update plugin state.'), { code: 'bot/refused' })
       }
       if (enabled) {
+        if (toggleGate) recordConsentBaseline(targetId, toggleGate.fingerprint, toggleGate.consentState, toggleGate.inputs?.packageName ?? pkgName)
         if (entry && !findCustomEntry(targetId) && bundle?.name) {
           isolateCollidingNativeKey(store, targetId, bundle.name, boundPkg)
           savePluginSnapshot(store, { ...entry, installedPackageName: bundle.name })

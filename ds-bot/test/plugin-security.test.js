@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { createRuntime, defineBotPlugin } from '../index.js'
+import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
 import { parsePluginRegistry } from '../src/host/plugins/catalog.js'
 import { hashPluginTree, hashPluginTreeWithRetry, isAsarPath, isTransientHashReadError, localPluginDirOf, resolvePluginRoot, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
 import { consentFingerprint, evaluateConsent } from '../src/host/plugins/consent.js'
@@ -6526,4 +6526,288 @@ test('live native plugin using dsh:<pkg> preserves enabled:false and drift prote
   bundles.get('native-dsh-pkg').version = '1.1.0'
   await rt.plugins.reconcileAll()
   assert.equal(bundles.get('native-dsh-pkg').enabled, false, 'upgraded bundle whose native plugin uses dsh:<pkg> must be disabled on drift across catalog collision')
+})
+
+test('host-trusted native plugin and official slot provider stay mounted across repeated reconciles without remount thrash', async (t) => {
+  const bundles = new Map([
+    ['@deepseek-ai/dsh-tauri-tools', {
+      name: '@deepseek-ai/dsh-tauri-tools',
+      version: '1.2.0',
+      availability: 'installation',
+      installed: false,
+      enabled: true,
+      removable: false,
+      official: false,
+    }],
+    ['@deepseek-ai/dsh-official-browser', {
+      name: '@deepseek-ai/dsh-official-browser',
+      version: '2.0.0',
+      source: '@deepseek-ai/dsh-official-browser@2.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: true,
+    }],
+  ])
+  let killEntries = []
+  let fetchSeq = 0
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    services: { pluginManager: fakePm },
+    config: {
+      pluginFetch: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date(Date.now() + (++fetchSeq) * 1000).toISOString(),
+          entries: killEntries,
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  let toolMounts = 0
+  let toolDisposes = 0
+  let slotMounts = 0
+  let slotDisposes = 0
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'host-trusted-tool',
+    name: 'Host Trusted Tool',
+    category: 'tools',
+    packageName: '@deepseek-ai/dsh-tauri-tools',
+    mount() {
+      toolMounts += 1
+      return { dispose() { toolDisposes += 1 } }
+    },
+  })))
+  t.after(rt.plugins.registerNative(defineBrowserProvider({
+    id: 'official-browser',
+    name: 'Official Browser',
+    packageName: '@deepseek-ai/dsh-official-browser',
+    mount() {
+      slotMounts += 1
+      return { dispose() { slotDisposes += 1 } }
+    },
+  })))
+
+  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'official-browser' })
+  assert.equal(switched.ok, true)
+  assert.equal(toolMounts, 1)
+  assert.equal(toolDisposes, 0)
+  assert.equal(slotMounts, 1)
+  assert.equal(slotDisposes, 0)
+  assert.equal(rt.state.plugins.consent['host-trusted-tool'], undefined, 'host-trusted native plugin must not record consent baseline')
+  assert.equal(rt.state.plugins.consent['official-browser'], undefined, 'official slot provider must not record consent baseline')
+
+  // Repeated reconciles must keep both host-trusted plugins mounted with 0 extra dispose/mount cycles.
+  await rt.plugins.reconcileAll()
+  await rt.plugins.reconcileAll()
+  await rt.plugins.reconcileAll()
+  await rt.plugins.reconcileSlot('browser')
+  await rt.plugins.reconcileSlot('browser')
+  assert.equal(toolMounts, 1, 'host-trusted general native plugin must not remount on repeated reconcileAll()')
+  assert.equal(toolDisposes, 0, 'host-trusted general native plugin must not dispose on repeated reconcileAll()')
+  assert.equal(slotMounts, 1, 'official slot provider must not remount on repeated reconcileAll()/reconcileSlot()')
+  assert.equal(slotDisposes, 0, 'official slot provider must not dispose on repeated reconcileAll()/reconcileSlot()')
+  assert.equal(rt.plugins.getActiveMount('plugin:host-trusted-tool')?.securityInputs?.version, '1.2.0')
+  assert.equal(rt.plugins.getActiveMount('slot:browser')?.securityInputs?.version, '2.0.0')
+
+  // Fast-path kill-list enforcement must still fire on the mounted host-trusted slot provider when revoked.
+  killEntries = [{ id: 'dsh:@deepseek-ai/dsh-official-browser', versions: '2.0.0', reason: 'revoked official release' }]
+  const refreshed = await call('plugins-list', { refresh: true })
+  assert.equal(refreshed.ok, true)
+  assert.equal(slotDisposes, 1, 'version-scoped kill rule must still unmount active host-trusted slot provider on fast path')
+  assert.equal(bundles.get('@deepseek-ai/dsh-official-browser').enabled, false)
+})
+
+test('shared DSH host preserves consent-required and unverifiable statuses on unmanaged native plugins and failed toggle across reconcile', async (t) => {
+  const driftDir = mkdtempSync(join(tmpdir(), 'ds-bot-unmanaged-native-drift-'))
+  const symlinkDir = mkdtempSync(join(tmpdir(), 'ds-bot-unmanaged-native-symlink-'))
+  const disabledSymlinkDir = mkdtempSync(join(tmpdir(), 'ds-bot-unmanaged-disabled-symlink-'))
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-unmanaged-outside-'))
+  writeFileSync(join(driftDir, 'index.js'), 'export const rev = 1\n')
+  writeFileSync(join(symlinkDir, 'index.js'), 'export const rev = 1\n')
+  writeFileSync(join(disabledSymlinkDir, 'index.js'), 'export const rev = 1\n')
+  writeFileSync(join(outsideDir, 'secret.txt'), 'outside')
+  symlinkSync(join(outsideDir, 'secret.txt'), join(disabledSymlinkDir, 'escape.txt'))
+  t.after(() => {
+    rmSync(driftDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(symlinkDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(disabledSymlinkDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const bundles = new Map([
+    ['unmanaged-native-drift', {
+      name: 'unmanaged-native-drift',
+      version: '1.0.0',
+      source: `link:${driftDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['unmanaged-native-symlink', {
+      name: 'unmanaged-native-symlink',
+      version: '1.0.0',
+      source: `link:${symlinkDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['unmanaged-disabled-symlink', {
+      name: 'unmanaged-disabled-symlink',
+      version: '1.0.0',
+      source: `link:${disabledSymlinkDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  // Omit ownWindow -> shared DSH host mode.
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  await rt.load()
+
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:unmanaged-native-drift',
+    name: 'Unmanaged Native Drift',
+    category: 'tools',
+    packageName: 'unmanaged-native-drift',
+    mount() { return { dispose() {} } },
+  })))
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:unmanaged-native-symlink',
+    name: 'Unmanaged Native Symlink',
+    category: 'tools',
+    packageName: 'unmanaged-native-symlink',
+    mount() { return { dispose() {} } },
+  })))
+  await rt.plugins.reconcileAll()
+  assert.ok(rt.plugins.getActiveMount('plugin:ext:unmanaged-native-drift'))
+  assert.ok(rt.plugins.getActiveMount('plugin:ext:unmanaged-native-symlink'))
+
+  // 1. Introduce byte drift on unmanaged-native-drift and an escaping symlink on unmanaged-native-symlink.
+  writeFileSync(join(driftDir, 'index.js'), 'export const rev = 2 // drifted\n')
+  symlinkSync(join(outsideDir, 'secret.txt'), join(symlinkDir, 'escape.txt'))
+  await rt.plugins.reconcileAll()
+  await rt.plugins.reconcileAll()
+
+  assert.equal(rt.plugins.getActiveMount('plugin:ext:unmanaged-native-drift'), null, 'drifted native plugin must be unmounted')
+  assert.equal(rt.plugins.getActiveMount('plugin:ext:unmanaged-native-symlink'), null, 'symlink-escaping native plugin must be unmounted')
+  assert.deepEqual(lockCalls, [], 'shared DSH host must not disable unmanaged third-party bundles')
+  assert.equal(bundles.get('unmanaged-native-drift').enabled, true)
+  assert.equal(bundles.get('unmanaged-native-symlink').enabled, true)
+
+  const afterDriftView = await call('plugins-list', {})
+  assert.equal(afterDriftView.ok, true)
+  const driftRow = afterDriftView.value.plugins.find(p => p.id === 'ext:unmanaged-native-drift')
+  const symlinkRow = afterDriftView.value.plugins.find(p => p.id === 'ext:unmanaged-native-symlink')
+  assert.equal(driftRow?.status, 'consent-required', 'enforceBundleGateAlignment must not wipe consent-required on unmounted unmanaged native plugin')
+  assert.equal(driftRow?.consentRequired, true)
+  assert.equal(symlinkRow?.status, 'unverifiable', 'enforceBundleGateAlignment must not wipe unverifiable on unmounted unmanaged native plugin')
+
+  // 2. Disabled unmanaged bundle failing plugins-toggle due to escaping symlink must retain unverifiable across 250ms reconcile and retry.
+  const toggleRes = await call('plugins-toggle', { id: 'dsh:unmanaged-disabled-symlink', enabled: true })
+  assert.equal(toggleRes.ok, false)
+  assert.equal(bundles.get('unmanaged-disabled-symlink').enabled, false)
+  await new Promise(resolve => setTimeout(resolve, 320))
+  await rt.plugins.reconcileAll()
+  const afterToggleRetry = await call('plugins-retry', {})
+  assert.equal(afterToggleRetry.ok, true)
+  const disabledRow = afterToggleRetry.value.plugins.find(p => p.id === 'dsh:unmanaged-disabled-symlink')
+  assert.equal(disabledRow?.status, 'unverifiable', 'disabled unmanaged bundle failing toggle must retain unverifiable across reconcile/retry')
+})
+
+test('togglePluginInternal does not persist consent baseline when pm.setBundleEnabled fails/cancels or late kill check rejects', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-toggle-consent-order-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: 'toggle-order-pkg',
+    version: '1.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: false,
+  }
+  let pmMode = 'failed'
+  let consentSeenInsideSetBundleEnabled = 'unset'
+  let rtRef = null
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      assert.equal(name, bundle.name)
+      consentSeenInsideSetBundleEnabled = rtRef?.state?.plugins?.consent?.[`dsh:${bundle.name}`]
+      if (pmMode === 'failed') return { changed: false, application: 'failed', error: { code: 'busy', diagnostic: 'lock busy' } }
+      if (pmMode === 'cancelled') return { changed: false, application: 'cancelled' }
+      if (pmMode === 'throw') throw new Error('EIO: profile write failed')
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  rtRef = rt
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.consent['dsh:toggle-order-pkg'], undefined)
+
+  // 1. application: 'failed' must NOT persist consent baseline.
+  pmMode = 'failed'
+  const failed = await call('plugins-toggle', { id: 'dsh:toggle-order-pkg', enabled: true })
+  assert.equal(failed.ok, false)
+  assert.equal(consentSeenInsideSetBundleEnabled, undefined, 'consent baseline must not be written before pm.setBundleEnabled succeeds')
+  assert.equal(rt.state.plugins.consent['dsh:toggle-order-pkg'], undefined, 'failed pm.setBundleEnabled must not persist consent baseline')
+
+  // 2. application: 'cancelled' must NOT persist consent baseline.
+  pmMode = 'cancelled'
+  const cancelled = await call('plugins-toggle', { id: 'dsh:toggle-order-pkg', enabled: true })
+  assert.equal(cancelled.ok, false)
+  assert.equal(rt.state.plugins.consent['dsh:toggle-order-pkg'], undefined, 'cancelled pm.setBundleEnabled must not persist consent baseline')
+
+  // 3. Throwing pm.setBundleEnabled must NOT persist consent baseline.
+  pmMode = 'throw'
+  const thrown = await call('plugins-toggle', { id: 'dsh:toggle-order-pkg', enabled: true })
+  assert.equal(thrown.ok, false)
+  assert.equal(rt.state.plugins.consent['dsh:toggle-order-pkg'], undefined, 'throwing pm.setBundleEnabled must not persist consent baseline')
+
+  // 4. Succeeding pm.setBundleEnabled persists the consent baseline cleanly.
+  pmMode = 'applied'
+  const applied = await call('plugins-toggle', { id: 'dsh:toggle-order-pkg', enabled: true })
+  assert.equal(applied.ok, true)
+  assert.equal(consentSeenInsideSetBundleEnabled, undefined, 'consent baseline must be recorded only after pm.setBundleEnabled returns success')
+  assert.ok(rt.state.plugins.consent['dsh:toggle-order-pkg']?.fingerprint, 'successful toggle must persist consent baseline')
 })
