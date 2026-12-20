@@ -50,7 +50,14 @@ export function sectionOfRange(headings, range) {
   return found
 }
 
-function AskCard({ pick, onClose, onAdd, onSend }) {
+export function clampAskPosition(left, top, width, height, viewportWidth, viewportHeight) {
+  return {
+    left: Math.max(8, Math.min(left, viewportWidth - width - 8)),
+    top: Math.max(8, Math.min(top, viewportHeight - height - 8)),
+  }
+}
+
+export function AskCard({ pick, onClose, onAdd, onSend }) {
   const [request, setRequest] = useState('')
   const [leaving, setLeaving] = useState(false)
   const field = useRef(null)
@@ -59,12 +66,15 @@ function AskCard({ pick, onClose, onAdd, onSend }) {
   // re-clamps against its real width and height once mounted instead of falling off the screen.
   const [pos, setPos] = useState(() => ({ left: pick.left, top: pick.top }))
   useLayoutEffect(() => {
-    const node = box.current
-    if (!node) return
-    setPos({
-      left: Math.max(8, Math.min(pick.left, window.innerWidth - node.offsetWidth - 8)),
-      top: Math.max(8, Math.min(pick.top, window.innerHeight - node.offsetHeight - 8)),
-    })
+    const clamp = () => {
+      const node = box.current
+      if (!node) return
+      const next = clampAskPosition(pick.left, pick.top, node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight)
+      setPos(prev => (prev.left === next.left && prev.top === next.top ? prev : next))
+    }
+    clamp()
+    window.addEventListener('resize', clamp)
+    return () => window.removeEventListener('resize', clamp)
   }, [pick.left, pick.top])
   useEffect(() => { field.current?.focus() }, [])
   useEscape(() => onClose(true), true, { priority: -1 })

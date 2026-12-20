@@ -122716,6 +122716,12 @@ function sectionOfRange(headings, range) {
   }
   return found;
 }
+function clampAskPosition(left, top, width, height, viewportWidth, viewportHeight) {
+  return {
+    left: Math.max(8, Math.min(left, viewportWidth - width - 8)),
+    top: Math.max(8, Math.min(top, viewportHeight - height - 8))
+  };
+}
 function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
   const [request2, setRequest] = (0, import_react145.useState)("");
   const [leaving, setLeaving] = (0, import_react145.useState)(false);
@@ -122723,12 +122729,15 @@ function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
   const box = (0, import_react145.useRef)(null);
   const [pos, setPos] = (0, import_react145.useState)(() => ({ left: pick2.left, top: pick2.top }));
   (0, import_react145.useLayoutEffect)(() => {
-    const node = box.current;
-    if (!node) return;
-    setPos({
-      left: Math.max(8, Math.min(pick2.left, window.innerWidth - node.offsetWidth - 8)),
-      top: Math.max(8, Math.min(pick2.top, window.innerHeight - node.offsetHeight - 8))
-    });
+    const clamp5 = () => {
+      const node = box.current;
+      if (!node) return;
+      const next = clampAskPosition(pick2.left, pick2.top, node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight);
+      setPos((prev) => prev.left === next.left && prev.top === next.top ? prev : next);
+    };
+    clamp5();
+    window.addEventListener("resize", clamp5);
+    return () => window.removeEventListener("resize", clamp5);
   }, [pick2.left, pick2.top]);
   (0, import_react145.useEffect)(() => {
     field.current?.focus();
