@@ -826,7 +826,18 @@ export function install(rt) {
       if (!canOwnAgents()) {
         const resolved = await ctx.sessionController.resolveAgent(sessionId)
         if ('error' in resolved) {
-          throw Object.assign(new Error(resolved.error?.message ?? 'Session unavailable'), { code: resolved.error?.code })
+          const errorSid = typeof resolved.error?.sessionId === 'string' && resolved.error.sessionId !== ''
+            ? resolved.error.sessionId
+            : (typeof resolved.error?.details?.sessionId === 'string' && resolved.error.details.sessionId !== ''
+                ? resolved.error.details.sessionId
+                : undefined)
+          throw Object.assign(
+            new Error(resolved.error?.message ?? 'Session unavailable', { cause: resolved.error }),
+            {
+              code: resolved.error?.code,
+              ...(errorSid !== undefined ? { sessionId: errorSid } : {}),
+            },
+          )
         }
         touchSession(sessionId)
         rt.hideBotUnusedTools?.(resolved.agent)

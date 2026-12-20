@@ -9565,9 +9565,22 @@ export function install(rt) {
     || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
   const isExplicitMissingError = error => isExplicitMissingCode(error)
     || error?.name === 'SessionPersistenceNotFoundError'
-  const hasForeignSessionId = (error, sessionId) => typeof error?.sessionId === 'string'
-    && error.sessionId !== ''
-    && error.sessionId !== sessionId
+  const hasForeignSessionId = (error, sessionId) => {
+    const direct = typeof error?.sessionId === 'string' && error.sessionId !== '' ? error.sessionId : undefined
+    const caused = typeof error?.cause?.sessionId === 'string' && error.cause.sessionId !== '' ? error.cause.sessionId : undefined
+    const sid = direct ?? caused
+    return sid !== undefined && sid !== sessionId
+  }
+  const isArchivedInWorkspace = (sessionId) => {
+    try {
+      const archived = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
+      if (Array.isArray(archived)) return archived.includes(sessionId)
+      if (archived instanceof Set) return archived.has(sessionId)
+      return false
+    } catch {
+      return false
+    }
+  }
   const isInspectionFailure = rec => rec.status === 'unrepairable'
     && Array.isArray(rec.violations)
     && rec.violations.length > 0
@@ -9596,21 +9609,25 @@ export function install(rt) {
 
     let missing = false
     if (isMissingSessionError(resolveError)) {
-      if (typeof controller?.events === 'function') {
+      if (isArchivedInWorkspace(sessionId)) {
+        missing = true
+      } else if (typeof controller?.events === 'function') {
         try {
           await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
           missing = false
           rt.clearCorruptSession?.(sessionId)
         } catch (probeError) {
-          missing = isExplicitMissingError(probeError)
-            || /^session "[^"]+" not found$/.test(String(probeError?.message ?? ''))
+          missing = !hasForeignSessionId(probeError, sessionId)
+            && (isExplicitMissingError(probeError)
+              || String(probeError?.message ?? '') === `session "${sessionId}" not found`)
         }
       } else if (typeof persistence?.stat === 'function') {
         try {
           const stat = await persistence.stat(sessionId)
           missing = stat === undefined
         } catch (statError) {
-          missing = statError?.code === 'ENOENT' || isExplicitMissingError(statError)
+          missing = !hasForeignSessionId(statError, sessionId)
+            && (statError?.code === 'ENOENT' || isExplicitMissingError(statError))
         }
       } else if (!hasExistenceVerifier && isExplicitMissingCode(resolveError) && !hasForeignSessionId(resolveError, sessionId)) {
         missing = true

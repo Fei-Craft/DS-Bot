@@ -116922,11 +116922,14 @@ var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
   "ERR_INTERNAL",
   "SESSION_QUERY_CORRUPT_SESSION"
 ]);
-var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
-  "SESSION_QUERY_CORRUPT_SESSION",
+var PERSISTENCE_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
   "session/log_unreadable",
   "SESSION_DATA_CORRUPT",
   "bot/session-corrupt"
+]);
+var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "SESSION_QUERY_CORRUPT_SESSION",
+  ...PERSISTENCE_CORRUPT_ERROR_CODES
 ]);
 function hasExplicitCorruptSessionCode(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
@@ -116939,9 +116942,12 @@ function isExplicitCorruptSessionError(error) {
 }
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
-  if (isExplicitCorruptSessionError(error)) return true;
-  if (typeof error === "object" && error.code !== void 0 && error.code !== null && error.code !== "") {
-    if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false;
+  if (typeof error === "object") {
+    if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
+    if (typeof error.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(error.code)) return true;
+    if (error.code !== void 0 && error.code !== null && error.code !== "") {
+      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false;
+    }
   }
   const message = String(error?.message ?? error);
   return CORRUPT_MESSAGE_RE.test(message);
@@ -117285,7 +117291,7 @@ function SessionRecoveryTail({ ctx }) {
     return current2 === sessionId ? bot.id : null;
   });
   const openError = ctx.use.session?.((s) => s?.openState === "error" ? s.openError ?? null : null) ?? null;
-  const openCorrupt = isCorruptSessionError(openError);
+  const openCorrupt = isExplicitCorruptSessionError(openError) || isCorruptSessionError(openError);
   const openErrorKey = openCorrupt ? `${openError?.code ?? ""}\0${openError?.message ?? String(openError ?? "")}` : "";
   const probeKey = sessionId && openCorrupt ? `${sessionId}\0${openErrorKey}` : null;
   const [probe, setProbe] = (0, import_react126.useState)({ key: null, status: "idle", record: null });

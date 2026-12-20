@@ -30,11 +30,15 @@ const MESSAGE_MATCHABLE_ERROR_CODES = new Set([
   'SESSION_QUERY_CORRUPT_SESSION',
 ])
 
-const EXPLICIT_CORRUPT_ERROR_CODES = new Set([
-  'SESSION_QUERY_CORRUPT_SESSION',
+const PERSISTENCE_CORRUPT_ERROR_CODES = new Set([
   'session/log_unreadable',
   'SESSION_DATA_CORRUPT',
   'bot/session-corrupt',
+])
+
+const EXPLICIT_CORRUPT_ERROR_CODES = new Set([
+  'SESSION_QUERY_CORRUPT_SESSION',
+  ...PERSISTENCE_CORRUPT_ERROR_CODES,
 ])
 
 /**
@@ -61,13 +65,20 @@ export function isExplicitCorruptSessionError(error) {
 /**
  * Detect DSH persistence / format corruption errors across live Error instances
  * and serialized RemoteError / OpenError payloads.
+ * Query-layer `SESSION_QUERY_CORRUPT_SESSION` without a corruption message stays
+ * distinct so IM redelivery admission scans fail closed; callers verifying live
+ * DSH corruption directly should check `hasExplicitCorruptSessionCode` or
+ * `isExplicitCorruptSessionError`.
  * Message matching is skipped when the error already carries an unrelated explicit code.
  */
 export function isCorruptSessionError(error) {
   if (error === undefined || error === null) return false
-  if (isExplicitCorruptSessionError(error)) return true
-  if (typeof error === 'object' && error.code !== undefined && error.code !== null && error.code !== '') {
-    if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false
+  if (typeof error === 'object') {
+    if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
+    if (typeof error.code === 'string' && PERSISTENCE_CORRUPT_ERROR_CODES.has(error.code)) return true
+    if (error.code !== undefined && error.code !== null && error.code !== '') {
+      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false
+    }
   }
   const message = String(error?.message ?? error)
   return CORRUPT_MESSAGE_RE.test(message)

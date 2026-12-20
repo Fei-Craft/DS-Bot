@@ -8,6 +8,7 @@ import {
   OFFLINE_REPAIR_DOCS_URL,
   buildSessionRecoveryCommands,
   isCorruptSessionError,
+  isExplicitCorruptSessionError,
 } from '../shared/session-corruption.js'
 import { t } from './i18n.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon } from './icons.js'
@@ -321,7 +322,7 @@ export function SessionRecoveryTail({ ctx }) {
     return current === sessionId ? bot.id : null
   })
   const openError = ctx.use.session?.(s => (s?.openState === 'error' ? (s.openError ?? null) : null)) ?? null
-  const openCorrupt = isCorruptSessionError(openError)
+  const openCorrupt = isExplicitCorruptSessionError(openError) || isCorruptSessionError(openError)
   const openErrorKey = openCorrupt ? `${openError?.code ?? ''}\0${openError?.message ?? String(openError ?? '')}` : ''
   const probeKey = sessionId && openCorrupt ? `${sessionId}\0${openErrorKey}` : null
   const [probe, setProbe] = useState({ key: null, status: 'idle', record: null })
