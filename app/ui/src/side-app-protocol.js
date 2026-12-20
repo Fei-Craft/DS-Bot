@@ -37,8 +37,8 @@ const forwarded = new Set(`
 // own; a toast belongs to the window that shows it; and a sign-in entry or the
 // cookie-import bridge is a component or an object of functions, which cannot cross.
 const local = new Set([
-  'accountT', 'browserImport', 'canOpenFiles', 'canOpenTerminal',
-  'canSignIn', 'notice', 'reportError', 'signInEntry',
+  'accountT', 'browserImport', 'canOpenFiles', 'canOpenRightStart', 'canOpenTerminal',
+  'canSignIn', 'notice', 'openRightStart', 'reportError', 'signInEntry',
 ])
 
 export const MAX_ACTION_ARGS = 16
@@ -111,6 +111,7 @@ export function remoteActions(bridge, names, capabilities, notify) {
     }
   }
   actions.canOpenFiles = () => capabilities.files === true
+  actions.canOpenRightStart = () => false
   actions.canOpenTerminal = () => capabilities.terminal === true
   actions.canSignIn = () => false
   actions.notice = (text, options) => notify(text, options?.tone ?? 'info')

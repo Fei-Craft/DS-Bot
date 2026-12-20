@@ -37,7 +37,7 @@ function fakeWindow(options) {
   return win
 }
 
-function setup(t, { displays = [PRIMARY], origin = ORIGIN } = {}) {
+function setup(t, { displays = [PRIMARY], origin = ORIGIN, onBeforeClose } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const windows = []
@@ -48,6 +48,7 @@ function setup(t, { displays = [PRIMARY], origin = ORIGIN } = {}) {
     boundsFile: join(dir, 'side-app-window-bounds.json'),
     getOrigin: () => origin,
     preloadPath: '/app/src/side-app-preload.cjs',
+    onBeforeClose,
     onClosed: reason => closed.push(reason),
   })
   return { manager, windows, closed, dir }
@@ -233,7 +234,33 @@ test('a crashed page is dropped, reported, and leaves no window behind', (t) => 
   const second = manager.open()
   assert.equal(windows.length, 2)
   assert.notEqual(second.generation, first.generation, 'a late message from the first page names an old window')
+  first.window.webContents.emit('render-process-gone')
+  assert.equal(manager.window(), second.window)
+  assert.deepEqual(closed, ['crash'])
 })
+
+for (const [reason, close] of [
+  ['closed', (manager) => manager.close()],
+  ['user-closed', (_manager, win) => { win.emit('close'); win.destroy() }],
+  ['crash', (_manager, win) => win.webContents.emit('render-process-gone')],
+]) {
+  test(`the ${reason} path allows child views to detach before destroying the window`, t => {
+    let beforeCloseCalls = 0
+    const { manager, closed } = setup(t, { onBeforeClose: () => {
+      beforeCloseCalls += 1
+      assert.equal(manager.window(), win)
+      assert.equal(win.isDestroyed(), false)
+      childViews.clear()
+    } })
+    const { window: win } = manager.open()
+    const childViews = new Set([{}])
+    win.on('closed', () => assert.equal(childViews.size, 0))
+    close(manager, win)
+    assert.equal(beforeCloseCalls, 1)
+    assert.equal(win.isDestroyed(), true)
+    assert.deepEqual(closed, [reason])
+  })
+}
 
 test('closing flushes the window size and reports it once', (t) => {
   const { manager, windows, closed } = setup(t)

@@ -422,6 +422,10 @@ export class BotViews {
    */
   place(tabId, rect, visible = rect !== null, host = 'main') {
     let entry = this.#views.get(tabId)
+    if (entry?.view.webContents.isDestroyed()) {
+      this.#evictEntry(entry)
+      entry = undefined
+    }
     if (!entry) {
       const dormant = this.#dormant.get(tabId)
       if (!dormant) return false
@@ -671,17 +675,22 @@ export class BotViews {
    * Hands one tab's view to another window, or takes it back. The page keeps its live state:
    * the view is never reloaded. It leaves the old window hidden first, joins the target
    * window's contentView while still hidden, and only the target window's own `place()` can
-   * show it. A failed hand-over puts the view back in the window it came from.
+   * show it. A failed hand-over puts the view back unless that window is closing.
    * @param {string} tabId
    * @param {'main'|'side'} to
+   * @param {boolean} [detachOnFailure]
    * @returns {boolean} whether the view now belongs to the target window
    */
-  migrate(tabId, to) {
+  migrate(tabId, to, detachOnFailure = false) {
     const entry = this.#views.get(tabId)
     if (!entry || (to !== 'main' && to !== 'side')) return false
+    if (entry.view.webContents.isDestroyed()) {
+      this.#evictEntry(entry)
+      return false
+    }
     if (entry.owner === to) return true
     const target = this.#hostWindow(to)
-    if (target === null) return false
+    if (target === null && !detachOnFailure) return false
     const from = entry.owner
     const previous = this.#hostWindow(from)
     // The old window must stop drawing the view before it is taken out of it.
@@ -689,19 +698,25 @@ export class BotViews {
     this.#applyVisibility(entry)
     try {
       if (previous !== null) previous.contentView.removeChildView(entry.view)
-      target.contentView.addChildView(entry.view)
+      target?.contentView.addChildView(entry.view)
     } catch {
-      // Nothing was lost: the view goes back to the window it came from, still hidden.
-      try { previous?.contentView.addChildView(entry.view) } catch { /* that window is gone */ }
-      entry.owner = previous === null ? null : from
+      if (entry.view.webContents.isDestroyed()) {
+        this.#evictEntry(entry)
+        return false
+      }
+      entry.owner = null
+      if (!detachOnFailure && previous !== null) {
+        try { previous.contentView.addChildView(entry.view); entry.owner = from } catch { /* that window is gone */ }
+      }
       if (entry.owner === null) this.#waiting.add(tabId)
       this.#applyVisibility(entry)
       return false
     }
-    entry.owner = to
-    this.#waiting.delete(tabId)
+    entry.owner = target === null ? null : to
+    if (entry.owner === null) this.#waiting.add(tabId)
+    else this.#waiting.delete(tabId)
     this.#applyVisibility(entry)
-    return true
+    return target !== null
   }
 
   /** The tabs whose view currently belongs to a window. */
@@ -757,12 +772,12 @@ export class BotViews {
   /**
    * Takes every view of a window back into the team window, for when that window goes
    * (the Side App window closed). The tabs stay alive; the main window places them again
-   * when its panel shows them. Views that cannot be handed over stay where they are.
+   * when its panel shows them. Views that cannot be handed over wait detached.
    * @param {'main'|'side'} host
    * @returns {string[]} the tabs that were taken back
    */
   recall(host) {
-    return this.ownedBy(host).filter(tabId => this.migrate(tabId, 'main'))
+    return this.ownedBy(host).filter(tabId => this.migrate(tabId, 'main', true))
   }
 
   hasFocusedView() {
@@ -941,8 +956,8 @@ export class BotViews {
   }
 
   #evictEntry(entry) {
-    if (!this.#views.has(entry.tabId) || !this.#evictable(entry)) return
     const destroyed = entry.view.webContents.isDestroyed()
+    if (this.#views.get(entry.tabId) !== entry || (!destroyed && !this.#evictable(entry))) return
     const state = destroyed
       ? {
         botId: entry.botId, tabId: entry.tabId, createdByBot: entry.createdByBot,
@@ -956,6 +971,17 @@ export class BotViews {
     if (!destroyed) this.#remember(entry)
     for (const client of this.#clients.get(entry.botId) ?? []) {
       if (client.discover) this.#send(client.socket, { method: 'Target.targetDestroyed', params: { targetId: entry.tabId } })
+      if (destroyed) {
+        for (const [sessionId, route] of client.sessions) {
+          if (route.entry === entry) client.sessions.delete(sessionId)
+        }
+      }
+    }
+    if (destroyed) {
+      for (const { item } of entry.downloads.values()) { try { item.cancel?.() } catch {} }
+      entry.downloads.clear()
+      entry.sessions.clear()
+      entry.sessionMaps.clear()
     }
     this.#dormant.set(entry.tabId, {
       botId: entry.botId, tabId: entry.tabId, url: state.url, title: state.title,
@@ -968,7 +994,13 @@ export class BotViews {
     }
     this.#views.delete(entry.tabId)
     this.#waiting.delete(entry.tabId)
-    this.#hostWindow(entry.owner ?? 'main')?.contentView.removeChildView(entry.view)
+    if (destroyed) {
+      try {
+        if (entry.owner !== null) this.#hostWindow(entry.owner)?.contentView.removeChildView(entry.view)
+      } catch { /* the view is gone */ }
+    } else {
+      this.#hostWindow(entry.owner ?? 'main')?.contentView.removeChildView(entry.view)
+    }
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)

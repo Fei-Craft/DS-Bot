@@ -20,12 +20,13 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   getOrigin: () => string | undefined,
  *   preloadPath: string,
  *   title?: string,
+ *   onBeforeClose?: () => void,
  *   onClosed?: (reason: 'closed' | 'user-closed' | 'crash') => void,
  *   onAway?: (away: boolean) => void,
  *   openExternal?: (url: string) => void,
  * }} deps
  */
-export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onClosed, onAway, openExternal }) {
+export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onBeforeClose, onClosed, onAway, openExternal }) {
   let win = null
   let bounds = null
   // Every window gets a number, so a late message from one that is gone can be refused.
@@ -44,11 +45,14 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     return url === target || url.split(/[?#]/u)[0] === base
   }
 
-  const drop = (reason) => {
+  const drop = (reason, destroy = false) => {
+    const leaving = win
+    if (destroy) onBeforeClose?.()
     bounds?.dispose()
     bounds = null
     win = null
     hiddenWithMain = false
+    if (destroy) leaving.destroy()
     onClosed?.(reason)
   }
 
@@ -124,14 +128,12 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
       return { action: 'deny' }
     })
     contents.on('render-process-gone', () => {
-      const gone = win
-      win = null
-      drop('crash')
-      if (gone !== null && !gone.isDestroyed()) gone.destroy()
+      if (win === created && !created.isDestroyed()) drop('crash', true)
     })
     created.once('ready-to-show', () => { if (!created.isDestroyed()) created.show() })
     // Without close() having taken win away first, this 'closed' is the user's own:
     // the window's X or the system. The team window closes the panel with it.
+    created.on('close', () => { if (win === created) onBeforeClose?.() })
     created.once('closed', () => { if (win === created) drop('user-closed') })
     // A window that is away keeps its pages silent: it says so, and says so again when
     // it is back, whether the user or the main window put it away.
@@ -170,13 +172,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     close() {
       if (win === null || win.isDestroyed()) return
       bounds?.flush()
-      const leaving = win
-      win = null
-      bounds?.dispose()
-      bounds = null
-      hiddenWithMain = false
-      leaving.destroy()
-      onClosed?.('closed')
+      drop('closed', true)
     },
   }
 }

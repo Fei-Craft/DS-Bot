@@ -173,6 +173,46 @@ test('a hand-over to a window that is not there is refused, and closing the Side
   assert.equal(views[0].visible, true)
 })
 
+test('recall detaches the Side App view even when its team window has already closed', t => {
+  const { manager, views, setWindow } = fixture()
+  t.after(() => manager.dispose())
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  manager.create('a', { tabId: 'T1' })
+  assert.equal(manager.migrate('T1', 'side'), true)
+  setWindow(undefined)
+
+  assert.deepEqual(manager.recall('side'), [], 'no views could join the team window')
+  assert.deepEqual(side.removed, [views[0]])
+  assert.deepEqual(manager.ownedBy('side'), [])
+  const next = sideWindow()
+  setWindow(next.window)
+  manager.attach(next.window)
+  assert.deepEqual(next.added, [views[0]], 'the new window adopts the same live view')
+})
+
+test('migration drops destroyed contents and the next placement restores the dormant tab', t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  const url = 'https://example.com/'
+  manager.create('a', { tabId: 'T1', url })
+  assert.equal(manager.migrate('T1', 'side'), true)
+  manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true, 'side')
+  views[0].webContents.isDestroyed = () => true
+
+  assert.equal(manager.migrate('T1', 'side'), false, 'the current host cannot keep a dead view')
+  assert.deepEqual(side.removed, [views[0]])
+  assert.deepEqual(manager.ownedBy('side'), [])
+  assert.equal(manager.place('T1', null, false), true)
+  assert.equal(views.length, 1, 'a hidden tab stays dormant')
+  assert.equal(manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true), true)
+  assert.equal(views.length, 2)
+  assert.deepEqual(views[1].webContents.loadedUrls, [url])
+  assert.deepEqual(manager.ownedBy('main'), ['T1'])
+})
+
 test('each window hides its own views, and a suspended machine hides both', t => {
   const { manager, views, setWindow, added, removed } = fixture()
   t.after(() => manager.dispose())

@@ -1078,6 +1078,8 @@ export const ZH = {
   'Settings pages': '设置页面',
   'Advanced settings': '高级设置',
   'Back to models': '返回模型',
+  'Back to Connectors': '返回连接器',
+  'Not connected': '未连接',
   'Open Plugins': '打开插件页',
   'Open settings': '打开设置',
   'Open settings file': '打开配置文件',
@@ -1841,6 +1843,7 @@ export const ZH = {
   'New browser tab': '新建浏览器页',
   Terminal: '终端',
   Files: '文件树',
+  'Start page': '开始页',
   'Close side chat': '关闭侧边对话',
   'Delete side chat': '删除侧边对话',
   'Ask without interrupting': '不打断当前工作，顺便问一句',
@@ -3440,6 +3443,13 @@ export const ZH = {
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。",
   "The Side App window closed unexpectedly. The panel is back in the main window.": "侧边应用独立小窗已意外关闭，面板已回到主窗口。",
   "The Side App window could not be opened. The panel stays in the main window.": "无法打开侧边应用独立小窗，面板仍在主窗口中。",
+  "Reading session history timed out. Try again.": "读取会话历史超时，请重试。",
+  "Items": "项目",
+  "Previous": "上一项",
+  "The interface could not be shown": "无法显示界面",
+  "Preparing card…": "正在准备卡片…",
+  "Loading card…": "正在加载卡片…",
+  "Search plugins": "搜索插件",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

@@ -1188,6 +1188,8 @@ export const DE = {
   'Settings pages': 'Einstellungsseiten',
   'Advanced settings': 'Erweiterte Einstellungen',
   'Back to models': 'Zurück zu den Modellen',
+  'Back to Connectors': 'Zurück zu den Konnektoren',
+  'Not connected': 'Nicht verbunden',
   'Open Plugins': 'Plugins öffnen',
   'Open settings': 'Einstellungen öffnen',
   'Open settings file': 'Konfigurationsdatei öffnen',
@@ -1772,6 +1774,7 @@ export const DE = {
   'New browser tab': 'Neuer Browser-Tab',
   Terminal: 'Terminal',
   Files: 'Dateien',
+  'Start page': 'Startseite',
   'Close side chat': 'Nebenchat schließen',
   'Delete side chat': 'Nebenchat löschen',
   'Ask without interrupting': 'Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen',
@@ -3957,6 +3960,13 @@ export const DE = {
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt.",
   "The Side App window closed unexpectedly. The panel is back in the main window.": "Das eigene Fenster der Seiten-App wurde unerwartet geschlossen. Das Panel ist zurück im Hauptfenster.",
   "The Side App window could not be opened. The panel stays in the main window.": "Das eigene Fenster der Seiten-App konnte nicht geöffnet werden. Das Panel bleibt im Hauptfenster.",
+  "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
+  "Items": "Einträge",
+  "Previous": "Zurück",
+  "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+  "Preparing card…": "Karte wird vorbereitet…",
+  "Loading card…": "Karte wird geladen…",
+  "Search plugins": "Plugins durchsuchen",
 }
 
 export const HOST_ERRORS_DE = [

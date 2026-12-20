@@ -1188,6 +1188,8 @@ export const ES = {
   'Settings pages': 'Páginas de ajustes',
   'Advanced settings': 'Ajustes avanzados',
   'Back to models': 'Volver a modelos',
+  'Back to Connectors': 'Volver a conectores',
+  'Not connected': 'No conectado',
   'Open Plugins': 'Abrir Plugins',
   'Open settings': 'Abrir ajustes',
   'Open settings file': 'Abrir archivo de ajustes',
@@ -1772,6 +1774,7 @@ export const ES = {
   'New browser tab': 'Nueva pestaña del navegador',
   Terminal: 'Terminal',
   Files: 'Archivos',
+  'Start page': 'Página de inicio',
   'Close side chat': 'Cerrar chat lateral',
   'Delete side chat': 'Eliminar chat lateral',
   'Ask without interrupting': 'Preguntar sin interrumpir',
@@ -3957,6 +3960,13 @@ export const ES = {
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La ventana independiente necesita la aplicación de escritorio DS Bot. Aquí el panel sigue acoplado.",
   "The Side App window closed unexpectedly. The panel is back in the main window.": "La ventana independiente de la aplicación lateral se cerró inesperadamente. El panel vuelve a la ventana principal.",
   "The Side App window could not be opened. The panel stays in the main window.": "No se pudo abrir la ventana independiente de la aplicación lateral. El panel permanece en la ventana principal.",
+  "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
+  "Items": "Elementos",
+  "Previous": "Anterior",
+  "The interface could not be shown": "No se pudo mostrar la interfaz",
+  "Preparing card…": "Preparando tarjeta…",
+  "Loading card…": "Cargando tarjeta…",
+  "Search plugins": "Buscar plugins",
 }
 
 export const HOST_ERRORS_ES = [

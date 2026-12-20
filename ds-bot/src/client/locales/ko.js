@@ -1188,6 +1188,8 @@ export const KO = {
   'Settings pages': '설정 페이지',
   'Advanced settings': '고급 설정',
   'Back to models': '모델로 돌아가기',
+  'Back to Connectors': '커넥터로 돌아가기',
+  'Not connected': '연결되지 않음',
   'Open Plugins': '플러그인 열기',
   'Open settings': '설정 열기',
   'Open settings file': '설정 파일 열기',
@@ -1772,6 +1774,7 @@ export const KO = {
   'New browser tab': '새 브라우저 탭',
   Terminal: '터미널',
   Files: '파일 트리',
+  'Start page': '시작 페이지',
   'Close side chat': '사이드 채팅 닫기',
   'Delete side chat': '사이드 채팅 삭제',
   'Ask without interrupting': '현재 작업을 방해하지 않고 질문하기',
@@ -3957,6 +3960,13 @@ export const KO = {
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다.",
   "The Side App window closed unexpectedly. The panel is back in the main window.": "사이드 앱 독립 창이 예기치 않게 닫혔습니다. 패널이 메인 창으로 돌아왔습니다.",
   "The Side App window could not be opened. The panel stays in the main window.": "사이드 앱 독립 창을 열 수 없습니다. 패널은 메인 창에 그대로 있습니다.",
+  "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
+  "Items": "항목",
+  "Previous": "이전",
+  "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+  "Preparing card…": "카드 준비 중…",
+  "Loading card…": "카드 불러오는 중…",
+  "Search plugins": "플러그인 검색",
 }
 
 export const HOST_ERRORS_KO = [

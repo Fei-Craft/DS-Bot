@@ -1193,6 +1193,8 @@ export const FR = {
   "Settings pages": "Pages de paramètres",
   "Advanced settings": "Paramètres avancés",
   "Back to models": "Retour aux modèles",
+  "Back to Connectors": "Retour aux connecteurs",
+  "Not connected": "Non connecté",
   "Open Plugins": "Ouvrir les extensions",
   "Open settings": "Ouvrir les paramètres",
   "Open settings file": "Ouvrir le fichier de configuration",
@@ -1746,6 +1748,7 @@ export const FR = {
   "New browser tab": "Nouvel onglet de navigateur",
   "Terminal": "Terminal",
   "Files": "Fichiers",
+  "Start page": "Page de démarrage",
   "Close side chat": "Fermer la discussion parallèle",
   "Delete side chat": "Supprimer la discussion parallèle",
   "Ask without interrupting": "Poser une question sans interrompre",
@@ -3924,6 +3927,13 @@ export const FR = {
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé.",
   "The Side App window closed unexpectedly. The panel is back in the main window.": "La fenêtre séparée de l'application latérale s'est fermée de façon inattendue. Le panneau est de nouveau dans la fenêtre principale.",
   "The Side App window could not be opened. The panel stays in the main window.": "Impossible d'ouvrir la fenêtre séparée de l'application latérale. Le panneau reste dans la fenêtre principale.",
+  "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
+  "Items": "Éléments",
+  "Previous": "Précédent",
+  "The interface could not be shown": "Impossible d’afficher l’interface",
+  "Preparing card…": "Préparation de la carte…",
+  "Loading card…": "Chargement de la carte…",
+  "Search plugins": "Rechercher des extensions",
 }
 
 export const HOST_ERRORS_FR = [

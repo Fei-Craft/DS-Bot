@@ -146,8 +146,10 @@ test('the page\'s actions are the team window\'s by name, with its own for what 
   const notices = []
   const actions = remoteActions(bridge, ['closePanel', 'draftInsert', 'signInEntry', 'browserShow'], { files: true, terminal: false }, (text, tone) => notices.push([text, tone]))
   // Only the panel's own actions exist; what the window answers itself is its own.
-  assert.deepEqual(Object.keys(actions).sort(), ['browserShow', 'canOpenFiles', 'canOpenTerminal', 'canSignIn', 'closeOverlay', 'closePanel', 'draftInsert', 'notice', 'reportError'])
+  assert.deepEqual(Object.keys(actions).sort(), ['browserShow', 'canOpenFiles', 'canOpenRightStart', 'canOpenTerminal', 'canSignIn', 'closeOverlay', 'closePanel', 'draftInsert', 'notice', 'reportError'])
   assert.equal(actions.canOpenFiles(), true)
+  assert.equal(actions.canOpenRightStart(), false)
+  assert.equal(actions.openRightStart, undefined)
   assert.equal(actions.canOpenTerminal(), false)
   assert.equal(actions.canSignIn(), false)
   assert.equal(actions.signInEntry, undefined)

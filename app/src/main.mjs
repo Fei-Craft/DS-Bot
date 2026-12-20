@@ -97,7 +97,7 @@ const IPC = {
   reloadActive: 'ds-bot:reload-active', reloadActiveReply: 'ds-bot:reload-active-reply',
   reloadTeam: 'ds-bot:reload-team', reloadTeamReply: 'ds-bot:reload-team-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
-  startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  startDrag: 'ds-bot:start-drag', copyText: 'ds-bot:copy-text', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
   // The Side App window: the team window opens it and pushes what it shows; the window
@@ -429,8 +429,8 @@ app.once('will-quit', () => {
   clearPendingMenuActions()
   chatgptGates.get(host)?.cancel()
   shell.dispose()
-  botViews?.dispose()
   sideApp?.close()
+  botViews?.dispose()
   updates?.stop()
   webFetch?.close()
   void chatgpt?.close()
@@ -1958,6 +1958,15 @@ function handleIpc() {
       event.sender.startDrag({ file: resolved.target, icon })
     }).catch(() => {})
   })
+  ipcMain.handle(IPC.copyText, async (event, text) => {
+    assertWindow(event)
+    if (typeof text !== 'string' || text.length === 0 || text.length > 65536) return { ok: false, error: 'invalid-text' }
+    if (typeof clipboard.writeText === 'function') {
+      clipboard.writeText(text)
+      return { ok: true }
+    }
+    return { ok: false, error: 'unsupported-clipboard' }
+  })
   ipcMain.handle(IPC.copyImage, async (event, base64) => {
     assertWindow(event)
     const buf = decodeImageBase64(base64)
@@ -2518,10 +2527,10 @@ function createWindow() {
     showPendingRecoveryFailure = undefined
     clearRecoveryState = undefined
     stopReloadWatch?.()
-    // The Bot browsers' tabs belonged to this window; they wait for the next one.
-    botViews.release()
     // The Side App window was coordinated by this window; it goes with it.
     sideApp?.close()
+    // The Bot browsers' tabs wait for the next team window.
+    botViews.release()
   })
   // The window hides instead of closing; the shell decides when it really goes.
   shell.watch(win)
@@ -3217,11 +3226,10 @@ function sideAppWindow() {
     boundsFile: join(app.getPath('userData'), SIDE_APP_BOUNDS_FILE),
     getOrigin: () => origin,
     preloadPath: join(here, 'side-app-preload.cjs'),
+    onBeforeClose: () => { botViews?.recall('side') },
     onClosed: (reason) => {
       for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error('DS Bot: the Side App window closed')) }
       sideAppActions.clear()
-      // The tabs it held are the team window's again; it shows them when its panel is next laid out.
-      botViews?.recall('side')
       deliverToMain(IPC.sideAppClosed, { reason, generation: sideApp.generation() })
     },
     onAway: (away) => { botViews?.setWindowHidden(away, 'side') },
