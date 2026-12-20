@@ -3418,6 +3418,128 @@ test('a stopped room reports no unreadable member receipt (#3856)', async (t) =>
   }
 })
 
+test('a stop during a member receipt read schedules no retry for a room with a pending cold reconstruction (#3856)', async (t) => {
+  // The room's own archive was unreadable in this pass, which leaves pendingColdRoomReconstructions
+  // set (a stop keeps that marker: a stop is not a deletion). The member receipt read that follows
+  // is cancelled by the stop; when it settles, the pass must not re-arm the 200ms retry for the
+  // stopped room, or the timer would read the 40MB archive again right after the stop.
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 40 * 1024 * 1024 }) } },
+  })
+  try {
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+    const room = receiptRoom(rt, admin, '42d')
+    await rt.ledger.written(`group-${room.id}`)
+    const warnings = []
+    rt.warn = (...args) => warnings.push(args.join(' '))
+    rt.memberReceiptReadBounds = () => ({ first: 10, large: 5000, largeBytes: 100 })
+    const memberSid = room.sessions[admin.id]
+    let phase = 1
+    let memberReadStarted = false
+    let stopped = false
+    let readsAfterStop = 0
+    const settleGate = Promise.withResolvers()
+    rt.readSessionEvidence = async (sid, signal) => {
+      if (stopped) readsAfterStop += 1
+      if (sid === memberSid) {
+        memberReadStarted = true
+        await waitForAbort(signal)
+        // Settle only after the stop has finished unwinding, so the room no longer reads as
+        // stopping when the cancelled read reaches the recovery loop.
+        await settleGate.promise
+        return { status: 'error', error: sessionQueryAborted() }
+      }
+      // The first pass cannot read the room's own archive: the cold reconstruction stays pending
+      // and that pass returns before the member check. The second pass reads it, then stops while
+      // the member receipt read is in flight.
+      if (phase === 1) return { status: 'error', error: new Error('room archive unreadable') }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+    await rt.recoverPendingRoomLedgerDispatches(room.id)
+    phase = 2
+    const running = rt.recoverPendingRoomLedgerDispatches(room.id)
+    await waitFor(() => memberReadStarted, 4000, 'the member receipt read')
+    await rt.stopRoomWork(room.id)
+    stopped = true
+    settleGate.resolve()
+    await running
+    // A retry armed by the cancelled pass would fire 200ms later and read the archive again.
+    await delay(600)
+    assert.equal(readsAfterStop, 0, 'no retry reads the stopped room again')
+    assert.equal(
+      warnings.some(line => line.includes('member receipt evidence is unreadable')),
+      false,
+      'the cancelled read is not reported as unreadable ' + JSON.stringify(warnings),
+    )
+  } finally {
+    await ctx.dispose()
+  }
+})
+
+test('a cancelled member receipt read after a stop that threw is held and retried, not dropped (#3856)', async (t) => {
+  // stopRoomWork aborted the in-flight read and then threw before it cancelled the dispatches: the
+  // room is readable again and the seq is still pending. A cancelled read says nothing about the
+  // receipt, so it must not be treated as a ledger cancellation (which would drop the seq and let
+  // later ones jump ahead): the seq is held and the retry reads the receipt again.
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 200 }) } },
+  })
+  try {
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+    const room = receiptRoom(rt, admin, '42e')
+    await rt.ledger.written(`group-${room.id}`)
+    rt.warn = () => {}
+    rt.memberReceiptReadBounds = () => ({ first: 10, large: 2000, largeBytes: 100 })
+    const memberSid = room.sessions[admin.id]
+    let memberReads = 0
+    let firstReadStarted = false
+    rt.readSessionEvidence = async (sid, signal) => {
+      if (sid !== memberSid) return { status: 'ok', persisted: true, events: [] }
+      memberReads += 1
+      if (memberReads === 1) {
+        firstReadStarted = true
+        await waitForAbort(signal)
+        return { status: 'error', error: sessionQueryAborted() }
+      }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+    const members = room.members
+    let snapshotFailed = false
+    const running = rt.recoverPendingRoomLedgerDispatches(room.id)
+    await waitFor(() => firstReadStarted, 4000, 'the member receipt read')
+    // The pass is suspended on the read now, so the next `room.members` access is the stop's: it
+    // throws after the stop has aborted the read but before it cancels the dispatches.
+    Object.defineProperty(room, 'members', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!snapshotFailed) {
+          snapshotFailed = true
+          throw new Error('member scope snapshot failed')
+        }
+        return members
+      },
+    })
+    await assert.rejects(rt.stopRoomWork(room.id), /member scope snapshot failed/)
+    Object.defineProperty(room, 'members', { value: members, writable: true, configurable: true, enumerable: true })
+    await running
+    // The failed stop left the seq pending and the room readable: the cancelled pass schedules the
+    // retry, and the retry reads the receipt again.
+    await waitFor(() => memberReads >= 2, 4000, 'the retry reading the receipt again')
+    assert.ok(memberReads >= 2, 'a cancelled read after a failed stop is retried, not dropped')
+  } finally {
+    await ctx.dispose()
+  }
+})
+
 async function ledgerHistoryRoom(t) {
   const { ctx, rt, delivered } = makeHarness(t)
   await rt.load()

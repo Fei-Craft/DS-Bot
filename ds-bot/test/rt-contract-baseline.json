@@ -1,45 +1,5 @@
 {
-  "overwrites": {
-    "cancelApprovals": [
-      "src/host/approvals.js",
-      "src/host/computer/index.js"
-    ],
-    "capabilityDelete": [
-      "src/host/capabilities.js",
-      "src/host/learning.js"
-    ],
-    "capabilityEndpoint": [
-      "src/host/capabilities.js",
-      "src/host/learning.js"
-    ],
-    "deleteBot": [
-      "src/host/browser-plugins.js",
-      "src/host/roster.js"
-    ],
-    "load": [
-      "src/host/btw.js",
-      "src/host/side.js",
-      "src/host/store.js"
-    ],
-    "partsOfTask": [
-      "src/host/chat-index.js",
-      "src/host/parts.js"
-    ],
-    "refresh": [
-      "src/host/btw.js",
-      "src/host/side.js",
-      "src/host/store.js"
-    ],
-    "secretsChanged": [
-      "src/host/capabilities.js",
-      "src/host/connectors/index.js",
-      "src/host/local-agents/index.js"
-    ],
-    "waitsForApproval": [
-      "src/host/approvals.js",
-      "src/host/computer/index.js"
-    ]
-  },
+  "overwrites": {},
   "externalHooks": {
     "capabilityConcurrency": "test concurrency override in capabilities.js",
     "capabilityEnsureTimeoutMs": "test timing override in capabilities.js and delivery.js",

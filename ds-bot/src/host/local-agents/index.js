@@ -631,11 +631,9 @@ export function install(rt, {
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
   // Custom agents arrive with the state load; their routes register then too.
   void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
-  const prevSecretsChanged = rt.secretsChanged
-  rt.secretsChanged = () => {
-    prevSecretsChanged?.()
+  const offSecretsChanged = rt.onSecretsChanged?.(() => {
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
-  }
+  })
   const offAdopted = rt.onAdopted?.(() => {
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
@@ -644,6 +642,7 @@ export function install(rt, {
   // setup would leave the adapter disposed from the moment it installs.
   ctx.effect(() => async () => {
     disposed = true
+    offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
       entry.versionAbort?.abort()
@@ -1055,17 +1054,35 @@ export function install(rt, {
       case 'local-agent-update': {
         const entry = store().custom.find(agent => agent.id === body.id)
         if (entry === undefined) throw new Error('Unknown agent')
-        const nextSupportsSecretEnv = body.supportsSecretEnv === undefined ? entry.supportsSecretEnv : body.supportsSecretEnv
-        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args, supportsSecretEnv: nextSupportsSecretEnv })
+        const prevSupportsSecretEnv = entry.supportsSecretEnv === true
+        const clean = validateCustom({
+          name: body.name ?? entry.name,
+          command: body.command ?? entry.command,
+          args: body.args ?? entry.args,
+          supportsSecretEnv: body.supportsSecretEnv,
+        })
         const route = customRoute(entry.id)
-        const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args)
+        const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args ?? [])
+        // Changing how a custom ACP agent launches invalidates any prior
+        // secret-env opt-in unless the caller explicitly passes `supportsSecretEnv: true`.
+        if (!launchChanged && body.supportsSecretEnv === undefined && prevSupportsSecretEnv) {
+          clean.supportsSecretEnv = true
+        }
+        const secretEnvChanged = prevSupportsSecretEnv !== (clean.supportsSecretEnv === true)
         Object.assign(entry, clean)
-        if (clean.supportsSecretEnv !== false) delete entry.supportsSecretEnv
+        if (clean.supportsSecretEnv !== true) delete entry.supportsSecretEnv
         adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)
           adapter.dropWindows(route)
           rt.contextRuntime?.clearWindowCache?.()
+        }
+        if (launchChanged || secretEnvChanged) {
+          await adapter.closeRoute(
+            route,
+            secretEnvChanged ? 'the local agent secret environment setting changed' : 'the local agent launch configuration changed',
+            { preservePendingCalls: true },
+          )
         }
         await rt.save()
         return { ...entry, route }
@@ -1080,6 +1097,7 @@ export function install(rt, {
         adapter.dropWindows(route)
         rt.contextRuntime?.clearWindowCache?.()
         applyRoutes()
+        await adapter.closeRoute(route, 'the local agent was removed', { code: 'LOCAL_AGENT_MISSING' })
         await rt.save()
         return customView()
       }
