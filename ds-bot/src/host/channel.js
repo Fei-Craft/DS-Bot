@@ -823,8 +823,8 @@ export function install(rt) {
     'restore-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        await rt.restoreBot(String(body.id ?? ''))
-        return view()
+        const { bot, renamed } = await rt.restoreBot(String(body.id ?? ''))
+        return { ...view(), restoredBot: { id: bot.id, name: bot.name, renamed } }
       },
     },
     'purge-deleted-bot': {

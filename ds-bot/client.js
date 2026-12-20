@@ -41008,11 +41008,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           action: {
             label: t("Undo"),
             run: () => {
-              void after(call2("restore-bot", { id })).then(() => {
+              void after(call2("restore-bot", { id })).then((restored) => {
+                const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName;
                 ui.set((cur) => ({
                   ...cur,
                   toast: {
-                    text: t("{name} restored. Re-attach secrets and group chats if needed.", { name: botName }),
+                    text: t("{name} restored. Re-attach secrets and group chats if needed.", { name: restoredName }),
                     tone: "info",
                     token: Date.now()
                   }
@@ -106900,8 +106901,9 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     setConfirmPurge(null);
     setConfirmEmpty(false);
     setBusy(`restore:${entry.id}`);
-    void Promise.resolve(run2(actions.restoreBot(entry.id).then(() => {
-      actions.notice?.(t("{name} restored. Re-attach secrets and group chats if needed.", { name: entry.name }), { tone: "info" });
+    void Promise.resolve(run2(actions.restoreBot(entry.id).then((restored) => {
+      const restoredName = restored?.restoredBot?.name ?? entry.name;
+      actions.notice?.(t("{name} restored. Re-attach secrets and group chats if needed.", { name: restoredName }), { tone: "info" });
     }))).finally(() => setBusy(null));
   };
   const handlePurge = (entry) => {

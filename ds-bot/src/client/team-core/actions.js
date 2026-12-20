@@ -459,11 +459,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           action: {
             label: t('Undo'),
             run: () => {
-              void after(call('restore-bot', { id })).then(() => {
+              void after(call('restore-bot', { id })).then((restored) => {
+                const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName
                 ui.set(cur => ({
                   ...cur,
                   toast: {
-                    text: t('{name} restored. Re-attach secrets and group chats if needed.', { name: botName }),
+                    text: t('{name} restored. Re-attach secrets and group chats if needed.', { name: restoredName }),
                     tone: 'info',
                     token: Date.now(),
                   },

@@ -341,9 +341,229 @@ test('client deleteBot shows Undo toast that restores the Bot on click', async (
   assert.equal(uiState.toast.action?.label, 'Undo')
   assert.equal(typeof uiState.toast.action?.run, 'function')
 
-  // Clicking Undo triggers restore-bot and shows confirmation notice.
+  // Clicking Undo triggers restore-bot and shows confirmation notice with restored (possibly renamed) name.
   uiState.toast.action.run()
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(rpcCalls[1], { endpoint: 'restore-bot', payload: { id: 'analyst' } })
   assert.match(uiState.toast.text, /restored/i)
+})
+
+test('client Undo toast displays renamed Bot name when restore-bot resolves a name collision', async () => {
+  let uiState = { toast: null }
+  const ui = {
+    getSnapshot: () => uiState,
+    set: (updater) => { uiState = typeof updater === 'function' ? updater(uiState) : updater },
+  }
+  const roster = {
+    getSnapshot: () => ({
+      bots: [{ id: 'analyst', name: 'Research Analyst' }],
+      byId: { analyst: { id: 'analyst', name: 'Research Analyst' } },
+      rooms: [],
+      roomsById: {},
+      sections: [],
+      prefs: {},
+    }),
+  }
+  const actions = teamActions({
+    call: async (endpoint) => {
+      if (endpoint === 'restore-bot') {
+        return { restoredBot: { id: 'analyst', name: 'Research Analyst 2', renamed: true } }
+      }
+      return { ok: true }
+    },
+    after: promise => promise,
+    partFor: id => id,
+    roster,
+    ui,
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+
+  await actions.deleteBot('analyst')
+  uiState.toast.action.run()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.match(uiState.toast.text, /Research Analyst 2/)
+})
+
+test('purgeDeletedBot, emptyDeletedBots, and purgeExpiredDeletedBots keep privateArchives workDir protection and only clear archivePath', async (t) => {
+  const privDir1 = mkdtempSync(join(tmpdir(), 'ds-bot-rb-priv1-'))
+  const privDir2 = mkdtempSync(join(tmpdir(), 'ds-bot-rb-priv2-'))
+  const privDir3 = mkdtempSync(join(tmpdir(), 'ds-bot-rb-priv3-'))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      p1: { id: 'p1', name: 'Priv One', role: '', instructions: '', workDir: privDir1, private: true, capabilities: [], packs: [] },
+      p2: { id: 'p2', name: 'Priv Two', role: '', instructions: '', workDir: privDir2, private: true, capabilities: [], packs: [] },
+      p3: { id: 'p3', name: 'Priv Three', role: '', instructions: '', workDir: privDir3, private: true, capabilities: [], packs: [] },
+    },
+  })
+  t.after(async () => {
+    await host.stop()
+    rmSync(privDir1, { recursive: true, force: true })
+    rmSync(privDir2, { recursive: true, force: true })
+    rmSync(privDir3, { recursive: true, force: true })
+  })
+
+  await host.rt.load()
+  for (const id of ['p1', 'p2', 'p3']) {
+    const dir = join(host.home, 'memory', 'bots', id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'MEMORY.md'), `# ${id}\n`)
+    await host.rt.deleteBot(id)
+  }
+
+  // 1) purgeDeletedBot on p1
+  await host.rt.purgeDeletedBot('p1')
+  const pa1 = host.rt.state.privateArchives.find(entry => entry.id === 'p1')
+  assert.ok(pa1, 'privateArchives entry for p1 must remain after purgeDeletedBot')
+  assert.equal(pa1.workDir, privDir1)
+  assert.equal(pa1.archivePath, undefined, 'purged memory archivePath should be cleared on privateArchives entry')
+
+  // 2) purgeExpiredDeletedBots on p2 (backdate p2 to 40 days ago)
+  const DAY = 24 * 60 * 60 * 1000
+  const p2Snap = host.rt.state.deletedBots.find(entry => entry.id === 'p2')
+  p2Snap.deletedAt = Date.now() - 40 * DAY
+  const expiredRes = await host.rt.purgeExpiredDeletedBots(Date.now())
+  assert.equal(expiredRes.purged, 1)
+  const pa2 = host.rt.state.privateArchives.find(entry => entry.id === 'p2')
+  assert.ok(pa2, 'privateArchives entry for p2 must remain after purgeExpiredDeletedBots')
+  assert.equal(pa2.workDir, privDir2)
+  assert.equal(pa2.archivePath, undefined)
+
+  // 3) emptyDeletedBots on remaining p3
+  const emptyRes = await host.rt.emptyDeletedBots()
+  assert.equal(emptyRes.purged, 1)
+  const pa3 = host.rt.state.privateArchives.find(entry => entry.id === 'p3')
+  assert.ok(pa3, 'privateArchives entry for p3 must remain after emptyDeletedBots')
+  assert.equal(pa3.workDir, privDir3)
+  assert.equal(pa3.archivePath, undefined)
+  assert.equal(host.rt.state.deletedBots.length, 0)
+})
+
+test('restoreBotMemory and purgeBotMemory reject path traversal without throwing and do not abort batch cleanup', async (t) => {
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-rb-outside-'))
+  writeFileSync(join(outsideDir, 'keep.txt'), 'do not delete')
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      validBot: { id: 'validBot', name: 'Valid Bot', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(async () => {
+    await host.stop()
+    rmSync(outsideDir, { recursive: true, force: true })
+  })
+
+  await host.rt.load()
+  const archiveRoot = join(host.home, 'memory', 'archive')
+  const traversalPath = join(archiveRoot, '..', '..', 'outside-target')
+
+  // Direct calls must resolve to false rather than throwing synchronously.
+  assert.equal(await host.rt.restoreBotMemory('x', outsideDir), false)
+  assert.equal(await host.rt.restoreBotMemory('x', traversalPath), false)
+  assert.equal(await host.rt.restoreBotMemory('x', archiveRoot), false)
+  assert.equal(await host.rt.purgeBotMemory(outsideDir), false)
+  assert.equal(await host.rt.purgeBotMemory(traversalPath), false)
+  assert.equal(await host.rt.purgeBotMemory(archiveRoot), false)
+  assert.equal(existsSync(join(outsideDir, 'keep.txt')), true, 'outside directory must never be deleted')
+
+  // Batch cleanup with one corrupted archivePath and one valid expired entry must still purge the valid entry.
+  const validMemDir = join(host.home, 'memory', 'bots', 'validBot')
+  mkdirSync(validMemDir, { recursive: true })
+  writeFileSync(join(validMemDir, 'MEMORY.md'), '# valid\n')
+  await host.rt.deleteBot('validBot')
+
+  const DAY = 24 * 60 * 60 * 1000
+  const oldTime = Date.now() - 40 * DAY
+  host.rt.state.deletedBots[0].deletedAt = oldTime
+  host.rt.state.deletedBots.push({
+    id: 'corruptBot',
+    name: 'Corrupt Bot',
+    role: '',
+    instructions: '',
+    deletedAt: oldTime,
+    archivePath: outsideDir,
+    sessionIds: ['corruptBot'],
+  })
+
+  const expiredRes = await host.rt.purgeExpiredDeletedBots(Date.now())
+  assert.equal(expiredRes.purged, 1, 'valid expired entry should still be purged')
+  assert.equal(host.rt.state.deletedBots.length, 1, 'entry with failed purgeBotMemory must stay for retry')
+  assert.equal(host.rt.state.deletedBots[0].id, 'corruptBot')
+  assert.equal(existsSync(join(outsideDir, 'keep.txt')), true)
+})
+
+test('restoreBot preserves deletedBots entry and archivePath when restoreBotMemory returns false', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      analyst: { id: 'analyst', name: 'Research Analyst', role: '', instructions: 'Prompt', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const botMemDir = join(host.home, 'memory', 'bots', 'analyst')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# archived\n')
+  await host.rt.deleteBot('analyst')
+
+  const savedArchivePath = host.rt.state.deletedBots[0].archivePath
+  assert.ok(savedArchivePath && existsSync(savedArchivePath))
+
+  // Simulate a pre-existing directory at the restore target so restoreBotMemory returns false.
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'CONFLICT.md'), 'conflict')
+
+  await assert.rejects(() => host.rt.restoreBot('analyst'), /Could not restore archived memory/)
+  assert.equal(host.rt.state.bots.analyst, undefined, 'Bot must not be added to state.bots when memory restore fails')
+  assert.equal(host.rt.state.deletedBots.length, 1, 'deletedBots entry must be preserved on failure')
+  assert.equal(host.rt.state.deletedBots[0].archivePath, savedArchivePath, 'archivePath must not be lost')
+})
+
+test('restoreBot rejects while deleteBot is still archiving sessions', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      worker: { id: 'worker', name: 'Worker', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+
+  let releaseArchive
+  let enteredArchive
+  const archiveStarted = new Promise((resolve) => { enteredArchive = resolve })
+  const origArchive = host.ctx.workspaceRegistry.archiveSession
+  host.ctx.workspaceRegistry.archiveSession = async (sessionId, options) => {
+    if (sessionId === 'worker') {
+      enteredArchive()
+      await new Promise((resolve) => { releaseArchive = resolve })
+    }
+    return origArchive(sessionId, options)
+  }
+
+  const deletePromise = host.rt.deleteBot('worker')
+  await archiveStarted
+
+  // At this point state.deletedBots already contains 'worker', while deleteBot is still running.
+  assert.ok(host.rt.state.deletedBots.some(entry => entry.id === 'worker'))
+  await assert.rejects(() => host.rt.restoreBot('worker'), /currently being deleted/)
+  assert.equal(host.unarchived.includes('worker'), false, 'unarchiveSession must not run during deleteBot')
+
+  releaseArchive()
+  await deletePromise
+
+  // Once deleteBot finishes, restoreBot succeeds cleanly.
+  const { bot } = await host.rt.restoreBot('worker')
+  assert.equal(bot.id, 'worker')
+  assert.equal(host.unarchived.includes('worker'), true)
 })

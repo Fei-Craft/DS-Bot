@@ -1748,8 +1748,12 @@ export function install(rt) {
     if (typeof archivePath !== 'string' || archivePath.trim() === '') return undefined
     const archiveRoot = resolve(join(root, 'archive'))
     const target = resolve(archivePath)
-    if (target === archiveRoot || !inside(archiveRoot, target)) return undefined
-    return target
+    if (target === archiveRoot) return undefined
+    try {
+      return inside(archiveRoot, target)
+    } catch {
+      return undefined
+    }
   }
 
   // Moves a soft-deleted Bot's archived memory directory back to its active Bot memory folder.
@@ -1796,7 +1800,8 @@ export function install(rt) {
       const lease = captureWriteLease('memory/purge')
       await recoverPending()
       assertWriteLease(lease, 'memory/purge')
-      if (!await existsAsync(targetArchive)) return false
+      // Already absent on disk: purge postcondition is satisfied so recycle bin cleanup can finish.
+      if (!await existsAsync(targetArchive)) return true
       await rm(targetArchive, { recursive: true, force: true })
       return true
     }).catch((error) => {

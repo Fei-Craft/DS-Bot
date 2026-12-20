@@ -444,8 +444,9 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     setConfirmPurge(null)
     setConfirmEmpty(false)
     setBusy(`restore:${entry.id}`)
-    void Promise.resolve(run(actions.restoreBot(entry.id).then(() => {
-      actions.notice?.(t('{name} restored. Re-attach secrets and group chats if needed.', { name: entry.name }), { tone: 'info' })
+    void Promise.resolve(run(actions.restoreBot(entry.id).then((restored) => {
+      const restoredName = restored?.restoredBot?.name ?? entry.name
+      actions.notice?.(t('{name} restored. Re-attach secrets and group chats if needed.', { name: restoredName }), { tone: 'info' })
     }))).finally(() => setBusy(null))
   }
   const handlePurge = (entry) => {
