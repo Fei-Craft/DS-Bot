@@ -2539,3 +2539,12 @@ test('the look shared by settings pages leaves the Usage page as it is', async (
   const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
   assert.doesNotMatch(SETTINGS_LOOK_CSS, /\.bt-us[-\s{.>]/)
 })
+
+test('inline CreateBot More options uses frameless settings look and spring chevron motion', async () => {
+  const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
+  const { SHELL_CSS } = await import('../src/client/styles.js')
+  assert.match(SETTINGS_LOOK_CSS, /\.bt-intent\s+:is\([^)]*\.bt-create-more[^)]*\)\{[^}]*border:0[^}]*background:none/)
+  assert.match(SETTINGS_LOOK_CSS, /\.bt-intent\s+\.bt-create-more-body\{[^}]*border-top:0/)
+  assert.match(SHELL_CSS, /\.bt-create-more-chevron\{[^}]*transition:transform \d+ms linear\(/)
+})
+

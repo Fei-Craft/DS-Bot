@@ -30,7 +30,10 @@ export const SETTINGS_LOOK_CSS = `
 .bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
 /* The form for a new Bot: its looks in two lines instead of a screen of them. */
-.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
+.bt-intent :is(.bt-create-looks,.bt-create-section,.bt-create-more){padding:0;border:0;border-radius:0;background:none}
+.bt-intent .bt-create-more{padding-top:4px;border-top:1px solid var(--bt-line);overflow:visible}
+.bt-intent .bt-create-more-toggle{width:calc(100% + 24px);margin-inline:-12px;padding:12px;border-radius:10px}
+.bt-intent .bt-create-more-body{padding:12px 0 0;border-top:0}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}

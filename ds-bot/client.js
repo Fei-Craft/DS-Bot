@@ -44914,7 +44914,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-more-toggle:hover{background:var(--bt-hover)}
 .bt-create-more-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-create-more-lead{display:inline-flex;align-items:center;gap:8px;flex:none}
-.bt-create-more-chevron{display:inline-flex;color:var(--bt-ink-2);transition:transform .18s ease}
+.bt-create-more-chevron{display:inline-flex;color:var(--bt-ink-2);transition:${spring(SPRING_TAP, "transform")}}
 .bt-create-more-chevron[data-open]{transform:rotate(90deg)}
 .bt-create-more-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
 .bt-create-more-summary{font-size:12px;line-height:16px;color:var(--bt-ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -107491,7 +107491,10 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
 /* The form for a new Bot: its looks in two lines instead of a screen of them. */
-.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
+.bt-intent :is(.bt-create-looks,.bt-create-section,.bt-create-more){padding:0;border:0;border-radius:0;background:none}
+.bt-intent .bt-create-more{padding-top:4px;border-top:1px solid var(--bt-line);overflow:visible}
+.bt-intent .bt-create-more-toggle{width:calc(100% + 24px);margin-inline:-12px;padding:12px;border-radius:10px}
+.bt-intent .bt-create-more-body{padding:12px 0 0;border-top:0}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}

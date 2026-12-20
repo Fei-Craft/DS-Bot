@@ -293,7 +293,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-more-toggle:hover{background:var(--bt-hover)}
 .bt-create-more-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-create-more-lead{display:inline-flex;align-items:center;gap:8px;flex:none}
-.bt-create-more-chevron{display:inline-flex;color:var(--bt-ink-2);transition:transform .18s ease}
+.bt-create-more-chevron{display:inline-flex;color:var(--bt-ink-2);transition:${spring(SPRING_TAP, 'transform')}}
 .bt-create-more-chevron[data-open]{transform:rotate(90deg)}
 .bt-create-more-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
 .bt-create-more-summary{font-size:12px;line-height:16px;color:var(--bt-ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
