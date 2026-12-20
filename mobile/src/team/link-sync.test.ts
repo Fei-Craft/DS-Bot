@@ -82,7 +82,7 @@ after(() => {
 
 function mountUseTeamLink(options: {
   platform?: string
-  onStateCall: (payload: { since?: number; live?: string }) => Promise<TeamState>
+  onStateCall: (payload: { since?: number; live?: string; models?: string }) => Promise<TeamState>
   onCallBotState?: (endpoint: string, payload: unknown, state: unknown) => Promise<{ value: unknown; state?: TeamState }>
   onHelloCall?: () => Promise<{ api: number | null; capabilities: string[]; boot: string; seq: number }>
   onNoticesCall?: (payload: any) => Promise<any>
@@ -1957,4 +1957,126 @@ test('useTeamLink does not retry a bounded dial that failed because the account 
 
   assert.equal(opens, 2, 'a signed-out bounded dial must not be retried at once')
   assert.ok(scheduled.some(entry => entry.ms === authRetryMs && !timers.get(entry.id)?.cleared), 'the auth backoff takes over')
+})
+
+test('useTeamLink forwards modelsKey on state polls and callBotState so refreshed CLI models update without a revision bump', async (t) => {
+  const seenPolls: { since?: number; live?: string; models?: string }[] = []
+  const seenWrites: { endpoint: string; state: { since?: number; live?: string; models?: string } }[] = []
+  let pollCount = 0
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      seenPolls.push(payload)
+      pollCount += 1
+      if (pollCount === 1) {
+        return {
+          revision: 5,
+          liveKey: 'live-1',
+          modelsKey: 'mk-1',
+          bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+          models: [{ ref: 'deepseek-official/deepseek-chat', name: 'DeepSeek Chat' }],
+        }
+      }
+      return {
+        revision: 5,
+        liveKey: 'live-1',
+        modelsKey: 'mk-3',
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+        models: [
+          { ref: 'deepseek-official/deepseek-chat', name: 'DeepSeek Chat' },
+          { ref: 'local-codex-cli/gpt-5.4', name: 'GPT-5.4' },
+        ],
+      }
+    },
+    async onCallBotState(endpoint, _payload, state) {
+      seenWrites.push({ endpoint, state: state as { since?: number; live?: string; models?: string } })
+      return {
+        value: [{ ref: 'local-antigravity/gemini-4-neon', name: 'Gemini 4 Neon' }],
+        state: {
+          revision: 5,
+          liveKey: 'live-1',
+          modelsKey: 'mk-2',
+          bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+          models: [
+            { ref: 'deepseek-official/deepseek-chat', name: 'DeepSeek Chat' },
+            { ref: 'local-antigravity/gemini-4-neon', name: 'Gemini 4 Neon' },
+          ],
+        },
+      }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(seenPolls[0]?.models, undefined)
+  assert.equal(h.render().team?.models?.length, 1)
+
+  await h.render().call('local-agent-models', { route: 'local-antigravity' })
+  assert.equal(seenWrites[0]?.endpoint, 'local-agent-models')
+  assert.equal(seenWrites[0]?.state?.models, 'mk-1')
+  assert.equal(h.render().team?.models?.length, 2)
+  assert.equal(h.render().team?.modelsKey, 'mk-2')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(seenPolls[1]?.models, 'mk-2')
+  assert.equal(h.render().team?.models?.some((m: { ref: string }) => m.ref === 'local-codex-cli/gpt-5.4'), true)
+})
+
+test('direct call("state", { since: -1 }) merges fresh sideChats into team immediately', async (t) => {
+  let stateCalls = 0
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      if (stateCalls === 1) {
+        return { revision: 3, liveKey: 'lk-1', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], sideChats: { b1: [] } } as TeamState
+      }
+      return {
+        revision: 3,
+        liveKey: 'lk-2',
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+        sideChats: { b1: [{ chatId: 'sc-new', entries: [] }] },
+      } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual((h.render().team as any)?.sideChats?.b1, [])
+
+  await h.render().call('state', { since: -1 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
+})
+
+test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
+  const origSetTimeout = globalThis.setTimeout
+  const scheduledMs: number[] = []
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 1000) scheduledMs.push(ms)
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+  assert.deepEqual(scheduledMs, [], 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
+  assert.match(String(h.render().error), /wss:\/\//)
+
+  // Foreground wake must not retry a deterministic TLS configuration error either.
+  h.appState('background')
+  const timersAfterBg = scheduledMs.length
+  h.appState('active')
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
+  assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })

@@ -45,6 +45,7 @@ import {
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
+import { isRelayToolCall } from './room-message.js'
 import { serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
@@ -2373,6 +2374,7 @@ export function install(rt) {
     const id = agent.id
     const reasons = []
     let hasLiveActivity = false
+    let hasDelegatedWorkWait = false
     if ((rt.runningJobs?.(id)?.length ?? 0) > 0) {
       reasons.push('running-jobs')
       hasLiveActivity = true
@@ -2418,7 +2420,10 @@ export function install(rt) {
             if (openRequired.length > 0) {
               if (!reasons.includes('waiting-work')) reasons.push('waiting-work')
               hasLiveActivity = true
-              break
+              if (openRequired.some(wait => wait.kind === 'call')) {
+                hasDelegatedWorkWait = true
+                break
+              }
             }
           }
         }
@@ -2448,7 +2453,7 @@ export function install(rt) {
     }
     const room = place?.roomId === undefined ? undefined : rt.roomOf(place.roomId)
     if (room?.goal?.status === 'active' || room?.goal?.status === 'drafting') reasons.push('active-goal')
-    return { reasons, hasLiveActivity }
+    return { reasons, hasLiveActivity, hasDelegatedWorkWait }
   }
 
   // What the steward decides. Active structured work short-circuits to compact;
@@ -7477,8 +7482,9 @@ export function install(rt) {
       }
       if (event.type === 'tool/call') {
         // A group_relay call's result is paired back to it by call id — the tool
-        // name is on the call, never on the result.
-        if (event.data?.name === 'group_relay') relayCalls.add(event.data?.callId)
+        // name is on the call, never on the result. In PTC sessions, group relays
+        // run via synthesized `run_code` wrappers matched by `isRelayToolCall`.
+        if (isRelayToolCall(event)) relayCalls.add(event.data?.callId)
         // Hidden turns and refused calls never showed a display card. Closed cards
         // stay at the call that asked them, including in a hidden Bot-to-Bot turn.
         const named = event.data?.name
@@ -7836,7 +7842,7 @@ export function install(rt) {
       if (turn === undefined || !visibleAt(turn, eventIndex)) continue
       if (event.type === 'tool/call') {
         const name = event.data?.name
-        if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || name === 'group_relay') continue
+        if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || isRelayToolCall(event)) continue
         const list = byTurn.get(turn) ?? byTurn.set(turn, []).get(turn)
         list.push({ callId: event.data?.callId ?? null, name, label: toolLabel(name) ?? null })
         continue
@@ -8463,6 +8469,9 @@ export function install(rt) {
         }
         return
       }
+      // Carry the verified revision onto the pending snapshot so a synchronous
+      // shutdown flush after this point preserves it instead of dropping revision.
+      pendingEntry.revision = resolvedRevision
       const payload = JSON.stringify({
         ...snapshot,
         ...(typeof resolvedRevision === 'string' && resolvedRevision !== '' ? { revision: resolvedRevision } : {}),
@@ -8480,8 +8489,15 @@ export function install(rt) {
         tempMayExist = true
         await writeTailTemp(temp, payload, checkChild)
         // replaceFile runs checkChild with no await before every rename attempt, Windows retries included.
-        await replaceFile(temp, target, checkChild, { sync: true })
-        tempMayExist = false
+        // Clear tempMayExist and pendingTailSnapshots synchronously inside onReplaced so no
+        // microtask gap remains between renameSync and a concurrent disposeChatTails().
+        await replaceFile(temp, target, checkChild, {
+          sync: true,
+          onReplaced: () => {
+            tempMayExist = false
+            if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+          },
+        })
       } catch (error) {
         // Remove our temp only while chat-tails is still the directory it was made in.
         if (tempMayExist && error?.code !== 'EEXIST' && guard?.isSame() && holdsTailLease(lease, `tail:${botId}`)) {
@@ -9506,12 +9522,17 @@ export function install(rt) {
     const hasQueuedGroupInput = place.roomId !== undefined
       && !samePartStalled
       && ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0)
-    if (manualClean && (
-      activeWorkSignals(agent).hasLiveActivity
-      || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
-      || hasQueuedGroupInput
-    )) {
-      throw new Error('Wait for the current turn to finish before starting a new part')
+    if (manualClean) {
+      const signals = activeWorkSignals(agent)
+      if (manualAllowed && place.roomId === undefined && signals.hasDelegatedWorkWait
+        && signals.reasons.length === 1 && signals.reasons[0] === 'waiting-work') {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+      if (signals.hasLiveActivity
+        || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
+        || hasQueuedGroupInput) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
     }
     const hadStalledSwitch = isStalledSwitchingEntry(targetId)
     const moved = manualClean

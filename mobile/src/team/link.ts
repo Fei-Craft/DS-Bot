@@ -74,6 +74,10 @@ export function rejected(error: unknown): boolean {
   return code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED'
 }
 
+export function nonRetryableConfigError(error: unknown): boolean {
+  return (error as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
+}
+
 export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false): number {
   if (authError) return AUTH_RETRY_MS
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
@@ -127,6 +131,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const confirmed = useRef<TeamState | null>(null)
   const readOnly = useRef(false)
   const liveKey = useRef<string | undefined>(undefined)
+  const modelsKey = useRef<string | undefined>(undefined)
   const pollRef = useRef<() => void>(() => {})
   const feedHandlers = useRef(new Set<FeedHandler>())
   const hostRef = useRef(computer.hostDeviceId)
@@ -145,6 +150,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     confirmed.current = null
     readOnly.current = false
     liveKey.current = undefined
+    modelsKey.current = undefined
     setTeam(null)
     setOnline(false)
     setLinked(false)
@@ -198,6 +204,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     revision.current = next.revision
     if (freshFull) forceFull.current = false
     if (typeof next.liveKey === 'string') liveKey.current = next.liveKey
+    if (typeof next.modelsKey === 'string') modelsKey.current = next.modelsKey
     const merged = mergeTeamState(confirmed.current, next)
     confirmed.current = merged
     readOnly.current = Boolean(merged.readOnly)
@@ -229,7 +236,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     try {
       await ensureUnlock(endpoint)
       if (clientRef.current !== client) throw offline()
-      if (endpoint === 'state' || endpoint === 'hello' || endpoint === 'notices' || endpoint === 'push-register' || endpoint === 'push-unregister'
+      if (endpoint === 'state') {
+        const p = payload as { since?: unknown } | null | undefined
+        const asked: Asked = { since: typeof p?.since === 'number' ? p.since : -1, gen: forceFullGen.current }
+        const next = await callBot<TeamState>(client, endpoint, payload)
+        if (clientRef.current === client && next && typeof next.revision === 'number') apply(next, asked)
+        return next
+      }
+      if (endpoint === 'hello' || endpoint === 'notices' || endpoint === 'push-register' || endpoint === 'push-unregister'
         || endpoint.startsWith('stage-upload-')) {
         return await callBot(client, endpoint, payload)
       }
@@ -262,7 +276,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           throw Object.assign(new Error(t('Opened in another window')), { code: 'READ_ONLY' })
         }
         const asked = ask()
-        const answer = await callBotState<unknown>(client, endpoint, payload, { since: asked.since, avatars: 'ref', live: liveKey.current })
+        const answer = await callBotState<unknown>(client, endpoint, payload, { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         writes.current = writes.current.filter(entry => entry !== write)
         if (clientRef.current === client) {
           if (answer.state !== undefined) {
@@ -338,6 +352,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
   useEffect(() => {
     let stopped = false
+    let configBlocked = false
     let connecting = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
@@ -364,6 +379,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     confirmed.current = null
     readOnly.current = false
     liveKey.current = undefined
+    modelsKey.current = undefined
     clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
     setTeam(null)
@@ -445,7 +461,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       reading = true
       try {
         const asked = ask()
-        const next = await callBot<TeamState>(client, 'state', { since: asked.since, avatars: 'ref', live: liveKey.current })
+        const next = await callBot<TeamState>(client, 'state', { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         if (stopped || clientRef.current !== client) return
         apply(next, asked)
         setError(null)
@@ -702,6 +718,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
+        } else if (nonRetryableConfigError(failure)) {
+          // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
+          // the user re-pairs; stop retrying without wiping saved team state.
+          configBlocked = true
+          pendingReconnect = false
+          reconnectAfterConnect = false
+          clearTimeout(timer)
         } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
@@ -751,7 +774,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
-      if (stopped) return
+      if (stopped || configBlocked) return
       setAuthError(null)
       failStreak = 0
       clearTimeout(timer)
@@ -794,6 +817,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         clearTimeout(bgTimer)
         bgTimer = undefined
       }
+      if (configBlocked) return
       failStreak = 0
       const client = clientRef.current
       if (client === undefined) {
@@ -876,6 +900,7 @@ export function errorText(error: unknown): string {
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')
   if (code === 'ACCOUNT_AUTH_INVALID') return t('Your DS Bot session is no longer valid. Sign in again.')
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
+  if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
   return t(error instanceof Error ? error.message : String(error))
 }

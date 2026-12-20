@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BotMark, RoomAvatar, toolState } from './mark.js'
+import { BotMark, RoomAvatar, dmPreparingOf, toolState } from './mark.js'
 import { Elapsed, Shimmer, PHRASES, localActivityNote, workPhrase } from './cells.js'
 import { noteClientError } from './diagnostics.js'
 import { reducedEffects, reducedMotion } from './motion.js'
@@ -22,9 +22,10 @@ const drawPhrase = pool => t(pool[Math.min(pool.length - 1, Math.floor(Math.rand
 export { reducedMotion }
 
 // A turn that streams text first and runs a tool after keeps its row once the
-// tool starts: streaming alone hides it, but running work must not.
-export const rowVisible = ({ running, streaming, tools, relaying, bot, room }) =>
-  running && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined)
+// tool starts: streaming alone hides it, but running work must not. Pre-turn DM
+// capability preparation (`preparing`) surfaces before `running` flips true.
+export const rowVisible = ({ running, preparing = false, streaming, tools, relaying, bot, room }) =>
+  (running || preparing) && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined)
 
 const validTime = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
 // Tools that pause for user UI interaction, relay group rounds, or represent legacy tasks
@@ -48,14 +49,20 @@ function legacyBotWorkFallback({ sessionId, bot, work, start }) {
   return entry
 }
 
+const effectiveBotSessionId = (sessionId, bot) =>
+  bot !== undefined && sessionId === bot.id && currentPart(bot) !== sessionId
+    ? currentPart(bot)
+    : sessionId
+
 // Resolve the host work entry belonging specifically to this Bot DM session.
 // `work.sessions[sessionId]` is the authoritative path on modern hosts; snapshots
 // missing `work.sessions` delegate to `legacyBotWorkFallback`.
 export function dmHostWork({ sessionId, bot, work }) {
   if (!bot || !work || typeof work !== 'object') return undefined
-  const start = validTime(work.turns?.[sessionId])
-  if (work.sessions == null) return legacyBotWorkFallback({ sessionId, bot, work, start })
-  const entry = work.sessions[sessionId]
+  const effectiveSessionId = effectiveBotSessionId(sessionId, bot)
+  const start = validTime(work.turns?.[effectiveSessionId])
+  if (work.sessions == null) return legacyBotWorkFallback({ sessionId: effectiveSessionId, bot, work, start })
+  const entry = work.sessions[effectiveSessionId]
   if (!entry || entry.roomId !== undefined) return undefined
   if (entry.botId !== undefined && entry.botId !== bot.id) return undefined
   const since = validTime(entry.since)
@@ -113,8 +120,9 @@ export function hostWorkNote(entry) {
 }
 
 // Whether a host-confirmed mid-turn steer (`inputAt`, on the host clock) supersedes
-// the selected activity. Host-sourced work compares host clock to host clock so
-// browser/server skew or late remounts cannot let pre-steer tools beat the steer.
+// the selected activity. Host-sourced work and transcript cells carrying `hostAt`
+// compare host clock to host clock; live-observed steers also tag existing client-only
+// notes via `preSteer`/`postSteer` so browser/host clock skew cannot flip precedence.
 export function isSteerNewer(inputAt, selected) {
   if (!(inputAt > 0)) return false
   if (!selected) return true
@@ -124,6 +132,10 @@ export function isSteerNewer(inputAt, selected) {
     const hostSince = validTime(selected.hostSince)
     return hostSince === undefined || inputAt >= hostSince
   }
+  const hostAt = validTime(selected.hostAt)
+  if (hostAt !== undefined) return inputAt > hostAt
+  if (selected.preSteer === true) return true
+  if (selected.postSteer === true) return false
   return inputAt > (selected.at ?? 0)
 }
 
@@ -138,8 +150,12 @@ export function pickActivity({ tools, localNote, localAt = 0, streaming = false,
     ? { ...localNote, at: localAt, source: 'local' }
     : undefined
   if (hostTool) {
-    if (!chatTool || (!chatTool.label && Boolean(hostTool.label))) return hostTool
-    if (hostTool.fallbackOnly !== true && hostTool.at > (chatTool.at ?? 0)) return hostTool
+    if (!chatTool) return hostTool
+    if (hostTool.fallbackOnly === true) {
+      if (!chatTool.label && Boolean(hostTool.label)) return hostTool
+    } else if (hostTool.at > (chatTool.at ?? 0)) {
+      return hostTool
+    }
   }
   return chatTool ? { ...chatTool, source: 'tool' } : undefined
 }
@@ -366,6 +382,18 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
       : room !== undefined ? work.rooms?.[room.id]?.find(item => item.self === true) : undefined
     return entry?.switching === true && entry.folder === true && entry.roomId === undefined ? (validTime(entry.since) ?? 0) : 0
   }) ?? 0
+  // Pre-turn DM capability preparation (cold MCP startup before message injection):
+  // surfaces immediately on the active DM part even while `running` is still false.
+  const isCurrentDm = bot !== undefined && effectiveBotSessionId(sessionId, bot) === currentPart(bot)
+  const dmPrepKey = useWork?.((work) => {
+    const entry = isCurrentDm ? dmPreparingOf(work, bot.id) : undefined
+    if (!entry) return ''
+    const since = typeof entry.since === 'number' && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : 0
+    const note = typeof entry.note === 'string' ? entry.note : ''
+    return JSON.stringify({ since, note })
+  }) ?? ''
+  const dmPrep = useMemo(() => (dmPrepKey ? JSON.parse(dmPrepKey) : null), [dmPrepKey])
+  const preparing = dmPrep !== null
   const hostWorkRef = useRef(null)
   const hostWork = useWork?.((work) => {
     const entry = running && bot !== undefined ? dmHostWork({ sessionId, bot, work }) : undefined
@@ -402,7 +430,8 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     }
     return JSON.stringify(compact)
   })
-  const entries = useMemo(() => Object.values(JSON.parse(liveKey)), [liveKey])
+  const liveEntries = useMemo(() => Object.entries(JSON.parse(liveKey)), [liveKey])
+  const entries = useMemo(() => liveEntries.map(([, entry]) => entry), [liveEntries])
   const textEntries = entries.filter(entry => entry.text)
   const streaming = textEntries.length > 0
   const textProgressKey = textEntries.map(entry => `${entry.at ?? 0}:${entry.len ?? 0}`).join('|')
@@ -414,20 +443,52 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     const timer = setTimeout(() => setPausedKey(waitKey), STREAM_PAUSE_MS)
     return () => clearTimeout(timer)
   }, [waitKey])
-  const tools = entries.filter(entry => !entry.text).sort((a, b) => a.at - b.at)
+  // Track the client-side steer boundary when `inputAt` advances while mounted so
+  // transcript notes without a host clock (e.g. `agent:*`) are partitioned cleanly
+  // into pre-steer vs post-steer regardless of browser/host clock skew.
+  const entrySig = entry => JSON.stringify({ ...entry, at: 0 })
+  const steerRef = useRef({ sessionId, inputAt: 0, initialized: false, tracked: false, preSteer: new Map() })
+  if (steerRef.current.sessionId !== sessionId) {
+    steerRef.current = { sessionId, inputAt, initialized: true, tracked: false, preSteer: new Map() }
+  } else if (inputAt === 0) {
+    steerRef.current = { sessionId, inputAt: 0, initialized: true, tracked: false, preSteer: new Map() }
+  } else if (steerRef.current.inputAt !== inputAt) {
+    const liveTransition = steerRef.current.initialized
+    const preSteer = new Map()
+    if (liveTransition) {
+      for (const [id, entry] of liveEntries) {
+        if (entry?.text || entry?.relay) continue
+        const hostAt = validTime(entry?.hostAt)
+        if (hostAt !== undefined && hostAt >= inputAt) continue
+        preSteer.set(id, entrySig(entry))
+      }
+    }
+    steerRef.current = { sessionId, inputAt, initialized: true, tracked: liveTransition, preSteer }
+  }
+  const tools = liveEntries
+    .filter(([, entry]) => !entry.text)
+    .map(([id, entry]) => {
+      if (inputAt <= 0 || validTime(entry.hostAt) !== undefined || !steerRef.current.tracked) return entry
+      const pre = steerRef.current.preSteer.get(id) === entrySig(entry)
+      return { ...entry, ...(pre ? { preSteer: true } : { postSteer: true }) }
+    })
+    .sort((a, b) => a.at - b.at)
   // Group chats show who is typing on their own while members speak.
   const relaying = tools.some(entry => entry.relay)
   const activeTools = tools.filter(tool => !isSteerNewer(inputAt, { ...tool, source: 'tool' }))
   const selected = pickActivity({ tools: activeTools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused })
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
+  const fgVisible = rowVisible({ running, preparing, streaming, tools: selected ? [selected] : [], relaying, bot, room })
   const visible = moveAt !== 0 || fgVisible
+  const prepLabel = preparing ? workPhrase({ tool: 'capabilities', ...(dmPrep.note ? { note: dmPrep.note } : {}) }) : ''
   const want = !visible ? null
     : moveAt !== 0 ? { mode: 'move', key: 'move', label: t('Switching working folder'), state: 'thinking' }
-      : isSteerNewer(inputAt, selected)
-        ? { mode: 'fg', key: `input:${inputAt}`, pool: PHRASES.thinking, state: 'thinking' }
-        : selected
-          ? { mode: 'fg', key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES.working, state: selected.state ?? 'working' }
-          : { mode: 'fg', key: 'thinking', pool: PHRASES.thinking, state: 'thinking' }
+      : preparing
+        ? { mode: 'prepare', key: `prepare:${prepLabel}`, label: prepLabel, state: 'working' }
+        : isSteerNewer(inputAt, selected)
+          ? { mode: 'fg', key: `input:${inputAt}`, pool: PHRASES.thinking, state: 'thinking' }
+          : selected
+            ? { mode: 'fg', key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES.working, state: selected.state ?? 'working' }
+            : { mode: 'fg', key: 'thinking', pool: PHRASES.thinking, state: 'thinking' }
   const [shown, setShown] = useState(null)
   const wantKey = want?.key ?? null
   const markState = useRef('thinking')
@@ -435,9 +496,9 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   useEffect(() => {
     if (wantKey === null || shown?.key === wantKey) return undefined
     const make = () => setShown({ key: wantKey, mode: want.mode, text: want.label ?? drawPhrase(want.pool), bg: want.bg ?? null, at: Date.now() })
-    // Mode switches (FG <-> BG / folder move) and live background status changes
-    // update immediately so the text stays in sync with the avatar, button and clock.
-    const immediate = !shown || shown.mode !== want.mode || want.mode === 'bg'
+    // Mode switches (FG <-> BG / folder move / capability preparation) and live status
+    // updates apply immediately so the text stays in sync with the avatar and clock.
+    const immediate = !shown || shown.mode !== want.mode || want.mode === 'bg' || want.mode === 'prepare'
     const wait = immediate ? 0 : shown.at + PHRASE_HOLD_MS - Date.now()
     if (wait <= 0) { make(); return undefined }
     const timer = setTimeout(make, wait)
@@ -475,10 +536,10 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   useEffect(() => { if (!running) actions.clearLive(sessionId) }, [running, sessionId])
   // Only rows that take the activity row's place grow out of it.
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300)
-  const host = useRunningHost(!away && (running || moveAt !== 0 || phase !== null))
+  const host = useRunningHost(!away && (running || moveAt !== 0 || preparing || phase !== null))
   if (!host || phase === null || !shown) return null
   const exiting = phase === 'out'
-  const elapsedAt = moveAt !== 0 ? moveAt : Math.max(turnAt ?? runAt.current, inputAt)
+  const elapsedAt = moveAt !== 0 ? moveAt : preparing ? (dmPrep.since || turnAt || runAt.current) : Math.max(turnAt ?? runAt.current, inputAt)
   const textContent = [
     h('span', { key: `${shown.key}:${shown.at}`, className: 'bt-typing-label' }, h(Shimmer, null, `${shown.text}…`)),
     elapsedAt > 0 ? h(Elapsed, { key: 'time', at: elapsedAt, className: 'bt-typing-time' }) : null,

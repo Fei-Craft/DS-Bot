@@ -154,6 +154,10 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/turns.js */
+  beginPreparing: any
+  /** @owner src/host/capabilities.js */
+  beginVisibleCapabilities: any
   /** @owner src/host/room-reports.js */
   beginWithdrawingRelay: any
   /** @owner src/host/turns.js */
@@ -164,6 +168,8 @@ export interface HostRuntime {
   blockTasks: any
   /** @owner src/host/roster.js */
   bootstrap: any
+  /** @owner src/host/memory.js */
+  botMemoryEntryCount: any
   /** @owner src/host/store.js */
   botOf: any
   /** @owner src/host/roster.js */
@@ -182,6 +188,8 @@ export interface HostRuntime {
   browserOpen: any
   /** @owner src/host/browser.js */
   browserOpenUrl: any
+  /** @owner src/host/browser-plugins.js */
+  browserPreStep: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
@@ -237,6 +245,8 @@ export interface HostRuntime {
   /** @owner src/host/secrets.js */
   canUseSecret: any
   /** @owner src/host/capabilities.js */
+  capabilitiesReady: any
+  /** @owner src/host/capabilities.js */
   capabilitiesStateSaved: any
   /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
   capabilityDelete: any
@@ -246,6 +256,8 @@ export interface HostRuntime {
   capabilityLibraryView: any
   /** @owner src/host/capabilities.js */
   capabilitySave: any
+  /** @owner src/host/capabilities.js */
+  capabilityStartupTelemetry: any
   /** @owner src/host/capabilities.js */
   capabilityStatusesView: any
   /** @owner src/host/im/index.js */
@@ -442,6 +454,8 @@ export interface HostRuntime {
   defaultTeamFolder: any
   /** @owner src/host/browser-plugins.js, src/host/roster.js (legacy overwrite) */
   deleteBot: any
+  /** @owner src/host/roster.js */
+  deleteEmptySection: any
   /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
@@ -814,6 +828,8 @@ export interface HostRuntime {
   inspectSession: any
   /** @owner index.js */
   installed: any
+  /** @owner index.js */
+  installMs: any
   /** @owner src/host/feed.js */
   invalidateFeedReplay: any
   /** @owner src/host/store.js */
@@ -1032,6 +1048,8 @@ export interface HostRuntime {
   markWorkDeliveredPairs: any
   /** @owner src/host/handoffs.js */
   markWorkWorked: any
+  /** @owner src/host/mcp-calls.js */
+  mcpCalls: any
   /** @owner src/host/memory.js */
   memoryAdd: any
   /** @owner src/host/memory.js */
@@ -1134,6 +1152,8 @@ export interface HostRuntime {
   onApproval: any
   /** @owner src/host/roster.js */
   onBotDelete: any
+  /** @owner src/host/roster.js */
+  onBotUpdate: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
@@ -1354,6 +1374,8 @@ export interface HostRuntime {
   reconcileWedgedRoomWorks: any
   /** @owner src/host/handoffs.js */
   recordPairExchange: any
+  /** @owner src/host/bot-tasks.js */
+  recordSendAttempt: any
   /** @owner src/host/usage.js */
   recordUsage: any
   /** @owner src/host/handoffs.js */
@@ -1612,6 +1634,8 @@ export interface HostRuntime {
   secretsView: any
   /** @owner src/host/secrets.js */
   secretValue: any
+  /** @owner src/host/roster.js */
+  sectionEntryCounts: any
   /** @owner src/host/dsh-adapter.js */
   seedAdoptedLiveTurnEvidence: any
   /** @owner src/host/models.js */
@@ -1986,8 +2010,6 @@ export interface HostRuntime {
   convertOfficeToPdf?: any
   /** @externalHook test backoff override in dsh-adapter.js */
   coordinationTransientRetryBackoffMs?: any
-  /** @externalHook test timing override in delivery.js */
-  deliveryCapabilityTimeoutMs?: any
   /** @externalHook test timing override in delivery.js */
   deliverySlowLogMs?: any
   /** @externalHook test timing override in dsh-adapter.js and delivery.js */

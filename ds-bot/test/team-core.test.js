@@ -1150,11 +1150,16 @@ test('team-core sends include a request ID and retry an unconfirmed Web send wit
   })
   assert.equal(await actions.send('bot-a', 'hello'), true)
   assert.ok(calls[0].requestId)
-  assert.deepEqual(calls[1], { ...calls[0], requestId: 'host-id' })
+  assert.equal(calls[0].fresh, true)
+  const { fresh: _firstFresh, ...firstWithoutFresh } = calls[0]
+  assert.deepEqual(calls[1], { ...firstWithoutFresh, requestId: 'host-id' })
+  assert.equal(calls[1].fresh, undefined)
   assert.equal(await actions.send('bot-a', 'hello'), true)
   assert.notEqual(calls[2].requestId, calls[0].requestId)
+  assert.equal(calls[2].fresh, true)
   assert.equal(await actions.send('bot-a', 'hello', { requestId: 'explicit-id' }), true)
   assert.equal(calls[3].requestId, 'explicit-id')
+  assert.equal(calls[3].fresh, undefined)
 })
 
 test('team-core send resolves on host confirmation without waiting on a slow background pull', async () => {

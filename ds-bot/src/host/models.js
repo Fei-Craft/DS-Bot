@@ -742,6 +742,19 @@ export function install(rt) {
         totalRetries.count += 1
         decided = await next()
       }
+    } else if (failure?.code === 'INVALID_REQUEST' && code === 'SERVER' && rt.isBotSession(agent.id)) {
+      // Let DSH record the MaaS retry against the same step budget as any
+      // other server error. Preserve the adapter's original failure on exit.
+      if (signal?.aborted || hadOutputBeforeNext || policy?.mode !== 'normal'
+        || dshRetries(policy, failure.code) || !dshRetries(policy, code)) return next()
+      payload.failure = { ...failure, code }
+      try {
+        decided = await next()
+        if (decided?.kind === 'retry') totalRetries.count += 1
+        return decided
+      } finally {
+        payload.failure = failure
+      }
     } else {
       decided = await next()
       if (decided?.kind === 'retry' && rt.isBotSession(agent.id)) totalRetries.count += 1

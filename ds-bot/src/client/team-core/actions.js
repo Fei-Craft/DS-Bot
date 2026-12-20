@@ -51,7 +51,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
-  const openSettings = (page = 'general', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  const openSettings = (page = 'overview', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
   const MAX_TURN_CLOCK_SESSIONS = 40
   const turnClockOrder = new Set()
   const setTurnClock = (state, sessionId, turns) => {
@@ -452,6 +452,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),
+    // Plans only: what it returns is shown first and saved through the actions above.
+    planSettings: (request, signal) => call('settings-intent', request, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: image => call('background-add', { image }),
     setChatBackground: body => after(call('set-chat-background', body)),
@@ -464,11 +466,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       const explicitRequestId = typeof options.requestId === 'string' && options.requestId.trim() !== ''
         ? options.requestId.trim()
         : undefined
+      const generatedFresh = options.request === undefined && explicitRequestId === undefined
       const request = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() }
+      const freshFirstAttempt = options.fresh === true || generatedFresh
       const payload = {
         sessionId: partFor(sessionId),
         text,
         requestId: request.requestId,
+        ...(options.fresh === true ? { fresh: true } : {}),
         ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.files?.length ? { files: options.files } : {}),
@@ -480,14 +485,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
       const send = async () => {
         try {
-          return await dispatch(payload)
+          return await dispatch(freshFirstAttempt ? { ...payload, fresh: true } : payload)
         } catch (error) {
           if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
             request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
           }
           if (!updateSendRequest(request, error) || explicitRequestId) throw error
           try {
-            return await dispatch({ ...payload, requestId: request.requestId })
+            const { fresh: _fresh, ...retryPayload } = payload
+            return await dispatch({ ...retryPayload, requestId: request.requestId })
           } catch (retryError) {
             if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
               request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -526,6 +532,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),
     computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), outcome })),
     computerShot: attachmentId => call('computer-shot', { attachmentId }),
+    computerTargetIcon: (kind, target) => call('computer-target-icon', { kind, target }),
     computerUserActive: idleSeconds => call('computer-user-active', { idleSeconds }),
     stopMemberWork: (roomId, botId) => after(call('stop-member-work', { roomId, botId })),
     stopRoomWork: roomId => after(call('stop-room-work', { roomId })),
@@ -1661,6 +1668,8 @@ export function assembleTeamActions({
     openFiles: () => host.openFiles?.(actions),
     canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
     newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
 
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),

@@ -248,6 +248,13 @@ export function prematureCutOff(usage, route) {
 const PROMISED_WORK = /(?:^(?:收到|好的|明白|好|行|没问题|了解)[，,、。.!！：\s]*(?:我(?:现在|这就|先|马上|立刻|去|来)?(?:开始|着手|去|来|准备)?(?:排查|检查|调查|查看|看看|搜索|搜一下|分析|处理|执行|运行|跑一下|修改|修复|实现|编写|整理|验证|测试|读一下|翻一下)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|(?:现在|马上|立刻)?(?:开始|着手)(?:执行|处理|排查|检查|调查|干活|开工)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|开工(?:[。！!，,\s]|$))|^(?:开工(?:[。！!，,\s]|$)|我(?:现在|这就|先|马上|立刻)(?:开始|着手|去)(?:排查|检查|调查|查看|搜索|分析|处理|执行|运行|修改|修复|实现|编写|整理|验证|测试)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了))|\b(?:(?:i\s+will|i'll|let\s+me|going\s+to)\s+(?:start|begin|check|look\s+into|investigate|search|run|inspect|read|fix|implement|work\s+on)\b|(?:starting|beginning)\s+(?:the\s+)?(?:investigation|check|search|work|execution|analysis)\b|^on\s+it[,.\s!]+(?:i'll|i\s+will|let\s+me|starting|checking)\b))/i
 export const promisesWork = text => typeof text === 'string' && text.trim().length <= 240 && PROMISED_WORK.test(text.trim())
 
+export function isHiddenBotWorkTurnFor(rt, botId, info) {
+  return info !== undefined
+    && ((info.role === 'request' && info.audience !== 'user')
+      || info.role === 'room'
+      || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
+}
+
 export function install(rt) {
   const { ctx, state } = rt
 
@@ -1683,6 +1690,34 @@ export function install(rt) {
     else next[id] = value
     activity = next
   }
+  // Active pre-turn preparation per session (e.g. cold MCP tool startup before
+  // message injection). Reference-counted so concurrent waiters keep status visible
+  // in existing work/activity views until the last one settles, pushing a live feed
+  // update on state transitions because desktop clients do not poll live views.
+  /** @type {Map<string, {count:number, since:number}>} */
+  const preparing = new Map()
+  const beginPreparing = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return () => {}
+    let entry = preparing.get(sessionId)
+    let changed = false
+    if (entry === undefined) {
+      entry = { count: 0, since: Date.now() }
+      preparing.set(sessionId, entry)
+      changed = true
+    }
+    entry.count += 1
+    if (changed) rt.notifyLive?.()
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      entry.count -= 1
+      if (entry.count <= 0 && preparing.get(sessionId) === entry) {
+        preparing.delete(sessionId)
+        rt.notifyLive?.()
+      }
+    }
+  }
   // A line naming one of DS Bot's own team tools counts nothing here: its real
   // tool call is what DSH already tracks (shared with the adapter's own skip).
   const LOCAL_READ_TOOL = /^(?:read|view|cat|search|grep|glob|ls|find|list|fetch|browse|web_?search|web_?fetch|notebookread)\b/i
@@ -1811,10 +1846,7 @@ export function install(rt) {
 
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   const expectsReply = info => info.role === 'request'
-  const isHiddenBotWorkTurn = (botId, info) => info !== undefined
-    && ((info.role === 'request' && info.audience !== 'user')
-      || info.role === 'room'
-      || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
+  const isHiddenBotWorkTurn = (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info)
   const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
 
   const showSteps = (id, entry, upTo, lastParts) => {
@@ -1877,6 +1909,7 @@ export function install(rt) {
     const text = `${deletedName} was deleted before it could answer your message.`
     const cancelReason = `${deletedName} was deleted before this work finished.`
     const waiting = new Map()
+    let clearedPreparing = false
     for (const id of sessionIds) {
       rt.abortRoomWaiters?.(id, { left: true })
       await stopSubagents(id)
@@ -1898,8 +1931,10 @@ export function install(rt) {
       stoppedToolJobSessions.delete(id)
       stoppedJobIdsBySession.delete(id)
       subagentJobParents.delete(id)
+      if (preparing.delete(id)) clearedPreparing = true
       setActivity(id, undefined)
     }
+    if (clearedPreparing) rt.notifyLive?.()
     // Stop all non-terminal SQLite works owned by this deleted Bot so parent callers wake immediately.
     const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const ownedExecutions = []
@@ -1987,6 +2022,11 @@ export function install(rt) {
   const activityView = () => {
     const merged = {}
     const dmActive = new Set()
+    for (const [id, entry] of live) {
+      if (entry.turn === undefined || rt.groupOwners.has(id) || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
+      const botId = dmBotIdOf(id) ?? id
+      dmActive.add(botId)
+    }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
       if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
@@ -2003,7 +2043,7 @@ export function install(rt) {
     for (const [id, map] of subagentsByParent) {
       if (map.size === 0) continue
       const owner = rt.groupOwners.get(id)
-      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      const botId = owner?.botId ?? dmBotIdOf(id)
       if (botId !== undefined) merged[botId] ??= 'working'
     }
     for (const job of rt.switchJobs?.() ?? []) {
@@ -2013,9 +2053,18 @@ export function install(rt) {
           && rt.chatOf?.(job.botId) === job.sessionId
           && live.get(job.sessionId)?.switched === true
         if (!dmActive.has(job.botId) || switchingCurrent) merged[job.botId] = 'thinking'
+        if (job.botId !== undefined) dmActive.add(job.botId)
       } else {
         merged[job.botId ?? job.roomId] ??= 'thinking'
       }
+    }
+    for (const id of preparing.keys()) {
+      if (rt.taskOwners?.has(id)) continue
+      const owner = rt.groupOwners.get(id)
+      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      if (owner === undefined && !dmActive.has(botId)) merged[botId] = 'working'
+      else merged[botId] ??= 'working'
     }
     // Only answerable foreground DM approvals alert the Bot's own mascot; group approvals
     // live on the group row/island (#1623) and background task approvals live in the task deck.
@@ -2051,6 +2100,22 @@ export function install(rt) {
     return { tool: call.name, ...toolSince, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
   }
 
+  // Resolve the Bot owning a live or still-winding archived own-chat DM session.
+  // Excludes group sessions, room parts, and active or settled background tasks.
+  const dmBotIdOf = (id) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id)) return undefined
+    const current = rt.chatOwners.get(id)
+    if (current !== undefined) return current
+    const past = rt.pastOwners?.get?.(id)
+    if (past === undefined || past.botId === undefined || past.roomId !== undefined || past.taskId !== undefined) return undefined
+    const bot = rt.botOf?.(past.botId)
+    if (bot === undefined) return undefined
+    const isTaskSegment = (bot.tasks ?? []).some(task =>
+      task?.sessionId === id || (task?.segments ?? []).some(segment => segment?.sessionId === id))
+    if (isTaskSegment) return undefined
+    return past.botId
+  }
+
   const workView = () => {
     const bots = {}
     const dmLive = new Set()
@@ -2058,7 +2123,7 @@ export function install(rt) {
     for (const [id, entry] of live) {
       if (entry.turn === undefined || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
       const owner = rt.groupOwners.get(id)
-      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      const botId = owner?.botId ?? dmBotIdOf(id)
       if (botId === undefined) continue
       if (owner !== undefined) {
         if (bots[botId] !== undefined) continue
@@ -2076,7 +2141,7 @@ export function install(rt) {
       const sub = subagentDoingOf(id)
       if (sub === undefined) continue
       const owner = rt.groupOwners.get(id)
-      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      const botId = owner?.botId ?? dmBotIdOf(id)
       if (botId === undefined) continue
       if (owner !== undefined) {
         if (bots[botId] !== undefined) continue
@@ -2102,6 +2167,19 @@ export function install(rt) {
         bots[job.botId] ??= work
       }
     }
+    for (const [id, prep] of preparing) {
+      if (rt.taskOwners?.has(id)) continue
+      const owner = rt.groupOwners.get(id)
+      const botId = owner?.botId ?? rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      const existing = bots[botId]
+      if (existing !== undefined && (owner !== undefined || existing.roomId === undefined)) continue
+      bots[botId] = {
+        since: prep.since,
+        tool: 'capabilities',
+        ...(owner ? { roomId: owner.roomId } : {}),
+      }
+    }
     return bots
   }
 
@@ -2114,14 +2192,14 @@ export function install(rt) {
   const sessionWorkView = () => {
     const sessions = {}
     for (const [id, entry] of live) {
-      if (entry.turn === undefined || rt.groupOwners.has(id) || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
-      const botId = rt.chatOwners.get(id)
+      if (entry.turn === undefined || isQuietHandoff(entry)) continue
+      const botId = dmBotIdOf(id)
       if (botId === undefined) continue
       sessions[id] = { botId, since: entry.since, ...doingOf(entry) }
     }
     for (const [id] of subagentsByParent) {
-      if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || sessions[id] !== undefined) continue
-      const botId = rt.chatOwners.get(id)
+      if (sessions[id] !== undefined) continue
+      const botId = dmBotIdOf(id)
       const sub = botId !== undefined ? subagentDoingOf(id) : undefined
       if (sub !== undefined) sessions[id] = { botId, ...sub }
     }
@@ -2182,6 +2260,16 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs?.() ?? []) {
       if (job.roomId !== undefined && !isQuietEngineSwitch(job)) add(job.roomId, job.botId, { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.engine === true ? { engine: true } : {}), ...(job.botId === undefined ? { self: true } : {}) })
+    }
+    for (const [id, prep] of preparing) {
+      const owner = rt.groupOwners.get(id)
+      if (owner !== undefined) {
+        add(owner.roomId, owner.botId, {
+          since: prep.since,
+          tool: 'capabilities',
+          ...(prep.note ? { note: prep.note } : {}),
+        })
+      }
     }
     return rooms
   }
@@ -2946,8 +3034,18 @@ export function install(rt) {
       case 'tool/ptc-dispatch-start': {
         const name = String(event.data?.name ?? '')
         const subCallId = event.data?.subCallId
+        const parentCallId = event.data?.parentCallId
+        const rootCallId = event.data?.rootCallId
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
-        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
+        // Background/yielded `run_code` scripts keep dispatching nested tools after
+        // their owning call leaves `entry.calls` (via `tool/result` or `step/end`).
+        // Only register active foreground sub-calls so background dispatches never
+        // repopulate `entry.calls` during model streaming and block `STEER_CUT`.
+        const ownerKnown = typeof parentCallId === 'string' || typeof rootCallId === 'string'
+        const ownerActive = !ownerKnown
+          || (typeof parentCallId === 'string' && entry.calls?.has(parentCallId) === true)
+          || (typeof rootCallId === 'string' && entry.calls?.has(rootCallId) === true)
+        if (ownerActive) startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -3069,6 +3167,15 @@ export function install(rt) {
             guard.recentCalls.push(meta.sig)
             if (guard.recentCalls.length > RECENT_CALL_WINDOW) guard.recentCalls.shift()
           }
+        }
+        break
+      }
+      case 'step/end': {
+        // Any step-scoped tool/PTC sub-call that did not emit a matching completion
+        // record must never leak into the next step's model phase and block STEER_CUT.
+        if (entry.calls !== undefined && entry.calls.size > 0) {
+          entry.calls.clear()
+          showCall(id, entry)
         }
         break
       }
@@ -4260,7 +4367,7 @@ export function install(rt) {
 
   const markSteerCut = (id) => {
     const entry = live.get(id)
-    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts.length }
+    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts?.length ?? 0 }
   }
 
   // DSH's prompt admission wraps any unexpected failure as 'session/agent-busy' and
@@ -4314,6 +4421,7 @@ export function install(rt) {
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
     roomJobTurns.delete(sessionId)
+    if (preparing.delete(sessionId)) rt.notifyLive?.()
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     clearRunawayGuard(sessionId)
   }
@@ -4325,5 +4433,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, sessionWorkView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, sessionWorkView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

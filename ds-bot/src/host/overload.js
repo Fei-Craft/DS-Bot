@@ -177,6 +177,22 @@ function statusFromHead(message) {
   return { status: match === null ? undefined : Number(match[1]), bodyStart: 0 }
 }
 
+// DeepSeek passes the message and status separately. pi-ai flattens the HTTP
+// status and provider error object into a single string.
+function isInternalMaasFailure(message) {
+  if (!message.includes('[400001]')) return false
+  const { status, bodyStart } = statusFromHead(message)
+  if (status !== undefined && status !== 400) return false
+  let text = message.slice(bodyStart).trim()
+  if (text.startsWith('{')) {
+    let body
+    try { body = JSON.parse(text) } catch { return false }
+    if (body.type !== 'invalid_request_error') return false
+    text = body.message
+  }
+  return text === 'Upstream request failed: [400001] The request is invalid: the request was rejected by an internal MaaS component. Please check the request body, required fields, and request format.'
+}
+
 // The pinned OpenAI-compatible adapter preserves the provider JSON in the failure message.
 function inputContentBlocked(error, message) {
   const { status: inferredStatus, bodyStart } = statusFromHead(message)
@@ -513,6 +529,7 @@ export function normalizeFailureCode(error) {
     if (isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
     if (isUnsupportedContentMessage(raw)) return 'UNSUPPORTED_CONTENT'
     if (isUnknownModelMessage(raw)) return 'UNKNOWN_MODEL'
+    if (rawCode === 'INVALID_REQUEST' && status === 400 && isInternalMaasFailure(raw)) return 'SERVER'
     if (rawCode === 'HTTP_400' || rawCode === 'HTTP_422' || rawCode === 'BAD_REQUEST') return 'INVALID_REQUEST'
   }
   return rawCode

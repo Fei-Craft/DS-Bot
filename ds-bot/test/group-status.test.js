@@ -669,14 +669,40 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   host.emit('gb', 'tool/result', { callId: 'g1' }, { time: 1_700 })
   host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: 1_750 })
 
-  // 4. Archived DM part and current DM part running simultaneously: each keeps its own work.sessions entry,
-  // and Bot-wide work.bots prefers the current DM part regardless of live-map iteration order.
-  host.rt.chatOwners.set('b-old', 'b')
-  // Order A: archived part inserted into `live` BEFORE current part.
+  // 4. Real rollover: a turn starts on DM part `b-old` while it is current, then rollover moves
+  // `b-old` into `bot.segments` -> `pastOwners` (out of `chatOwners`) while its turn is still live,
+  // and `b` becomes the new current DM part. Each keeps its own `work.sessions` entry, Bot-wide
+  // `work.bots` prefers the current DM part regardless of `live` map iteration order, and settled
+  // background tasks / archived group segments in `pastOwners` never leak into `work.sessions`.
   host.rt.live.delete('b')
-  host.rt.live.delete('b-old')
+  host.rt.state.bots.b.sessionId = 'b-old'
+  await host.rt.save()
   host.emit('b-old', 'turn/start', { turn: 1 }, { time: 2_000 })
   host.emit('b-old', 'tool/call', { callId: 'old-1', name: 'read_file', arguments: JSON.stringify({ description: 'Old part read' }) }, { time: 2_050 })
+
+  // Rollover b-old -> b through real state + save() (indexSessions), plus settled task & archived group in pastOwners.
+  host.rt.state.bots.b.sessionId = 'b'
+  host.rt.state.bots.b.segments = [{ sessionId: 'b-old', startedAt: 900, endedAt: 1_900 }]
+  host.rt.state.bots.b.tasks = [{
+    id: 't-done',
+    sessionId: 'b-task-old',
+    status: 'done',
+    segments: [{ sessionId: 'b-task-seg', startedAt: 800, endedAt: 850 }],
+  }]
+  host.rt.state.rooms.r1.segments = { b: [{ sessionId: 'gb-old', startedAt: 800, endedAt: 900 }] }
+  await host.rt.save()
+  assert.equal(host.rt.chatOwners.has('b-old'), false, 'real indexSessions keeps archived DM parts out of chatOwners')
+  assert.equal(host.rt.pastOwners.get('b-old')?.botId, 'b', 'real indexSessions indexes archived DM parts in pastOwners')
+  assert.equal(host.rt.pastOwners.get('b-task-old')?.botId, 'b')
+  assert.equal(host.rt.pastOwners.get('b-task-seg')?.botId, 'b')
+  assert.equal(host.rt.pastOwners.get('gb-old')?.roomId, 'r1')
+
+  // Simulate still-winding live entries on settled task / archived group sessions too.
+  host.rt.live.set('b-task-old', { turn: 1, since: 2_010, calls: new Map([['task-1', { name: 'bash', args: JSON.stringify({ description: 'Settled task noise' }), since: 2_020 }]]) })
+  host.rt.live.set('b-task-seg', { turn: 1, since: 2_015, calls: new Map() })
+  host.rt.live.set('gb-old', { turn: 1, since: 2_018, calls: new Map() })
+
+  // Order A: archived part `b-old` precedes current part `b` in `live` map.
   host.emit('b', 'turn/start', { turn: 2 }, { time: 2_000 })
   host.emit('b', 'tool/call', { callId: 'cur-1', name: 'edit_file', arguments: JSON.stringify({ file_path: 'src/turns.js' }) }, { time: 2_100 })
   const liveOrderA = [...host.rt.live.keys()]
@@ -686,19 +712,29 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   assert.equal(state.work.sessions?.b?.tool, 'edit_file')
   assert.equal(state.work.sessions?.b?.target, 'turns.js')
   assert.equal(state.work.sessions?.b?.toolSince, 2_100)
+  assert.equal(state.work.sessions?.['b-old']?.botId, 'b')
   assert.equal(state.work.sessions?.['b-old']?.tool, 'read_file')
   assert.equal(state.work.sessions?.['b-old']?.note, 'Old part read')
   assert.equal(state.work.sessions?.['b-old']?.toolSince, 2_050)
+  assert.equal(state.work.sessions?.['b-task-old'], undefined, 'settled background tasks in pastOwners must not project into work.sessions')
+  assert.equal(state.work.sessions?.['b-task-seg'], undefined, 'settled background task segments in pastOwners must not project into work.sessions')
+  assert.equal(state.work.sessions?.['gb-old'], undefined, 'archived group segments in pastOwners must not project into work.sessions')
   assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part wins over archived DM part even when archived part appears earlier in live map')
 
-  // Order B: current part inserted into `live` BEFORE archived part.
+  // Order B: current part `b` precedes archived part `b-old` in `live` map.
+  const oldLive = host.rt.live.get('b-old')
   host.rt.live.delete('b-old')
-  host.emit('b-old', 'turn/start', { turn: 2 }, { time: 2_000 })
-  host.emit('b-old', 'tool/call', { callId: 'old-2', name: 'read_file', arguments: JSON.stringify({ description: 'Old part read 2' }) }, { time: 2_200 })
+  host.rt.live.set('b-old', oldLive)
   const liveOrderB = [...host.rt.live.keys()]
   assert.ok(liveOrderB.indexOf('b') < liveOrderB.indexOf('b-old'), 'current part precedes archived part in reverse-order check')
   state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.['b-old']?.tool, 'read_file')
   assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part still wins when archived part appears later in live map')
+
+  // Clean up synthetic settled-task / archived-group live entries before section 5.
+  host.rt.live.delete('b-task-old')
+  host.rt.live.delete('b-task-seg')
+  host.rt.live.delete('gb-old')
 
   // 5. Real DSH tool/result ({ message: { toolCallId } } without top-level callId) clears active tool & toolSince
   // while the turn is still running; replacement tool/result records leave active calls untouched.
