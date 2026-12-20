@@ -850,6 +850,63 @@ test('list_capabilities explains a catalog entry and a pack on a local CLI too (
   const modelText = await list.execute({}, { agent: { id: 'chief' } })
   assert.ok(!modelText.includes('unavailable on local-agent Bots'), 'a model route keeps both available')
 })
+test('list_capabilities decides stdio approval hints from the holder route, not the caller (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: false } } }
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  state.bots.worker.model = 'deepseek/deepseek-v4'
+  state.bots.worker.packs = ['echo']
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const list = env.rt.teamTools.find(d => d.name === 'list_capabilities')
+  const shared = await list.execute({}, { agent: { id: 'chief' } })
+  const echoLine = shared.split('\n').find(line => line.startsWith('- echo '))
+  assert.ok(echoLine.includes('; stdio, needs user approval'), 'a model-route holder still needs approval: ' + echoLine)
+  assert.ok(echoLine.includes('in catalog: Worker'), 'the holder is shown: ' + echoLine)
+  const detail = await list.execute({ name: 'echo' }, { agent: { id: 'chief' } })
+  assert.ok(detail.includes('Transport: stdio (needs user approval)'), 'detail agrees with the shared list: ' + detail)
+  // Only a local-route holder: neither view asks for an approval that cannot help.
+  env.rt.state.bots.worker.packs = []
+  env.rt.state.bots.chief.packs = ['echo']
+  const localShared = await list.execute({}, { agent: { id: 'chief' } })
+  const localLine = localShared.split('\n').find(line => line.startsWith('- echo '))
+  assert.ok(localLine.includes('; stdio'), 'local-only holder keeps the stdio suffix: ' + localLine)
+  assert.ok(!localLine.includes('needs user approval'), 'no approval for a local-only holder: ' + localLine)
+  const localDetail = await list.execute({ name: 'echo' }, { agent: { id: 'chief' } })
+  assert.ok(localDetail.includes('Transport: stdio') && !localDetail.includes('needs user approval'), 'detail omits approval too: ' + localDetail)
+  // The hint follows the holder, not the caller: a model-route viewer also sees no approval.
+  const modelCaller = await list.execute({}, { agent: { id: 'worker' } })
+  const modelCallerLine = modelCaller.split('\n').find(line => line.startsWith('- echo '))
+  assert.ok(!modelCallerLine.includes('needs user approval'), 'the hint follows the holder: ' + modelCallerLine)
+})
+test('a local-agent Bot status covers catalog entries, pack children and empty packs (#3895)', async t => {
+  const state = team()
+  state.capabilities = {
+    items: {
+      echo: { ...mcp('echo'), approved: false },
+      solo: { name: 'solo', kind: 'skill', description: 'Solo', content: 'Do it.' },
+      bundle: { name: 'bundle', kind: 'pack', items: ['echo'] },
+      empty: { name: 'empty', kind: 'pack', items: [] },
+    },
+  }
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  state.bots.chief.capabilities = ['bundle']
+  state.bots.chief.packs = ['solo', 'empty']
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const statuses = () => env.rt.capabilityStatusesView().chief
+  assert.equal(statuses().echo?.state, 'unsupported', 'a pack child is unreachable')
+  assert.equal(statuses().solo?.state, 'unsupported', 'catalog-only entry is unreachable')
+  assert.equal(statuses().bundle?.state, 'unsupported', 'attached pack is unreachable')
+  assert.equal(statuses().empty?.state, 'unsupported', 'an empty pack is unreachable too')
+  // The cache key follows bot.packs as well as bot.capabilities.
+  env.rt.state.bots.chief.packs = ['empty']
+  assert.equal(statuses().solo, undefined, 'removing the catalog entry invalidates the cached status')
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  env.rt.state.bots.chief.packs = ['solo', 'empty']
+  assert.equal(statuses().solo, undefined, 'a model route has no unreachable catalog status')
+  assert.equal(statuses().empty, undefined, 'a model route has no unreachable empty-pack status')
+})
 test('capability tool descriptions and attach results explain approval', async t => {
   const env = await setup()
   t.after(() => env.dispose())
@@ -1676,7 +1733,8 @@ test('list_capabilities marks local-agent Bots unavailable instead of ready and 
   const botView = await list({ bot: 'LocalCodex' }, 'chief')
   assert.match(botView, /- direct-mcp \(mcp\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
   assert.match(botView, /- bundle \(pack\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
-  assert.match(botView, /- verified-work \(pack\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
+  assert.match(botView, /In catalog:\n- verified-work \(pack\)[^\n]*; unavailable on local-agent Bots(?:\n|$)/)
+  assert.doesNotMatch(botView, /In catalog \(use_pack\):/)
   assert.doesNotMatch(botView, /\(ready\)|loaded in chat|dsh-host-skill|Session skills/)
   assert.deepEqual(queriedSessions, [])
 

@@ -1,5 +1,5 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { isLocalAgentBot } from './agent-routes.js'
+import { isLocalAgentBot } from '../shared/agent-routes.js'
 import { PlusIcon } from './icons.js'
 import { t } from './i18n.js'
 import { Segmented } from './motion.js'

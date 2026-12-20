@@ -73,7 +73,7 @@ export function unapprovedCapabilitiesFor(
     seen.add(childName)
     const child = byName.get(childName)
     if (child?.kind !== 'mcp' || child.transport !== 'stdio') continue
-    if (child.approved === false || capabilityStatusFor(statuses, child.name, { bots, item: child })?.state === 'needs-approval') {
+    if (capabilityStatusFor(statuses, child.name, { bots, item: child })?.state === 'needs-approval') {
       targets.push(child.name)
     }
   }

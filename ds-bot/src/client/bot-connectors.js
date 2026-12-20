@@ -1,13 +1,14 @@
 // Kept apart from connectors.js so the Bot settings form can show it without loading
 // the connector pages (widget cells, primitives) into the lazily loaded Settings shell.
 import { createElement as h } from 'react'
-import { isLocalAgentBot } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { SwitchRow } from './ui/controls.js'
 import { t } from './i18n.js'
 
 // Local CLI routes only receive DS Bot's bridged team tools (including Mailbox),
 // not DSH-mounted MCP connectors (`mcp__<id>__*`).
-export { isLocalAgentBot } from './agent-routes.js'
+export const isLocalAgentBot = bot => (typeof bot?.engine === 'string' && bot.engine !== '' && bot.engine !== 'dsh')
+  || isLocalRoute(bot?.model ?? bot?.appliedModel)
 
 // Bot details → Connectors: one switch per connected connector (default on).
 // With `Card`, the rows sit in a Bot settings card instead of a drawer section.
