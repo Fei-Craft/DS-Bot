@@ -1,21 +1,32 @@
 // Settings → Connectors. The catalog is a two-column grid of apps grouped by
-// category, with search and category chips on top and the connected count at the
-// right. A tile connects in place when nothing more is needed, and shows the
+// category, with category chips on top and the connected count at the right; the input
+// over the page finds an app by name. A tile connects in place when nothing more is needed, and shows the
 // sign-in it started; anything that needs a form or a choice opens the app's own
 // view, which reuses the rows in connectors.js. Connected apps and the mailbox
 // accounts have their own view.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { cliSetupText, ConnectorMark, ConnectorRow, MailAccount, MailCatalogRow, MailPending, MailRules, AddMenu, openSignIn, SignInPanel, useAutoOpenCliSignIn } from './connectors.js'
+import { cancelSignInEpoch, cliSetupText, ConnectorMark, ConnectorRow, MailAccount, MailCatalogRow, MailPending, MailRules, AddMenu, openSignIn, SignInPanel, useAutoOpenCliSignIn } from './connectors.js'
+import { isLocalAgentBot } from './bot-connectors.js'
+import { BotAvatar } from './mark.js'
+import { Switch } from './ui/controls.js'
 import { useMorph } from './motion.js'
 import { reserveWindow } from './open-window.js'
-import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon, SearchIcon } from './icons.js'
+import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 
-const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
-const FEATURED = ['github', 'mail', 'notion', 'linear', 'figma', 'slack']
-const PREVIEW = 6
+const ROUTE_STATE_TTL_MS = 5_000
 
-const matches = (query, ...texts) => query === '' || texts.join(' ').toLowerCase().includes(query.toLowerCase())
+function peekRouteState(routeStateRef, route) {
+  const nav = routeStateRef?.current?.nav
+  if (!nav) return null
+  if (typeof nav.at === 'number' && Date.now() - nav.at > ROUTE_STATE_TTL_MS) return null
+  if (nav.route !== route) return null
+  return nav
+}
+
+const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
+const FEATURED = ['github', 'mail', 'notion', 'linear', 'slack', 'context7']
+const PREVIEW = 6
 
 // The row that just turned ready plays one sweep; rows that load already
 // connected stay still.
@@ -43,6 +54,7 @@ function tileStatus(app) {
     if (app.pending) return t('Waiting for sign-in…')
     return cliSetupText(app.cli?.setup) ?? t('Connecting…')
   }
+  if ((app.state === 'off' || app.state === 'needs-sign-in') && app.auth?.allowlist && !app.auth.client?.id) return t('Remote MCP unavailable')
   if (app.state === 'needs-sign-in') return t('Sign in again')
   if (app.state === 'needs-client') return t('This service needs an app client ID')
   if (app.state === 'error') return t('Could not connect: {error}', { error: hostText(app.error ?? '') })
@@ -53,6 +65,11 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const fresh = useJustConnected(app.state)
+  const liveRef = useRef(true)
+  useEffect(() => {
+    liveRef.current = true
+    return () => { liveRef.current = false }
+  }, [])
   useAutoOpenCliSignIn(app, app.auth?.kind === 'cli' && showsSignIn)
   const run = (task, after, failed) => {
     setBusy(true); setError(null)
@@ -63,22 +80,23 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return undefined
     const auth = app.auth ?? {}
-    if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
+    if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.allowlist && !auth.client?.id) || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
     if (auth.kind === 'cli') {
       if (app.state === 'off' || app.mode === 'api' || app.mode === 'oauth') return onOpen()
       onSignIn()
       const win = reserveWindow()
-      return void run(actions.connectorConnect(app.id, { mode: 'cli' }), view => openSignIn(win, app.id, view), (failure) => { win.close(); onOpen(failure?.message ?? String(failure)) })
+      return void run(actions.connectorConnect(app.id, { mode: 'cli' }), view => openSignIn(win, app.id, view, () => liveRef.current), (failure) => { win.close(); onOpen(failure?.message ?? String(failure)) })
     }
     if (auth.kind === 'oauth') {
       onSignIn()
       const win = reserveWindow()
-      return void run(actions.connectorConnect(app.id, {}), view => openSignIn(win, app.id, view), () => win.close())
+      return void run(actions.connectorConnect(app.id, {}), view => openSignIn(win, app.id, view, () => liveRef.current), () => win.close())
     }
     return void run(actions.connectorConnect(app.id, {}))
   }
   const ready = app.state === 'ready'
   const off = app.state === 'off'
+  const allowlistBlocked = (off || app.state === 'needs-sign-in') && Boolean(app.auth?.allowlist && !app.auth.client?.id)
   const installingCli = app.state === 'connecting' && Boolean(app.cli?.setup) && !app.pending
   const status = error ? hostText(error) : tileStatus(app)
   const canRetry = app.state === 'error'
@@ -87,20 +105,23 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     ? t('Connecting…')
     : ready
       ? t('Connected')
-      : off
-        ? t('Connect')
-        : installingCli
-          ? t('Cancel')
-          : canRetry
-            ? t('Try again')
-            : app.state === 'needs-sign-in'
-              ? t('Sign in again')
-              : t('Open')
-  const actionDisabled = busy || (readOnly && (off || canRetry || canCliSignIn || installingCli))
+      : allowlistBlocked
+        ? t('Open')
+        : off
+          ? t('Connect')
+          : installingCli
+            ? t('Cancel')
+            : canRetry
+              ? t('Try again')
+              : app.state === 'needs-sign-in'
+                ? t('Sign in again')
+                : t('Open')
+  const actionDisabled = busy || (readOnly && ((off && !allowlistBlocked) || canRetry || canCliSignIn || installingCli))
   const press = () => {
     if (actionDisabled) return undefined
+    if (allowlistBlocked) return onOpen()
     if (off || canCliSignIn) return connect()
-    if (installingCli) return void run(actions.connectorCancel(app.id))
+    if (installingCli) { cancelSignInEpoch(app.id); return void run(actions.connectorCancel(app.id)) }
     if (canRetry) {
       if (app.auth?.kind === 'cli') return connect()
       return void run(actions.connectorRetry(app.id), undefined, (failure) => onOpen(failure?.message ?? String(failure)))
@@ -142,12 +163,69 @@ function Section({ title, apps, actions, open, onAll, place, signInPlaces, readO
     h(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly }))
 }
 
-function Subview({ title, onBack, rootRef, children }) {
+function Subview({ title, onBack, rootRef, bare = false, children }) {
   return h('div', { ref: rootRef, className: 'bt-app-sub' },
-    h('div', { className: 'bt-app-sub-head' },
+    bare ? null : h('div', { className: 'bt-app-sub-head' },
       h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: onBack }, h(ChevronLeftIcon)),
       h('h3', null, title)),
     children)
+}
+
+function ConnectorBotsSection({ connector, bots, actions, run, readOnly = false }) {
+  const [overrides, setOverrides] = useState({})
+  const seqRef = useRef(0)
+  const queueRef = useRef(Promise.resolve())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => { setOverrides({}) }, [connector.id])
+  if (connector.state !== 'ready') return null
+  const list = Array.isArray(bots) ? bots : []
+  if (list.length === 0) return null
+  const bridged = connector.bridged === true || connector.id === 'x'
+  const eligible = bridged ? list : list.filter(bot => !isLocalAgentBot(bot))
+  if (eligible.length === 0) return null
+  const offFor = Array.isArray(connector.offFor) ? connector.offFor : []
+  const toggleBot = (botId, checked) => {
+    if (readOnly) return
+    const seq = ++seqRef.current
+    setOverrides(cur => ({ ...cur, [botId]: { enabled: checked, seq } }))
+    const connectorId = connector.id
+    const clear = () => {
+      if (!mountedRef.current) return
+      setOverrides((cur) => {
+        if (cur[botId]?.seq !== seq) return cur
+        const next = { ...cur }
+        delete next[botId]
+        return next
+      })
+    }
+    const job = queueRef.current.then(
+      () => run(actions.connectorSet(connectorId, { botId, enabled: checked })),
+      () => run(actions.connectorSet(connectorId, { botId, enabled: checked })),
+    )
+    queueRef.current = job.finally(clear)
+  }
+  return h('section', { className: 'bt-set-section' },
+    h('h3', null, t('Bots')),
+    h('div', { className: 'bt-set-card' },
+      eligible.map((bot) => {
+        const enabled = Object.hasOwn(overrides, bot.id) ? overrides[bot.id].enabled : !offFor.includes(bot.id)
+        return h('div', { key: bot.id, className: 'bt-set-row bt-conn-bot-row' },
+          h(BotAvatar, { bot, size: 24, badge: false, live: false }),
+          h('span', { className: 'bt-conn-bot-info' },
+            h('span', { className: 'bt-conn-bot-name' }, bot.name),
+            bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null),
+          h('span', { className: 'bt-set-control' },
+            h(Switch, {
+              label: bot.name,
+              on: enabled,
+              disabled: readOnly,
+              onChange: checked => toggleBot(bot.id, checked),
+            })))
+      })))
 }
 
 function ConnectedSummary({ apps, count, onClick }) {
@@ -157,16 +235,46 @@ function ConnectedSummary({ apps, count, onClick }) {
     t('{count} connected', { count }), h(ChevronRightIcon))
 }
 
-export function ConnectorsPage({ roster, actions }) {
+function viewFromRoute(route, extra = null) {
+  if (!route) return null
+  if (route === 'connected') return 'connected'
+  if (route === 'custom') return { kind: 'custom', name: extra?.name ?? '', url: extra?.url ?? '' }
+  if (route.startsWith('app:')) return { app: route.slice(4), ...(extra?.initialError ? { initialError: extra.initialError } : {}) }
+  return null
+}
+
+function routeFromView(next) {
+  if (next === null || next === undefined) return null
+  if (next === 'connected') return 'connected'
+  if (next === 'custom' || next?.kind === 'custom') return 'custom'
+  if (next?.app) return `app:${next.app}`
+  return null
+}
+
+// `only`: one app by itself, for the Settings input; what it takes to connect opens in place.
+export function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null }) {
   const readOnly = Boolean(roster?.readOnly)
-  const [query, setQuery] = useState('')
+  const useSettingsRoute = only === null && typeof actions?.openSettings === 'function'
+  const routed = route !== null && route !== ''
   const [category, setCategory] = useState('')
-  const [view, setView] = useState(null)
+  const [localView, setLocalView] = useState(null)
+  const [routeExtra, setRouteExtra] = useState(() => (routed ? peekRouteState(routeStateRef, route) : null))
   const [error, setError] = useState(null)
   const signInPlaces = useRef({})
   const rootRef = useRef(null)
   const savedScroll = useRef(null)
   const scrollIntent = useRef(null)
+  useEffect(() => {
+    if (!routed) {
+      setRouteExtra(null)
+      if (routeStateRef?.current) routeStateRef.current.nav = null
+      return
+    }
+    const next = peekRouteState(routeStateRef, route)
+    if (routeStateRef?.current) routeStateRef.current.nav = null
+    setRouteExtra(prev => next ?? (prev?.route === route ? prev : null))
+  }, [routed, route, routeStateRef])
+  const view = routed ? viewFromRoute(route, routeExtra) : localView
   const scrollBox = () => rootRef.current?.closest?.('.bt-settings-scroll') ?? null
   useLayoutEffect(() => {
     const intent = scrollIntent.current
@@ -185,9 +293,28 @@ export function ConnectorsPage({ roster, actions }) {
     else box.scrollTop = clamped
   }, [view, category])
   const enterView = (next) => {
-    if (view === null) savedScroll.current = scrollBox()?.scrollTop ?? null
+    const targetRoute = routeFromView(next)
+    if (useSettingsRoute && targetRoute) {
+      if (routeStateRef?.current) {
+        if (!routed) routeStateRef.current.scrollTop = scrollBox()?.scrollTop ?? null
+        if (typeof next === 'object' && next !== null && (next.initialError || next.name || next.url)) {
+          routeStateRef.current.nav = {
+            route: targetRoute,
+            at: Date.now(),
+            ...(next.initialError ? { initialError: next.initialError } : {}),
+            ...(next.name ? { name: next.name } : {}),
+            ...(next.url ? { url: next.url } : {}),
+          }
+        } else {
+          routeStateRef.current.nav = null
+        }
+      }
+      actions.openSettings('connectors', targetRoute)
+      return
+    }
+    if (localView === null) savedScroll.current = scrollBox()?.scrollTop ?? null
     scrollIntent.current = { kind: 'top' }
-    setView(next)
+    setLocalView(next)
   }
   const selectCategory = (next) => {
     if (next !== category) scrollIntent.current = { kind: 'top' }
@@ -208,29 +335,44 @@ export function ConnectorsPage({ roster, actions }) {
   const count = accounts.length + connected.filter(app => app.id !== 'mail').length
   const open = (id, initialError = null) => enterView({ app: id, ...(typeof initialError === 'string' && initialError !== '' ? { initialError } : {}) })
   const back = () => {
+    if (routed && useSettingsRoute) {
+      actions.openSettings('connectors')
+      return
+    }
     scrollIntent.current = { kind: 'restore', top: savedScroll.current }
     savedScroll.current = null
-    setView(null)
+    setLocalView(null)
   }
   const banner = error ? h('div', { className: 'bt-connector-error bt-connector-banner', role: 'alert' }, hostText(error)) : null
 
-  if (view?.app === 'mail') {
-    return h(Subview, { title: t('Mailbox'), onBack: back, rootRef }, banner,
-      h('div', { className: 'bt-set-card bt-connectors-card' },
-        accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
-        (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
-        h(MailCatalogRow, { mail, actions, readOnly }),
-        h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
+  const mailCard = () => h('div', { className: 'bt-set-card bt-connectors-card' },
+    accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
+    (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
+    h(MailCatalogRow, { mail, actions, readOnly }),
+    h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly }))
+  if (only !== null && (view?.kind ?? view) !== 'custom') {
+    const app = apps.find(entry => entry.id === only)
+    if (!app) return null
+    return h('div', { ref: rootRef, className: 'bt-app-only' }, banner, only === 'mail' ? mailCard() : h('div', { className: 'bt-set-card bt-connectors-card' },
+      h(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: 'custom', name, url }) })))
   }
+  if (view?.app === 'mail') return h(Subview, { title: t('Mailbox'), onBack: back, rootRef, bare: routed }, banner, mailCard())
   const shown = view?.app ? apps.find(app => app.id === view.app) : null
   if (shown) {
-    return h(Subview, { title: shown.name, onBack: back, rootRef },
-      h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail' }, h(ConnectorRow, { connector: shown, actions, readOnly, initialError: view.initialError ?? null })),
-      shown.about && shown.state !== 'off' ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null)
+    return h(Subview, { title: shown.name, onBack: back, rootRef, bare: routed }, banner,
+      h(ConnectorRow, {
+        connector: shown,
+        actions,
+        readOnly,
+        detail: true,
+        initialError: view.initialError ?? null,
+        onUseLocal: ({ name, url }) => enterView({ kind: 'custom', name, url }),
+      }),
+      h(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run, readOnly }))
   }
   if (view === 'connected') {
     const rows = connected.filter(app => app.id !== 'mail')
-    return h(Subview, { title: t('Connected'), onBack: back, rootRef }, banner,
+    return h(Subview, { title: t('Connected'), onBack: back, rootRef, bare: routed }, banner,
       h('div', { className: 'bt-set-card bt-connectors-card' },
         count === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No connectors connected'))) : null,
         rows.map(app => h(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
@@ -238,55 +380,54 @@ export function ConnectorsPage({ roster, actions }) {
         (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
         h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
   }
-  if (view === 'custom') {
-    return h(Subview, { title: t('Other MCP server'), onBack: back, rootRef }, banner,
-      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run, initialKind: 'url', onCancel: back, readOnly })))
+  if (view === 'custom' || view?.kind === 'custom') {
+    return h(Subview, { title: t('Other MCP server'), onBack: back, rootRef, bare: routed }, banner,
+      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, {
+        key: `${view?.name ?? ''}:${view?.url ?? ''}`,
+        actions,
+        run,
+        initialKind: 'url',
+        initialName: view?.name ?? '',
+        initialUrl: view?.url ?? '',
+        onCancel: back,
+        readOnly,
+      })))
   }
 
   const inCategory = id => apps.filter(app => app.category === id)
-  const searching = query.trim() !== ''
-  const found = apps.filter(app => (category === '' || app.category === category) && matches(query.trim(), app.name, app.about ?? ''))
   let body
-  if (searching || category !== '') {
-    body = found.length === 0
-      ? h('p', { className: 'bt-app-empty' }, t('Nothing matches'))
-      : h(Grid, { apps: found, actions, open, signInPlaces, readOnly })
+  if (category !== '') {
+    body = h(Grid, { apps: inCategory(category), actions, open, signInPlaces, readOnly })
   } else {
     const featured = FEATURED.map(id => apps.find(app => app.id === id)).filter(Boolean)
+    // A recommended app is not listed a second time under its category.
+    const rest = id => inCategory(id).filter(app => !featured.includes(app))
     body = [
       h(Section, { key: 'featured', place: 'featured', signInPlaces, readOnly, title: t('Recommended'), apps: featured, actions, open, tour: 'conn-grid' }),
-      ...CATEGORIES.map(([id, label]) => h(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: inCategory(id), actions, open, onAll: () => selectCategory(id) })),
+      ...CATEGORIES.map(([id, label]) => h(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: rest(id), actions, open, onAll: () => selectCategory(id) })),
       // An added server has no catalog category. Without its own section a new OAuth
       // entry, which stays off until its sign-in finishes, would be on neither the
-      // default page nor Connected, leaving Connect and Remove reachable by search only.
+      // default page nor Connected, leaving Connect and Remove out of reach.
       h(Section, { key: 'custom', place: 'custom', signInPlaces, readOnly, title: t('Other MCP server'), apps: inCategory('custom'), actions, open, onAll: () => selectCategory('custom') }),
     ]
   }
   return h('div', { ref: rootRef, className: 'bt-apps' },
     banner,
-    h('div', { className: 'bt-app-bar', 'data-tour': 'conn-search' },
-      h('label', { className: 'bt-app-search' },
-        h(SearchIcon),
-        h('input', { type: 'search', 'aria-label': t('Search connectors'), placeholder: t('Search connectors'), value: query, onChange: e => setQuery(e.target.value) })),
-      h('button', { type: 'button', className: 'bt-app-pill', disabled: readOnly, onClick: () => { if (!readOnly) enterView('custom') } }, h(PlusIcon), t('Custom')),
-      h(ConnectedSummary, { apps: marks, count, onClick: () => enterView('connected') })),
-    h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
-      [['', 'All'], ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => selectCategory(id) }, t(label)))),
+    h('div', { className: 'bt-app-bar' },
+      h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
+        [['', 'All'], ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => selectCategory(id) }, t(label)))),
+      h('div', { className: 'bt-app-bar-end' },
+        h(ConnectedSummary, { apps: marks, count, onClick: () => enterView('connected') }),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'conn-custom', disabled: readOnly, onClick: () => { if (!readOnly) enterView('custom') } }, h(PlusIcon), t('Custom')))),
     body)
 }
 
 export const CONNECTORS_PAGE_CSS = `
 .bt-apps{display:flex;flex-direction:column;gap:14px;container-type:inline-size}
-.bt-app-bar{display:flex;align-items:center;gap:8px}
-.bt-app-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-3);cursor:text}
-.bt-app-search:focus-within{border-color:var(--bt-line-2)}
-.bt-app-search svg{flex:none;width:15px;height:15px}
-.bt-app-search input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px}
-.bt-app-search input::-webkit-search-cancel-button{display:none}
-.bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
-.bt-app-pill:hover,.bt-app-summary:hover{background:var(--bt-hover)}
-.bt-app-pill svg{width:14px;height:14px}
-.bt-app-summary{padding:0 10px 0 6px;border-color:transparent;background:none;color:var(--bt-ink-2)}
+.bt-app-bar{display:flex;align-items:center;gap:8px 16px}
+.bt-app-bar-end{flex:none;display:flex;align-items:center;gap:8px;margin-left:auto}
+.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
+.bt-app-summary:hover{background:var(--bt-hover)}
 .bt-app-summary svg{width:12px;height:12px}
 .bt-app-stack{display:inline-flex}
 .bt-app-stack .bt-app-icon{border-radius:6px;box-shadow:0 0 0 1.5px var(--bt-main)}
@@ -331,11 +472,40 @@ export const CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-app-sub{display:flex;flex-direction:column;gap:12px}
+.bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.bt-app-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-conn-detail{display:flex;flex-direction:column;gap:16px}
+.bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
+.bt-conn-hero-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:44px;height:44px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-card-shadow);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
+.bt-conn-hero-icon svg{width:24px;height:24px;transition:filter .3s ease,opacity .3s ease}
+.bt-conn-hero:not([data-state=ready]) .bt-conn-hero-icon svg{filter:grayscale(1);opacity:.6}
+.bt-conn-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-conn-hero-head{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-conn-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-about{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-conn-hero-meta{display:flex;align-items:center;gap:6px;margin-top:2px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-conn-hero-meta[data-state=ready]{color:var(--bt-ink-2)}
+.bt-conn-hero-meta[data-state=error]{color:var(--bt-danger)}
+.bt-conn-hero-status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-meta[data-state=error] .bt-conn-hero-status{white-space:normal}
+.bt-conn-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-conn-dot[data-state=ready]{background:var(--bt-green)}
+.bt-conn-dot[data-state=error]{background:var(--bt-danger)}
+.bt-conn-dot[data-state=needs-sign-in],.bt-conn-dot[data-state=needs-client]{background:var(--bt-star)}
+.bt-conn-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
+.bt-conn-dot[data-state=connecting]{background:var(--bt-accent);animation:bt-conn-breathe 1.4s ease-in-out infinite}
+@keyframes bt-conn-breathe{50%{opacity:.35}}
+.bt-conn-hero-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+@container (max-width:460px){.bt-conn-hero{flex-wrap:wrap}.bt-conn-hero-actions{flex-basis:100%;justify-content:flex-end;padding-top:4px}}
+.bt-conn-panel-card .bt-connector-form{padding:14px 16px}
+.bt-conn-panel-card .bt-connector-device-panel{gap:10px}
+.bt-conn-panel-card .bt-connector-code{font-size:17px;line-height:22px;padding:6px 14px}
+.bt-conn-error{padding:10px 14px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:17px}
+.bt-conn-bot-row{gap:12px;flex-direction:row;align-items:center}
+.bt-conn-bot-info{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+.bt-conn-bot-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
-[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done{animation:none}}
+[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after,[data-bt-effects=off] .bt-conn-dot{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done,.bt-conn-dot{animation:none}}
 `
