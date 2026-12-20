@@ -8,6 +8,7 @@ import {
   ALLOWLIST_PATH,
   compareAscii,
   isEntrypoint,
+  parseNumericFlag,
   parseShardSpec,
   readForceExitAllowlist,
   runScopedTestBatches,
@@ -71,17 +72,17 @@ export function parseCliArgs(argv) {
     } else if (arg.startsWith('--test-shard=')) {
       shard = parseShardSpec(arg.slice('--test-shard='.length))
     } else if (arg === '--concurrency' || arg === '--test-concurrency') {
-      concurrency = Number(argv[++i])
+      concurrency = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--concurrency=')) {
-      concurrency = Number(arg.slice('--concurrency='.length))
+      concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
     } else if (arg.startsWith('--test-concurrency=')) {
-      concurrency = Number(arg.slice('--test-concurrency='.length))
+      concurrency = parseNumericFlag(arg.slice('--test-concurrency='.length))
     } else if (arg === '--timeout' || arg === '--test-timeout') {
-      timeoutMs = Number(argv[++i])
+      timeoutMs = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--timeout=')) {
-      timeoutMs = Number(arg.slice('--timeout='.length))
+      timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
     } else if (arg.startsWith('--test-timeout=')) {
-      timeoutMs = Number(arg.slice('--test-timeout='.length))
+      timeoutMs = parseNumericFlag(arg.slice('--test-timeout='.length))
     } else if (arg.startsWith('-')) {
       extraArgs.push(arg)
     } else {

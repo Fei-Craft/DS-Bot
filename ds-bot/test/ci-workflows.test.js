@@ -259,7 +259,17 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(testWf.jobs['test-smoke']['runs-on'], 'ubuntu-latest')
     const smokeRunStep = testWf.jobs['test-smoke'].steps.find((s) => String(s.run || '').includes('dev/smoke.mjs'))
     assert.ok(smokeRunStep, 'test-smoke must invoke ds-bot/dev/smoke.mjs')
-    const smokeStopStep = testWf.jobs['test-smoke'].steps.find((s) => String(s.run || '').includes('dev/bench.sh') && String(s.run || '').includes('stop'))
+    const smokeDumpIndex = testWf.jobs['test-smoke'].steps.findIndex((s) => s.name === 'Dump mock-LLM smoke logs on failure')
+    const smokeStopIndex = testWf.jobs['test-smoke'].steps.findIndex((s) => String(s.run || '').includes('dev/bench.sh') && String(s.run || '').includes('stop'))
+    assert.ok(smokeDumpIndex !== -1, 'test-smoke must dump bench logs on failure')
+    const smokeDumpStep = testWf.jobs['test-smoke'].steps[smokeDumpIndex]
+    assert.equal(smokeDumpStep?.if, 'failure()', 'test-smoke log dump step must run on failure()')
+    assert.match(String(smokeDumpStep?.run || ''), /web\.log/u)
+    assert.match(String(smokeDumpStep?.run || ''), /mock\.out/u)
+    assert.match(String(smokeDumpStep?.run || ''), /mock\.jsonl/u)
+    assert.match(String(smokeDumpStep?.run || ''), /token=/u, 'test-smoke log dump step must redact token= lines')
+    assert.ok(smokeStopIndex > smokeDumpIndex, 'test-smoke log dump step must run before Stop mock-LLM bench')
+    const smokeStopStep = testWf.jobs['test-smoke'].steps[smokeStopIndex]
     assert.equal(smokeStopStep?.if, 'always()', 'test-smoke must stop bench processes in an always() cleanup step')
     assert.ok(testWf.jobs['test-windows'])
     assert.equal(testWf.jobs['test-windows']['runs-on'], 'windows-latest')

@@ -375,6 +375,22 @@ jobs:
           set -euo pipefail
           dev/bench.sh smoke 3096 8796 reset
           node dev/smoke.mjs smoke 3096
+      - name: Dump mock-LLM smoke logs on failure
+        if: failure()
+        run: |
+          BENCH_DIR="../.dsh-test-smoke"
+          for log_file in web.log mock.out; do
+            if [ -f "$BENCH_DIR/$log_file" ]; then
+              echo "::group::${log_file} (tail -100, redacted)"
+              tail -n 100 "$BENCH_DIR/$log_file" | grep -vE 'token=|Authorization:|Bearer ' || true
+              echo "::endgroup::"
+            fi
+          done
+          if [ -f "$BENCH_DIR/mock.jsonl" ]; then
+            echo "::group::mock.jsonl (tail -20, redacted)"
+            tail -n 20 "$BENCH_DIR/mock.jsonl" | grep -vE 'token=|Authorization:|Bearer ' || true
+            echo "::endgroup::"
+          fi
       - name: Stop mock-LLM bench
         if: always()
         run: dev/bench.sh smoke 3096 8796 stop || true

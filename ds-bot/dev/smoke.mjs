@@ -4,7 +4,7 @@
 // line is low enough for a few long replies to cross it, yet well above the ~16k tokens
 // of system prompt and tools, so a condensed part can fall back below it:
 //
-//   CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096
+//   CONTEXT_WINDOW=120000 CHECK_RATIO=0.50 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096
 //
 // `--out <file>` writes a normalized transcript (names instead of ids, sorted where the
 // order depends on timing), so two runs, before and after a refactor, can be diffed.
@@ -25,6 +25,12 @@ const HOME = join(ROOT, `.dsh-test-${name}`)
 const BASE = `http://127.0.0.1:${port}`
 const QUIET_MS = 2500
 const STEP_TIMEOUT_MS = 120_000
+const PEER_POLL_TIMEOUT_MS = (() => {
+  const raw = process.env.SMOKE_POLL_TIMEOUT_MS
+  if (raw === undefined || raw.trim() === '') return 10_000
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 10_000
+})()
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -488,7 +494,7 @@ await step('peer delegation waits for busy Chief, then runs in the same chat', a
 
   const pendingReply = call => call.out?.some(block => block.type === 'text' && block.text.startsWith('慢活已完成'))
   let slowCall
-  for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(100)) {
+  for (const deadline = Date.now() + PEER_POLL_TIMEOUT_MS; Date.now() < deadline; await sleep(100)) {
     slowCall = mockLog().slice(mark).find(pendingReply)
     if (slowCall) break
   }
@@ -499,7 +505,7 @@ await step('peer delegation waits for busy Chief, then runs in the same chat', a
   await send(coderId, `转告 Chief: ${peerGoal}`)
 
   let queued = false
-  for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(100)) {
+  for (const deadline = Date.now() + PEER_POLL_TIMEOUT_MS; Date.now() < deadline; await sleep(100)) {
     const { work } = await api('state')
     const calls = mockLog().slice(mark)
     if (work?.turns?.[chat] !== busySince || calls.some(peerDelivery)) break

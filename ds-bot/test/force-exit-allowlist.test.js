@@ -162,6 +162,11 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   assert.equal(parsed.timeoutMs, 5000)
   assert.deepEqual(parsed.explicitFiles, ['test/session-pool.test.js'])
 
+  assert.throws(() => parseCliArgs(['--timeout=']), /Invalid timeout: NaN/u)
+  assert.throws(() => parseCliArgs(['--timeout', '   ']), /Invalid timeout: NaN/u)
+  assert.throws(() => parseCliArgs(['--concurrency=']), /Invalid concurrency: NaN/u)
+  assert.throws(() => parseCliArgs(['--concurrency', '   ']), /Invalid concurrency: NaN/u)
+
   const externalPath = resolve(tmpdir(), 'dsb-outside-root.test.mjs')
   assert.equal(normalizeTestPath(externalPath), externalPath)
 })

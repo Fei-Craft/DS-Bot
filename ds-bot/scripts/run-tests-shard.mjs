@@ -107,6 +107,11 @@ export function splitByForceExitAllowlist(files, allowlist, { strict = false } =
   return { clean, allowlisted }
 }
 
+export function parseNumericFlag(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return Number.NaN
+  return Number(raw)
+}
+
 export function parseCliArgs(argv, env = process.env) {
   let shardRaw = env.TEST_SHARD || ''
   let concurrency = DEFAULT_CONCURRENCY
@@ -130,13 +135,13 @@ export function parseCliArgs(argv, env = process.env) {
     } else if (arg.startsWith('--shard=')) {
       shardRaw = arg.slice('--shard='.length)
     } else if (arg === '--concurrency') {
-      concurrency = Number(argv[++i])
+      concurrency = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--concurrency=')) {
-      concurrency = Number(arg.slice('--concurrency='.length))
+      concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
     } else if (arg === '--timeout') {
-      timeoutMs = Number(argv[++i])
+      timeoutMs = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--timeout=')) {
-      timeoutMs = Number(arg.slice('--timeout='.length))
+      timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
     } else {
       throw new Error(`Unknown option: ${arg}`)
     }

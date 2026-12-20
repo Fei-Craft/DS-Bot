@@ -47,6 +47,11 @@ export function splitByForceExitAllowlist(files, allowlist, { strict = false } =
   return { clean, allowlisted }
 }
 
+function parseNumericFlag(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return Number.NaN
+  return Number(raw)
+}
+
 export function parseCliArgs(argv) {
   let strict = false
   let timeoutMs = DEFAULT_TIMEOUT_MS
@@ -65,18 +70,18 @@ export function parseCliArgs(argv) {
       strict = true
     } else if (arg === '--list') {
       listOnly = true
-    } else if (arg === '--timeout') {
-      timeoutMs = Number(argv[++i])
+    } else if (arg === '--timeout' || arg === '--test-timeout') {
+      timeoutMs = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--timeout=')) {
-      timeoutMs = Number(arg.slice('--timeout='.length))
+      timeoutMs = parseNumericFlag(arg.slice('--timeout='.length))
     } else if (arg.startsWith('--test-timeout=')) {
-      timeoutMs = Number(arg.slice('--test-timeout='.length))
-    } else if (arg === '--concurrency') {
-      concurrency = Number(argv[++i])
+      timeoutMs = parseNumericFlag(arg.slice('--test-timeout='.length))
+    } else if (arg === '--concurrency' || arg === '--test-concurrency') {
+      concurrency = parseNumericFlag(argv[++i])
     } else if (arg.startsWith('--concurrency=')) {
-      concurrency = Number(arg.slice('--concurrency='.length))
+      concurrency = parseNumericFlag(arg.slice('--concurrency='.length))
     } else if (arg.startsWith('--test-concurrency=')) {
-      concurrency = Number(arg.slice('--test-concurrency='.length))
+      concurrency = parseNumericFlag(arg.slice('--test-concurrency='.length))
     } else if (arg.startsWith('-')) {
       extraArgs.push(arg)
     } else {
