@@ -9,6 +9,7 @@ import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { settingsOwnsKeyboard } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { coversConversation } from './overlay-visibility.js'
 import { SettingsDialog, preloadSettingsDialog } from './settings-entry-lazy.js'
 import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from './retryable-lazy.js'
 import { useSideAppWindow } from './side-app-window-state.js'
@@ -24,7 +25,7 @@ const useDefaultSidebarPref = () => 'open'
 const useDefaultFalse = () => false
 const useDefaultNull = () => null
 
-export const coversConversation = ui => Boolean(ui.newChat) || ui.inbox === true
+export { coversConversation }
 
 function lazyOverlay(load, exportName, chunkPattern) {
   return createRetryableLazy(createChunkLoader(load, chunkPattern), mod => mod[exportName])

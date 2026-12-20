@@ -9,7 +9,6 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { SidebarIcon } from '../../../ds-bot/src/client/icons.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
-import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
 import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -22,6 +21,7 @@ import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar
 import { ChatErrorBoundary } from './error-boundary.js'
 import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
+import { coversConversation } from './overlay-visibility.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
@@ -43,6 +43,12 @@ const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.ShortcutsDialog,
 )
+const LazyOverlays = createRetryableLazy(
+  createChunkLoader(() => import('./overlays-lazy.js'), /\/overlays-lazy(?:-[^/?#]+)?\.js(?:$|[?#])/i),
+  mod => mod.Overlays,
+)
+export const preloadOverlays = () => LazyOverlays.preload()
+
 // The Side App window's half of the team window, kept out of the cold-start bundle.
 const LazySideAppCoordinator = createRetryableLazy(
   createChunkLoader(() => import('./side-app-coordinator.js'), /\/side-app-coordinator(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -1058,8 +1064,11 @@ export function App({ initialTeam } = {}) {
       : (inClassicMode
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
+  h(Contain, { onError: (error) => {
+    if (!LazyOverlays.isLoaded()) LazyOverlays.reset()
+    closeOverlays(error)
+  } }, h(Suspense, { fallback: null }, h(LazyOverlays, { ...views, workspace, dshBridgeProps }))),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, workspace, dshBridgeProps }),
     h(DeepSeekSignIn, views),
     shortcutsOpen ? h(Suspense, { fallback: null }, h(LazyShortcutsDialog, {
       open: shortcutsOpen,
