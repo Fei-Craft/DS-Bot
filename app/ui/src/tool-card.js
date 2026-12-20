@@ -278,7 +278,7 @@ function ToolCallBranch({
     'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
     'data-bt-call-id': callId || undefined,
   }
-  const notice = isMcpToolCall(block) ? h(McpToolWait, { block, sessionId, useWork }) : null
+  const notice = isMcpToolCall(block) ? h(McpToolWait, { block, sessionId, botId, turn: effectiveTurn, useWork }) : null
   if (subCalls.length === 0) return h('div', anchor, card, inlineApprovalNode, notice)
   return h('div', anchor,
     card,
