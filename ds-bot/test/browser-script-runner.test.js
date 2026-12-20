@@ -275,3 +275,74 @@ test('workerReadAllowArgs resolves transitive QuickJS deps (@jitl/quickjs-ffi-ty
     assert.equal(res.stdout, 'ffi-types-ok')
   }
 })
+
+test('findEnclosingPackageJson and workerReadAllowArgs skip dual-package dist/esm/package.json marker stubs and read parent manifest dependencies', async (t) => {
+  const { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { findEnclosingPackageJson, workerReadAllowArgs } = await import('../src/host/sandbox-permission.js')
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-pnpm-dual-pkg-stub-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const fakeDsBot = join(root, 'workspace', 'ds-bot')
+  const coreStorePkg = join(root, '.pnpm', 'quickjs-emscripten-core@0.32.0', 'node_modules', 'quickjs-emscripten-core')
+  const coreStoreJitl = join(root, '.pnpm', 'quickjs-emscripten-core@0.32.0', 'node_modules', '@jitl')
+  const ffiStoreNodeModules = join(root, '.pnpm', '@jitl+quickjs-ffi-types@0.32.0', 'node_modules')
+  const ffiStorePkg = join(ffiStoreNodeModules, '@jitl', 'quickjs-ffi-types')
+
+  mkdirSync(join(fakeDsBot, 'node_modules'), { recursive: true })
+  mkdirSync(join(coreStorePkg, 'dist', 'esm'), { recursive: true })
+  mkdirSync(coreStoreJitl, { recursive: true })
+  mkdirSync(join(ffiStorePkg, 'dist'), { recursive: true })
+
+  writeFileSync(join(fakeDsBot, 'package.json'), JSON.stringify({
+    name: 'ds-bot-fixture',
+    type: 'module',
+    dependencies: { 'quickjs-emscripten-core': '0.32.0' },
+  }))
+  writeFileSync(join(coreStorePkg, 'package.json'), JSON.stringify({
+    name: 'quickjs-emscripten-core',
+    exports: { '.': { import: './dist/esm/index.js', default: './dist/esm/index.js' } },
+    dependencies: { '@jitl/quickjs-ffi-types': '0.32.0' },
+  }))
+  // Dual-package subdirectory marker stub with only {"type":"module"} (no name or dependencies).
+  writeFileSync(join(coreStorePkg, 'dist', 'esm', 'package.json'), JSON.stringify({ type: 'module' }))
+  writeFileSync(join(coreStorePkg, 'dist', 'esm', 'index.js'), "export const ok = true\n")
+  writeFileSync(join(ffiStorePkg, 'package.json'), JSON.stringify({
+    name: '@jitl/quickjs-ffi-types',
+    type: 'module',
+    exports: { '.': { import: './dist/index.mjs' } },
+  }))
+  writeFileSync(join(ffiStorePkg, 'dist', 'index.mjs'), "export const FFI_MARKER = 'stub-skip-ok'\n")
+
+  symlinkSync(coreStorePkg, join(fakeDsBot, 'node_modules', 'quickjs-emscripten-core'), 'junction')
+  symlinkSync(ffiStorePkg, join(coreStoreJitl, 'quickjs-ffi-types'), 'junction')
+
+  assert.equal(
+    findEnclosingPackageJson(join(coreStorePkg, 'dist', 'esm', 'index.js')),
+    join(coreStorePkg, 'package.json'),
+    'findEnclosingPackageJson must skip dist/esm/package.json stub and return parent manifest',
+  )
+
+  // Bounded at node_modules: if only a stub exists below node_modules, do not climb out into ancestor package.json.
+  const stubOnlyDir = join(fakeDsBot, 'node_modules', 'stub-only', 'dist', 'esm')
+  mkdirSync(stubOnlyDir, { recursive: true })
+  writeFileSync(join(stubOnlyDir, 'package.json'), JSON.stringify({ type: 'module' }))
+  writeFileSync(join(stubOnlyDir, 'index.js'), 'export const x = 1\n')
+  assert.equal(
+    findEnclosingPackageJson(join(stubOnlyDir, 'index.js')),
+    join(stubOnlyDir, 'package.json'),
+    'findEnclosingPackageJson must stop at node_modules and fall back cleanly instead of climbing to workspace package.json',
+  )
+
+  const allowArgs = workerReadAllowArgs({
+    rootDir: fakeDsBot,
+    packages: ['quickjs-emscripten-core'],
+  })
+  const realFfiNodeModules = realpathSync(ffiStoreNodeModules)
+  assert.ok(
+    allowArgs.includes(`--allow-fs-read=${realFfiNodeModules}`),
+    `expected workerReadAllowArgs to skip dist/esm/package.json stub and include --allow-fs-read=${realFfiNodeModules}, got ${JSON.stringify(allowArgs)}`,
+  )
+})

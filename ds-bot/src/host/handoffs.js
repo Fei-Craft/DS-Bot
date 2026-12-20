@@ -242,7 +242,7 @@ export function install(rt) {
   const hasCoordDb = () => rt.coordDb != null && !rt.coordDb.isClosed?.()
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (hasCoordDb() ? rt.coordDb : null))
   const hasExistingCoordDb = () => existingCoordDb() !== null
-  const writableCoordDb = () => hasCoordDb() && rt.coordDb.readonly !== true && writes()
+  const writableCoordDb = () => !disposed && hasCoordDb() && rt.coordDb.readonly !== true && writes()
 
   // Bounded LRU in-memory cache of full result bodies written during this process lifetime
   // (resultText() transparently falls back to <home>/handoff-results/<id>.txt on eviction),
@@ -1818,7 +1818,7 @@ export function install(rt) {
   // `extra.skipResultWrite: true` so `closeWork` records `unbackedWhole` without re-blocking on
   // a second synchronous `keepResult()`.
   function closeWork(id, name, text, extra = {}) {
-    if (!writableCoordDb()) return undefined
+    if (disposed || !writableCoordDb()) return undefined
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
     const body = String(text ?? '')
@@ -1833,6 +1833,7 @@ export function install(rt) {
     } else {
       file = keepResult(work.workId, body)
     }
+    if (disposed || !writableCoordDb()) return undefined
     if (body.length > TEXT_KEPT) {
       try { rt.coordDb.updateApiMeta?.(work.workId, { resultLength: body.length }) } catch {}
     }
@@ -1870,6 +1871,7 @@ export function install(rt) {
         },
       }
     }
+    if (disposed || !writableCoordDb()) return undefined
     const res = rt.coordDb.settleWork({
       workId: work.workId,
       outcome,
@@ -1890,7 +1892,7 @@ export function install(rt) {
   }
 
   async function closeWorkAsync(id, name, text, extra = {}) {
-    if (!writableCoordDb()) return undefined
+    if (disposed || !writableCoordDb()) return undefined
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
     const body = String(text ?? '')
@@ -1898,6 +1900,10 @@ export function install(rt) {
     let stagedRef
     if (attemptedAsyncWrite) {
       stagedRef = await keepResultAsync(work.workId, body, { stage: true })
+    }
+    if (disposed || !writableCoordDb()) {
+      if (stagedRef !== undefined) void discardStagedResultFile(work.workId, stagedRef)
+      return undefined
     }
     try {
       const parentWorkId = closeWork(work.workId, name, body, {

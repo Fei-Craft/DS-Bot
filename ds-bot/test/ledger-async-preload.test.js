@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
 import { createApiRoutes } from '../src/host/api/routes.js'
+import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { install as installDelivery } from '../src/host/delivery.js'
 import { install as installGroups } from '../src/host/groups.js'
 import { install as installHandoffs } from '../src/host/handoffs.js'
@@ -1126,5 +1127,339 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
     await delay(30)
     await rt.ledger.flush(book)
     assert.equal(existsSync(file), false, 'supersedeRoomLedgerLine must not resurrect dropped group book after deleteRoom')
+  }
+})
+
+test('deliverRoomReport bails out on dispose/readOnly/closed coordDb across openAsync without falling through to rt.deliver, and marks mid-openAsync group deletion as stopped', async (t) => {
+  const home = makeTempHome(t, 'dsb-room-report-r1-')
+
+  // 1. Dispose / readOnly / closed coordDb across openAsync must NOT settle SQLite or fall through to rt.deliver().
+  for (const mode of ['dispose', 'readOnly', 'closedDb']) {
+    const subHome = join(home, `guard-${mode}`)
+    const db = openCoordinationDb({ home: subHome })
+    t.after(() => { try { db.close() } catch {} })
+    const room = { id: 'r1', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+    writeBookFile(subHome, 'group-r1', [{ seq: 1, who: 'Beta', botId: 'b', text: 'done', time: Date.now() }])
+
+    let disposed = false
+    let readOnlyReason
+    const deliverCalls = []
+    const kickCalls = []
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: { r1: room },
+      exchanges: [],
+      works: {},
+    }
+    const rt = {
+      home: subHome,
+      coordDb: db,
+      state,
+      roomInbox: new Map(),
+      live: new Map(),
+      deletingRooms: new Set(),
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => readOnlyReason,
+      warn: () => {},
+      deliver: async (args) => { deliverCalls.push(args); return { ok: true } },
+      kickScheduler: async (args) => { kickCalls.push(args) },
+    }
+    installLedger(rt)
+
+    const origOpenAsync = rt.ledger.openAsync
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    rt.ledger.openAsync = async (book) => {
+      entered.resolve()
+      await gate.promise
+      return origOpenAsync(book)
+    }
+
+    const reports = createRoomReports(rt, {
+      hasActiveRoomCalls: () => false,
+      exitMemberRoomCalls: () => {},
+      activeInRoom: () => false,
+      runningRound: () => undefined,
+      isFinalizing: () => false,
+      isDisposed: () => disposed,
+      laterPostsOf: () => [],
+      bookOf: id => `group-${id}`,
+      ensureRoomLog: () => {},
+      rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+      saveSoon: () => {},
+      nextRoomSeq: () => 1,
+    })
+
+    const opened = reports.openRoomReportCall(room, { id: `rep-${mode}`, botId: 'a', name: 'Alpha', fromSeq: 1 })
+    assert.ok(opened)
+
+    const deliverPromise = reports.deliverRoomReport(room, opened)
+    await entered.promise
+    if (mode === 'dispose') disposed = true
+    else if (mode === 'readOnly') readOnlyReason = 'lost-lease'
+    else if (mode === 'closedDb') db.close()
+
+    gate.resolve()
+    await deliverPromise
+
+    assert.deepEqual(deliverCalls, [], `mode=${mode}: must never fall through to legacy rt.deliver()`)
+    assert.deepEqual(kickCalls, [], `mode=${mode}: must not kickScheduler after ${mode}`)
+    if (mode !== 'closedDb') {
+      assert.equal(db.getWork(opened.workId)?.status, 'waiting', `mode=${mode}: must not settle SQLite work after ${mode}`)
+    }
+  }
+
+  // 2. Group deletion detected after await openAsync must set deleted = true and settle as stopped (not done)
+  //    on BOTH the SQLite kickScheduler path and the non-kickScheduler coordDb fallback path.
+  for (const withScheduler of [true, false]) {
+    const subHome = join(home, `deleted-mid-open-${withScheduler ? 'sched' : 'fallback'}`)
+    const db = openCoordinationDb({ home: subHome })
+    t.after(() => { try { db.close() } catch {} })
+    const room = { id: 'r-del', name: 'Ephemeral', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+    writeBookFile(subHome, 'group-r-del', [{ seq: 1, who: 'Beta', botId: 'b', text: 'partial', time: Date.now() }])
+
+    const deletingRooms = new Set()
+    const deliverCalls = []
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: { 'r-del': room },
+      exchanges: [],
+      works: {},
+    }
+    const rt = {
+      home: subHome,
+      coordDb: db,
+      state,
+      roomInbox: new Map(),
+      live: new Map(),
+      deletingRooms,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      warn: () => {},
+      deliver: async (args) => { deliverCalls.push(args); return { ok: true } },
+      ...(withScheduler ? { kickScheduler: async () => {} } : {}),
+    }
+    installLedger(rt)
+
+    const origOpenAsync = rt.ledger.openAsync
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    rt.ledger.openAsync = async (book) => {
+      entered.resolve()
+      await gate.promise
+      return origOpenAsync(book)
+    }
+
+    const reports = createRoomReports(rt, {
+      hasActiveRoomCalls: () => false,
+      exitMemberRoomCalls: () => {},
+      activeInRoom: () => false,
+      runningRound: () => undefined,
+      isFinalizing: () => false,
+      isDisposed: () => false,
+      laterPostsOf: () => [],
+      bookOf: id => `group-${id}`,
+      ensureRoomLog: () => {},
+      rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+      saveSoon: () => {},
+      nextRoomSeq: () => 1,
+    })
+
+    const opened = reports.openRoomReportCall(room, { id: `rep-del-${withScheduler}`, botId: 'a', name: 'Alpha', fromSeq: 1 })
+    const p = reports.deliverRoomReport(room, opened)
+    await entered.promise
+    // Group deletion begins while openAsync is in flight.
+    deletingRooms.add('r-del')
+    gate.resolve()
+    await p
+
+    const settled = db.getWork(opened.workId)
+    assert.equal(settled?.status, 'stopped', `withScheduler=${withScheduler}: group deleted mid-openAsync must settle as stopped, not done`)
+    assert.match(String(settled?.resultSummary ?? ''), /was deleted before it finished/)
+    if (!withScheduler) {
+      assert.equal(deliverCalls.length, 1)
+    }
+  }
+
+  // 3. settleRoomReports stops mid-loop when disposed flips during the first deliverRoomReport's openAsync.
+  {
+    const subHome = join(home, 'settle-mid-loop-dispose')
+    const db = openCoordinationDb({ home: subHome })
+    t.after(() => { try { db.close() } catch {} })
+    const room = { id: 'r-loop', name: 'LoopRoom', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+    writeBookFile(subHome, 'group-r-loop', [{ seq: 1, who: 'Beta', botId: 'b', text: 'done', time: Date.now() }])
+
+    let disposed = false
+    let openCalls = 0
+    const deliverCalls = []
+    const kickCalls = []
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: { 'r-loop': room },
+      exchanges: [],
+      works: {},
+    }
+    const rt = {
+      home: subHome,
+      coordDb: db,
+      state,
+      roomInbox: new Map(),
+      live: new Map(),
+      deletingRooms: new Set(),
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      warn: () => {},
+      deliver: async (args) => { deliverCalls.push(args); return { ok: true } },
+      kickScheduler: async (args) => { kickCalls.push(args) },
+    }
+    installLedger(rt)
+
+    const origOpenAsync = rt.ledger.openAsync
+    rt.ledger.openAsync = async (book) => {
+      openCalls += 1
+      disposed = true
+      return origOpenAsync(book)
+    }
+
+    const reports = createRoomReports(rt, {
+      hasActiveRoomCalls: () => false,
+      exitMemberRoomCalls: () => {},
+      activeInRoom: () => false,
+      runningRound: () => undefined,
+      isFinalizing: () => false,
+      isDisposed: () => disposed,
+      laterPostsOf: () => [],
+      bookOf: id => `group-${id}`,
+      ensureRoomLog: () => {},
+      rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+      saveSoon: () => {},
+      nextRoomSeq: () => 1,
+    })
+
+    const r1 = reports.openRoomReportCall(room, { id: 'rep-loop-1', botId: 'a', name: 'Alpha', fromSeq: 1 })
+    const r2 = reports.openRoomReportCall(room, { id: 'rep-loop-2', botId: 'a', name: 'Alpha', fromSeq: 1 })
+    await reports.settleRoomReports(room.id)
+
+    assert.equal(openCalls, 1, 'settleRoomReports must stop iterating ready reports once disposed flips')
+    assert.deepEqual(deliverCalls, [])
+    assert.deepEqual(kickCalls, [])
+    assert.equal(db.getWork(r1.workId)?.status, 'waiting')
+    assert.equal(db.getWork(r2.workId)?.status, 'waiting')
+  }
+})
+
+test('ingestEvent refuses appending to shared team ledger if target Bot switches to private: true during openAsync', async (t) => {
+  const home = makeTempHome(t, 'dsb-ingest-privacy-race-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+
+  const now = new Date()
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+  const sharedBook = `events-${ym}`
+
+  for (const allowPrivateAfterFlip of [false, true]) {
+    const subHome = join(home, allowPrivateAfterFlip ? 'auth-private' : 'unauth-private')
+    const state = {
+      bots: {
+        b1: { id: 'b1', name: 'TargetBot', sessionId: 'sess-b1', private: false },
+      },
+      rooms: {},
+      exchanges: [],
+      works: {},
+    }
+    const rt = {
+      ctx,
+      home: subHome,
+      readOnly: () => undefined,
+      warn: () => {},
+      state,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      save: async () => {},
+      load: async () => {},
+    }
+    installLedger(rt)
+
+    const origOpenAsync = rt.ledger.openAsync
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    rt.ledger.openAsync = async (book) => {
+      if (book === sharedBook) {
+        entered.resolve()
+        await gate.promise
+      }
+      return origOpenAsync(book)
+    }
+
+    const routes = createApiRoutes(rt, {
+      auth: { listTokens: () => [], reloadTokensAsync: async () => {} },
+      emitGlobal: () => {},
+    })
+    t.after(() => routes.dispose())
+
+    const principal = {
+      keyId: 'k1',
+      name: 'Webhook',
+      scopes: ['event:ingest'],
+      hasScope: () => true,
+      canAccessBot: (id) => {
+        const bot = state.bots[id]
+        if (!bot) return false
+        return bot.private === true ? allowPrivateAfterFlip : true
+      },
+      assertBotAccess: (id) => {
+        const bot = state.bots[id]
+        if (!bot) return { ok: false, status: 404, code: 'bot/not-found', message: 'Bot not found' }
+        if (bot.private === true && !allowPrivateAfterFlip) {
+          return { ok: false, status: 404, code: 'bot/not-found', message: 'Bot not found' }
+        }
+        return { ok: true, bot }
+      },
+    }
+
+    const ingestPromise = routes.service.ingestEvent(principal, {
+      source: 'github',
+      type: 'issue.opened',
+      eventId: `evt-priv-${allowPrivateAfterFlip}`,
+      title: 'Sensitive issue',
+      botId: 'b1',
+    })
+    await entered.promise
+    // Bot flips to private while openAsync(sharedBook) is awaiting.
+    state.bots.b1.private = true
+    gate.resolve()
+
+    await assert.rejects(
+      ingestPromise,
+      (err) => {
+        if (allowPrivateAfterFlip) {
+          return err?.status === 409 && err?.code === 'bot/privacy-changed'
+        }
+        return err?.status === 404 && err?.code === 'bot/not-found'
+      },
+      `allowPrivateAfterFlip=${allowPrivateAfterFlip}: must refuse writing newly-private bot event into shared ledger`,
+    )
+    await rt.ledger.flush()
+    assert.deepEqual(
+      rt.ledger.records(sharedBook),
+      [],
+      `allowPrivateAfterFlip=${allowPrivateAfterFlip}: shared team ledger must have zero records for newly-private bot`,
+    )
   }
 })

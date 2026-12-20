@@ -823,3 +823,87 @@ test('discardStagedResultFile fails closed on readOnly, dispose, closed coordDb,
   assert.equal(await rt.discardStagedResultFile(wThrow, refThrow), false, 'disposed discard must return false')
   assert.equal(existsSync(pathThrow), true, 'disposed discard must never unlink result file')
 })
+
+test('closeWorkAsync and closeWork do not terminally settle SQLite work without resultRef when disposed flips during keepResultAsync', async (t) => {
+  const home = makeTempHome('close-dispose-race')
+  const db = openCoordinationDb({ home })
+  const ctx = fakeContext()
+  const rt = {
+    ctx,
+    home,
+    coordDb: db,
+    state: {
+      bots: {
+        main: { id: 'main', name: 'Chief', sessionId: 'sess-main' },
+        worker: { id: 'worker', name: 'Worker', sessionId: 'sess-worker' },
+      },
+      rooms: {},
+      exchanges: [],
+    },
+    botOf: id => rt.state.bots[id],
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+  }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    await ctx.dispose?.()
+    try { db.close() } catch {}
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const fg = db.ensureForegroundWork({
+    botId: 'main', workId: 'fg:main', logicalAddress: 'foreground:main', sessionId: 'sess-main',
+  }).work
+  const workId = 'w-dispose-after-replace'
+  db.createWork({
+    workId,
+    workRef: 'W99',
+    botId: 'worker',
+    kind: 'task',
+    logicalAddress: `task:${workId}`,
+    sessionId: 'sess-worker',
+    parentWorkId: fg.workId,
+  })
+  db.createCall({
+    callId: `c-${workId}`,
+    parentWorkId: fg.workId,
+    childWorkId: workId,
+    callerBotId: 'main',
+    calleeBotId: 'worker',
+    returnAddress: fg.logicalAddress,
+  })
+
+  let disposePromise
+  const origRename = fs.promises.rename
+  const patchRename = t.mock.method(fs.promises, 'rename', async (...args) => {
+    const res = await origRename(...args)
+    if (String(args[1]).endsWith(`${workId}.txt`)) {
+      // Flip disposed = true right after replaceFile completes while coordDb is still open
+      // and rt.readOnly() is still undefined.
+      disposePromise = ctx.dispose()
+    }
+    return res
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    patchRename.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  const parentId = await rt.closeWorkAsync(workId, 'Worker', LONG_BODY)
+  assert.ok(disposePromise, 'expected dispose to trigger immediately after replaceFile rename')
+  await disposePromise
+
+  assert.equal(parentId, undefined, 'closeWorkAsync must bail out when disposed flips during keepResultAsync')
+  const afterAsync = db.getWork(workId)
+  assert.notEqual(afterAsync.status, 'done', 'must never terminally settle SQLite work without resultRef after dispose')
+  assert.equal(afterAsync.status, 'idle')
+
+  // Direct synchronous closeWork after dispose must also refuse to settle SQLite.
+  assert.equal(rt.closeWork(workId, 'Worker', LONG_BODY), undefined)
+  assert.equal(db.getWork(workId).status, 'idle')
+})

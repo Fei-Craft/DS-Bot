@@ -37,9 +37,11 @@ export function createRoomReports(rt, deps) {
 
   const db = () => rt.coordDb ?? null
   const existingDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : db())
+  const hasCoordDbConfigured = () => db() !== null || typeof rt.existingCoordDb === 'function'
   const writableDb = () => {
+    if (isDisposed() || rt.readOnly?.() !== undefined) return null
     const handle = db()
-    if (handle === null || handle.isClosed?.() || handle.readonly || rt.readOnly?.() !== undefined) return null
+    if (handle === null || handle.isClosed?.() || handle.readonly) return null
     return handle
   }
 
@@ -642,10 +644,13 @@ export function createRoomReports(rt, deps) {
   }
 
   async function deliverRoomReport(room, report, { deleted = false, neverStarted = false } = {}) {
-    const handle = writableDb()
+    if (isDisposed() || rt.readOnly?.() !== undefined) return
+    const expectCoordDb = hasCoordDbConfigured()
+    const entryHandle = writableDb()
+    if (expectCoordDb && entryHandle === null) return
     const bot = rt.botOf(report.botId)
     if (bot === undefined) {
-      if (handle !== null) handle.stopWork(report.workId, { reason: 'Report caller deleted' })
+      if (entryHandle !== null) entryHandle.stopWork(report.workId, { reason: 'Report caller deleted' })
       return
     }
     let text
@@ -658,12 +663,14 @@ export function createRoomReports(rt, deps) {
     } else {
       const book = bookOf(room.id)
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+      if (isDisposed() || rt.readOnly?.() !== undefined) return
       if (rt.botOf(report.botId) === undefined) {
         const liveHandle = writableDb()
         if (liveHandle !== null) liveHandle.stopWork(report.workId, { reason: 'Report caller deleted' })
         return
       }
       if (rt.deletingRooms?.has(room.id) || (typeof rt.roomOf === 'function' && rt.roomOf(room.id) !== room)) {
+        deleted = true
         text = `Group "${room.name}" was deleted before it finished.`
       } else {
         ensureRoomLog(room)
@@ -735,9 +742,11 @@ export function createRoomReports(rt, deps) {
       : typeof rt.closeWorkAsync === 'function'
         ? await rt.closeWorkAsync(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
         : rt.closeWork?.(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
+    if (isDisposed() || rt.readOnly?.() !== undefined) return
     const late = work === undefined && report.sub !== undefined ? rt.abandonedWork?.(report.sub) : undefined
     const rawBody = late === undefined ? text : LATE_ANSWER + text
     const long = rawBody.length > MESSAGE_INLINE_MAX ? await rt.attachLong?.(rawBody, `Group report from ${room.name}.txt`) : undefined
+    if (isDisposed() || rt.readOnly?.() !== undefined) return
     const body = long?.text ?? rawBody
     const reportKey = report.sub ?? report.id
 
@@ -747,6 +756,11 @@ export function createRoomReports(rt, deps) {
     // Never carry a group IM origin onto the Bot's own chat if the Bot left or the origin group was deleted.
     const replyOrigin = report.imOriginMixed === true ? { mixed: true } : report.imOrigin
     const safeOrigin = replyOrigin !== undefined && !(report.fromRoomId !== undefined && back === undefined) ? replyOrigin : undefined
+
+    const liveHandle = writableDb()
+    const coordDbExpected = expectCoordDb || hasCoordDbConfigured()
+    if (coordDbExpected && liveHandle === null) return
+
     if (safeOrigin !== undefined) {
       rt.rememberImReplyOrigin?.(reportKey, safeOrigin)
     }
@@ -754,7 +768,7 @@ export function createRoomReports(rt, deps) {
     // Atomic single-settlement in SQLite: writes `inbox(kind='result')` onto the caller's work,
     // resolves `wait(kind='call')`, and enqueues `ready` in ONE transaction. `dsh-adapter.js`
     // then delivers the result via `rt.kickScheduler()` (never calling `rt.deliver` twice).
-    if (handle !== null && typeof rt.kickScheduler === 'function') {
+    if (liveHandle !== null && typeof rt.kickScheduler === 'function') {
       const outcome = deleted || report.stopped === true ? 'stopped' : 'done'
       const renderedText = `[Group chat "${room.name}" · replies to your post]\n${body}`
       const resultMeta = {
@@ -780,7 +794,7 @@ export function createRoomReports(rt, deps) {
       // on the terminal parent), but without the reparenting proof — no foreground row is
       // created, no copy is delivered, and no wake is scheduled for a deleted Bot.
       const revalidatedBot = rt.botOf(report.botId)
-      const settled = handle.settleWork({
+      const settled = liveHandle.settleWork({
         workId: report.workId,
         outcome,
         force: true,
@@ -812,20 +826,20 @@ export function createRoomReports(rt, deps) {
       if (settled.alreadyTerminal) return
       const kickIds = new Set(settled.wokenParents ?? [])
       for (const call of settled.settledCalls ?? []) {
-        if (call?.parentWorkId && handle.getWork(call.parentWorkId)?.status === 'queued') {
+        if (call?.parentWorkId && liveHandle.getWork(call.parentWorkId)?.status === 'queued') {
           kickIds.add(call.parentWorkId)
         }
       }
       // Migrated legacy `state.roomReports` rows (from `importLegacyState`) have a parentWorkId
       // without a `calls` row: deliver the result directly into parent inbox so migration never drops reports.
       if ((settled.settledCalls?.length ?? 0) === 0) {
-        const fallbackParent = resolveCallerParentWork(handle, report.botId, {
+        const fallbackParent = resolveCallerParentWork(liveHandle, report.botId, {
           parentWorkId: report.parentWorkId,
           fromTaskId: report.fromTaskId,
           fromRoomId: report.fromRoomId,
         })
         if (fallbackParent) {
-          const recv = handle.receiveMessage({
+          const recv = liveHandle.receiveMessage({
             workId: fallbackParent.workId,
             kind: 'result',
             dedupKey: `call:${reportCallId(report.id)}:result`,
@@ -842,14 +856,18 @@ export function createRoomReports(rt, deps) {
         }
       }
       for (const parentId of kickIds) {
+        if (isDisposed() || rt.readOnly?.() !== undefined) return
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
       return
     }
 
     // Fallback path only when `dsh-adapter.js` scheduler is unavailable (e.g. isolated legacy unit test).
-    if (handle !== null) {
-      const settled = handle.settleWork({
+    // Never fall through when disposed, read-only, or when coordDb was configured/expected but became unwritable.
+    if (isDisposed() || rt.readOnly?.() !== undefined) return
+    if (coordDbExpected && liveHandle === null) return
+    if (liveHandle !== null) {
+      const settled = liveHandle.settleWork({
         workId: report.workId,
         outcome: deleted || report.stopped === true ? 'stopped' : 'done',
         force: true,
@@ -927,8 +945,10 @@ export function createRoomReports(rt, deps) {
       }
       for (const [rId, r] of queuedRooms.entries()) {
         roomStates.set(rId, await roomAgentQueuedReports(r))
+        if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
       }
     }
+    if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
     const ready = []
     for (const report of listActiveReports(roomId)) {
       touchedRoomIds.add(report.roomId)
@@ -964,8 +984,10 @@ export function createRoomReports(rt, deps) {
       ready.push({ room, report, deleted: false, neverStarted })
     }
     for (const item of ready) {
+      if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
       await deliverRoomReport(item.room, item.report, { deleted: item.deleted, neverStarted: item.neverStarted })
     }
+    if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
     for (const id of touchedRoomIds) clearRoomOriginIfIdle(rt.roomOf(id))
   }
 
@@ -975,9 +997,11 @@ export function createRoomReports(rt, deps) {
     roomOrigins.delete(room.id)
     originVersions.delete(room.id)
     rt.clearRoomWebRound?.(room.id)
+    if (isDisposed() || rt.readOnly?.() !== undefined) return
     const active = listActiveReports(room.id)
     if (active.length === 0) return
     for (const report of active) {
+      if (isDisposed() || (hasCoordDbConfigured() && writableDb() === null) || rt.readOnly?.() !== undefined) return
       await deliverRoomReport(room, report, { deleted: true })
     }
   }

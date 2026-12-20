@@ -35,14 +35,31 @@ function addReadableDir(dirs, dir) {
   }
 }
 
-function findEnclosingPackageJson(filePath) {
+function isPackageManifest(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  if (typeof parsed.name === 'string' && parsed.name.trim() !== '') return true
+  const hasDeps = field => field !== null && typeof field === 'object' && !Array.isArray(field) && Object.keys(field).length > 0
+  return hasDeps(parsed.dependencies) || hasDeps(parsed.optionalDependencies)
+}
+
+export function findEnclosingPackageJson(filePath, { stopDirs } = {}) {
   let cur = dirname(filePath)
+  let fallback
   while (true) {
+    if (basename(cur) === 'node_modules') return fallback
     const candidate = join(cur, 'package.json')
-    if (existsSync(candidate)) return candidate
-    if (basename(cur) === 'node_modules') return undefined
+    if (existsSync(candidate)) {
+      try {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8'))
+        if (isPackageManifest(parsed)) return candidate
+        if (fallback === undefined) fallback = candidate
+      } catch {
+        // Ignore malformed/unreadable stub package.json and continue walking upward.
+      }
+    }
+    if (stopDirs?.has(cur)) return fallback
     const parent = dirname(cur)
-    if (parent === cur) return undefined
+    if (parent === cur) return fallback
     cur = parent
   }
 }
@@ -82,9 +99,12 @@ function resolveDependencyFrom(specifier, fromFile) {
 export function workerReadAllowArgs({ rootDir = DS_BOT_ROOT, packages = QUICKJS_PACKAGES } = {}) {
   const dirs = new Set()
   const resolvedRoot = resolve(rootDir)
+  const rootStopDirs = new Set([resolvedRoot])
   addReadableDir(dirs, resolvedRoot)
   try {
-    addReadableDir(dirs, realpathSync(resolvedRoot))
+    const realRoot = realpathSync(resolvedRoot)
+    rootStopDirs.add(realRoot)
+    addReadableDir(dirs, realRoot)
   } catch {}
 
   const useImportMetaResolve = resolvedRoot === DS_BOT_ROOT
@@ -123,8 +143,11 @@ export function workerReadAllowArgs({ rootDir = DS_BOT_ROOT, packages = QUICKJS_
   // are NOT hoisted into ds-bot/node_modules) still grant read access to their realpath stores.
   while (queue.length > 0 && visited.size < MAX_RESOLVED_PACKAGES) {
     const { resolvedPath, realPath } = queue.shift()
-    const pkgJsonPath = findEnclosingPackageJson(realPath) ?? findEnclosingPackageJson(resolvedPath)
-    const deps = readPackageRuntimeDeps(pkgJsonPath)
+    const realPkg = findEnclosingPackageJson(realPath, { stopDirs: rootStopDirs })
+    const realDeps = readPackageRuntimeDeps(realPkg)
+    const deps = realDeps.length > 0 || realPath === resolvedPath
+      ? realDeps
+      : readPackageRuntimeDeps(findEnclosingPackageJson(resolvedPath, { stopDirs: rootStopDirs }))
     for (const dep of deps) {
       if (visited.size >= MAX_RESOLVED_PACKAGES) break
       const depPath = resolveDependencyFrom(dep, realPath) ?? resolveDependencyFrom(dep, resolvedPath)
