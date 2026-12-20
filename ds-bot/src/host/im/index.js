@@ -1176,7 +1176,7 @@ export function install(rt) {
     if (cardOrigin(sessionId, question) !== undefined) return undefined
     const withheld = withheldOrigins.get(sessionId)
     const liveOrigin = origins.get(sessionId)
-    if (withheld === undefined && liveOrigin === undefined) return undefined
+    if (withheld === undefined && (liveOrigin === undefined || question.imOrigin === null)) return undefined
     const reason = withheld?.reason ?? 'IM origin is no longer routable'
     const rawPlatform = withheld?.platform ?? platformOfOrigin(liveOrigin?.connId)
     const platform = imPlatform(rawPlatform)?.id
@@ -2832,13 +2832,26 @@ export function install(rt) {
       }
       const message = entries.find(entry => entry.chatKey === chatKey).text
       const approvalId = (cardKey.startsWith('a:') || cardKey.startsWith('p:')) ? cardKey.slice(2) : undefined
+      const questionId = cardKey.startsWith('q:') ? cardKey.slice(2) : undefined
       inFlightCards.add(inFlightCardKey(conn.id, cardKey, chatKey))
       enqueueAfterStage(conn, chatKey, {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
         text: message,
         buttons,
-        ...(approvalId === undefined ? {} : {
+        ...(approvalId === undefined && questionId === undefined ? {} : {
           beforeSend: () => {
+            if (questionId !== undefined) {
+              // A queued question can outlive both the turn and its pairing.
+              const found = questionById(questionId)
+              if (found === undefined) return false
+              const origin = cardOrigin(found.sessionId, found.question)
+              if (origin?.conn.id === conn.id && origin.chatKey === chatKey) return true
+              sentQuestions.delete(questionId)
+              if (!rt.groupOwners.has(found.sessionId) && !questionImWithheld(found.sessionId, found.question)) {
+                withheldQuestions.set(questionId, { reason: 'unroutable', platform: conn.platform })
+              }
+              return false
+            }
             const current = (rt.approvalsView?.() ?? []).find(entry => entry.id === approvalId)
             if (current === undefined) return false
             const liveOrigin = approvalOrigin(current)

@@ -22,6 +22,7 @@ const fakeAdapter = () => {
       handlers.onStatus({ state: 'ready', account: { id: 'bot1', name: '@feishubot' } })
       return {
         send: async (chat, body) => {
+          await adapter.beforeSend?.()
           const messageId = String(++nextMessage)
           sent.push({ chat, messageId, ...body })
           return { messageId }
@@ -348,3 +349,72 @@ test('group ask_user cards stay separate and do not receive private imWithheld s
   assert.equal(projected?.imOrigin, undefined)
 })
 
+test('a private Feishu question keeps its buttons when its turn ends before IM delivery (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  await s.addAndPair()
+  s.emitEvent('a', 'turn/start', { turn: 0 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'web' } })
+  s.emitEvent('a', 'turn/end', { turn: 0, reason: { kind: 'completed' } })
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  // Deliver turn/end on the save boundary, before the asynchronous IM scan.
+  let ended = false
+  s.rt.onSaved(() => {
+    if (ended || !s.rt.state.questions.a) return
+    ended = true
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  })
+  await s.ask('a', 'Pick a format')
+  assert.ok(ended)
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.chat.key), ['dm-u1'])
+  assert.match(s.fake.sent[0].text, /Pick a format/)
+  assert.ok(s.fake.sent[0].buttons?.length)
+  const question = (await s.questions()).a
+  assert.equal(question.imOrigin, undefined)
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${question.id}:1` })
+  assert.equal((await s.questions()).a, undefined)
+})
+
+test('a later Feishu turn cannot adopt a Web question or send it to another paired chat (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  await s.addAndPair(['u1', 'u2'])
+  await s.dm('u2', 'queued IM request')
+  s.emitEvent('a', 'turn/start', { turn: 0 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'web' } })
+  await s.ask('a', 'Desktop only')
+  assert.equal((await s.questions()).a?.question, 'Desktop only')
+  s.emitEvent('a', 'turn/end', { turn: 0, reason: { kind: 'completed' } })
+  s.imTurn()
+  await s.rt.save()
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [])
+  assert.equal((await s.questions()).a, undefined, 'the new message has dismissed the old question')
+})
+
+test('unpairing while a private question waits behind another send cancels its delivery (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  s.fake.beforeSend = async () => {
+    started.resolve()
+    await gate.promise
+  }
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'First reply' }] } })
+  await started.promise
+  try {
+    await s.ask('a', 'Still paired?')
+    conn.paired = []
+  } finally {
+    gate.resolve()
+  }
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.text), ['First reply'])
+  assert.deepEqual((await s.questions()).a.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+})

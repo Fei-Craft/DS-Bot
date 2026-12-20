@@ -2087,7 +2087,9 @@ export function install(rt) {
         options,
         multiSelect: args.multiSelect === true,
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
-        ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId) }),
+        // Delivery can run after turn/end. Bind even the absence of a route so
+        // a later IM turn cannot adopt a Web-only or ambiguous question.
+        imOrigin: rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId) ?? null,
         askedAt: Date.now(),
       }
       state.questions[id] = card
