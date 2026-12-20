@@ -54388,7 +54388,7 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 
 // src/deep-view/react/theme-styles.js
 var lightPalette = `
-  --dvui-accent-fg:#2563eb; --dvui-accent-bg:#eff6ff; --dvui-accent-border:#bfdbfe; --dvui-accent-glow:rgba(59,130,246,.5);
+  --dvui-accent-fg:var(--bt-accent, var(--dv-accent, #2563eb)); --dvui-accent-bg:color-mix(in srgb, var(--dvui-accent-fg) 10%, transparent); --dvui-accent-border:color-mix(in srgb, var(--dvui-accent-fg) 30%, transparent); --dvui-accent-glow:color-mix(in srgb, var(--dvui-accent-fg) 50%, transparent);
   --dvui-good-fg:#059669; --dvui-good-bg:#ecfdf5; --dvui-good-border:#a7f3d0; --dvui-good-glow:rgba(16,185,129,.5);
   --dvui-warn-fg:#d97706; --dvui-warn-bg:#fffbeb; --dvui-warn-border:#fde68a; --dvui-warn-glow:rgba(245,158,11,.5);
   --dvui-bad-fg:#e11d48; --dvui-bad-bg:#fff1f2; --dvui-bad-border:#fecdd3; --dvui-bad-glow:rgba(244,63,94,.5);
@@ -54399,7 +54399,7 @@ var lightPalette = `
   --dvui-shadow-soft:rgba(15,23,42,.05); --dvui-shadow-lift:rgba(15,23,42,.08); --dvui-shadow-line:rgba(15,23,42,.05); --dvui-shadow-inner:rgba(255,255,255,0);
 `;
 var darkPalette = `
-  --dvui-accent-fg:#60a5fa; --dvui-accent-bg:rgba(30,58,138,.6); --dvui-accent-border:#1d4ed8; --dvui-accent-glow:rgba(59,130,246,.7);
+  --dvui-accent-fg:var(--bt-accent, var(--dv-accent, #60a5fa)); --dvui-accent-bg:color-mix(in srgb, var(--dvui-accent-fg) 18%, transparent); --dvui-accent-border:color-mix(in srgb, var(--dvui-accent-fg) 42%, transparent); --dvui-accent-glow:color-mix(in srgb, var(--dvui-accent-fg) 55%, transparent);
   --dvui-good-fg:#34d399; --dvui-good-bg:rgba(6,78,59,.6); --dvui-good-border:#047857; --dvui-good-glow:rgba(16,185,129,.7);
   --dvui-warn-fg:#fbbf24; --dvui-warn-bg:rgba(120,53,15,.6); --dvui-warn-border:#b45309; --dvui-warn-glow:rgba(245,158,11,.7);
   --dvui-bad-fg:#fb7185; --dvui-bad-bg:rgba(136,19,55,.6); --dvui-bad-border:#be123c; --dvui-bad-glow:rgba(244,63,94,.7);
@@ -54413,7 +54413,7 @@ var themeStyles = `
 .dvui-root {
   color-scheme: light;
   ${lightPalette}
-  --dvui-radius-card:14px; --dvui-radius-ctl:8px;
+  --dvui-radius-card:12px; --dvui-radius-ctl:8px;
   --dvui-shadow-card:0 1px 2px var(--dvui-shadow-soft),0 8px 24px var(--dvui-shadow-lift),inset 0 1px 0 var(--dvui-shadow-inner),0 0 0 .5px var(--dvui-shadow-line);
   --dvui-ease-out:cubic-bezier(.16,1,.3,1); --dvui-ease-spring:cubic-bezier(.34,1.56,.64,1);
   --dvui-dur-fast:160ms; --dvui-dur:240ms; --dvui-dur-slow:600ms;
@@ -55623,7 +55623,7 @@ var TOKEN_BRIDGE_CSS = `
 }
 body[data-ds-dark-theme] .dvui-root {
   color-scheme: dark;
-  --dvui-accent-fg:#60a5fa; --dvui-accent-bg:rgba(30,58,138,.6); --dvui-accent-border:#1d4ed8; --dvui-accent-glow:rgba(59,130,246,.7);
+  --dvui-accent-fg:var(--bt-accent, var(--dv-accent, #60a5fa)); --dvui-accent-bg:color-mix(in srgb, var(--dvui-accent-fg) 18%, transparent); --dvui-accent-border:color-mix(in srgb, var(--dvui-accent-fg) 42%, transparent); --dvui-accent-glow:color-mix(in srgb, var(--dvui-accent-fg) 55%, transparent);
   --dvui-good-fg:#34d399; --dvui-good-bg:rgba(6,78,59,.6); --dvui-good-border:#047857; --dvui-good-glow:rgba(16,185,129,.7);
   --dvui-warn-fg:#fbbf24; --dvui-warn-bg:rgba(120,53,15,.6); --dvui-warn-border:#b45309; --dvui-warn-glow:rgba(245,158,11,.7);
   --dvui-bad-fg:#fb7185; --dvui-bad-bg:rgba(136,19,55,.6); --dvui-bad-border:#be123c; --dvui-bad-glow:rgba(244,63,94,.7);

@@ -1,20 +1,31 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { RADII, checks, findStyles, lowered, readDebt } from '../scripts/style-debt.mjs'
 
+const REPO = resolve(import.meta.dirname, '..', '..')
 const found = findStyles()
 const debt = readDebt()
 
+function displayPath(file) {
+  if (file.startsWith('app/') || file.startsWith('ds-bot/')) return file
+  if (file.startsWith('deep-view/')) return `ds-bot/src/${file}`
+  return `ds-bot/src/client/${file}`
+}
+
 // One line per file and value whose count differs from test/style-debt.json.
-function drift(kind) {
+function drift(kind, actual = found, baseline = debt) {
   const lines = []
-  for (const file of new Set([...Object.keys(found[kind]), ...Object.keys(debt[kind] ?? {})])) {
-    const now = found[kind][file] ?? {}
-    const was = debt[kind]?.[file] ?? {}
+  for (const file of new Set([...Object.keys(actual[kind] ?? {}), ...Object.keys(baseline[kind] ?? {})])) {
+    const now = actual[kind]?.[file] ?? {}
+    const was = baseline[kind]?.[file] ?? {}
     for (const value of new Set([...Object.keys(now), ...Object.keys(was)])) {
       const more = (now[value] ?? 0) - (was[value] ?? 0)
-      if (more > 0) lines.push(`src/client/${file}: ${value}, ${more} new`)
-      if (more < 0) lines.push(`src/client/${file}: ${value}, ${-more} gone; run node scripts/style-debt.mjs --write`)
+      const label = displayPath(file)
+      if (more > 0) lines.push(`${label}: ${value}, ${more} new`)
+      if (more < 0) lines.push(`${label}: ${value}, ${-more} gone; run node scripts/style-debt.mjs --write`)
     }
   }
   return lines
@@ -79,4 +90,61 @@ test('--write only lowers the list', () => {
   const listed = { colors: { 'a.js': { '#111': 2, '#222': 1 }, 'b.js': { '#333': 1 } }, radii: {}, springs: {} }
   const now = { colors: { 'a.js': { '#111': 1, '#444': 3 }, 'c.js': { '#555': 1 } }, radii: { 'a.js': { '9px': 1 } }, springs: {} }
   assert.deepEqual(lowered(listed, now), { colors: { 'a.js': { '#111': 1 } }, radii: {}, springs: {} })
+})
+
+test('guardrail catches new hardcoded colors in app/ui/src, deep-view, app/src/start, and app/src while ignoring generated blocks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-style-debt-'))
+  try {
+    const appUi = mkdtempSync(join(root, 'app-ui-'))
+    const deepView = mkdtempSync(join(root, 'deep-view-'))
+    const appStart = mkdtempSync(join(root, 'app-start-'))
+    const appSrc = mkdtempSync(join(root, 'app-src-'))
+    writeFileSync(join(appUi, 'sample.js'), 'const css = ".x { color: #123456; }"\n')
+    writeFileSync(join(deepView, 'card.js'), 'const css = ".y { background: #654321; }"\n')
+    writeFileSync(join(deepView, 'vendor.generated.js'), 'const css = ".z { color: #abcdef; }"\n')
+    writeFileSync(join(appStart, 'boot.html'), '<style>.s { color: #fedcba; }</style>\n')
+    writeFileSync(join(appSrc, 'card.css'), [
+      '/* tokens */',
+      ':root { --bt-accent: #4d6bfe; }',
+      '/* /tokens */',
+      '/* springs */',
+      ':root { --spring-shape: linear(0, 1); }',
+      '/* /springs */',
+      '.hand { color: #112233; }',
+    ].join('\n'))
+
+    const scanned = findStyles({
+      client: null,
+      appUi,
+      deepView,
+      appStart,
+      appSrc,
+    })
+    const emptyDebt = { colors: {}, radii: {}, springs: {}, curves: {}, importants: {}, layerSpecks: {} }
+    const lines = drift('colors', scanned, emptyDebt).sort()
+    assert.deepEqual(lines, [
+      'app/src/card.css: #112233, 1 new',
+      'app/src/start/boot.html: #fedcba, 1 new',
+      'app/ui/src/sample.js: #123456, 1 new',
+      'ds-bot/src/deep-view/card.js: #654321, 1 new',
+    ])
+    assert.deepEqual(scanned.springs, {})
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('dsh-client-bridge and deep-view accent tokens bind to theme variables', () => {
+  const bridge = readFileSync(join(REPO, 'app', 'ui', 'src', 'dsh-client-bridge.js'), 'utf8')
+  assert.equal(bridge.includes('--bt-ok'), false, 'dsh-client-bridge.js must not reference undefined --bt-ok')
+  assert.match(bridge, /--dsw-alias-label-primary-foreground:\s*var\(--bt-accent-ink\);/)
+  assert.match(bridge, /--dsw-alias-switch-thumb:\s*var\(--bt-accent-ink\);/)
+
+  const themeStyles = readFileSync(join(REPO, 'ds-bot', 'src', 'deep-view', 'react', 'theme-styles.js'), 'utf8')
+  assert.match(themeStyles, /--dvui-accent-fg:\s*var\(--bt-accent,\s*var\(--dv-accent,\s*#2563eb\)\);/)
+  assert.match(themeStyles, /--dvui-accent-fg:\s*var\(--bt-accent,\s*var\(--dv-accent,\s*#60a5fa\)\);/)
+  assert.match(themeStyles, /--dvui-radius-card:\s*12px;/)
+
+  const deepViewStyles = readFileSync(join(REPO, 'ds-bot', 'src', 'deep-view', 'styles.js'), 'utf8')
+  assert.match(deepViewStyles, /--dvui-accent-fg:\s*var\(--bt-accent,\s*var\(--dv-accent,\s*#60a5fa\)\);/)
 })
