@@ -99,6 +99,21 @@ test('a group model the provider stops serving leaves the group on the derived r
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-pro`])
 })
 
+test('a group model that loses its API key falls back to a usable route', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async provider => provider === 'deepseek' ? [{ id: 'v4-flash' }] : [{ id: 'vision' }]
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })).ok, true)
+  rt.missingKeys = async () => new Set(['deepseek'])
+  rt.dropCatalog()
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [`${room.id}:other/vision`])
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+})
+
 test('a thinking level picked for the group is saved and applied to its own Session', async (t) => {
   const { rt, ctx, selected, stop } = await start()
   t.after(stop)
@@ -115,6 +130,42 @@ test('a thinking level picked for the group is saved and applied to its own Sess
   await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: null })
   assert.equal(rt.roomOf(room.id).effort, undefined)
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
+})
+
+test('an explicit off pick supersedes the group route’s old off refusal', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const ref = 'deepseek/v4-flash'
+  rt.state.effortRefusals = { [ref]: { at: Date.now(), fingerprint: null } }
+  assert.notEqual(rt.offRefusalOf('deepseek', 'v4-flash'), undefined)
+  selected.length = 0
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref, effort: 'off' })).ok, true)
+  assert.deepEqual(selected, [`${room.id}:${ref}:off`])
+  assert.equal(rt.state.effortRefusals[ref], undefined)
+})
+
+test('a refused Session selection leaves the previously saved model and level in place', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'high' })).ok, true)
+  const selectModel = ctx.sessionController.selectModel
+  ctx.sessionController.selectModel = async (selection) => {
+    if (selection.model === 'v4-pro') throw Object.assign(new Error('Model unavailable'), { code: 'session/model-unavailable' })
+    return selectModel(selection)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro', effort: null })
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.message, 'Model unavailable')
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [])
 })
 
 test('a local agent route is refused for a group, and one stored earlier is ignored', async (t) => {
@@ -164,6 +215,63 @@ test('a group deleted while its model resolves is never written to', async (t) =
   assert.equal(reply.error.code, 'bot/not-found')
   assert.equal(rt.roomOf(room.id), undefined)
   assert.deepEqual(selected.filter(entry => entry.startsWith(`${room.id}:`)), [])
+})
+
+test('a group whose deletion is in progress cannot accept a model pick', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const { promise: archiving, resolve: started } = Promise.withResolvers()
+  const { promise: hold, resolve: release } = Promise.withResolvers()
+  ctx.workspaceRegistry.archiveSession = async () => { started(); await hold }
+  const deletion = rt.deleteRoom(room.id)
+  try {
+    await archiving
+    assert.ok(rt.roomOf(room.id))
+    selected.length = 0
+    const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+    assert.equal(reply.error.code, 'bot/not-found')
+    assert.deepEqual(selected, [])
+  } finally {
+    release()
+    await deletion
+  }
+})
+
+test('a group deleted during the model save does not report success', async (t) => {
+  const { rt, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const save = rt.save
+  rt.save = async (options) => {
+    await save(options)
+    if (options?.required && options.stage === undefined) await rt.deleteRoom(room.id)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  assert.equal(reply.error.code, 'bot/not-found')
+  assert.equal(rt.roomOf(room.id), undefined)
+})
+
+test('deletion during DSH selection still restores the profile default and refuses the pick', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const previous = { provider: 'deepseek', model: 'v4-flash' }
+  let profile = previous
+  const get = ctx.get
+  ctx.get = name => name === 'agentDefaultModel' ? {
+    currentSelection: () => profile,
+    saveSelection: async (selection) => { profile = selection },
+  } : get(name)
+  ctx.sessionController.selectModel = async ({ provider, model }) => {
+    profile = { provider, model }
+    await rt.deleteRoom(room.id)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  assert.equal(reply.error.code, 'bot/not-found')
+  assert.deepEqual(profile, previous)
+  assert.equal(rt.state.sessionModelSelections?.[room.id], undefined)
 })
 
 test('the group model endpoint refuses a bad pick before it writes anything', async (t) => {
