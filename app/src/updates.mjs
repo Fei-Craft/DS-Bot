@@ -640,7 +640,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   let hadOwnIsUpdateAvailable = false
   let nativeIsUpdateAvailable = null
   if (typeof updater.isUpdateAvailable === 'function' && !updater.__dsbEligibilityWrapped) {
-    hadOwnIsUpdateAvailable = Object.prototype.hasOwnProperty.call(updater, 'isUpdateAvailable')
+    hadOwnIsUpdateAvailable = Object.hasOwn(updater, 'isUpdateAvailable')
     const rawIsUpdateAvailable = updater.isUpdateAvailable
     const boundIsUpdateAvailable = rawIsUpdateAvailable.bind(updater)
     nativeIsUpdateAvailable = boundIsUpdateAvailable
