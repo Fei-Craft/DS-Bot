@@ -11,7 +11,7 @@ import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as 
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
