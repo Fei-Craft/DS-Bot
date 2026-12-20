@@ -945,13 +945,27 @@ describe('CI workflow separation and path classification', () => {
   })
 
   it('wires telemetry and host allowlist changes to telemetry without triggering unrelated runners', () => {
-    const workerOnly = runClassifier('test.yml', ['telemetry/src/validate.js'])
+    const workerOnly = runClassifier('test.yml', ['telemetry/src/index.js'])
     assert.equal(workerOnly.telemetry, 'true')
     assert.equal(workerOnly.ds_bot, 'false')
     assert.equal(workerOnly.ds_bot_win, 'false')
     assert.equal(workerOnly.mobile, 'false')
     assert.equal(workerOnly.cloud_auth, 'false')
     assert.equal(workerOnly.docker, 'false')
+
+    const sharedValidator = runClassifier('test.yml', ['telemetry/src/validate.js'])
+    assert.equal(sharedValidator.telemetry, 'true')
+    assert.equal(sharedValidator.ds_bot, 'true')
+    assert.equal(sharedValidator.ds_bot_win, 'false')
+    assert.equal(sharedValidator.mobile, 'false')
+    assert.equal(sharedValidator.cloud_auth, 'false')
+    assert.equal(sharedValidator.docker, 'false')
+
+    for (const file of ['telemetry/src/validate.js.bak', 'telemetry/src/validate-extra.js']) {
+      const validatorBoundary = runClassifier('test.yml', [file])
+      assert.equal(validatorBoundary.telemetry, 'true', `${file} must trigger telemetry`)
+      assert.equal(validatorBoundary.ds_bot, 'false', `${file} must not trigger ds_bot`)
+    }
 
     for (const file of ['ds-bot/src/host/telemetry.js', 'ds-bot/src/host/provider-presets.js']) {
       const hostAllowlist = runClassifier('test.yml', [file])
