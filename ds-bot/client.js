@@ -1905,6 +1905,7 @@ var init_zh = __esm({
       "New browser tab": "新建浏览器页",
       Terminal: "终端",
       Files: "文件树",
+      "Start page": "开始页",
       "Close side chat": "关闭侧边对话",
       "Delete side chat": "删除侧边对话",
       "Ask without interrupting": "不打断当前工作，顺便问一句",
@@ -3490,7 +3491,13 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Items": "项目",
+      "Previous": "上一项",
+      "The interface could not be shown": "无法显示界面",
+      "Preparing card…": "正在准备卡片…",
+      "Loading card…": "正在加载卡片…",
+      "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
@@ -6079,6 +6086,7 @@ var init_ja = __esm({
       "New browser tab": "新しいブラウザタブ",
       "Terminal": "ターミナル",
       "Files": "ファイル",
+      "Start page": "スタートページ",
       "Close side chat": "サイドチャットを閉じる",
       "Delete side chat": "サイドチャットを削除",
       "Ask without interrupting": "現在の作業を止めずに質問する",
@@ -8242,7 +8250,13 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Items": "項目",
+      "Previous": "前へ",
+      "The interface could not be shown": "インターフェースを表示できませんでした",
+      "Preparing card…": "カードを準備中…",
+      "Loading card…": "カードを読み込み中…",
+      "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
@@ -10793,6 +10807,7 @@ var init_ko = __esm({
       "New browser tab": "새 브라우저 탭",
       Terminal: "터미널",
       Files: "파일 트리",
+      "Start page": "시작 페이지",
       "Close side chat": "사이드 채팅 닫기",
       "Delete side chat": "사이드 채팅 삭제",
       "Ask without interrupting": "현재 작업을 방해하지 않고 질문하기",
@@ -12963,7 +12978,13 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Items": "항목",
+      "Previous": "이전",
+      "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+      "Preparing card…": "카드 준비 중…",
+      "Loading card…": "카드 불러오는 중…",
+      "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
@@ -15515,6 +15536,7 @@ var init_es = __esm({
       "New browser tab": "Nueva pestaña del navegador",
       Terminal: "Terminal",
       Files: "Archivos",
+      "Start page": "Página de inicio",
       "Close side chat": "Cerrar chat lateral",
       "Delete side chat": "Eliminar chat lateral",
       "Ask without interrupting": "Preguntar sin interrumpir",
@@ -17685,7 +17707,13 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Elementos",
+      "Previous": "Anterior",
+      "The interface could not be shown": "No se pudo mostrar la interfaz",
+      "Preparing card…": "Preparando tarjeta…",
+      "Loading card…": "Cargando tarjeta…",
+      "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
@@ -20200,6 +20228,7 @@ var init_fr = __esm({
       "New browser tab": "Nouvel onglet de navigateur",
       "Terminal": "Terminal",
       "Files": "Fichiers",
+      "Start page": "Page de démarrage",
       "Close side chat": "Fermer la discussion parallèle",
       "Delete side chat": "Supprimer la discussion parallèle",
       "Ask without interrupting": "Poser une question sans interrompre",
@@ -22363,7 +22392,13 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Éléments",
+      "Previous": "Précédent",
+      "The interface could not be shown": "Impossible d’afficher l’interface",
+      "Preparing card…": "Préparation de la carte…",
+      "Loading card…": "Chargement de la carte…",
+      "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
@@ -24914,6 +24949,7 @@ var init_de = __esm({
       "New browser tab": "Neuer Browser-Tab",
       Terminal: "Terminal",
       Files: "Dateien",
+      "Start page": "Startseite",
       "Close side chat": "Nebenchat schließen",
       "Delete side chat": "Nebenchat löschen",
       "Ask without interrupting": "Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen",
@@ -27084,7 +27120,13 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Einträge",
+      "Previous": "Zurück",
+      "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+      "Preparing card…": "Karte wird vorbereitet…",
+      "Loading card…": "Karte wird geladen…",
+      "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
@@ -42166,6 +42208,8 @@ function assembleTeamActions({
     openFiles: () => host.openFiles?.(actions),
     canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
     newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: (sessionId) => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {
     }),
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
@@ -47979,6 +48023,7 @@ var ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100
 };
 var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
@@ -49582,6 +49627,7 @@ var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mas
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
+  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", trap: true, size: "sm" },
   console: mask("CONSOLE", "blur", ESCAPE_PRIORITY.DIALOG),
   palette: mask("PALETTE", "dim", ESCAPE_PRIORITY.PALETTE),
   sheet: bare2(null, ESCAPE_PRIORITY.DIALOG, "none"),
@@ -49614,8 +49660,9 @@ function Dialog({
   as = "div",
   label = void 0,
   ariaLabelledBy = void 0,
+  ariaDescribedBy = void 0,
   title = null,
-  size = "md",
+  size = void 0,
   onClose = null,
   onSubmit = void 0,
   closeOnBackdrop = true,
@@ -49636,7 +49683,7 @@ function Dialog({
   footer = null,
   dataAttrs = null,
   variant = "modal",
-  role = "dialog",
+  role = void 0,
   layer = void 0,
   local = false,
   anchor = null,
@@ -49654,6 +49701,8 @@ function Dialog({
   children = null
 }) {
   const cfg = DIALOG_VARIANTS[variant] ?? DIALOG_VARIANTS.modal;
+  const effectiveRole = role ?? cfg.role ?? "dialog";
+  const effectiveSize = size ?? cfg.size ?? "md";
   const effectiveLayer = layer === void 0 ? cfg.layer : layer;
   const effectiveScrim = scrim ?? cfg.scrim;
   const effectiveFrame = frame3 ?? cfg.frame;
@@ -49721,7 +49770,7 @@ function Dialog({
     };
   }, [open, leaving, outsideEnabled, ref]);
   if (!open && !leaving) return null;
-  const sizeClass = size === "sm" ? "bt-ui-dialog-sm" : size === "lg" ? "bt-ui-dialog-lg" : size === "xl" ? "bt-ui-dialog-xl" : "";
+  const sizeClass = effectiveSize === "sm" ? "bt-ui-dialog-sm" : effectiveSize === "lg" ? "bt-ui-dialog-lg" : effectiveSize === "xl" ? "bt-ui-dialog-xl" : "";
   const dialogClasses = ["bt-ui-dialog", sizeClass, className].filter(Boolean).join(" ");
   const maskClasses = ["bt-ui-dialog-mask", maskClassName].filter(Boolean).join(" ");
   const handleBackdrop = () => {
@@ -49739,7 +49788,7 @@ function Dialog({
       ref: layerRef ? setBareRef : ref,
       tabIndex: -1,
       className: dialogClasses,
-      role,
+      role: effectiveRole,
       "aria-modal": ariaModalEffective ? true : void 0,
       "aria-label": label,
       "aria-labelledby": ariaLabelledBy,
@@ -49750,6 +49799,7 @@ function Dialog({
       "aria-busy": busy || void 0,
       "data-busy": busy ? "" : void 0,
       ...dataAttrs,
+      "aria-describedby": ariaDescribedBy ?? dataAttrs?.["aria-describedby"],
       onSubmit,
       onMouseDown: (event) => {
         downInside.current = true;
@@ -50719,6 +50769,8 @@ function useHoverIntent({
       }
     };
     const openNow = (reason = "hover") => {
+      if (s.opts.disabled) return;
+      if (reason !== "pin" && typeof window !== "undefined" && noHover()) return;
       clearOpen();
       clearClose();
       if (s.open) return;
@@ -111631,7 +111683,7 @@ function ReleaseNotesDialog({
       dialogRef,
       initialFocusRef: dialogRef,
       ariaLabelledBy: titleId,
-      escapePriority: 20,
+      escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
       focusTrap: true,
       variant: "modal",
       scrim: "blur",
@@ -116507,7 +116559,7 @@ function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles }) {
   if (keys.length > 0 && tail.length > 0) keys.push("sep");
   return [...keys, ...tail];
 }
-function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) {
+function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles, canStart }) {
   const keys = [];
   if (bot === true && canBrowse === true) keys.push("browser");
   if (bot === true) keys.push("side");
@@ -116515,6 +116567,7 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) 
   if (bot === true || room2 === true) {
     if (canTerminal === true) tail.push("terminal");
     if (canFiles === true) tail.push("files");
+    if (canStart === true) tail.push("start");
   }
   if (keys.length > 0 && tail.length > 0) keys.push("sep");
   return [...keys, ...tail];
@@ -121269,6 +121322,7 @@ var icon2 = (paths, strokeWidth = 1.5) => function BrowserIcon() {
 };
 var GlobeIcon2 = icon2(["M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M3 10h14", "M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z"]);
 var PlusTabIcon = icon2(["M10 4.5v11M4.5 10h11"], 1.75);
+var PanelStartIcon = icon2(["M3.5 4.5h13v11h-13z", "M3.5 7.5h13", "M7 11h2m2 0h2"]);
 function Favicon({ src, className }) {
   const [failed, setFailed] = (0, import_react139.useState)(null);
   if (!src || failed === src) return (0, import_react139.createElement)("span", { className: `${className} bt-ptab-globe` }, (0, import_react139.createElement)(GlobeIcon2));
@@ -121368,6 +121422,8 @@ function menuItemFor(key, actions, subject) {
       return { key, icon: TerminalIcon, label: t("Terminal"), onPick: report(() => actions.newTerminal()) };
     case "files":
       return { key, icon: FolderIcon, label: t("Files"), onPick: report(() => actions.openFiles()) };
+    case "start":
+      return { key, icon: PanelStartIcon, label: t("Start page"), onPick: report(() => actions.openRightStart()) };
     default:
       return { sep: true };
   }
@@ -121890,7 +121946,8 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     room: room2 !== void 0,
     canBrowse: bot !== void 0 && roster.browser === true && actions.openBrowser !== void 0,
     canTerminal: actions.canOpenTerminal?.() === true,
-    canFiles: actions.canOpenFiles?.() === true
+    canFiles: actions.canOpenFiles?.() === true,
+    canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, sessionId));
   const pluginMore = bot !== void 0 || room2 !== void 0 ? sideAppMenuItems(sessionId, actions, (id) => onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id), extraMenuItems) : [];
   const more = pluginMore.length > 0 ? baseMore.length > 0 ? [...baseMore, { sep: true }, ...pluginMore] : pluginMore : baseMore;
@@ -128967,6 +129024,15 @@ ${rules.join("\n")}` : rules.join("\n");
         a.closePanel();
         try {
           callServiceMethod(ctx, "sidebarRight", "openTab", "files");
+        } catch (error) {
+          a.reportError(error, "right-sidebar");
+        }
+      },
+      canOpenRightStart: () => typeof readServiceMember(ctx, "sidebarRight", "openTab") === "function" && ctx.get("sidebarRightTabs")?.get("guide") !== void 0,
+      openRightStart: (a) => {
+        a.closePanel();
+        try {
+          callServiceMethod(ctx, "sidebarRight", "openTab", "guide");
         } catch (error) {
           a.reportError(error, "right-sidebar");
         }
