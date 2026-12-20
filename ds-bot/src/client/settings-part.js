@@ -480,10 +480,19 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
   // One model provider's page, or the page that adds one, one level into Models.
   const provider = shown === 'models' && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null
+  // One connector's detail page, the connected list, or the custom MCP server form, one level into Connectors.
+  const rawConnector = shown === 'connectors' && (text === 'connected' || text === 'custom' || /^app:./.test(text)) ? text : null
+  const connectorAppId = rawConnector?.startsWith('app:') ? rawConnector.slice(4) : null
+  const connectorEntry = connectorAppId && connectorAppId !== 'mail'
+    ? (roster?.connectors?.connectors ?? []).find(entry => entry.id === connectorAppId)
+    : null
+  const connector = rawConnector && (!connectorAppId || connectorAppId === 'mail' || connectorEntry)
+    ? rawConnector
+    : null
   return {
-    shown, id, section, creatingBot, bot, room, provider, engine: engine && shown === 'plugins',
+    shown, id, section, creatingBot, bot, room, provider, connector, connectorEntry, engine: engine && shown === 'plugins',
     sub: rawSub, diagnostics: diagnostics ? rawSub ?? '' : null,
-    depth: bot || creatingBot || room || provider || (engine && shown === 'plugins') ? 1 : 0,
+    depth: bot || creatingBot || room || provider || connector || (engine && shown === 'plugins') ? 1 : 0,
   }
 }
 
@@ -519,7 +528,7 @@ export function settingsPage(page, id, env) {
     case 'bots': return h(BotsPage, { roster, actions, run })
     case 'groups': return h(GroupsPage, { roster, actions, run })
     case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined })
-    case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only })
+    case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef })
     case 'plugins': return h(PluginsPage, {
       roster, actions, viewCache: env.pluginsView, only: env.only, ...parts,
       initialFilter: id === 'browser' ? 'browser' : null,
@@ -552,6 +561,7 @@ export function settingsRoutePage(route, env) {
   if (route.engine) return h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget: route.sub, jump: env.jump }, { only: 'plugins' }))
   if (route.creatingBot) return h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) }))
   if (provider) return h(ProviderPage, { key: provider, route: provider, actions, roster })
+  if (route.connector) return h(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster })
   if (bot) return h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }))
   if (room) return h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run }))
   return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, { ...env, diagnostics: route.diagnostics })
