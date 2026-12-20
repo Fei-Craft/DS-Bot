@@ -357,13 +357,23 @@ export function ReplyGuide({ box, active }) {
     })
   }, [long, scroller])
   const activePill = view !== null
+  const outlinePendingRef = useRef(false)
+  const syncOutlineRef = useRef(null)
   useEffect(() => {
     const node = box.current
-    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') return undefined
+    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') {
+      outlinePendingRef.current = false
+      syncOutlineRef.current = null
+      return undefined
+    }
     let alive = true
     let outlineFrame = 0
     const syncOutline = () => {
-      outlineFrame = 0
+      if (outlineFrame) {
+        cancelAnimationFrame(outlineFrame)
+        outlineFrame = 0
+      }
+      outlinePendingRef.current = false
       if (!alive) return
       const headings = headingsIn(node)
       headingsRef.current = headings
@@ -374,15 +384,22 @@ export function ReplyGuide({ box, active }) {
         ? { current: nextCurrent, outline: nextOutline }
         : prev))
     }
-    const scheduleOutline = () => {
+    syncOutlineRef.current = syncOutline
+    const scheduleOutline = (records) => {
+      if (Array.isArray(records) && !records.some(record => record.type === 'childList' || record.target?.parentElement?.closest?.(HEADINGS))) {
+        return
+      }
+      outlinePendingRef.current = true
       if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline)
     }
     const observer = new MutationObserver(scheduleOutline)
-    // Omit characterData so streaming body text chunks do not rescan headings every frame;
-    // any in-place heading text update reconciles on the next structural childList change.
-    observer.observe(node, { childList: true, subtree: true })
+    // Observe characterData so in-place streaming heading text updates never tail-drop,
+    // while the callback filters out body-text characterData mutations in O(1).
+    observer.observe(node, { childList: true, subtree: true, characterData: true })
     return () => {
       alive = false
+      outlinePendingRef.current = false
+      syncOutlineRef.current = null
       if (outlineFrame) {
         cancelAnimationFrame(outlineFrame)
         outlineFrame = 0
@@ -414,10 +431,18 @@ export function ReplyGuide({ box, active }) {
   }, [shown, leaving])
   if (!shown || !scroller) return null
   let outline = shown.outline ?? []
-  if (box.current && headingsRef.current.some(heading => !heading.isConnected)) {
+  if (box.current && (outlinePendingRef.current || headingsRef.current.some(heading => !heading.isConnected))) {
     const liveHeadings = headingsIn(box.current)
     headingsRef.current = liveHeadings
     outline = outlineOf(liveHeadings)
+  }
+  const openMenu = () => {
+    if (outlinePendingRef.current) syncOutlineRef.current?.()
+    setMenu(true)
+  }
+  const toggleMenu = () => {
+    if (!menu && outlinePendingRef.current) syncOutlineRef.current?.()
+    setMenu(value => !value)
   }
   const toStart = () => {
     setMenu(false)
@@ -440,8 +465,8 @@ export function ReplyGuide({ box, active }) {
         h('button', {
           key: 'sections', ref: trigger, type: 'button', className: 'bt-reading-section', 'aria-haspopup': 'menu', 'aria-expanded': menu,
           'aria-label': t('Sections in this reply: {section}', { section: label }), title: label,
-          onClick: () => setMenu(value => !value),
-          onKeyDown: (event) => { if (event.key === 'ArrowDown' && !menu) { event.preventDefault(); setMenu(true) } },
+          onClick: toggleMenu,
+          onKeyDown: (event) => { if (event.key === 'ArrowDown' && !menu) { event.preventDefault(); openMenu() } },
         }, h('span', { className: 'bt-reading-label' }, label), h(ChevronDownIcon)),
       ],
     menu && !leaving ? h('div', {

@@ -79139,13 +79139,23 @@ function ReplyGuide({ box, active }) {
     });
   }, [long, scroller]);
   const activePill = view !== null;
+  const outlinePendingRef = (0, import_react62.useRef)(false);
+  const syncOutlineRef = (0, import_react62.useRef)(null);
   (0, import_react62.useEffect)(() => {
     const node = box.current;
-    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
+    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") {
+      outlinePendingRef.current = false;
+      syncOutlineRef.current = null;
+      return void 0;
+    }
     let alive = true;
     let outlineFrame = 0;
     const syncOutline = () => {
-      outlineFrame = 0;
+      if (outlineFrame) {
+        cancelAnimationFrame(outlineFrame);
+        outlineFrame = 0;
+      }
+      outlinePendingRef.current = false;
       if (!alive) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
@@ -79154,13 +79164,20 @@ function ReplyGuide({ box, active }) {
       const nextCurrent = sectionAt(headings.map((heading) => heading.getBoundingClientRect().top), top + PILL + SLACK);
       setView((prev) => prev && (prev.current !== nextCurrent || !sameOutline(prev.outline, nextOutline)) ? { current: nextCurrent, outline: nextOutline } : prev);
     };
-    const scheduleOutline = () => {
+    syncOutlineRef.current = syncOutline;
+    const scheduleOutline = (records) => {
+      if (Array.isArray(records) && !records.some((record) => record.type === "childList" || record.target?.parentElement?.closest?.(HEADINGS))) {
+        return;
+      }
+      outlinePendingRef.current = true;
       if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline);
     };
     const observer2 = new MutationObserver(scheduleOutline);
-    observer2.observe(node, { childList: true, subtree: true });
+    observer2.observe(node, { childList: true, subtree: true, characterData: true });
     return () => {
       alive = false;
+      outlinePendingRef.current = false;
+      syncOutlineRef.current = null;
       if (outlineFrame) {
         cancelAnimationFrame(outlineFrame);
         outlineFrame = 0;
@@ -79202,11 +79219,19 @@ function ReplyGuide({ box, active }) {
   }, [shown, leaving]);
   if (!shown || !scroller) return null;
   let outline2 = shown.outline ?? [];
-  if (box.current && headingsRef.current.some((heading) => !heading.isConnected)) {
+  if (box.current && (outlinePendingRef.current || headingsRef.current.some((heading) => !heading.isConnected))) {
     const liveHeadings = headingsIn(box.current);
     headingsRef.current = liveHeadings;
     outline2 = outlineOf(liveHeadings);
   }
+  const openMenu = () => {
+    if (outlinePendingRef.current) syncOutlineRef.current?.();
+    setMenu(true);
+  };
+  const toggleMenu = () => {
+    if (!menu && outlinePendingRef.current) syncOutlineRef.current?.();
+    setMenu((value) => !value);
+  };
   const toStart = () => {
     setMenu(false);
     if (box.current) glide(scroller, box.current.getBoundingClientRect().top - readingBand(scroller).top + GAP);
@@ -79234,11 +79259,11 @@ function ReplyGuide({ box, active }) {
           "aria-expanded": menu,
           "aria-label": t("Sections in this reply: {section}", { section: label }),
           title: label,
-          onClick: () => setMenu((value) => !value),
+          onClick: toggleMenu,
           onKeyDown: (event) => {
             if (event.key === "ArrowDown" && !menu) {
               event.preventDefault();
-              setMenu(true);
+              openMenu();
             }
           }
         }, (0, import_react62.createElement)("span", { className: "bt-reading-label" }, label), (0, import_react62.createElement)(ChevronDownIcon))
@@ -114686,20 +114711,39 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     const STRUCTURAL_SELECTOR = "[data-bt-center],[data-bt-flow],[data-bt-scroll],[data-bt-column],.bt-earlier";
     const root = document.body ?? document.documentElement;
     let observedTarget = null;
-    let observedParent = null;
+    let observedAncestors = /* @__PURE__ */ new Map();
+    const ancestorChainOf = (node) => {
+      const chain = /* @__PURE__ */ new Map();
+      let child = node;
+      let parent = node?.parentNode ?? null;
+      while (parent && parent !== child && parent.nodeType === 1) {
+        chain.set(parent, child);
+        if (parent === root) break;
+        child = parent;
+        parent = parent.parentNode;
+      }
+      return chain;
+    };
+    const sameAncestors = (a, b2) => {
+      if (a.size !== b2.size) return false;
+      for (const [parent, child] of a) {
+        if (b2.get(parent) !== child) return false;
+      }
+      return true;
+    };
     const bindObserver = (scope) => {
       if (!observer2) return;
       const nextTarget = scope?.isConnected && host.isConnected && scope.contains(host) ? scope : root;
-      const nextParent = nextTarget === scope ? scope.parentNode : null;
-      if (nextTarget === observedTarget && nextParent === observedParent) return;
+      const nextAncestors = nextTarget === scope ? ancestorChainOf(scope) : /* @__PURE__ */ new Map();
+      if (nextTarget === observedTarget && sameAncestors(nextAncestors, observedAncestors)) return;
       observer2.disconnect();
       observedTarget = nextTarget;
-      observedParent = nextParent;
+      observedAncestors = nextAncestors;
       if (nextTarget) {
         observer2.observe(nextTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ANCHOR_ATTRS });
       }
-      if (nextParent && nextParent !== nextTarget) {
-        observer2.observe(nextParent, { childList: true });
+      for (const ancestor of nextAncestors.keys()) {
+        if (ancestor !== nextTarget) observer2.observe(ancestor, { childList: true });
       }
     };
     const isStructuralNode = (node, head) => {
@@ -114752,10 +114796,11 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
         const relevant = records.some((record) => {
           if (host.contains(record.target)) return false;
           if (record.type === "attributes") return true;
-          if (record.target === observedParent) {
+          if (observedAncestors.has(record.target)) {
             if (!observedTarget?.isConnected || scope !== observedTarget) return true;
+            const trackedChild = observedAncestors.get(record.target);
             for (let index = 0; index < record.removedNodes.length; index += 1) {
-              if (record.removedNodes[index] === observedTarget) return true;
+              if (record.removedNodes[index] === trackedChild) return true;
             }
             return false;
           }
@@ -115163,12 +115208,25 @@ function useTranscriptView(headRef) {
   (0, import_react123.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedCenter = null;
     let watchedComposer = null;
     let cachedInset = 0;
     let insetDirty = true;
+    let lastInsetStyle = "";
     let hadDivider = false;
     let lastUnpinned = null;
     const unpinned = pinWatch();
+    const inlineInsetKey = (el) => {
+      const style = el?.style;
+      if (!style) return "";
+      let sig = "";
+      for (let index = 0; index < style.length; index += 1) {
+        const name = style[index];
+        if (name.startsWith("--")) sig += `${name}:${style.getPropertyValue(name)};`;
+      }
+      return sig;
+    };
+    const insetStyleSignature = () => `${inlineInsetKey(watched)}||${inlineInsetKey(watchedCenter)}`;
     const findComposer = (scroller) => scroller?.querySelector?.("[data-bt-composer]") ?? scroller?.closest?.("[data-bt-center]")?.querySelector?.("[data-bt-composer]") ?? null;
     const syncComposer = (scroller) => {
       const next = scroller ? findComposer(scroller) : null;
@@ -115197,7 +115255,13 @@ function useTranscriptView(headRef) {
       insetDirty = true;
       schedule();
     };
-    const styleObserver = new MutationObserver(onResize2);
+    const styleObserver = new MutationObserver((records) => {
+      const classChanged = records.some((record) => record.attributeName === "class");
+      const nextStyle = insetStyleSignature();
+      if (!classChanged && nextStyle === lastInsetStyle) return;
+      lastInsetStyle = nextStyle;
+      onResize2();
+    });
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onResize2) : null;
     const measure = () => {
       frame3 = 0;
@@ -115207,13 +115271,18 @@ function useTranscriptView(headRef) {
         styleObserver.disconnect();
         ro?.disconnect();
         watched = scroller;
+        watchedCenter = scroller?.closest?.("[data-bt-center]") ?? null;
         watchedComposer = null;
         insetDirty = true;
         hadDivider = false;
         lastUnpinned = null;
+        lastInsetStyle = insetStyleSignature();
         if (scroller) {
           observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
-          styleObserver.observe(scroller, { attributes: true, attributeFilter: ["style"] });
+          styleObserver.observe(scroller, { attributes: true, attributeFilter: ["style", "class"] });
+          if (watchedCenter && watchedCenter !== scroller) {
+            styleObserver.observe(watchedCenter, { attributes: true, attributeFilter: ["style", "class"] });
+          }
           ro?.observe(scroller);
           syncComposer(scroller);
         }

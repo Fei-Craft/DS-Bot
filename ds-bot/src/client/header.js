@@ -123,20 +123,41 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     const STRUCTURAL_SELECTOR = '[data-bt-center],[data-bt-flow],[data-bt-scroll],[data-bt-column],.bt-earlier'
     const root = document.body ?? document.documentElement
     let observedTarget = null
-    let observedParent = null
+    let observedAncestors = new Map()
+    const ancestorChainOf = (node) => {
+      const chain = new Map()
+      let child = node
+      let parent = node?.parentNode ?? null
+      while (parent && parent !== child && parent.nodeType === 1) {
+        chain.set(parent, child)
+        if (parent === root) break
+        child = parent
+        parent = parent.parentNode
+      }
+      return chain
+    }
+    const sameAncestors = (a, b) => {
+      if (a.size !== b.size) return false
+      for (const [parent, child] of a) {
+        if (b.get(parent) !== child) return false
+      }
+      return true
+    }
     const bindObserver = (scope) => {
       if (!observer) return
       const nextTarget = scope?.isConnected && host.isConnected && scope.contains(host) ? scope : root
-      const nextParent = nextTarget === scope ? scope.parentNode : null
-      if (nextTarget === observedTarget && nextParent === observedParent) return
+      const nextAncestors = nextTarget === scope ? ancestorChainOf(scope) : new Map()
+      if (nextTarget === observedTarget && sameAncestors(nextAncestors, observedAncestors)) return
       observer.disconnect()
       observedTarget = nextTarget
-      observedParent = nextParent
+      observedAncestors = nextAncestors
       if (nextTarget) {
         observer.observe(nextTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ANCHOR_ATTRS })
       }
-      if (nextParent && nextParent !== nextTarget) {
-        observer.observe(nextParent, { childList: true })
+      // Shallow childList on each ancestor up to root catches removal of scope.parentNode
+      // or higher route/panel wrappers without observing unrelated sibling subtrees.
+      for (const ancestor of nextAncestors.keys()) {
+        if (ancestor !== nextTarget) observer.observe(ancestor, { childList: true })
       }
     }
     const isStructuralNode = (node, head) => {
@@ -190,10 +211,11 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
           const relevant = records.some((record) => {
             if (host.contains(record.target)) return false
             if (record.type === 'attributes') return true
-            if (record.target === observedParent) {
+            if (observedAncestors.has(record.target)) {
               if (!observedTarget?.isConnected || scope !== observedTarget) return true
+              const trackedChild = observedAncestors.get(record.target)
               for (let index = 0; index < record.removedNodes.length; index += 1) {
-                if (record.removedNodes[index] === observedTarget) return true
+                if (record.removedNodes[index] === trackedChild) return true
               }
               return false
             }
@@ -629,12 +651,25 @@ export function useTranscriptView(headRef) {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedCenter = null
     let watchedComposer = null
     let cachedInset = 0
     let insetDirty = true
+    let lastInsetStyle = ''
     let hadDivider = false
     let lastUnpinned = null
     const unpinned = pinWatch()
+    const inlineInsetKey = (el) => {
+      const style = el?.style
+      if (!style) return ''
+      let sig = ''
+      for (let index = 0; index < style.length; index += 1) {
+        const name = style[index]
+        if (name.startsWith('--')) sig += `${name}:${style.getPropertyValue(name)};`
+      }
+      return sig
+    }
+    const insetStyleSignature = () => `${inlineInsetKey(watched)}||${inlineInsetKey(watchedCenter)}`
     const findComposer = (scroller) => (
       scroller?.querySelector?.('[data-bt-composer]')
       ?? scroller?.closest?.('[data-bt-center]')?.querySelector?.('[data-bt-composer]')
@@ -672,7 +707,13 @@ export function useTranscriptView(headRef) {
       insetDirty = true
       schedule()
     }
-    const styleObserver = new MutationObserver(onResize)
+    const styleObserver = new MutationObserver((records) => {
+      const classChanged = records.some(record => record.attributeName === 'class')
+      const nextStyle = insetStyleSignature()
+      if (!classChanged && nextStyle === lastInsetStyle) return
+      lastInsetStyle = nextStyle
+      onResize()
+    })
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     const measure = () => {
       frame = 0
@@ -682,13 +723,18 @@ export function useTranscriptView(headRef) {
         styleObserver.disconnect()
         ro?.disconnect()
         watched = scroller
+        watchedCenter = scroller?.closest?.('[data-bt-center]') ?? null
         watchedComposer = null
         insetDirty = true
         hadDivider = false
         lastUnpinned = null
+        lastInsetStyle = insetStyleSignature()
         if (scroller) {
           observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] })
-          styleObserver.observe(scroller, { attributes: true, attributeFilter: ['style'] })
+          styleObserver.observe(scroller, { attributes: true, attributeFilter: ['style', 'class'] })
+          if (watchedCenter && watchedCenter !== scroller) {
+            styleObserver.observe(watchedCenter, { attributes: true, attributeFilter: ['style', 'class'] })
+          }
           ro?.observe(scroller)
           syncComposer(scroller)
         }

@@ -391,13 +391,14 @@ test('sidebar resize updates the mounted pill synchronously via ResizeObserver w
   assert.equal(mutated.size, 0, 'unmount must disconnect MutationObserver')
 })
 
-test('ReplyGuide coalesces burst outline mutations into one rAF, omits characterData, cancels pending frames, and skips render-body scans', () => {
+test('ReplyGuide coalesces burst outline mutations into one rAF, filters characterData to headings, syncs pending outline on menu open, cancels pending frames, and skips render-body scans', () => {
   const localDom = new JSDOM('<!doctype html><body><div class="bt-head"></div><div id="sc" data-bt-scroll><div id="box"><h2>Intro</h2><p>a</p><h2>Details</h2><p>b</p></div></div></body>')
   const { document: doc } = localDom.window
   const head = doc.querySelector('.bt-head')
   const scroller = doc.getElementById('sc')
   const box = doc.getElementById('box')
   const [h1, h2] = box.querySelectorAll('h2')
+  const bodyParagraph = box.querySelector('p')
 
   head.getBoundingClientRect = () => ({ top: 10, bottom: 50, left: 280, right: 1280, height: 40 })
   scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 280, right: 1280, width: 1000, height: 800 })
@@ -452,6 +453,13 @@ test('ReplyGuide coalesces burst outline mutations into one rAF, omits character
     }
     return null
   }
+  const collectMenuLabels = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { node.forEach(item => collectMenuLabels(item, out)); return out }
+    if (node.props?.className === 'bt-menu-label') out.push(node.children.join(''))
+    collectMenuLabels(node.children, out)
+    return out
+  }
   const render = () => stateful.render(stateful.React.createElement(ReplyGuide, { box: { current: box }, active: true }), (tree) => {
     const pillTree = findClass(tree, 'bt-reading')
     if (pillTree?.props?.ref) pillTree.props.ref.current = pillNode
@@ -468,7 +476,24 @@ test('ReplyGuide coalesces burst outline mutations into one rAF, omits character
   flushRafs()
   const mounted = render()
   assert.ok(findClass(mounted, 'bt-reading'))
-  assert.deepEqual(plain(moOptions), { childList: true, subtree: true }, 'MutationObserver must not observe characterData')
+  assert.deepEqual(plain(moOptions), { childList: true, subtree: true, characterData: true }, 'MutationObserver must observe characterData to prevent heading tail-drop')
+
+  // Body-text characterData mutations must be ignored in O(1) without scheduling rAF.
+  h1RectReads = 0
+  h2RectReads = 0
+  bodyParagraph.firstChild.nodeValue = 'streaming body chunk'
+  moCallback([{ type: 'characterData', target: bodyParagraph.firstChild }])
+  assert.equal(localFrames.size, 0, 'body-text characterData mutations must not schedule outline rAF')
+  assert.equal(h1RectReads, 0)
+  assert.equal(h2RectReads, 0)
+
+  // In-place heading textNode characterData mutations must schedule rAF and update the outline.
+  h1.firstChild.nodeValue = 'Intro Complete'
+  moCallback([{ type: 'characterData', target: h1.firstChild }])
+  assert.equal(localFrames.size, 1, 'heading characterData mutation must schedule outline rAF')
+  flushRafs()
+  const afterHeadingText = render()
+  assert.equal(findClass(afterHeadingText, 'bt-reading-label')?.children.join(''), 'Intro Complete')
 
   // Burst mutations coalesce into one rAF and one heading layout-read pass.
   h1RectReads = 0
@@ -490,15 +515,27 @@ test('ReplyGuide coalesces burst outline mutations into one rAF, omits character
   assert.equal(h2RectReads, 1)
   assert.equal(h3RectReads, 1)
 
-  // Re-rendering ReplyGuide (e.g. toggling the menu) must not scan headings in the render body.
+  // Re-rendering ReplyGuide (e.g. toggling the menu) with no pending rAF must not scan headings in the render body.
   const origQueryAll = box.querySelectorAll.bind(box)
   let queryAllCalls = 0
   box.querySelectorAll = (selector) => { queryAllCalls += 1; return origQueryAll(selector) }
   const afterUpdate = render()
   findClass(afterUpdate, 'bt-reading-section').props.onClick()
   const withMenu = render()
-  assert.equal(queryAllCalls, 0, 'render body must read shown.outline instead of calling headingsIn')
+  assert.equal(queryAllCalls, 0, 'render body must read shown.outline instead of calling headingsIn when idle')
   assert.ok(findClass(withMenu, 'bt-menu bt-reading-menu'))
+  // Close menu before testing pending-rAF open.
+  findClass(withMenu, 'bt-reading-section').props.onClick()
+  const menuClosed = render()
+
+  // Opening the menu while a heading mutation rAF is still pending must immediately sync the outline.
+  h3.firstChild.nodeValue = 'Final Summary'
+  moCallback([{ type: 'characterData', target: h3.firstChild }])
+  assert.equal(localFrames.size, 1, 'heading update queues a pending rAF')
+  findClass(menuClosed, 'bt-reading-section').props.onClick()
+  assert.equal(localFrames.size, 0, 'opening the menu flushes and cancels the pending outline rAF')
+  const freshMenu = render()
+  assert.deepEqual(collectMenuLabels(freshMenu), ['Intro Complete', 'Details', 'Final Summary'])
 
   // Pending rAF is cancelled cleanly on unmount.
   moCallback([{ type: 'childList', target: box }])

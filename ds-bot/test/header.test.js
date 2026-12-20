@@ -934,9 +934,11 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
 test('useTranscriptView skips pinned streaming layout reads, caches --bt-composer-inset, and refreshes on resize, pin change, scroller swap, and unread dividers', async (t) => {
   const dom = new JSDOM(`<!doctype html><html><body>
     <div id="head" class="bt-head"></div>
-    <div id="scroll-1" data-bt-scroll data-bt-following-tail="true">
-      <div data-bt-flow id="flow-1"><div class="msg">Hello</div></div>
-      <div id="composer-1" data-bt-composer></div>
+    <div id="center-1" data-bt-center>
+      <div id="scroll-1" data-bt-scroll data-bt-following-tail="true">
+        <div data-bt-flow id="flow-1"><div class="msg">Hello</div></div>
+        <div id="composer-1" data-bt-composer></div>
+      </div>
     </div>
   </body></html>`, { url: 'http://localhost/' })
   const win = dom.window
@@ -1130,6 +1132,23 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   assert.equal(computedStyleCalls, 3, 'inline style mutation on scroller must refresh cached --bt-composer-inset')
   assert.equal(latestView?.bottom, 208)
 
+  // Unrelated inline style mutations on scroller must NOT trigger getComputedStyle().
+  scroll1.style.opacity = '0.99'
+  await delay(5)
+  await flushRafs()
+  assert.equal(computedStyleCalls, 3, 'unrelated scroller.style mutations must not invalidate cached --bt-composer-inset')
+
+  // Class changes on scroller or [data-bt-center] ancestor DO invalidate cached --bt-composer-inset.
+  const center1 = document.getElementById('center-1')
+  scroll1.style.setProperty('--bt-composer-inset', '160px')
+  await delay(5)
+  await flushRafs()
+  assert.equal(computedStyleCalls, 4)
+  center1.classList.add('compact-mode')
+  await delay(5)
+  await flushRafs()
+  assert.equal(computedStyleCalls, 5, 'class mutation on [data-bt-center] ancestor must refresh cached --bt-composer-inset')
+
   // 5. Scroller swap refreshes cached --bt-composer-inset for the new scroller.
   const scroll2 = document.createElement('div')
   scroll2.setAttribute('data-bt-scroll', '')
@@ -1140,20 +1159,22 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   scroll1.remove()
   scroll2.dispatchEvent(new win.Event('scroll'))
   await flushRafs()
-  assert.equal(computedStyleCalls, 4, 'scroller swap must refresh cached --bt-composer-inset')
+  assert.equal(computedStyleCalls, 6, 'scroller swap must refresh cached --bt-composer-inset')
   assert.equal(latestView?.bottom, 104)
   assert.equal(latestView?.unpinned, false)
 })
 
-test('InlineCleanHistory observes [data-bt-center] when connected, ignores deep streaming mutations, falls back when host disconnects, and re-syncs on foreign .bt-earlier', async (t) => {
+test('InlineCleanHistory observes [data-bt-center] when connected, ignores deep streaming mutations, falls back when host or ancestor wrapper disconnects, and re-syncs on foreign .bt-earlier', async (t) => {
   const dom = new JSDOM(`<!doctype html><html><body>
     <div id="sidebar"><div id="sidebar-item">Nav</div></div>
-    <div id="center" data-bt-center>
-      <div id="head-mount"><div class="bt-head"></div></div>
-      <div id="scroll" data-bt-scroll style="overflow-y: auto">
-        <div id="col" data-bt-column>
-          <div id="flow" data-bt-flow>
-            <div class="msg"><div class="bt-bubble" id="bubble"><p>Initial</p></div></div>
+    <div id="route-shell">
+      <div id="center" data-bt-center>
+        <div id="head-mount"><div class="bt-head"></div></div>
+        <div id="scroll" data-bt-scroll style="overflow-y: auto">
+          <div id="col" data-bt-column>
+            <div id="flow" data-bt-flow>
+              <div class="msg"><div class="bt-bubble" id="bubble"><p>Initial</p></div></div>
+            </div>
           </div>
         </div>
       </div>
@@ -1293,4 +1314,36 @@ test('InlineCleanHistory observes [data-bt-center] when connected, ignores deep 
   await flushRafs()
   assert.ok(center.querySelector('[data-bt-clean-earlier]'), 'host re-mounts once foreign .bt-earlier is removed')
   assert.ok(observeCalls.some(call => call.target === center && call.options?.subtree === true), 'narrows observation back to [data-bt-center]')
+
+  // 5. Unrelated sibling mutations directly under document.body must not trigger sync.
+  rafScheduled = 0
+  const unrelatedToast = document.createElement('div')
+  document.body.appendChild(unrelatedToast)
+  unrelatedToast.remove()
+  await delay(5)
+  assert.equal(rafScheduled, 0, 'unrelated sibling mutations on ancestor chain must not schedule sync')
+
+  // 6. Removing scope.parentNode (#route-shell) must detect ancestor unmount, fall back to document.body,
+  //    and re-mount when a replacement route wrapper with [data-bt-center] mounts.
+  observeCalls.length = 0
+  rafScheduled = 0
+  const routeShell = document.getElementById('route-shell')
+  routeShell.remove()
+  await delay(5)
+  assert.equal(rafScheduled, 1, 'removing scope.parentNode ancestor must schedule sync')
+  await flushRafs()
+  assert.ok(observeCalls.some(call => call.target === document.body && call.options?.subtree === true), 'falls back to observing document.body subtree when ancestor wrapper is removed')
+
+  observeCalls.length = 0
+  rafScheduled = 0
+  const nextShell = document.createElement('div')
+  nextShell.innerHTML = '<div id="center-2" data-bt-center><div class="bt-head"></div><div data-bt-scroll style="overflow-y: auto"><div data-bt-column><div data-bt-flow></div></div></div></div>'
+  headRef.current = nextShell.querySelector('.bt-head')
+  document.body.appendChild(nextShell)
+  await delay(5)
+  assert.equal(rafScheduled, 1, 'mounting a replacement route wrapper must schedule sync')
+  await flushRafs()
+  const center2 = document.getElementById('center-2')
+  assert.ok(center2.querySelector('[data-bt-clean-earlier]'), 'host re-mounts inside the replacement [data-bt-center]')
+  assert.ok(observeCalls.some(call => call.target === center2 && call.options?.subtree === true), 'narrows observation to the replacement [data-bt-center]')
 })
