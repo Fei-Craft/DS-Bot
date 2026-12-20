@@ -267,8 +267,9 @@ function quotePowerShellSingle(value) {
 // An engine found under another product's command (Qoder CN) signs in through that command.
 // Isolated profile specs include their config directory environment variable so the user
 // signs into that profile instead of the default global account.
-export function signInFor(spec, path, { platform = process.platform } = {}) {
+export function signInFor(spec, path, { platform = process.platform, version } = {}) {
   let base = spec?.signInBy?.[executableCommand(path, platform)] ?? spec?.signIn
+  if (spec?.id === 'antigravity') base = antigravitySignInCommand(version, base)
   if (!base || (typeof path === 'string' && hasControlChars(path))) return undefined
   if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
@@ -793,11 +794,21 @@ export function grokSocketIsolationAvailable(version) {
 export const MIN_ANTIGRAVITY_UNIFIED_VERSION = '1.5.30'
 const CLI_SEMVER_RE = /(?:^|[^\dA-Za-z.])(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=$|[^\dA-Za-z+.-])/u
 
-export function antigravityUnifiedLoginAvailable(version) {
-  if (typeof version !== 'string' || version.trim() === '') return false
+function parseAgySemver(version) {
+  if (typeof version !== 'string' || version.trim() === '') return null
   const match = CLI_SEMVER_RE.exec(version)
-  const parsed = match === null ? null : parseSemver(match[1])
+  return match === null ? null : parseSemver(match[1])
+}
+
+export function antigravityUnifiedLoginAvailable(version) {
+  const parsed = parseAgySemver(version)
   return parsed !== null && compareSemver(parsed.clean, MIN_ANTIGRAVITY_UNIFIED_VERSION) >= 0
+}
+
+export function antigravitySignInCommand(version, fallback) {
+  const parsed = parseAgySemver(version)
+  if (parsed === null) return fallback
+  return compareSemver(parsed.clean, MIN_ANTIGRAVITY_UNIFIED_VERSION) >= 0 ? 'agy login' : 'agy acp --login'
 }
 
 export function engineOf(route, custom = [], profiles = [], { home, platform = process.platform } = {}) {

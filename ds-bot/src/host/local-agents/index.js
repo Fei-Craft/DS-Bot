@@ -246,6 +246,7 @@ export function install(rt, {
             }
             entry.versionFailedAt = now()
           }
+          entry.signIn = signInFor(spec, entry.path, { platform, version: entry.version })
         })
         .finally(() => {
           if (entry.versionProbe === probe) {
@@ -851,7 +852,7 @@ export function install(rt, {
       available,
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path, { platform }),
+      signIn: signInFor(spec, baseFound?.path, { platform, version: baseFound?.version }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
@@ -1503,7 +1504,7 @@ export function install(rt, {
       capabilities,
       version: baseFound?.version ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
-      signIn: signInFor(spec, executable, { platform }),
+      signIn: signInFor(spec, executable, { platform, version: baseFound?.version }),
       cooldown: quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) }),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }

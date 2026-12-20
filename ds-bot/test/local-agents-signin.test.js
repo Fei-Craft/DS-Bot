@@ -243,6 +243,10 @@ test('OpenCode reports a sign-in check and shows its Sign in button (#2918)', ()
 
 test('Antigravity with unknown sign-in renders its logo, Sign in button, no state label, and copies agy login', async () => {
   assert.equal(ENGINES['local-antigravity'].signIn, 'agy login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.29' }), 'agy acp --login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.30-rc.1' }), 'agy acp --login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.30' }), 'agy login')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'unparseable' }), 'agy login', 'unknown versions keep the current-CLI hint')
   const written = []
   nav.clipboard = { writeText: async (value) => { written.push(value) } }
   props = {

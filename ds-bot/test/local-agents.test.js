@@ -34,7 +34,7 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
-function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
+function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, versionForBase, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
   const adapter = new LocalAgentAdapter({
@@ -64,6 +64,7 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     cwdFor: cwdFor ?? (async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-'))),
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     toolsFor: toolsFor ?? (() => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: { bot: { type: 'string' }, text: { type: 'string' } } } }]),
+    versionForBase,
   })
   adapter._spawned = spawned
   return adapter
@@ -2933,6 +2934,19 @@ test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping',
   await assert.rejects(
     collect(adapter.stream(options('s1', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
     err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy login/.test(err.message),
+  )
+
+  let agyVersion = 'agy 1.5.29'
+  const versioned = makeAdapter({ acpArgs: ['--omit-mcp-caps', '--auth-required'], versionForBase: () => agyVersion })
+  t.after(() => versioned.dispose())
+  await assert.rejects(
+    collect(versioned.stream(options('s-old', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /Sign in with: agy acp --login\./.test(err.message),
+  )
+  agyVersion = 'agy 1.5.32'
+  await assert.rejects(
+    collect(versioned.stream(options('s-new', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /Sign in with: agy login\./.test(err.message),
   )
 })
 
