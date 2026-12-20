@@ -716,7 +716,7 @@ function DeriveColors({ colors, teamAccent, mode, save, disabled = false }) {
 export const APPEARANCE_PAGE_CSS = `${THEME_CARD_CSS}
 .bt-look[data-bg] .bt-look-chat{background:var(--bt-pane,var(--bt-main))}
 .bt-look[data-bg] .bt-look-side{background:var(--bt-sidebar)}
-body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid-glass,.bt-intent-cover,.bt-settings-rail,.bt-settings-main,.bt-settings-item,.bt-settings-nav>.bt-thumb,.bt-set-card,.bt-send,.bt-voice,.bt-switch,.bt-look,.bt-look-side,.bt-look-chat,.bt-look-user,.bt-look-bot,.bt-look-think,.bt-look-composer,.bt-look-send,.bt-look-theme,.bt-look-kind,.bt-main-pill,.bt-slider-track-slim,.bt-anchor,.bt-seg,.bt-seg>.bt-thumb,.bt-sel-tick){transition:background-color .22s cubic-bezier(.22,1,.36,1),color .22s cubic-bezier(.22,1,.36,1),border-color .22s cubic-bezier(.22,1,.36,1),box-shadow .22s cubic-bezier(.22,1,.36,1),fill .22s cubic-bezier(.22,1,.36,1),stroke .22s cubic-bezier(.22,1,.36,1)}
+body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid-glass,.bt-intent-cover,.bt-settings-rail,.bt-settings-main,.bt-settings-item,.bt-settings-nav>.bt-thumb,.bt-set-card,.bt-send,.bt-voice,.bt-switch,.bt-look,.bt-look-side,.bt-look-chat,.bt-look-user,.bt-look-bot,.bt-look-think,.bt-look-composer,.bt-look-send,.bt-look-theme,.bt-look-kind,.bt-main-pill,.bt-slider-track-slim,.bt-anchor,.bt-seg,.bt-seg>.bt-thumb,.bt-sel-tick){transition:background-color .22s ease-out,color .22s ease-out,border-color .22s ease-out,box-shadow .22s ease-out,fill .22s ease-out,stroke .22s ease-out}
 @media (prefers-reduced-motion:reduce){body[data-bt-color-morph] *{transition:none!important}}
 .bt-look-tname-own{padding-bottom:2px}
 .bt-look-tfoot{padding:0 8px 6px}
