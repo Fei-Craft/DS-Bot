@@ -139,8 +139,8 @@ export class ClaudeEngine {
       && session.pendingHooks.size === 0
   }
 
-  steer(session, input) {
-    return session.steer(input)
+  steer(session, input, opts) {
+    return session.steer(input, opts)
   }
 
   cancel(session) {
@@ -151,8 +151,8 @@ export class ClaudeEngine {
     return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
   }
 
-  compact(session) {
-    return session.compact()
+  compact(session, opts) {
+    return session.compact(opts)
   }
 
   // The adapter stopped reading this session. A process takes its model and tool
@@ -996,7 +996,9 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onBeforeSend, onDispatch } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     await this.waitForCancel(signal)
     if (this.dead || this.retired) {
       throw Object.assign(
@@ -1005,6 +1007,7 @@ class ClaudeSession {
       )
     }
     signal?.throwIfAborted()
+    beforeDispatch?.(true)
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -1023,13 +1026,13 @@ class ClaudeSession {
     if (!this.dead && !signal?.aborted) onDispatch?.()
   }
 
-  steer(input) {
-    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }])
+  steer(input, opts) {
+    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }], opts)
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
-  compact() {
-    void this.prompt([{ type: 'text', text: '/compact' }]).catch((error) => {
+  compact({ signal, beforeDispatch, onDispatch } = {}) {
+    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
       this.emit({ type: 'error', error })
     })
     return true
