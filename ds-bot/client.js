@@ -101577,7 +101577,8 @@ function ReasoningEditor({ value, inherited, isCatalog = false, savedValue, leve
 }
 function ModelPicker({ candidates, rows: rows2, catalogMode, keepUnlisted, error = "", onClearError, onCancel, onApply }) {
   const configured = (0, import_react99.useMemo)(() => new Set(rows2.map((row) => row.id)), [rows2]);
-  const [selected, setSelected] = (0, import_react99.useState)(() => new Set(candidates.filter((model) => catalogMode || configured.has(model.id) || configured.size === 0).map((model) => model.id)));
+  const [choices, setChoices] = (0, import_react99.useState)(() => /* @__PURE__ */ new Map());
+  const selected = new Set(candidates.filter(({ id }) => choices.get(id) ?? (catalogMode || configured.has(id) || configured.size === 0)).map((model) => model.id));
   const [query, setQuery] = (0, import_react99.useState)("");
   const needle = query.trim().toLowerCase();
   const visible = needle === "" ? candidates : candidates.filter((model) => model.id.toLowerCase().includes(needle) || (model.name ?? "").toLowerCase().includes(needle));
@@ -101587,29 +101588,25 @@ function ModelPicker({ candidates, rows: rows2, catalogMode, keepUnlisted, error
   const total = candidates.filter((model) => selected.has(model.id)).length + kept;
   const allVisible = visible.length > 0 && visible.every((model) => selected.has(model.id));
   const visibleIds = visible.map((model) => model.id);
-  const visibleSet = new Set(visibleIds);
   const pickerSwipe = useSwipeSelect({
     keys: visibleIds,
     isSelected: (id) => selected.has(id),
     touch: false,
-    onCommit: (nextVisible) => {
+    captureSnapshot: () => ({ choices, selected }),
+    onCommit: (nextVisible, snapshot) => {
       onClearError?.();
-      setSelected((current2) => {
-        const next = /* @__PURE__ */ new Set();
-        for (const id of current2) if (!visibleSet.has(id)) next.add(id);
-        for (const id of nextVisible) next.add(id);
-        return next;
-      });
+      const next = new Map(snapshot.choices);
+      for (const id of visibleIds) {
+        if (nextVisible.has(id) !== snapshot.selected.has(id)) next.set(id, nextVisible.has(id));
+      }
+      setChoices(next);
     }
   });
   const toggleVisible = () => {
     onClearError?.();
-    setSelected((current2) => {
-      const next = new Set(current2);
-      for (const model of visible) {
-        if (allVisible) next.delete(model.id);
-        else next.add(model.id);
-      }
+    setChoices((current2) => {
+      const next = new Map(current2);
+      for (const id of visibleIds) next.set(id, !allVisible);
       return next;
     });
   };
@@ -102620,8 +102617,14 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   };
   const merge = (next) => {
+    const changed = !sameProvider(detailRef.current, next);
+    detailRef.current = next;
     setDetail(next);
-    if (!sameProvider(detailRef.current, next)) setStale(true);
+    if (changed) {
+      setStale(true);
+      setConfirmStale(false);
+      setConfirmImpact(false);
+    }
   };
   (0, import_react101.useEffect)(() => {
     if (dirtyRef.current || !stale || detail === null) return;

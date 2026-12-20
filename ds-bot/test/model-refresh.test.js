@@ -52,6 +52,35 @@ test('a capability change follows the gateway only while the field still matches
   assert.deepEqual(tuned.models[0], { id: 'a', contextWindow: 128, name: 'A3' })
 })
 
+test('a gateway value briefly matching a customization does not take ownership', () => {
+  const models = stored(['a', { contextWindow: 64_000 }])
+  const record = { baseline: { a: { contextWindow: 128_000 } } }
+  const matching = mergeDiscovered(models, remote(['a', { contextWindow: 64_000 }]), record)
+  assert.equal(matching.models, undefined)
+  const changed = mergeDiscovered(models, remote(['a', { contextWindow: 128_000 }]), { baseline: matching.baseline })
+  assert.equal(changed.models, undefined)
+})
+
+test('a smaller window cannot invalidate a saved output limit the gateway omitted', () => {
+  const models = stored(['a', { contextWindow: 1_000_000, maxTokens: 131_072 }])
+  const record = { baseline: { a: { contextWindow: 1_000_000, maxTokens: 131_072 } } }
+  const shrunk = mergeDiscovered(models, remote(['a', { contextWindow: 204_800, name: 'A' }]), record)
+  assert.deepEqual(shrunk.models, stored(['a', { contextWindow: 1_000_000, maxTokens: 131_072, name: 'A' }]))
+  const safe = mergeDiscovered(shrunk.models, remote(['a', { contextWindow: 204_800, maxTokens: 32_768 }]), { baseline: shrunk.baseline })
+  assert.deepEqual(safe.models, stored(['a', { contextWindow: 204_800, maxTokens: 32_768, name: 'A' }]))
+})
+
+test('model refresh drops unsafe advertised limits against explicit and inherited windows', () => {
+  const models = stored(['a'])
+  const record = { baseline: { a: {} } }
+  const answer = remote(['a', { maxTokens: 131_072 }], ['b', { contextWindow: 204_800, maxTokens: 131_072 }], ['c', { maxTokens: 131_072 }])
+  const options = { defaultContextWindow: 204_800 }
+  const merged = mergeDiscovered(models, answer, record, options)
+  assert.deepEqual(merged.models, stored(['a'], ['b', { contextWindow: 204_800 }], ['c']))
+  const safe = mergeDiscovered(merged.models, remote(['b', { maxTokens: 32_768 }], ['c', { maxTokens: 32_768 }]), { baseline: merged.baseline }, options)
+  assert.deepEqual(safe.models, stored(['a'], ['b', { contextWindow: 204_800, maxTokens: 32_768 }], ['c', { maxTokens: 32_768 }]))
+})
+
 test('a field the gateway omits keeps the local value, never a guessed default', () => {
   const record = { identity: 'x', baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
   const merged = mergeDiscovered(

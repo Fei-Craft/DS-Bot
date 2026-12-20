@@ -11,6 +11,7 @@
 // (or the original add flow) set differently is a customization and stays.
 
 import { catalogProtocol, isPlanRoute, resolveStoredKey } from './providers.js'
+import { maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 
 export const REFRESH_INTERVAL_MS = 30 * 60 * 1000
 const FIRST_DELAY_MS = 60 * 1000
@@ -24,8 +25,8 @@ const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 // The persisted per-route sync record. `identity` binds the record to one exact
 // route shape so an endpoint/protocol change or a rebuild cannot inherit it.
-// `baseline` maps model id -> the field values as last seen from the gateway (only
-// fields the gateway actually returned). `excluded` holds ids the user removed by
+// `baseline` records known model ids and the last accepted gateway values.
+// `excluded` holds ids the user removed by
 // hand: an automatic round never adds them back.
 const emptyRecord = () => ({ identity: '', baseline: {}, excluded: [], added: [] })
 
@@ -105,7 +106,7 @@ function discoveredBaseline(model) {
 // - `discovered`: raw rows from ctx.llm.discoverModels (pi-ai field names: `inputModalities`).
 // - `record`: the route's persisted sync record; mutated in place by the caller afterwards.
 // - `firstSync`: no baseline exists yet — build it without adding or changing anything.
-export function mergeDiscovered(stored, discovered, record, { firstSync = false } = {}) {
+export function mergeDiscovered(stored, discovered, record, { firstSync = false, defaultContextWindow } = {}) {
   const rows = []
   const seen = new Set()
   for (const model of discovered) {
@@ -132,6 +133,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false 
     const row = rows.find(item => item.id === id)
     if (row === undefined) return copy // the gateway no longer serves it: kept, never inferred
     const base = baseline[id] ?? {}
+    const accepted = { ...base }
     for (const field of SYNCED_FIELDS) {
       const remote = field === 'input' ? row.fields.input : row.fields[field]
       const hasRemote = field === 'input'
@@ -159,7 +161,18 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false 
       } else {
         copy[field] = field === 'reasoningEfforts' && remote && typeof remote === 'object' ? { ...remote } : Array.isArray(remote) ? [...remote] : remote
       }
+      if (copy[field] === undefined) delete accepted[field]
+      else accepted[field] = copy[field]
     }
+    if (copy.maxTokens !== undefined && !maxTokensFitsWindow(copy.contextWindow ?? defaultContextWindow, copy.maxTokens)) {
+      for (const field of ['contextWindow', 'maxTokens']) {
+        if (Object.hasOwn(model, field)) copy[field] = model[field]
+        else delete copy[field]
+        if (Object.hasOwn(base, field)) accepted[field] = base[field]
+        else delete accepted[field]
+      }
+    }
+    baseline[id] = accepted
     return copy
   })
 
@@ -173,29 +186,16 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false 
     const model = { id: row.id }
     if (row.fields.name !== undefined) model.name = row.fields.name
     if (row.fields.contextWindow !== undefined) model.contextWindow = row.fields.contextWindow
-    if (row.fields.maxTokens !== undefined) model.maxTokens = row.fields.maxTokens
+    const maxTokens = sanitizeMaxTokens(model.contextWindow ?? defaultContextWindow, row.fields.maxTokens)
+    if (maxTokens !== undefined) model.maxTokens = maxTokens
     if (row.fields.input !== undefined) model.input = [...row.fields.input]
     if (row.fields.reasoningEfforts !== undefined) {
       model.reasoningEfforts = row.fields.reasoningEfforts === false ? false : { ...row.fields.reasoningEfforts }
     }
     appended.push(model)
     addedIds.add(row.id)
-  }
-
-  // The baseline advances to what the gateway served this round, per id and per field:
-  // a field the answer omitted this time keeps its previous baseline entry rather than
-  // being forgotten, so the customization check still compares against the last value
-  // the gateway actually stated. Ids the gateway stopped serving keep their last
-  // baseline entry, so a temporary outage of one model does not readmit a removed one
-  // later — removal only dies with exclusion. An id the capacity cap kept out of the
-  // list earns no baseline entry either: it must still count as genuinely new next round.
-  const appendedIds = new Set(appended.map(model => model.id))
-  for (const row of rows) {
-    const isNew = !storedIds.has(row.id) && baseline[row.id] === undefined
-    if (isNew && !appendedIds.has(row.id)) continue
-    const base = { ...baseline[row.id] }
-    for (const field of Object.keys(row.fields)) base[field] = row.fields[field]
-    baseline[row.id] = base
+    const { id, ...accepted } = model
+    baseline[id] = accepted
   }
 
   const merged = [...next, ...appended]
@@ -391,7 +391,8 @@ export function install(rt) {
       const record = syncTable()[provider]
       const sameRoute = record?.identity === identity
       const firstSync = !sameRoute || record?.baseline === undefined
-      const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync })
+      const defaultContextWindow = profile.defaultContextWindow
+      const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync, defaultContextWindow })
       const nextRecord = {
         identity,
         baseline: merged.baseline,
@@ -404,8 +405,6 @@ export function install(rt) {
       }
 
       if (merged.models === undefined) {
-        // Nothing to write: the baseline still advances so later rounds compare
-        // against what the gateway serves now.
         await persistSyncRecord(provider, nextRecord, lease)
         return
       }
@@ -431,6 +430,7 @@ export function install(rt) {
           const rereadUser = profileOf(entry, reread, 'user')
           const rereadProfile = profileOf(entry, reread)
           if (routeIdentity(entry, effectiveRouteLayer(rereadProfile, rereadUser)) !== identity) return
+          if (rereadProfile?.defaultContextWindow !== defaultContextWindow) return
           if (!sameValue(userModelsOf(rereadUser), stored)) return
         }
       }

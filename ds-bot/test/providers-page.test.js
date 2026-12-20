@@ -1663,6 +1663,31 @@ test('an open provider follows a catalog change while nothing is being edited', 
   assert.equal(byClass('bt-pv-savebar').length, 0)
 })
 
+test('an open picker follows refreshed models unless the user changed their selection', async () => {
+  let current = { ...relayDetail(), revision: 210 }
+  const calls = await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => structuredClone(current),
+    acts: { providerModels: async () => [{ id: 'a' }, { id: 'b' }, { id: 'c' }] },
+  })
+  click('Fetch models')
+  await settle()
+  const option = id => all().find(node => node.props?.role === 'option' && textOf(node).startsWith(id))
+  assert.equal(option('b').props['aria-selected'], false)
+  click(option('a'))
+  current = { ...relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'b' }]) }), revision: 211 }
+  showProvider(calls, 'k2')
+  await settle()
+  assert.equal(option('a').props['aria-selected'], false, 'the explicit deselection remains')
+  assert.equal(option('b').props['aria-selected'], true, 'the newly configured model stays selected')
+  click(option('c'))
+  click('Update list')
+  click('Save')
+  await settle()
+  assert.equal(calls.save[0].revision, 211)
+  assert.deepEqual(calls.save[0].patch.models.map(model => model.id), ['manual', 'b', 'c'])
+})
+
 test('a draft survives a catalog change; saving a model list over it takes a second look', async () => {
   let current = relayDetail()
   let revision = 300
@@ -1687,6 +1712,36 @@ test('a draft survives a catalog change; saving a model list over it takes a sec
   assert.equal(calls.save[0].revision, 301)
   assert.deepEqual(plain(calls.save[0].patch.models), [{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'c', reasoningEfforts: DEFAULT_EFFORTS }])
   assert.match(saveBar(), /Saved/)
+})
+
+test('a second provider change requires fresh confirmation before overwriting models', async () => {
+  let revision = 310
+  const models = [{ id: 'a', name: 'A' }, { id: 'manual' }]
+  const calls = await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => ({ ...relayDetail({ models: withModels(structuredClone(models)) }), revision }),
+  })
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  models.push({ id: 'b' })
+  revision += 1
+  showProvider(calls, 'k2')
+  await settle()
+  click('Save')
+  assert.ok(button('Save anyway'))
+
+  models.push({ id: 'c' })
+  revision += 1
+  showProvider(calls, 'k3')
+  await settle()
+  assert.equal(button('Save anyway'), undefined)
+  click('Save')
+  assert.equal(calls.save.length, 0)
+  assert.ok(button('Save anyway'))
+  click('Save anyway')
+  await settle()
+  assert.equal(calls.save[0].revision, 312)
+  assert.deepEqual(calls.save[0].patch.models.map(model => model.id), ['a'])
 })
 
 test('a catalog change that leaves this provider alone only moves its revision', async () => {

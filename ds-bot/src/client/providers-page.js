@@ -594,8 +594,14 @@ function ProviderEditor({ kind, id, actions, roster }) {
   // A draft stands as typed: the fresh read only moves the revision on, and says so when
   // the provider changed underneath it.
   const merge = (next) => {
+    const changed = !sameProvider(detailRef.current, next)
+    detailRef.current = next
     setDetail(next)
-    if (!sameProvider(detailRef.current, next)) setStale(true)
+    if (changed) {
+      setStale(true)
+      setConfirmStale(false)
+      setConfirmImpact(false)
+    }
   }
   // A draft edited back to its old base is no longer dirty, but base/draft still
   // describe the pre-refresh provider. Take the latest detail instead of saving over it.

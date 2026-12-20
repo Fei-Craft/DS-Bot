@@ -46,7 +46,7 @@ function fakeSettings({ user, base = {} }) {
 test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens from a live gateway', async t => {
   const hits = []
   let openaiListing = [
-    { id: 'a', name: 'A', contextWindow: 200, maxTokens: 8000, ...extra },
+    { id: 'a', name: 'A', contextWindow: 200_000, maxTokens: 8000, ...extra },
   ]
   let anthropicListing = [
     { id: 'claude-x', display_name: 'Claude X', contextWindow: 300000, maxTokens: 64000, ...extra },
@@ -65,7 +65,7 @@ test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens fr
 
   const user = {
     providers: {
-      magpie: { baseURL: `${base}/gw/v1`, api: 'openai-completions', models: [{ id: 'a', name: 'A', contextWindow: 200, maxTokens: 8000 }] },
+      magpie: { baseURL: `${base}/gw/v1`, api: 'openai-completions', models: [{ id: 'a', name: 'A', contextWindow: 200_000, maxTokens: 8000 }] },
       // A catalog route's user layer never carries `api`: the host infers the protocol
       // from the catalog (anthropic → anthropic-messages), and the refresh must too.
       anthropic: { baseURL: `${base}/anthropic`, models: [{ id: 'claude-x', contextWindow: 300000, maxTokens: 64000 }] },
@@ -78,7 +78,7 @@ test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens fr
   await root.plugin(LlmRuntime)
   await root.plugin(PiAiPlugin, {
     providers: {
-      magpie: { displayName: 'Magpie', api: 'openai-completions', baseURL: `${base}/gw/v1`, models: [{ id: 'a', contextWindow: 200 }] },
+      magpie: { displayName: 'Magpie', api: 'openai-completions', baseURL: `${base}/gw/v1`, models: [{ id: 'a', contextWindow: 200_000 }] },
       anthropic: { api: 'anthropic-messages', baseURL: `${base}/anthropic`, models: [{ id: 'claude-x', contextWindow: 300000 }] },
     },
   })
@@ -132,7 +132,7 @@ test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens fr
   assert.equal(state.providerSync.magpie.baseline.b, undefined, 'a model not served in the first round has no baseline')
 
   // Round 2: a capability moves and a model appears on both routes.
-  openaiListing = [{ id: 'a', name: 'A', contextWindow: 250, maxTokens: 8000, ...extra }, { id: 'b', name: 'B', contextWindow: 50000, maxTokens: 4096, ...extra }]
+  openaiListing = [{ id: 'a', name: 'A', contextWindow: 250_000, maxTokens: 8000, ...extra }, { id: 'b', name: 'B', contextWindow: 50000, maxTokens: 4096, ...extra }]
   anthropicListing = [...anthropicListing, { id: 'live-only', display_name: 'Live Only', contextWindow: 32000, maxTokens: 2000, ...extra }]
   await rt.modelRefreshRound()
 
@@ -142,7 +142,7 @@ test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens fr
     op: 'set',
     path: ['providers', 'magpie', 'models'],
     value: [
-      { id: 'a', name: 'A', contextWindow: 250, maxTokens: 8000 },
+      { id: 'a', name: 'A', contextWindow: 250_000, maxTokens: 8000 },
       { id: 'b', name: 'B', contextWindow: 50000, maxTokens: 4096 },
     ],
   }])
