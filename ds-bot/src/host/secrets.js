@@ -649,22 +649,21 @@ export function install(rt) {
     }, Math.max(1, entry.expiresAt - Date.now()))
     entry.timer.unref?.()
   }
-  function storeTransientValue(name, providerId, reference, value) {
-    if (typeof value !== 'string' || value.length === 0) return
-    const now = Date.now()
+  function storeTransientValue(name, providerId, reference, value, resolvedAt) {
+    // Allow a short handoff window even when the provider returns just before rollover.
+    const boundary = (Math.floor(resolvedAt / TRANSIENT_SECRET_TTL_MS) + 1) * TRANSIENT_SECRET_TTL_MS
+    const expiresAt = Math.min(resolvedAt + TRANSIENT_SECRET_TTL_MS, Math.max(boundary, resolvedAt + TRANSIENT_MIN_WINDOW_MS))
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || value === '') return false
     const previous = transientExternalValues.get(name)
     if (previous !== undefined) {
       if (previous.timer !== undefined) clearTimeout(previous.timer)
       transientExternalValues.delete(name)
       rememberTransientRedaction(previous.name, previous.value)
     }
-    // Never outlive the 30s window it was created in, but keep a short minimum
-    // lifetime so a value resolved at the very end of a window reaches the shell.
-    const boundary = (Math.floor(now / TRANSIENT_SECRET_TTL_MS) + 1) * TRANSIENT_SECRET_TTL_MS
-    const expiresAt = Math.min(now + TRANSIENT_SECRET_TTL_MS, Math.max(boundary, now + TRANSIENT_MIN_WINDOW_MS))
     const entry = { name, providerId, reference, value, expiresAt, timer: undefined }
     transientExternalValues.set(name, entry)
     armTransientTimer(entry)
+    return true
   }
   const secretRefs = createSecretRefs({
     home,
@@ -1769,18 +1768,18 @@ export function install(rt) {
         continue
       }
       const resultKey = secretResolutionKey(item.providerId, item.reference)
+      const transient = isTransientExternal(item.providerId, item.reference)
       let res = results.get(resultKey)
-      if (res === undefined) res = hadBefore[i]
+      if (res === undefined) res = transient ? cachedResolutionOf(liveSecret) : hadBefore[i]
+      if (res?.ok && transient && results.has(resultKey)) {
+        rememberTransientRedaction(item.name, res.value)
+        if (!storeTransientValue(item.name, item.providerId, item.reference, res.value, res.resolvedAt)) {
+          res = { ok: false, error: new Error('Transient external secret expired during resolution.') }
+        }
+      }
       if (res?.ok) {
         resolved += 1
-        if (isTransientExternal(item.providerId, item.reference)) {
-          if (results.has(resultKey)) {
-            rememberTransientRedaction(item.name, res.value)
-            storeTransientValue(item.name, item.providerId, item.reference, res.value)
-          }
-        } else {
-          retireExternalValue(item.name, res.value)
-        }
+        if (!transient) retireExternalValue(item.name, res.value)
         if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) {
           changedAny = true
           valueChanged = true
@@ -1864,7 +1863,7 @@ export function install(rt) {
       try { invalidateExternal(providerId) } catch { /* ignore */ }
     }
   }
-  const invalidateExternal = (providerId) => {
+  const invalidateExternal = (providerId, { notify = true } = {}) => {
     let hadCachedValues = false
     for (const secret of secrets.values()) {
       if (secret.kind !== 'external') continue
@@ -1885,7 +1884,7 @@ export function install(rt) {
     if (shellMode() === 'file') pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
-    if (hadCachedValues || hadTransientValues) rt.secretsChanged?.()
+    if (notify && (hadCachedValues || hadTransientValues)) rt.secretsChanged?.()
   }
   const isPlainConfigObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   const isEmptyProviderConfig = value => isPlainConfigObject(value)
@@ -1939,9 +1938,9 @@ export function install(rt) {
         try { driver?.clearSession?.() } catch { /* ignore */ }
         try { driver?.reset?.() } catch { /* ignore */ }
         bumpSessionEpoch(kind)
-        if (kinds !== null) invalidateExternal(kind)
+        if (kinds !== null) invalidateExternal(kind, { notify: false })
       }
-      if (kinds === null) invalidateExternal()
+      if (kinds === null) invalidateExternal(undefined, { notify: false })
     }
     if (shellModeChanged || providersChanged) {
       if (shellModeChanged) secretRefs.cleanupShellFiles()

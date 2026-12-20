@@ -801,6 +801,8 @@ test('providerBaseline leaves optional enum without default unselected while def
   assert.equal(btn('Cloud').props['aria-pressed'], true)
   assert.equal(btn('Alpha').props['aria-pressed'], false, 'optional enum without default must stay unselected')
   assert.equal(btn('Beta').props['aria-pressed'], false)
+  assert.equal(btn('Not set').props['aria-pressed'], true)
+  assert.equal(findAll(tree, n => n.type === 'button' && textOf(n).trim() === 'Not set').length, 1)
   assert.equal(btn('Save').props.disabled, true)
 
   btn('Beta').props.onClick()
@@ -812,4 +814,18 @@ test('providerBaseline leaves optional enum without default unselected while def
   assert.deepEqual(plain(calls.prefs), [{
     secretProviders: { defvault: { mode: 'auto', tier: 'cloud', extra: 'beta' } },
   }])
+
+  defvault.config = { mode: 'auto', tier: 'cloud', extra: 'beta' }
+  tree = render(SecretsPage, props)
+  tree = render(SecretsPage, props)
+  assert.equal(btn('Beta').props['aria-pressed'], true)
+  assert.equal(btn('Save').props.disabled, true)
+  btn('Not set').props.onClick()
+  tree = render(SecretsPage, props)
+  assert.equal(btn('Not set').props['aria-pressed'], true)
+  btn('Save').props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.prefs.at(-1)), {
+    secretProviders: { defvault: { mode: 'auto', tier: 'cloud', extra: '' } },
+  })
 })

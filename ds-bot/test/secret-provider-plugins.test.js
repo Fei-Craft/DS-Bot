@@ -152,6 +152,9 @@ test('secret provider registry validates metadata and revokes only its own insta
   assert.throws(() => registry.register({ ...makeDriver('epsilon').driver, unlock: 'nope' }), /unlock must be a function/)
   assert.throws(() => registry.register({ ...makeDriver('zeta').driver, referencePrefix: 'bad prefix' }), /referencePrefix/)
   assert.throws(() => defineSecretProvider({ kind: 'Bad Kind', isReference: () => false, readBatch: async () => new Map() }), /kind must start/)
+  const { driver: stateful } = makeDriver('stateful')
+  assert.throws(() => registry.register({ ...stateful, unlock: undefined, clearSession: undefined, reset: undefined }), /synchronous clearSession/)
+  assert.throws(() => defineSecretProvider({ ...stateful, lock: undefined, clearSession: undefined }), /synchronous clearSession/)
   const defined = makeDriver('helper').driver
   assert.equal(defineSecretProvider(defined), defined)
 
@@ -498,6 +501,53 @@ test('transient values keep a minimum lifetime when resolved at the end of a win
     now = base + 34_996
     assert.equal(rt.secretValue('FAKE_TOTP'), undefined)
   } finally {
+    Date.now = realNow
+  }
+})
+
+test('a slower provider cannot extend an already-resolved transient value into a new window', async (t) => {
+  const { rt } = makeRuntime(t, {
+    secrets: [
+      { name: 'FAKE_TOTP', kind: 'external', providerId: 'fast', reference: 'fast://item/totp', scope: 'all', createdAt: 1, updatedAt: 1 },
+      { name: 'FAKE_TOKEN', kind: 'external', providerId: 'slow', reference: 'slow://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  const fastReturned = Promise.withResolvers()
+  const slowGate = Promise.withResolvers()
+  const fast = makeDriver('fast', { readBatch: async (_config, refs) => {
+    fastReturned.resolve()
+    return new Map(refs.map(ref => [ref, 'fake-short-code']))
+  } })
+  const slow = makeDriver('slow', { readBatch: async (_config, refs) => {
+    await slowGate.promise
+    return new Map(refs.map(ref => [ref, 'fake-stable-value']))
+  } })
+  t.after(rt.secrets.registerProvider(fast.driver))
+  t.after(rt.secrets.registerProvider(slow.driver))
+  const realNow = Date.now
+  const base = Math.floor(realNow() / 30_000) * 30_000
+  let now = base + 29_000
+  Date.now = () => now
+  try {
+    const pending = rt.resolveExternalForBot('m1')
+    await fastReturned.promise
+    await new Promise(resolve => setImmediate(resolve))
+    now = base + 34_001
+    slowGate.resolve()
+    const outcome = await pending
+    assert.equal(outcome.resolved, 1)
+    assert.equal(outcome.failed, 1)
+    assert.match(outcome.errors.FAKE_TOTP, /expired during resolution/)
+    assert.equal(rt.secretValue('FAKE_TOTP'), undefined)
+    assert.equal(rt.redactSecrets('fake-short-code'), '[secret:FAKE_TOTP]')
+    assert.equal(rt.secretValue('FAKE_TOKEN'), 'fake-stable-value')
+
+    await rt.resolveExternalForBot('m1', { names: ['FAKE_TOTP'] })
+    assert.equal(fast.calls.read.length, 2)
+    assert.equal(rt.secretValue('FAKE_TOTP'), 'fake-short-code')
+  } finally {
+    slowGate.resolve()
     Date.now = realNow
   }
 })
@@ -1089,6 +1139,7 @@ test('withDriverTimeout aborts the driver AbortSignal immediately on timeout for
       lockSignal = signal
       return new Promise(() => {})
     },
+    clearSession: () => {},
   }
 
   const resolver = createSecretResolver({ registry: createProviderRegistry([driver]), driverTimeoutMs: 40 })
@@ -1598,6 +1649,37 @@ test('set-prefs clears the old provider session synchronously before await rt.sa
   rt.save = origSave
 })
 
+test('rolling back a failed provider save does not erase concurrent settings', async (t) => {
+  const { rt, call, home } = makeRuntime(t)
+  await rt.load()
+  t.after(rt.secrets.registerProvider(makeDriver('fakevault').driver))
+  const origSave = rt.save
+  const saveStarted = Promise.withResolvers()
+  const saveGate = Promise.withResolvers()
+  let writes = 0
+  rt.save = async (...args) => {
+    if (++writes === 1) {
+      saveStarted.resolve()
+      await saveGate.promise
+      throw new Error('disk full')
+    }
+    return origSave(...args)
+  }
+  t.after(() => { rt.save = origSave; saveGate.resolve() })
+
+  const switching = call('set-prefs', { secretProviders: { fakevault: { endpoint: 'https://vault.example.com' } } })
+  await saveStarted.promise
+  const shellMode = call('set-prefs', { secretShellMode: 'file' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rt.state.prefs.secretShellMode, undefined, 'the concurrent patch waits for the provider transaction')
+  saveGate.resolve()
+  assert.equal((await switching).ok, false)
+  assert.equal((await shellMode).ok, true)
+  assert.equal(rt.state.prefs.secretProviders, undefined)
+  assert.equal(rt.state.prefs.secretShellMode, 'file')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).prefs.secretShellMode, 'file')
+})
+
 test('declared configField defaults and required enum initial values are delivered to readBatch, status, unlock and lock', async (t) => {
   const { rt, call } = makeRuntime(t, {
     secrets: [
@@ -1634,6 +1716,7 @@ test('declared configField defaults and required enum initial values are deliver
       seen.lock.push(structuredClone(config))
       return { state: 'locked', canUnlock: true }
     },
+    clearSession: () => {},
   }
   const dispose = rt.secrets.registerProvider(driver)
   t.after(dispose)

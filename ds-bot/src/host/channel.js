@@ -822,6 +822,7 @@ export function install(rt) {
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
+  let prefsWrite = Promise.resolve()
 
   // A change is all or nothing: one field the host refuses leaves every other field of it
   // unsaved too, so a refused change never shows up later with the next save.
@@ -849,6 +850,14 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
+    const write = prefsWrite.then(() => savePrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests))
+    prefsWrite = write.catch(() => {})
+    await write
+    if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+    if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+  }
+
+  async function savePrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests) {
     const before = structuredClone(state.prefs)
     let secretChanges
     try {
@@ -892,8 +901,6 @@ export function install(rt) {
         changedProviderKinds: [],
       })
     }
-    if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
-    if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the

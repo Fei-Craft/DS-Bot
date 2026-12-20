@@ -156,6 +156,7 @@ export function defineBrowserProvider(spec) {
  *   status?: (config: any, options?: { signal?: AbortSignal }) => Promise<any> | any,
  *   unlock?: (config: any, secret: string, options?: { signal?: AbortSignal }) => Promise<any> | any,
  *   lock?: (config: any) => Promise<any> | any,
+ *   // Required with lock or unlock; synchronously discard state tied to the old session.
  *   clearSession?: () => void,
  *   reset?: () => void,
  *   dispose?: () => void,

@@ -271,6 +271,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
             driverSignal => driver.readBatch(group.config, pending.map(item => item.reference), driverSignal),
             { providerId: group.providerId, signal: batch.controller.signal, timeoutMs: driverTimeoutMs },
           )
+          const resolvedAt = Date.now()
           batch.settled = true
           for (const item of pending) {
             const raw = resolvedMap.get(item.reference)
@@ -288,6 +289,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
                 error: Object.assign(new Error(`Secret provider "${group.providerId}" did not return a value for ${item.reference}.`), { code: 'SECRET_PROVIDER_MISSING' }),
               }
             }
+            if (item.volatile && outcome.ok) outcome.resolvedAt = resolvedAt
             const skipCache = !outcome.ok && outcome.error?.code === 'ABORT_ERR' && batch.controller.signal.aborted
             if (!skipCache && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)

@@ -624,17 +624,16 @@ function providerStateMeta(state) {
 
 function ProviderFieldControl({ field, value, labelOf, readOnly, onChange, onEnter }) {
   if (field.type === 'enum') {
+    const choices = (field.options ?? []).map(option => [providerOptionValue(option), labelOf(providerOptionLabel(option))])
+    if (field.required !== true && !field.default) choices.unshift(['', t('Not set')])
     return h(Segmented, { label: labelOf(field.label), value: String(value ?? ''), className: 'bt-secret-seg-compact' },
-      (field.options ?? []).map(option => {
-        const optionVal = providerOptionValue(option)
-        return h('button', {
-          key: optionVal,
-          type: 'button',
-          'aria-pressed': String(value ?? '') === optionVal,
-          disabled: readOnly,
-          onClick: () => { if (!readOnly) onChange(optionVal) },
-        }, labelOf(providerOptionLabel(option)))
-      }))
+      choices.map(([optionVal, label]) => h('button', {
+        key: optionVal,
+        type: 'button',
+        'aria-pressed': String(value ?? '') === optionVal,
+        disabled: readOnly,
+        onClick: () => { if (!readOnly) onChange(optionVal) },
+      }, label)))
   }
   return h('input', {
     className: 'bt-input bt-secret-provider-input',

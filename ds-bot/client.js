@@ -70090,21 +70090,20 @@ function providerStateMeta(state) {
 }
 function ProviderFieldControl({ field, value, labelOf: labelOf2, readOnly, onChange, onEnter }) {
   if (field.type === "enum") {
+    const choices = (field.options ?? []).map((option) => [providerOptionValue(option), labelOf2(providerOptionLabel(option))]);
+    if (field.required !== true && !field.default) choices.unshift(["", t("Not set")]);
     return (0, import_react43.createElement)(
       Segmented,
       { label: labelOf2(field.label), value: String(value ?? ""), className: "bt-secret-seg-compact" },
-      (field.options ?? []).map((option) => {
-        const optionVal = providerOptionValue(option);
-        return (0, import_react43.createElement)("button", {
-          key: optionVal,
-          type: "button",
-          "aria-pressed": String(value ?? "") === optionVal,
-          disabled: readOnly,
-          onClick: () => {
-            if (!readOnly) onChange(optionVal);
-          }
-        }, labelOf2(providerOptionLabel(option)));
-      })
+      choices.map(([optionVal, label]) => (0, import_react43.createElement)("button", {
+        key: optionVal,
+        type: "button",
+        "aria-pressed": String(value ?? "") === optionVal,
+        disabled: readOnly,
+        onClick: () => {
+          if (!readOnly) onChange(optionVal);
+        }
+      }, label))
     );
   }
   return (0, import_react43.createElement)("input", {

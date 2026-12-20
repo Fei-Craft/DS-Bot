@@ -151,6 +151,9 @@ export function validateSecretProviderDriver(driver) {
       fail(`Secret provider driver "${driver.kind}" ${method} must be a function.`)
     }
   }
+  if ((driver.unlock !== undefined || driver.lock !== undefined) && typeof driver.clearSession !== 'function') {
+    fail(`Secret provider driver "${driver.kind}" with unlock() or lock() must implement synchronous clearSession().`)
+  }
   return driver
 }
 
