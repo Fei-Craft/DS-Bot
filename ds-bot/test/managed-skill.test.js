@@ -168,3 +168,19 @@ test('disposal while a snapshot lookup is pending suppresses the read result', a
   resume.resolve()
   await assert.rejects(pending)
 })
+
+for (const first of ['registry', 'body', 'resource']) {
+  test('late workspace registration retires the managed Skill on ' + first + ' access', async t => {
+    const { mount, host, shortName, lookup, scope } = await setup(t)
+    const handle = await mount()
+    assert.equal((await lookup(scope)).source, 'runtime')
+    host.skills.register({ name: shortName, source: 'project-dsh', description: 'Workspace', content: 'workspace-body' })
+    if (first === 'registry') assert.equal((await lookup(scope))?.content, 'workspace-body')
+    if (first === 'body') await assert.rejects(handle.read())
+    if (first === 'resource') await assert.rejects(handle.readResource('references/guide.md'))
+    assert.equal((await lookup(scope)).source, 'project-dsh')
+    assert.equal((await lookup(undefined)).content, 'workspace-body')
+    await assert.rejects(handle.read())
+    await assert.rejects(handle.readResource('references/guide.md'))
+  })
+}

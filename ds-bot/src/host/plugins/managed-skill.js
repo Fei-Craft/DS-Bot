@@ -76,12 +76,25 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   const name = component.shortName
   const root = join(directory, 'skills', component.id)
   hasScripts = (await readdir(root)).some(entry => entry.toLowerCase() === 'scripts')
+  // A scoped winner hides every global candidate, regardless of rank. Check the
+  // workspace alone before returning bytes, including through captured handles.
+  const conflict = new Error('Workspace Skill already exists')
+  async function checkWorkspace() {
+    const catalog = await skills.snapshot({ cwd, signal: active })
+    authorize()
+    if (!catalog.complete) unavailable()
+    if (catalog.skills.some(skill => skill.name === name)) {
+      dispose()
+      throw conflict
+    }
+  }
   async function load(path) {
     const before = await resolve()
     if (before.directory !== directory) unavailable()
     const bytes = await readFileChecked(join(root, path), active)
     const after = await resolve()
     if (after.directory !== directory) unavailable()
+    await checkWorkspace()
     authorize()
     return bytes
   }
@@ -117,13 +130,19 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
       list: async () => [{ ...summary, rank: 249, locator: provider }],
       async get(_candidate, options) {
         if (options.scope !== scope) return undefined
-        try { return await read() } catch { return undefined }
+        try {
+          return await read()
+        } catch (error) {
+          if (error === conflict) return skills.get(name, { cwd, signal: options.signal })
+          return undefined
+        }
       },
     }))
     signal?.addEventListener('abort', dispose, { once: true })
     const winner = (await skills.list(view)).find(skill => skill.name === name)
     if (winner?.provider !== provider) unavailable()
     authorize()
+    await checkWorkspace()
     ctx.effect(() => dispose)
     return { name, read, readResource, dispose }
   } catch (error) {
