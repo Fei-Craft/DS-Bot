@@ -2151,8 +2151,8 @@ export function SessionTranscript({
   initialScrollTopRef.current = initialScrollTop
   const initVirtualWindow = useCallback((node) => {
     const height = node?.clientHeight || 0
-    if (!height) return false
-    const width = node.clientWidth || 0
+    const width = node?.clientWidth || 0
+    if (!height || !width) return false
     const cached = readCachedRowHeights(sessionId, width, rowModeKey)
     if (cached) {
       measuredHeightsRef.current = { sessionId, width, modeKey: rowModeKey, map: cached, needsHydrate: false }
@@ -2568,7 +2568,10 @@ export function SessionTranscript({
       // Do not overwrite a previously measured full height with a smaller loading-placeholder
       // height while async images inside this remounted row are still loading; retain only
       // currently mounted deferred keys so unmounted rows never leak into `sync()`.
-      if (prevH !== undefined && nextH < prevH && el.querySelector?.('[data-bt-img-pending]') !== null) {
+      if (prevH !== undefined && nextH < prevH && (
+        el.querySelector?.('[data-bt-img-pending]') !== null
+        || el.querySelector?.('.bt-earlier[aria-busy="true"]') !== null
+      )) {
         nextPending.add(key)
         continue
       }
@@ -2884,10 +2887,11 @@ export function SessionTranscript({
     }
     return count
   }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking])
-  if (typeof onDeferState === 'function') {
-    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount,
-      visibleRowCount, showTopEarlierParts || hasPartStart, preparing)
-  }
+  const deferMountedCount = virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount
+  const deferHasEarlierBridge = showTopEarlierParts || hasPartStart
+  useLayoutEffect(() => {
+    onDeferStateRef.current?.(deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing)
+  }, [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing])
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(displayCommitted, displayCommitted.length, classic, showThinking),
     [displayCommitted, classic, showThinking],
@@ -2946,6 +2950,10 @@ export function SessionTranscript({
     if (added > 0) actions.noteReplyArrival(sessionId, added)
   }, [classic, sessionId, log?.header, log?.cursor, quietSeq, reloadEpoch, rowParts.committed, actions])
 
+  const handleEarlierState = useCallback((state) => {
+    measureFlowRowsRef.current?.()
+    onEarlierState?.(state)
+  }, [onEarlierState])
   const earlierPartsProps = useMemo(() => ({
     sessionId,
     roster,
@@ -2957,9 +2965,9 @@ export function SessionTranscript({
     renderDeliverables: renderEarlierDeliverables,
     wrapBotReply: wrapEarlierBotReply,
     restoreRef: earlierRestoreRef,
-    onRestoreState: onEarlierState,
+    onRestoreState: handleEarlierState,
     onProgrammaticScroll,
-  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, onEarlierState, onProgrammaticScroll])
+  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, handleEarlierState, onProgrammaticScroll])
   const baseRowProps = useMemo(() => ({
     canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
