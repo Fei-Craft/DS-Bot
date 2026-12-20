@@ -980,6 +980,7 @@ export function install(rt) {
     const stale = Object.values(state.rooms).filter(room => !room.named && room.name !== rt.autoRoomName(room.members))
     for (const room of stale) room.name = rt.autoRoomName(room.members)
     indexSessions()
+    rt.ledger?.invalidateReadOnlyFreshness?.()
     for (const listener of adoptListeners) {
       try { listener() } catch (error) { warn('ds-bot: adopted listener failed: %s', error) }
     }

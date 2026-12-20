@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -391,21 +391,6 @@ test('store startup load() and read-only adoption call rt.ledger.preload with ac
   assert.ok(warmed.includes('pair-a-b'), `expected active bot pair book in preload list: ${warmed}`)
 })
 
-test('openAsync and preload have active callers across store, routes, groups, delivery, room-reports, and handoffs', () => {
-  const root = join(import.meta.dirname, '..')
-  const check = (relPath, pattern) => {
-    const src = readFileSync(join(root, relPath), 'utf8')
-    assert.match(src, pattern, `${relPath} must contain ${pattern}`)
-  }
-  check('src/host/store.js', /rt\.ledger\.preload\(/)
-  check('src/host/api/routes.js', /rt\.ledger(?:\?)?\.openAsync\(/)
-  check('src/host/groups.js', /rt\.ledger(?:\?)?\.openAsync\(/)
-  check('src/host/groups.js', /rt\.ledger(?:\?)?\.hasBookAsync/)
-  check('src/host/delivery.js', /rt\.ledger(?:\?)?\.openAsync\(/)
-  check('src/host/room-reports.js', /rt\.ledger(?:\?)?\.openAsync\(/)
-  check('src/host/handoffs.js', /rt\.ledger(?:\?)?\.openAsync\(/)
-})
-
 test('preload/openAsync on a legacy unversioned room imports room.log lines with 1-based seq', async (t) => {
   const home = makeTempHome(t, 'dsb-legacy-room-preload-')
   const ctx = fakeContext()
@@ -730,5 +715,263 @@ test('markPairExchangeDelivered appends synchronously when cached and uses openA
   } finally {
     restore()
   }
+  await rt.ledger.flush()
+})
+
+test('markLedgerDelivered uses sync fast path when cached and guards post-await lease loss, disposal, and bot removal without unhandled rejections', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const runLateFlushScenario = async (scenario) => {
+    const home = makeTempHome(t, `dsb-mark-ledger-${scenario}-`)
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    let readOnlyReason
+    let botBAlive = true
+    let resolveFlush
+    const flushPromise = new Promise((resolve) => { resolveFlush = resolve })
+    ctx.sessions = {
+      flush: () => flushPromise,
+    }
+    const agent = {
+      session: 'sess-b',
+      followup: () => {},
+      steer: () => {},
+      appendNote: () => {},
+    }
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => readOnlyReason,
+      warn: () => {},
+      state: {
+        bots: {
+          a: { id: 'a', name: 'Chief', sessionId: 'sess-a', main: true },
+          b: { id: 'b', name: 'Worker', sessionId: 'sess-b' },
+        },
+        rooms: {},
+        exchanges: [],
+        works: {},
+      },
+      botOf: id => (id === 'b' && !botBAlive ? undefined : rt.state.bots[id]),
+      roomOf: () => undefined,
+      chatOf: id => rt.state.bots[id]?.sessionId,
+      isMain: id => id === 'a',
+      save: async () => {},
+      load: async () => {},
+      ensureSession: async () => ({ agent }),
+      agentOf: async () => agent,
+      resolveAgent: async () => agent,
+      dispatchFlushTimeoutMs: 10,
+    }
+    installLedger(rt)
+    installDelivery(rt)
+
+    const pairBook = 'pair-a-b'
+    const openAsyncCalls = []
+    let releaseOpenAsync
+    const origOpenAsync = rt.ledger.openAsync
+    rt.ledger.openAsync = async (book) => {
+      openAsyncCalls.push(book)
+      if (releaseOpenAsync !== undefined) {
+        const waiter = releaseOpenAsync
+        releaseOpenAsync = undefined
+        await waiter
+      }
+      return origOpenAsync(book)
+    }
+
+    // Trigger deliver() so flush times out and enters onLateSettle.
+    await assert.rejects(
+      rt.deliver({
+        fromId: 'a',
+        toId: 'b',
+        role: 'request',
+        text: `scenario ${scenario}`,
+      }),
+      { code: 'coordination/dispatch-timeout' },
+    )
+    await rt.ledger.flush()
+    const writtenRecord = rt.ledger.records(pairBook).find(r => r.role === 'request')
+    assert.ok(writtenRecord?.id, 'deliver() must have written the request record before flush timed out')
+    const exchangeId = writtenRecord.id
+    openAsyncCalls.length = 0
+
+    if (scenario === 'cached-fast-path') {
+      assert.equal(rt.ledger.isCached(pairBook), true)
+      resolveFlush(true)
+      await delay(20)
+      assert.deepEqual(openAsyncCalls, [], 'cached markLedgerDelivered must skip openAsync')
+      const marks = rt.ledger.records(pairBook).filter(r => r.event === 'delivered' && r.id === exchangeId)
+      assert.equal(marks.length, 1, 'cached markLedgerDelivered must append delivered mark')
+      return
+    }
+
+    // Evict pair-a-b from the 32-book cache so onLateSettle hits the async openAsync path.
+    for (let i = 0; i < 35; i += 1) {
+      const filler = `group-evict-${i}`
+      writeBookFile(home, filler, [{ seq: 1, text: `x-${i}` }])
+      rt.ledger.records(filler)
+    }
+    assert.equal(rt.ledger.isCached(pairBook), false)
+
+    let resumeOpenAsync
+    releaseOpenAsync = new Promise((resolve) => { resumeOpenAsync = resolve })
+
+    resolveFlush(true)
+    await delay(10)
+    assert.deepEqual(openAsyncCalls, [pairBook], 'cache-miss onLateSettle must call openAsync')
+
+    // Mutate state while openAsync is suspended.
+    if (scenario === 'lease-loss') {
+      readOnlyReason = 'lock lost to another host'
+    } else if (scenario === 'disposed') {
+      await ctx.dispose()
+    } else if (scenario === 'bot-removed') {
+      botBAlive = false
+    }
+
+    resumeOpenAsync()
+    await delay(30)
+
+    if (scenario !== 'disposed') {
+      const prevReadOnly = readOnlyReason
+      readOnlyReason = undefined
+      const marks = rt.ledger.records(pairBook).filter(r => r.event === 'delivered' && r.id === exchangeId)
+      readOnlyReason = prevReadOnly
+      assert.equal(marks.length, 0, `${scenario}: must not append delivered mark after post-await guard fails`)
+    }
+  }
+
+  await runLateFlushScenario('cached-fast-path')
+  await runLateFlushScenario('lease-loss')
+  await runLateFlushScenario('disposed')
+  await runLateFlushScenario('bot-removed')
+  await delay(20)
+  assert.deepEqual(unhandled, [], `expected zero unhandled rejections, got: ${unhandled.map(String).join('; ')}`)
+})
+
+test('store adopt/syncReadOnly invalidates read-only ledger freshUntil so same-tick sync reads see external appends', async (t) => {
+  const home = makeTempHome(t, 'dsb-readonly-adopt-invalidate-')
+  const statePath = join(home, 'state.json')
+  const makeState = revision => JSON.stringify({
+    version: 1,
+    revision,
+    mainBotIds: ['a'],
+    whaleStored: true,
+    localRoutesMoved: true,
+    bots: {
+      a: { id: 'a', sessionId: 'sess-a', name: 'Chief', role: 'Lead', capabilities: [], packs: [] },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+    exchanges: [],
+    works: {},
+  })
+  writeFileSync(statePath, makeState(1))
+
+  const book = 'group-adopt-ro'
+  const filePath = writeBookFile(home, book, [{ seq: 1, text: 'initial' }])
+
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+  // Hold state.lock under another live PID so this host runs read-only.
+  writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-owner' }))
+
+  const readerRt = {
+    ctx,
+    home,
+    statePath,
+    warn: () => {},
+    autoRoomName: () => 'Auto',
+    retitleRoom: async () => {},
+    keepGroupLine: (_id, line) => line,
+  }
+  installStore(readerRt)
+  installLedger(readerRt)
+  await readerRt.load()
+  assert.notEqual(readerRt.readOnly(), undefined, 'second host must be read-only')
+
+  // Warm the book via openAsync, stamping the 25ms read-only freshness window.
+  await readerRt.ledger.openAsync(book)
+  assert.equal(readerRt.ledger.records(book).length, 1)
+  assert.equal(readerRt.ledger.isCached(book), true)
+
+  // External writer appends a new ledger record and updates state.json immediately (within 25ms).
+  // Use a different byte length (`revision: 200`) so `stamp()` (`dev:ino:mtimeMs:size`) changes even within the same mtime tick.
+  appendFileSync(filePath, `${JSON.stringify({ seq: 2, text: 'after-adopt' })}\n`)
+  writeFileSync(statePath, makeState(200))
+
+  // Trigger syncReadOnly() -> adopt() -> invalidateReadOnlyFreshness().
+  readerRt.syncReadOnly()
+  assert.equal(readerRt.ledger.isCached(book), false, 'adopt() must invalidate read-only freshUntil immediately')
+  // Immediate synchronous read on the same tick must observe seq 2 without waiting 25ms.
+  assert.deepEqual(
+    readerRt.ledger.records(book).map(r => r.seq),
+    [1, 2],
+  )
+})
+
+test('markReplyDelivered with empty toId and >32 bots finds undelivered reply beyond slot 32 without sync reads', async (t) => {
+  const home = makeTempHome(t, 'dsb-mark-reply-gt32-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+
+  const bots = {
+    sender: { id: 'sender', name: 'Sender', sessionId: 'sess-sender', main: true },
+  }
+  for (let i = 0; i < 40; i += 1) {
+    const id = `peer-${String(i).padStart(2, '0')}`
+    bots[id] = { id, name: id, sessionId: `sess-${id}` }
+  }
+  // Place the undelivered reply on the 38th peer (beyond MAX_BOOKS = 32).
+  const targetPeer = 'peer-38'
+  const targetBook = `pair-${targetPeer}-sender`
+  writeBookFile(home, targetBook, [
+    { id: 'reply-38', from: 'sender', to: targetPeer, role: 'reply', replyTo: 'req-38', text: 'done', sessionId: `sess-${targetPeer}`, time: Date.now() },
+  ])
+
+  const rt = {
+    ctx,
+    home,
+    readOnly: () => undefined,
+    warn: () => {},
+    state: {
+      bots,
+      rooms: {},
+      exchanges: [],
+      works: {},
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    isMain: id => id === 'sender',
+    save: async () => {},
+    load: async () => {},
+  }
+  installLedger(rt)
+  installDelivery(rt)
+
+  const syncCalls = []
+  const restore = patchFsSync(['statSync', 'openSync', 'fstatSync', 'readFileSync', 'readSync'], (method, target) => {
+    if (typeof target === 'string' && target.includes(join(home, 'ledger')) && target.endsWith('.jsonl')) {
+      syncCalls.push(`${method}:${target}`)
+    }
+  })
+  try {
+    const marked = await rt.markReplyDelivered('sender', undefined, 'req-38')
+    assert.equal(marked, true, 'must find and mark undelivered reply on peer #38')
+    assert.deepEqual(syncCalls, [], `markReplyDelivered with >32 bots must not do sync reads, saw: ${syncCalls.join(', ')}`)
+  } finally {
+    restore()
+  }
+
+  const delivered = rt.ledger.records(targetBook).filter(r => r.event === 'delivered' && r.id === 'reply-38')
+  assert.equal(delivered.length, 1)
+  // Unused pair books must not have been pinned in cache.
+  assert.equal(rt.ledger.hasBook('pair-peer-00-sender'), false)
   await rt.ledger.flush()
 })

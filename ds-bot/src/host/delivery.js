@@ -91,18 +91,30 @@ export function install(rt) {
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
 
-  const markLedgerDelivered = async (ledger, overrideSessionId) => {
-    if (ledger?.book === undefined) return
-    if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(ledger.book)
-    rt.ledger.append(ledger.book, {
-      event: 'delivered',
-      id: ledger.id,
-      sessionId: overrideSessionId ?? ledger.sessionId,
-      time: Date.now(),
-      ...(typeof ledger.failureRequestId === 'string' && ledger.failureRequestId !== '' ? { failureRequestId: ledger.failureRequestId } : {}),
-      ...(typeof ledger.work === 'string' && ledger.work !== '' ? { work: ledger.work } : {}),
-    })
-    await rt.ledger.written(ledger.book).catch(() => {})
+  const markLedgerDelivered = (ledger, overrideSessionId, { guard } = {}) => {
+    if (ledger?.book === undefined) return Promise.resolve()
+    const apply = () => {
+      if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
+      if (typeof guard === 'function' && !guard()) return Promise.resolve()
+      try {
+        rt.ledger.append(ledger.book, {
+          event: 'delivered',
+          id: ledger.id,
+          sessionId: overrideSessionId ?? ledger.sessionId,
+          time: Date.now(),
+          ...(typeof ledger.failureRequestId === 'string' && ledger.failureRequestId !== '' ? { failureRequestId: ledger.failureRequestId } : {}),
+          ...(typeof ledger.work === 'string' && ledger.work !== '' ? { work: ledger.work } : {}),
+        })
+      } catch (error) {
+        if (disposed || error?.code === 'bot/read-only') return Promise.resolve()
+        throw error
+      }
+      return Promise.resolve(rt.ledger.written(ledger.book)).catch(() => {})
+    }
+    if (typeof rt.ledger?.openAsync === 'function' && rt.ledger.isCached?.(ledger.book) !== true) {
+      return Promise.resolve(rt.ledger.openAsync(ledger.book)).then(apply)
+    }
+    return apply()
   }
 
   // Roles recorded as team exchanges.
@@ -269,21 +281,46 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    let record
     if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
       if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
         await rt.ledger.openAsync(pairBook(fromId, toId))
+        record = undeliveredReplyOf(fromId, toId, replyTo)
       } else {
-        const candidates = Object.keys(state.bots ?? {})
-          .filter(otherId => otherId !== fromId)
-          .map(otherId => pairBook(fromId, otherId))
-        if (candidates.length > 0) {
-          if (typeof rt.ledger.preload === 'function') await rt.ledger.preload(candidates)
-          else await Promise.all(candidates.map(b => rt.ledger.openAsync(b)))
+        // Prioritize peers seen in recent exchanges, then remaining bots. Probe one by one
+        // using `hasBookAsync` + `openAsync` so >32 bots never hit `preload()`'s MAX_BOOKS
+        // cap or fall back to synchronous `open()`, and unused pairs are not pinned.
+        const peerOrder = []
+        const seenPeers = new Set()
+        const pushPeer = (otherId) => {
+          if (typeof otherId !== 'string' || otherId === '' || otherId === fromId || seenPeers.has(otherId)) return
+          if (rt.botOf(otherId) === undefined) return
+          seenPeers.add(otherId)
+          peerOrder.push(otherId)
+        }
+        const exchanges = Array.isArray(state.exchanges) ? state.exchanges : []
+        for (let i = exchanges.length - 1; i >= 0; i -= 1) {
+          const ex = exchanges[i]
+          if (ex?.from === fromId) pushPeer(ex.to)
+          else if (ex?.to === fromId) pushPeer(ex.from)
+        }
+        for (const otherId of Object.keys(state.bots ?? {})) pushPeer(otherId)
+        for (const otherId of peerOrder) {
+          if (disposed) return false
+          const candidateBook = pairBook(fromId, otherId)
+          if (typeof rt.ledger.hasBookAsync === 'function' && !(await rt.ledger.hasBookAsync(candidateBook))) continue
+          await rt.ledger.openAsync(candidateBook)
+          const found = undeliveredReplyOf(fromId, otherId, replyTo)
+          if (found !== undefined) {
+            record = found
+            break
+          }
         }
       }
+    } else {
+      record = undeliveredReplyOf(fromId, toId, replyTo)
     }
-    const record = undeliveredReplyOf(fromId, toId, replyTo)
-    if (record === undefined) return false
+    if (record === undefined || disposed || rt.readOnly?.() !== undefined) return false
     const book = pairBook(record.from, record.to)
     rt.ledger.append(book, {
       event: 'delivered',
@@ -731,15 +768,15 @@ export function install(rt) {
                   onLateSettle: ({ rejected, value }) => {
                     if (disposed) return
                     const ok = !rejected && value !== false
-                    if (
-                      ok
-                      && ledgerMeta !== undefined
+                    const canMarkLateDelivered = () => (
+                      !disposed
                       && rt.readOnly?.() === undefined
                       && rt.botOf?.(toId) !== undefined
                       && (from === undefined || rt.botOf?.(fromId) !== undefined)
                       && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
-                    ) {
-                      void markLedgerDelivered(ledgerMeta, targetSessionId)
+                    )
+                    if (ok && ledgerMeta !== undefined && canMarkLateDelivered()) {
+                      void Promise.resolve(markLedgerDelivered(ledgerMeta, targetSessionId, { guard: canMarkLateDelivered })).catch(() => {})
                     }
                     if (typeof onFlushSettled === 'function') {
                       try { onFlushSettled({ ok, rejected }) } catch {}

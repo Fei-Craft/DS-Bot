@@ -1136,6 +1136,11 @@ export function install(rt) {
     && entry.freshUntil !== undefined
     && performance.now() < entry.freshUntil
   )
+  const invalidateReadOnlyFreshness = () => {
+    for (const entry of books.values()) {
+      if (entry.freshUntil !== undefined) entry.freshUntil = undefined
+    }
+  }
 
   async function hasBookAsync(book) {
     if (books.has(book)) return true
@@ -2337,6 +2342,7 @@ export function install(rt) {
       if (known === undefined) return false
       return writes() ? !known.readOnly : isReadOnlyFresh(known)
     },
+    invalidateReadOnlyFreshness,
     append,
     prepend,
     mergeRecords,
