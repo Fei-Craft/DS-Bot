@@ -5,7 +5,7 @@ import { useIsFocused, useNavigation } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Haptics from 'expo-haptics'
 import { downloadFile } from '../team/file-download'
-import { PreviewError, attachmentOpenMode, fileTarget, readFilePreview, type FilePreview, type FileRef } from '../team/file-preview.ts'
+import { fileTarget, readFilePreview, type FilePreview, type FileRef } from '../team/file-preview.ts'
 import { shareFile } from '../team/share-file'
 import { acquireTransferHold } from '../team/transfer-hold.ts'
 import type { Agent, Approval, Bot, Room } from '../connection.ts'
@@ -37,7 +37,8 @@ import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
 import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
-import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
+import { createOutboxHistory, keysOf, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
+import { cleanupSettledOutbox, computeRefreshedChatPageState, historyHead, openChatAttachment, pageWindow, reconcileVisibleOutbox, type ChatKind, type ChatPage, type ChatPageState } from './chat-controller.ts'
 import { DocumentView } from './chat/document-view'
 import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRef } from './chat/items.tsx'
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
@@ -53,24 +54,7 @@ const POLL_MS = 15_000
 // is the safe area, which the keyboard covers.
 const KEYBOARD_GAP = 6
 
-interface ChatPage { sessionId?: string; items: ChatItem[]; cursor: unknown; read: number; tip?: { part?: number; sessionId?: string } }
 interface Row { item: ChatItem; key: string; stamp?: string }
-
-// A refreshed page reuses the item objects that did not change, so the memoized
-// rows keep their identity and only new or changed rows render again.
-function keepSame(prev: ChatItem[], next: ChatItem[]): ChatItem[] {
-  const prevKeys = keysOf(prev)
-  const known = new Map(prev.map((item, index) => [prevKeys[index], item]))
-  const nextKeys = keysOf(next)
-  let same = prev.length === next.length
-  const merged = next.map((item, index) => {
-    const old = known.get(nextKeys[index])
-    if (old !== undefined && JSON.stringify(old) === JSON.stringify(item)) { if (prev[index] !== old) same = false; return old }
-    same = false
-    return item
-  })
-  return same ? prev : merged
-}
 
 // The last page of each chat opened in this run, so going back to a chat shows it at
 // once and the read only brings what changed. Kept in memory only.
@@ -93,15 +77,7 @@ function keepScrollOffset(key: string, offset: number): void {
 // A chat read started before the chat is on screen: on launch the last chat is asked
 // for while the team state is still on its way, and the chat takes that answer.
 const reads = new Map<string, Promise<ChatPage>>()
-type ChatKind = 'bot' | 'room' | 'agent'
 const CHAT_READS = { bot: ['chat', 'botId'], room: ['room-chat', 'roomId'], agent: ['agent-chat', 'agentId'] } as const
-const historyHead = (kind: ChatKind, page?: ChatPage) => {
-  if (page === undefined) return undefined
-  return kind === 'room' ? roomHeadPart(page.cursor) : (page.sessionId ?? null)
-}
-function pageWindow(kind: ChatKind, page: ChatPage) {
-  return outboxWindow(historyHead(kind, page), page.read, page.cursor, kind === 'agent')
-}
 // Stamp reads when they start so cached or late pages cannot retire a confirmed send.
 let lastRead = 0
 const readChat = async (call: (endpoint: string, payload?: unknown) => Promise<unknown>, kind: ChatKind, id: string, cursor?: unknown): Promise<ChatPage> => {
@@ -147,16 +123,6 @@ function setOutbox(key: string, update: (list: Outgoing[]) => Outgoing[]) {
   for (const listener of outboxListeners) listener()
 }
 const subscribeOutbox = (listener: () => void) => { outboxListeners.add(listener); return () => { outboxListeners.delete(listener) } }
-
-function cleanupSettled(prev: Outgoing[], next: Outgoing[]) {
-  if (next === prev) return
-  const kept = new Set(next.map(o => o.item.localId))
-  for (const entry of prev) {
-    if (!kept.has(entry.item.localId)) {
-      for (const att of entry.attachments) att.item.cleanup?.()
-    }
-  }
-}
 
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
@@ -250,24 +216,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         history.current = refreshed
         if (replacedHistory) setLoadingOlder(false)
         const cursor = refreshed.cursor
-        const nextState = (prev: { key: string; page: ChatPage | null; older: ChatItem[]; cursor: unknown }) => {
-          if (carryBackfill && prev.key === chatKey && prev.page !== null && canCarryBackfilledRoomHistory(prev.page, next)) {
-            return {
-              key: chatKey,
-              older: [...prev.older, ...prev.page.items],
-              cursor: prev.cursor,
-              page: next,
-            }
-          }
-          return {
-            key: chatKey,
-            older: prev.key === chatKey && !resetHistory ? prev.older : [],
-            cursor,
-            page: prev.key === chatKey && prev.page !== null && prev.page.sessionId === next.sessionId
-              ? { ...next, items: keepSame(prev.page.items, next.items) }
-              : next,
-          }
-        }
+        const nextState = (prev: ChatPageState) => computeRefreshedChatPageState(prev, next, {
+          chatKey,
+          carryBackfill,
+          resetHistory,
+          cursor,
+        })
         pageStateRef.current = nextState(prevSnap)
         setPageState(nextState)
         setLoadError(null)
@@ -282,7 +236,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           if (missed && generation.current === gen) {
             setOutbox(chatKey, list => {
               const next = reconcileOutbox(list, missed.items, missed.window, true)
-              cleanupSettled(list, next)
+              cleanupSettledOutbox(list, next)
               return next
             })
           }
@@ -506,22 +460,17 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }, (failure: { code?: string; message?: string }) => setFileError(failure?.message ?? t('This file cannot be read here')))
   }, [call])
   const openFile = useCallback((file: FileRef) => {
-    const mode = attachmentOpenMode(file, Platform.OS === 'android')
-    if (mode === 'save') { saveFile(file); return }
-    if (mode === 'text') { readLongMessage(file); return }
-    previewRequest.current?.abort()
-    const request = new AbortController()
-    previewRequest.current = request
-    setFileError(null)
-    setPreview({ name: file.name })
-    void readFilePreview(call, file, sessionId, request.signal, callBinary).then(body => {
-      if (!request.signal.aborted) setPreview({ name: file.name, body })
-    }, failure => {
-      if (request.signal.aborted) return
-      const msg = failure instanceof PreviewError
-        ? t(failure.kind === 'too-large' ? 'This file is too large to preview' : 'This file cannot be read here')
-        : ((failure as { message?: string })?.message || t('This file cannot be read here'))
-      setPreview({ name: file.name, error: msg })
+    openChatAttachment(file, {
+      isAndroid: Platform.OS === 'android',
+      sessionId,
+      saveFile,
+      readLongMessage,
+      abortPreviousPreview: () => previewRequest.current?.abort(),
+      setActivePreviewController: controller => { previewRequest.current = controller },
+      setFileError,
+      setPreview,
+      readFilePreview: (targetFile, targetSessionId, signal) => readFilePreview(call, targetFile, targetSessionId, signal, callBinary),
+      translate: t,
     })
   }, [call, callBinary, readLongMessage, saveFile, sessionId])
   // One stable toggle per steps row, so a memoized row is not redrawn for a new closure.
@@ -830,15 +779,15 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // Chronological rows (oldest first) with stable keys and the desktop's time stamps.
   const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
   // Render a new echo in the same frame that removes its local bubble.
-  const visiblePending = useMemo(() => {
-    if (pending.length === 0 || page === null) return pending
-    return reconcileOutbox(pending, page.items, pageWindow(kind, page))
-  }, [pending, page, kind])
+  const visiblePending = useMemo(
+    () => reconcileVisibleOutbox(pending, page, kind),
+    [pending, page, kind],
+  )
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
         if (list !== pending) return list
-        cleanupSettled(list, visiblePending)
+        cleanupSettledOutbox(list, visiblePending)
         return visiblePending
       })
     }
