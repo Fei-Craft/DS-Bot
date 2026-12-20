@@ -1597,7 +1597,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const msg = failure?.message ?? String(failure)
+      const msg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase } = classifyRpcFailure(failure)
       const phase = retryRequest.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -2388,12 +2388,12 @@ export const Composer = memo(function Composer({
         }
         mode = storedPending.pendingSend.mode ?? options?.mode
       } else {
-        request = { requestId: newSendRequestId() }
+        request = { requestId: newSendRequestId(), fresh: true }
         mode = options?.mode
         isFreshRequest = true
       }
     } else {
-      request = { requestId: newSendRequestId() }
+      request = { requestId: newSendRequestId(), fresh: true }
       mode = options?.mode
       isFreshRequest = true
     }
@@ -2496,7 +2496,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const errMsg = failure?.message ?? String(failure)
+      const errMsg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase, aborted } = classifyRpcFailure(failure)
       const phase = request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -2857,7 +2857,7 @@ export const Composer = memo(function Composer({
     try {
       await onStop()
     } catch (failure) {
-      setError(failure?.message ?? String(failure))
+      setError(hostText(failure?.message ?? String(failure)))
     } finally {
       setStopping(false)
     }

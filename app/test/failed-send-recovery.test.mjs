@@ -4843,3 +4843,68 @@ test('PR #3959 P1-1: bot/error (not-delivered) draft and FailedSendBar entry cle
     storageMap.clear()
   }
 })
+
+test('first composer submit sends fresh:true, normalizes raw session observation abort, and omits fresh on retry', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+  navigatorState.onLine = true
+  const sentPayloads = []
+  let failFirst = true
+  sandbox.fetch = async (url, init) => {
+    if (String(url).startsWith('api/bot/session')) {
+      return {
+        ok: true,
+        status: 200,
+        body: sseStream([['frame', { type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false }]]),
+      }
+    }
+    const body = JSON.parse(init.body)
+    if (body.endpoint === 'send') {
+      sentPayloads.push(body.payload)
+      if (failFirst) {
+        failFirst = false
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: false, error: { code: 'bot/unavailable', message: 'session observation was aborted', details: {} } }),
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: true }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: {} }) }
+  }
+
+  const team = makeTeam({ connection: { status: 'connected' }, running: false })
+  const inst = mountChat({ sessionId: 'b1', team })
+  try {
+    let tree = inst.render()
+    const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    ta().props.onChange({ target: { value: '重启了', selectionStart: 3 } })
+    tree = inst.render()
+
+    ta().props.onKeyDown({ key: 'Enter', metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, preventDefault() {} })
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.equal(sentPayloads.length, 1)
+    assert.equal(sentPayloads[0].fresh, true, 'initial fresh send must pass fresh:true')
+    const errEl = all(tree, n => n.props?.className === 'dsb-composer-error')[0]
+    assert.ok(errEl, 'unavailable error must surface in composer error line')
+    assert.equal(textOf(errEl), 'Reading session history timed out. Try again.')
+    assert.equal(ta().props.value, '重启了', 'draft must be restored for retry')
+
+    // Re-submitting the restored draft reuses the same requestId and must NOT set fresh:true.
+    ta().props.onKeyDown({ key: 'Enter', metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, preventDefault() {} })
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.equal(sentPayloads.length, 2)
+    assert.equal(sentPayloads[1].requestId, sentPayloads[0].requestId, 'retry must preserve requestId')
+    assert.equal(sentPayloads[1].fresh, undefined, 'retry must never pass fresh:true')
+  } finally {
+    inst.unmount()
+  }
+})
