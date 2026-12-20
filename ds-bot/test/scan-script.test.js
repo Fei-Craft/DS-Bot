@@ -309,8 +309,9 @@ test('the package scan accepts a lower-bounded peer range and still flags a pinn
 })
 
 test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in workflows', () => {
-  const { repo } = initMinimalGitRepo()
-  const wfDir = join(repo, '.github', 'workflows')
+  const dir = tempDir('ds-bot-scan-wf-')
+  writeMinimalRepo(dir)
+  const wfDir = join(dir, '.github', 'workflows')
   mkdirSync(wfDir, { recursive: true })
 
   // Valid pinned external actions, local reusable workflows, and comments must pass.
@@ -329,9 +330,9 @@ test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in w
     '      - uses: docker://alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   ].join('\n') + '\n')
 
-  const clean = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
+  const clean = runScan(join(dir, 'scripts', 'scan.mjs'), dir)
   assert.equal(clean.status, 0, clean.stdout)
-  assert.deepEqual(mustFixIds(clean.findings, '.github/workflows/valid.yml'), [])
+  assert.deepEqual(mustFixIds(clean.findings), [])
 
   // Unpinned mutable tags, branch refs, short SHAs, and unpinned docker:// refs must fail as must-fix in .yml and .yaml.
   writeFileSync(join(wfDir, 'bad.yaml'), [
@@ -348,7 +349,7 @@ test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in w
     '      - uses: docker://alpine@sha256:deadbeef',
   ].join('\n') + '\n')
 
-  const bad = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
+  const bad = runScan(join(dir, 'scripts', 'scan.mjs'), dir)
   assert.equal(bad.status, 1)
   const hits = bad.findings.filter(f => f.level === 'must fix' && f.file === '.github/workflows/bad.yaml')
   assert.deepEqual(hits.map(h => [h.id, h.line]), [
