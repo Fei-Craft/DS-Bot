@@ -13,7 +13,7 @@ import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS,
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
-import { errorCode } from './errors.js'
+import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
 import { windowError } from './session-follow.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
@@ -23,12 +23,14 @@ import { phoneRoutes } from './phone.js'
 import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
 import { mcpCallsRoutes } from './mcp-calls.js'
+import { isHiddenPeerTurnFor } from './steer.js'
 import { sideAppRoutes } from './side-app.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
+import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 
@@ -949,6 +951,7 @@ export function install(rt) {
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -2385,15 +2388,24 @@ export function install(rt) {
         return fail(REMOTE_CORRUPT_SESSION_MESSAGE, 'bot/session-corrupt', {})
       }
       const code = errorCode(error)
-      const message = error?.message ?? String(error)
+      const observationAborted = isSessionObservationAbort(error)
+      const rawMessage = error?.message ?? String(error)
+      const message = observationAborted ? SESSION_OBSERVATION_ABORT_MESSAGE : rawMessage
       const details = error?.details && typeof error.details === 'object' ? error.details : {}
       if (code === 'bot/internal') {
         rt.noteFailure?.({
           source: 'api',
-          text: `${endpoint}: ${message}`,
+          text: `${endpoint}: ${rawMessage}`,
           errorName: typeof error?.name === 'string' && error.name !== '' ? error.name : undefined,
           code: error?.code ?? error?.name,
           stack: error?.stack,
+        })
+      } else if (observationAborted) {
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'api',
+          text: `${endpoint}: ${rawMessage}`,
+          code: 'SESSION_QUERY_ABORTED',
         })
       }
       return fail(message, code, details)
@@ -3251,7 +3263,20 @@ export function install(rt) {
         blocks.splice(file.contentIndex ?? blocks.length, 0, { type: 'file', receiptId: receipt.receiptId })
       }
     }
-    await rt.ensureCapabilities(sessionId, { visible: true })
+    const isHiddenPeerTurnNow = () => isHiddenPeerTurnFor(rt, sessionId)
+    const capabilitiesReadyNow = rt.capabilitiesReady?.(sessionId) === true
+    // When steering an already-running session (not downgraded to 'queue' by a
+    // hidden peer turn) AND capabilities are already prepared/healthy, do not
+    // stall mid-turn user input behind a background reconciliation pass.
+    const liveRunningSteer = mode === 'steer'
+      && !isHiddenPeerTurnNow()
+      && ctx.get?.('agents')?.get?.(sessionId)?.status === 'running'
+      && capabilitiesReadyNow
+    if (liveRunningSteer) {
+      void Promise.resolve(rt.ensureCapabilities(sessionId)).catch(() => {})
+    } else {
+      await rt.ensureCapabilities(sessionId, { visible: true })
+    }
     // DSH's SessionCommandController.hasPromptRequest permanently deduplicates historical
     // inbox insertions even after a pre-user/message failure kills the claim; mint a fresh
     // internal rpcId once `findAdmittedForSend` proved the prior attempt is dead.
@@ -3264,7 +3289,7 @@ export function install(rt) {
     const issuePrompt = async () => {
     // resumeBot may have delivered this prompt while capabilities were loading.
     if (canReissueBurned) {
-      const admittedAgain = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+      const admittedAgain = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied, freshAttempt })
       if (admittedAgain?.admitted === true) {
         await reconcileCommittedRoomRetry(admittedAgain.sessionId ?? sessionId)
         return {
@@ -3277,16 +3302,18 @@ export function install(rt) {
       }
     }
     const burnedBefore = canReissueBurned
-      ? await rt.inspectBurnedPrompt?.(sessionId, requestId, { checkCold: true })
+      ? await rt.inspectBurnedPrompt?.(sessionId, requestId, { checkCold: true, freshAttempt, ref })
       : undefined
     const promptRequestId = burnedBefore?.burned === true ? randomUUID() : requestId
     // Never inject user `mode: 'steer'` into a running hidden peer delegation turn:
     // degrade cleanly to `'queue'` so foreground user input stays in the user's turn.
-    const ownerBotId = rt.chatOwners.get(sessionId)
-    const liveEntry = ownerBotId !== undefined ? rt.live?.get(sessionId) : undefined
-    const activeInfo = liveEntry?.info ?? liveEntry?.pending ?? liveEntry?.claimed?.find(item => item?.silent !== true)
-    const hiddenPeerTurn = ownerBotId !== undefined && rt.isHiddenBotWorkTurn?.(ownerBotId, activeInfo) === true
-    const promptMode = mode === 'steer' && !hiddenPeerTurn ? 'steer' : 'queue'
+    const promptMode = mode === 'steer' && !isHiddenPeerTurnNow() ? 'steer' : 'queue'
+    let ensuredVisible = !liveRunningSteer
+    const ensureVisibleIfNeeded = async () => {
+      if (ensuredVisible) return
+      ensuredVisible = true
+      await rt.ensureCapabilities(sessionId, { visible: true })
+    }
     // Linked clients choose their own idempotency key; it must not claim another channel's ID.
     const registerOwner = ownerComposer && !promptRequestId.startsWith('im:') && !promptRequestId.startsWith('api:')
     if (registerOwner) {
@@ -3310,6 +3337,14 @@ export function install(rt) {
           // redundant cold disk pre-read here so large historical rooms never double-read on send.
           await reconcileCommittedRoomRetry(sessionId, { skipColdRecovery: true })
           await rt.drainPendingNotes?.(sessionId)
+          if (callerSupplied && !requestId.startsWith('im:') && !requestId.startsWith('api:')) {
+            rt.recordSendAttempt?.({
+              ref,
+              sessionId,
+              requestId,
+              ...(promptRequestId !== requestId ? { promptRequestId } : {}),
+            })
+          }
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)
           await ctx.sessionController.prompt({
@@ -3327,10 +3362,12 @@ export function install(rt) {
           throw error
         }
       }
+      if (promptMode === 'queue') await ensureVisibleIfNeeded()
       try {
         if (!await sendPrompt(promptMode)) return { sessionId, requestId: promptRequestId, deferred: true }
       } catch (error) {
         if (promptMode !== 'steer' || error?.code !== 'session/steer-unavailable') throw error
+        await ensureVisibleIfNeeded()
         if (!await sendPrompt('queue')) return { sessionId, requestId: promptRequestId, deferred: true }
       }
       rt.clearCorruptSession?.(sessionId)

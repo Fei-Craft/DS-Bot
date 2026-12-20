@@ -616,6 +616,75 @@ test('runDev kills immediately on SIGTERM and still waits for the child exit', a
   assert.equal(signals.listenerCount('SIGTERM'), 0)
 })
 
+for (const [signal, other] of [['SIGINT', 'SIGTERM'], ['SIGTERM', 'SIGINT']]) {
+  test(`runDev closes a UI server that resolves after ${signal} arrived during startUi, exactly once`, async () => {
+    const signals = new EventEmitter()
+    let releaseUi
+    let closes = 0
+    let watcherCloses = 0
+    const pending = runDev({ dataRoot: '/data' }, devHooks({
+      signals,
+      platform: 'linux',
+      armWatchers: () => [{ close() { watcherCloses += 1 }, on() {} }],
+      startUi: () => new Promise((resolve) => {
+        releaseUi = () => resolve({ async close() { closes += 1 } })
+      }),
+      spawnApp: () => { throw new Error('must not spawn after a stop request') },
+    }))
+    await wait(20)
+    signals.emit(signal)
+    signals.emit(other)
+    await wait(20)
+    releaseUi()
+    assert.equal(await pending, 0)
+    assert.equal(closes, 1, 'the late UI server must be closed exactly once')
+    assert.equal(watcherCloses, 1, 'the file watcher must be closed exactly once')
+    assert.equal(signals.listenerCount('SIGINT'), 0)
+    assert.equal(signals.listenerCount('SIGTERM'), 0)
+  })
+}
+
+test('runDev closes a UI server that resolves after SIGINT with no file watchers to close', async () => {
+  const signals = new EventEmitter()
+  let releaseUi
+  let closes = 0
+  const pending = runDev({ dataRoot: '/data' }, devHooks({
+    signals,
+    platform: 'linux',
+    armWatchers: () => [],
+    startUi: () => new Promise((resolve) => {
+      releaseUi = () => resolve({ async close() { closes += 1 } })
+    }),
+    spawnApp: () => { throw new Error('must not spawn after a stop request') },
+  }))
+  await wait(20)
+  signals.emit('SIGINT')
+  await wait(20)
+  releaseUi()
+  assert.equal(await pending, 0)
+  assert.equal(closes, 1, 'an empty first close must not poison closing for the late UI server')
+  assert.equal(signals.listenerCount('SIGINT'), 0)
+  assert.equal(signals.listenerCount('SIGTERM'), 0)
+})
+
+test('a startUi failure after a stop request still exits cleanly with the stop code', async () => {
+  const signals = new EventEmitter()
+  let rejectUi
+  const pending = runDev({ dataRoot: '/data' }, devHooks({
+    signals,
+    platform: 'linux',
+    startUi: () => new Promise((_resolve, reject) => { rejectUi = reject }),
+    spawnApp: () => { throw new Error('must not spawn after a stop request') },
+  }))
+  await wait(20)
+  signals.emit('SIGINT')
+  await wait(20)
+  rejectUi(new Error('UI build failed after the stop'))
+  assert.equal(await pending, 0)
+  assert.equal(signals.listenerCount('SIGINT'), 0)
+  assert.equal(signals.listenerCount('SIGTERM'), 0)
+})
+
 test('a restart prepare failure closes watchers and removes signal handlers', async () => {
   const signals = new EventEmitter()
   const watcher = { closed: false, close() { this.closed = true }, on() {} }
