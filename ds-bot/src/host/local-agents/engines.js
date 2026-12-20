@@ -264,6 +264,38 @@ function quotePowerShellSingle(value) {
   return `'${String(value).replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`
 }
 
+// agy 1.5.30's Unified Google Session replaced `acp --login` with `agy login`;
+// older builds reject `login` as unknown. The version line is display text
+// (`agy 1.6.1`), so extract a full semver core before comparing it, including
+// prerelease order: 1.5.30-rc.1 is still before the stable unified release.
+export const MIN_ANTIGRAVITY_UNIFIED_VERSION = '1.5.30'
+const CLI_SEMVER_RE = /(?:^|[^\dA-Za-z.])(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=$|[^\dA-Za-z+.-])/u
+
+function parseAgySemver(version) {
+  if (typeof version !== 'string' || version.trim() === '') return null
+  const match = CLI_SEMVER_RE.exec(version)
+  return match === null ? null : parseSemver(match[1])
+}
+
+function legacyAntigravityVersion(version) {
+  const parsed = parseAgySemver(version)
+  return parsed !== null && compareSemver(parsed.clean, MIN_ANTIGRAVITY_UNIFIED_VERSION) < 0
+}
+
+function unifiedAntigravityCredentialCheck(check) {
+  return check?.macKeychain?.account === 'antigravity-unified' || check?.winCred?.target === 'gemini:antigravity-unified'
+}
+
+function withoutUnifiedAntigravityCredentials(check) {
+  if (check === undefined) return undefined
+  const fallback = withoutUnifiedAntigravityCredentials(check.fallback)
+  if (unifiedAntigravityCredentialCheck(check)) return fallback
+  const next = { ...check }
+  if (fallback === undefined) delete next.fallback
+  else next.fallback = fallback
+  return next
+}
+
 // An engine found under another product's command (Qoder CN) signs in through that command.
 // Isolated profile specs include their config directory environment variable so the user
 // signs into that profile instead of the default global account.
@@ -290,7 +322,12 @@ export function signInFor(spec, path, { platform = process.platform, version } =
   return base
 }
 
-export const signedInFor = (spec, path, { platform = process.platform } = {}) => spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
+export const signedInFor = (spec, path, { platform = process.platform, version } = {}) => {
+  const check = spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
+  return spec?.id === 'antigravity' && legacyAntigravityVersion(version)
+    ? withoutUnifiedAntigravityCredentials(check)
+    : check
+}
 
 export const CUSTOM_PREFIX = `${ROUTE_PREFIX}acp-`
 
@@ -785,19 +822,6 @@ export function grokSocketIsolationAvailable(version) {
   if (typeof version !== 'string' || version.trim() === '') return false
   if (!/(\d+)\.(\d+)(?:\.(\d+))?/.test(version)) return false
   return compareVersions(version, MIN_GROK_SOCKET_VERSION) >= 0
-}
-
-// agy 1.5.30's Unified Google Session replaced `acp --login` with `agy login`;
-// older builds reject `login` as unknown. The version line is display text
-// (`agy 1.6.1`), so extract a full semver core before comparing it, including
-// prerelease order: 1.5.30-rc.1 is still before the stable unified release.
-export const MIN_ANTIGRAVITY_UNIFIED_VERSION = '1.5.30'
-const CLI_SEMVER_RE = /(?:^|[^\dA-Za-z.])(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?=$|[^\dA-Za-z+.-])/u
-
-function parseAgySemver(version) {
-  if (typeof version !== 'string' || version.trim() === '') return null
-  const match = CLI_SEMVER_RE.exec(version)
-  return match === null ? null : parseSemver(match[1])
 }
 
 export function antigravityUnifiedLoginAvailable(version) {

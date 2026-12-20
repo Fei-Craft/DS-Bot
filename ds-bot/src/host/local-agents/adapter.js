@@ -257,6 +257,7 @@ const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(val
 export class LocalAgentAdapter extends LlmAdapter {
   // deps: {rt, findExecutable, spawnEngine(kind,route,engine), record(sessionId),
   //        saveRecord, dropRecord, presetFor(sessionId), toolsFor(options), signInHint(route),
+  //        primeVersionForBase(baseRoute),
   //        usedModels(route), savedWindow(route,model), saveWindow(route,model,size),
   //        setTimeout, clearTimeout}
   // setTimeout/clearTimeout are an optional clock for the idle watchdog alone,
@@ -862,6 +863,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         pendingContext.push(entry)
       }
     }
+    if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const live = {
       sessionId, route, spec, engine, secrets, secretsStale: false, dead: false,
       _signInVersion: () => this.deps.versionForBase?.(spec.baseRoute ?? route),
@@ -4931,6 +4933,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // this attempt started.
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(route) : undefined
     const signInVersion = () => this.deps.versionForBase?.(spec.baseRoute ?? route)
+    if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
     const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }

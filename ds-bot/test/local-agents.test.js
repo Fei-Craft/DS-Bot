@@ -2902,6 +2902,18 @@ test('replacing a completed Codex turn retains another queued approval', { timeo
   assert.notEqual(second.calls[0].id, first.calls[0].id)
 })
 
+test('opening an Antigravity session primes its base-route version probe', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const primed = []
+  adapter.deps.primeVersionForBase = baseRoute => primed.push(baseRoute)
+  adapter.createLive({
+    sessionId: 's-prime', route: 'local-antigravity', spec: ENGINES['local-antigravity'], engine: {},
+    secrets: {}, record: undefined, effectivePreset: 'workspace-write', model: 'fake-large',
+  })
+  assert.deepEqual(primed, ['local-antigravity'])
+})
+
 test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping', async (t) => {
   const spec = ENGINES['local-antigravity']
   assert.equal(spec.command, 'agy')

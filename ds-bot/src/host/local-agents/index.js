@@ -198,6 +198,21 @@ export function install(rt, {
       if (splitProfileRoute(route)?.baseRoute === baseRoute) clearProfileProbe(route)
     }
   }
+  const primeAntigravityVersion = (baseRoute) => {
+    if (baseRoute !== 'local-antigravity' || disposed) return
+    const entry = found.get(baseRoute)
+    if (entry === undefined) {
+      // A session can be opened before the startup scan has published its inventory;
+      // prime once that scan lands so the sign-in hint is version-aware too.
+      void initialScan.then(() => {
+        const scanned = found.get(baseRoute)
+        if (!disposed && scanned?.version === undefined) void probeEntryVersion(scanned).catch(() => {})
+      }).catch(() => {})
+      return
+    }
+    if (entry.version === undefined) void probeEntryVersion(entry).catch(() => {})
+  }
+
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
@@ -219,10 +234,18 @@ export function install(rt, {
     applyRoutes()
     return [...found.values()]
   }
-  async function probeEntryVersion(entry, { force = false } = {}) {
+  async function probeEntryVersion(entry, { force = false, fresh = false } = {}) {
     if (entry === undefined) return
-    if (!force && entry.version !== undefined) return
-    if (!force && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
+    if (fresh) {
+      // Explicit user-initiated consumers cannot trust a same-path cached version:
+      // the binary may have been upgraded in place. Clear before awaiting so even
+      // a transient probe failure degrades to unknown rather than resurrecting it.
+      delete entry.version
+      delete entry.supportsFork
+      delete entry.versionFailedAt
+    }
+    if (!force && !fresh && entry.version !== undefined) return
+    if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
     if (force || entry.versionProbe === undefined) {
       const epoch = ++nextProbeEpoch
       entry.versionEpoch = epoch
@@ -263,6 +286,21 @@ export function install(rt, {
   async function probeVersions({ force = false } = {}) {
     await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force })))
   }
+
+  // A rare explicit consumer (guided login) asks for a version probe against the
+  // executable as it is now. If a concurrent scan replaces the inventory entry,
+  // the stale probe is discarded by probeEntryVersion's object guard and the
+  // replacement is probed instead.
+  async function ensureVersionForBase(baseRoute, { fresh = false } = {}) {
+    await initialScan.catch(() => {})
+    for (;;) {
+      const entry = found.get(baseRoute)
+      if (entry === undefined) return undefined
+      if (!fresh && entry.version !== undefined) return entry.version
+      await probeEntryVersion(entry, { fresh }).catch(() => {})
+      if (found.get(baseRoute) === entry) return entry.version
+    }
+  }
   async function probeProfileSignIn(profile, { force = false } = {}) {
     if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return
     const route = profileRoute(profile.baseRoute, profile.id)
@@ -277,7 +315,7 @@ export function install(rt, {
       entry = {}
       profileProbes.set(route, entry)
     }
-    const check = signedInFor(spec, baseFound.path, { platform })
+    const check = signedInFor(spec, baseFound.path, { platform, version: baseFound.version })
     if (check === undefined) {
       entry.signedIn = null
       return
@@ -317,7 +355,7 @@ export function install(rt, {
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
+        const check = signedInFor(ENGINES[entry.route], entry.path, { platform, version: entry.version })
         if (check === undefined) {
           entry.signedIn = null
           return
@@ -438,6 +476,7 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
+    primeVersionForBase: primeAntigravityVersion,
     resolveQuotaRoute: (requestedRoute, opts = {}) => quotaFailover.selectRoute(requestedRoute, {
       ...opts,
       candidates: sameEngineCandidates(requestedRoute),
@@ -1381,6 +1420,7 @@ export function install(rt, {
     // so no model session ever crosses into the old account's threads.
     holdRoute: route => adapter.gateRoute(route),
     versionForBase: baseRoute => found.get(baseRoute)?.version,
+    ensureVersionForBase,
     warn: (...args) => rt.warn?.(...args),
     probeSignIn: checkSignIn,
     platform,

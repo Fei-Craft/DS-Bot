@@ -535,7 +535,7 @@ export class AccountManager {
   // deps: {
   //   findExecutable, scan(), specForRoute(route), executableForBase(baseRoute),
   //   invalidateRoute(route, outcome), holdRoute(route) → release(), warn(...), now(),
-  //   versionForBase(baseRoute), loginTimeoutMs, probeSignIn, spawnCommand
+  //   versionForBase(baseRoute), ensureVersionForBase(baseRoute, { fresh }), loginTimeoutMs, probeSignIn, spawnCommand
   // }
   constructor(deps) {
     this.deps = deps
@@ -724,7 +724,12 @@ export class AccountManager {
       const adapter = this.adapterFor(spec)
       const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
       const needsVersion = spec.id === 'antigravity' || (spec.id === 'grok-cli' && spec.profile === true)
-      const version = needsVersion ? this.deps.versionForBase?.(baseRoute) : undefined
+      let version
+      if (needsVersion) {
+        version = typeof this.deps.ensureVersionForBase === 'function'
+          ? await this.deps.ensureVersionForBase(baseRoute, { fresh: true }).catch(() => undefined)
+          : this.deps.versionForBase?.(baseRoute)
+      }
       const args = adapter?.loginArgs(spec, { version })
       if (adapter === undefined || args === undefined) {
         throw Object.assign(
@@ -764,6 +769,7 @@ export class AccountManager {
         id: `login-${++this.nextRunId}`,
         route: clean,
         spec,
+        version,
         configFingerprint: this.fingerprintOf(spec),
         adapter,
         executable,
@@ -1171,7 +1177,11 @@ export class AccountManager {
 
   probeSignIn(run) {
     const platform = this.deps.platform ?? process.platform
-    const check = signedInFor(run.spec, run.executable, { platform })
+    const baseRoute = typeof run.route === 'string'
+      ? splitProfileRoute(run.route)?.baseRoute ?? run.route
+      : run.spec?.baseRoute ?? (run.spec?.id === undefined ? undefined : `local-${run.spec.id}`)
+    const version = run.version ?? (baseRoute === undefined ? undefined : this.deps.versionForBase?.(baseRoute))
+    const check = signedInFor(run.spec, run.executable, { platform, version })
     if (check === undefined) return Promise.resolve(null)
     const probe = this.deps.probeSignIn ?? probeSignIn
     return probe(run.executable, withoutCodexCustomProvider(check), {

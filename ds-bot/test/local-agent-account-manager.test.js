@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { ACCOUNT_ADAPTERS, AccountManager, extractAccountIdentity, readFileAccountIdentity } from '../src/host/local-agents/accounts.js'
 import { spawnAgent } from '../src/host/local-agents/discover.js'
-import { engineOf } from '../src/host/local-agents/engines.js'
+import { ENGINES, engineOf } from '../src/host/local-agents/engines.js'
 
 const FIXTURE = name => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
 const LOGIN_FIXTURES = {
@@ -569,6 +569,77 @@ if (args.length === 2 && args[0] === 'login' && args[1] === '--no-browser') {
   assert.equal(done.state, 'complete')
   assert.equal(done.verified, true)
   assert.deepEqual(invalidated, ['local-antigravity'])
+})
+
+test('manager beginLogin awaits a fresh Antigravity version probe before choosing login args', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-agy-version-gate-'))
+  const home = join(root, 'bot-home')
+  mkdirSync(home, { recursive: true })
+  const fakeScript = join(root, 'fake-agy-exit.mjs')
+  writeFileSync(fakeScript, 'process.exit(1)\n')
+  const shim = writeCliShim(root, 'fake-agy-version-gate', fakeScript)
+  const spawned = []
+  const ensureCalls = []
+  const gate = Promise.withResolvers()
+  let version
+  const manager = new AccountManager({
+    scan: async () => {},
+    specForRoute: route => engineOf(route, [], [], { home }),
+    executableForBase: base => (base === 'local-antigravity' ? shim : undefined),
+    versionForBase: () => version,
+    ensureVersionForBase: async (base, options) => {
+      ensureCalls.push({ base, options })
+      await gate.promise
+      version = 'agy 1.5.32'
+      return version
+    },
+    invalidateRoute: async () => {},
+    probeSignIn: async () => false,
+    spawnCommand: (exe, args, opts = {}) => {
+      spawned.push({ exe, args: [...args] })
+      return spawnAgent(exe, args, opts)
+    },
+  })
+  t.after(async () => {
+    await manager.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+
+  const begin = manager.beginLogin('local-antigravity')
+  await until(async () => ensureCalls.length > 0 || spawned.length > 0, 2000, 'version probe or premature spawn')
+  assert.equal(ensureCalls.length, 1, 'beginLogin requests an on-demand version probe')
+  assert.equal(ensureCalls[0].base, 'local-antigravity')
+  assert.equal(ensureCalls[0].options?.fresh, true, 'explicit login ignores a stale cached version')
+  assert.equal(spawned.length, 0, 'the login child must not spawn before the probe answer')
+  gate.resolve()
+  await begin
+  assert.deepEqual(spawned[0]?.args, ['login', '--no-browser'])
+})
+
+test('manager credential probes use the Antigravity version chosen for login', async (t) => {
+  const seen = []
+  const manager = new AccountManager({
+    scan: async () => {},
+    specForRoute: () => undefined,
+    executableForBase: () => undefined,
+    invalidateRoute: async () => {},
+    probeSignIn: async (_executable, check) => {
+      seen.push(check)
+      return true
+    },
+    spawnCommand: () => { throw new Error('unused') },
+  })
+  t.after(() => manager.dispose())
+  const spec = ENGINES['local-antigravity']
+  assert.equal(await manager.probeSignIn({ spec, executable: '/bench/bin/agy', version: 'agy 1.5.29' }), true)
+  const keychainAccounts = []
+  const winTargets = []
+  for (let node = seen[0]; node !== undefined; node = node.fallback) {
+    if (node.macKeychain?.account !== undefined) keychainAccounts.push(node.macKeychain.account)
+    if (node.winCred?.target !== undefined) winTargets.push(node.winCred.target)
+  }
+  assert.deepEqual(keychainAccounts, ['antigravity'])
+  assert.deepEqual(winTargets, ['gemini:antigravity'])
 })
 
 test('manager Antigravity profile accepts long callback URL (>512 chars), verifies token file, reads email, and logs out safely', async (t) => {
