@@ -9,6 +9,7 @@ import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
 import { apply } from '../index.js'
 import { foldCalls, install as installUsage, sqliteLedger } from '../src/host/usage.js'
+import { DAY_MS, HOUR as ROW_HOUR, MODEL as ROW_MODEL, OWNER as ROW_OWNER, RANGES, spanRange, summarize, tokensOf } from '../src/shared/usage-data.js'
 import { fakeContext } from './fake-ctx.js'
 
 const header = (provider, model) => ({ type: 'request/header', data: { header: { config: { provider, model } }, reason: 'change' } })
@@ -138,7 +139,7 @@ for (const version of [2, 3, 4, 5]) test(`SQLite v${version} backfills slots wit
   ledger.add(callRow('live'))
   ledger.commit('s', { rows: [callRow('logged', { time: HOUR })], mark: callMark })
   if (version === 5) {
-    db.exec('ALTER TABLE marks DROP COLUMN revision; PRAGMA user_version = 5')
+    db.exec('DROP INDEX IF EXISTS call_slots_slot; ALTER TABLE marks DROP COLUMN revision; PRAGMA user_version = 5')
   } else {
     db.exec(`DROP TRIGGER calls_insert; DROP TRIGGER calls_delete; DROP TRIGGER calls_replace; DROP TABLE call_slots; ALTER TABLE calls DROP COLUMN calls; ALTER TABLE marks DROP COLUMN revision; PRAGMA user_version = ${version}`)
     if (version === 2) db.exec('ALTER TABLE marks DROP COLUMN listed')
@@ -146,9 +147,9 @@ for (const version of [2, 3, 4, 5]) test(`SQLite v${version} backfills slots wit
   const migrated = sqliteLedger(DatabaseSync, path)
   try {
     checkSlots(migrated, db)
-    // Stay on user_version = 5 with additive `revision` column so downgrades never drop metered calls.
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6)
     assert.ok(db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision'))
+    assert.ok(db.prepare('PRAGMA index_list(call_slots)').all().some(idx => idx.name === 'call_slots_slot'))
     assert.equal(migrated.mark('s').through, 1)
     assert.equal(migrated.mark('s').revision, null)
     migrated.add(callRow('live', { time: 2 * HOUR, calls: 4 }))
@@ -1638,4 +1639,190 @@ test('legacy v5 ended mark without revision reconciles modified ended log once t
   assert.deepEqual(second.observed, [])
   assert.equal(totals(v2)['Chief/chat'], 10 + 250)
   await second.ctx.dispose()
+})
+
+test('bounded usageView with sinceMs, untilMs, ownerKey, focusKey, and includeMeta matches unfiltered results across time zones and DST', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-bounded-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Anchor around US spring-forward DST (2026-03-08 02:00 America/New_York) and recent window.
+  const now = Date.now()
+  const dstBefore = Date.parse('2026-03-08T06:30:00Z') // 01:30 EST
+  const dstAfter = Date.parse('2026-03-08T07:30:00Z')  // 03:30 EDT
+  const oldTime = now - 400 * DAY_MS // Older than 53 weeks (exercises activeSlotsBefore)
+  const midTime = now - 40 * DAY_MS  // Within 53 weeks, outside 7d+comparison
+  const prevWeek = now - 10 * DAY_MS // Inside 7d comparison window
+  const recent = now - 2 * DAY_MS    // Inside 7d current window
+
+  const sessions = {
+    's-b1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: 1000,
+      events: [
+        header('deepseek', 'v4-pro'),
+        // Large old usage so v4-pro is #1 all-time even when absent in recent 7d window.
+        message(1, 0, usage(50_000, 10_000), oldTime),
+        message(2, 0, usage(400, 100), dstBefore),
+        message(3, 0, usage(500, 100), dstAfter),
+        message(4, 0, usage(300, 50), midTime),
+        header('deepseek', 'v4-flash'),
+        message(5, 0, usage(200, 40, 20), prevWeek),
+        message(6, 0, usage(150, 30, 10), recent),
+      ],
+    },
+    's-b2': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: 1000,
+      events: [
+        header('anthropic', 'claude-4'),
+        message(1, 0, usage(1000, 200), midTime),
+        message(2, 0, usage(600, 100), prevWeek),
+        message(3, 0, usage(800, 150), recent),
+      ],
+    },
+    's-other': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: 1000,
+      events: [
+        header('kimi', 'k3'),
+        message(1, 0, usage(90, 10), recent),
+      ],
+    },
+  }
+  const env = startWithPersistence(home, { sessions })
+  t.after(() => env.ctx.dispose())
+  env.rt.state.bots = {
+    b1: { id: 'b1', name: 'Chief', sessionId: 's-b1', segments: [] },
+    b2: { id: 'b2', name: 'Writer', sessionId: 's-b2', segments: [] },
+  }
+  env.rt.botOf = id => env.rt.state.bots[id]
+  env.rt.chatOf = id => env.rt.state.bots[id]?.sessionId ?? id
+
+  const rankModelsFromRows = (view) => {
+    const totalsByKey = new Map()
+    for (const row of view.rows) {
+      const key = view.models[row[ROW_MODEL]].key
+      totalsByKey.set(key, (totalsByKey.get(key) ?? 0) + tokensOf(row))
+    }
+    return [...totalsByKey.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => key)
+  }
+
+  const dailyFromRows = (view, keep = () => true) => {
+    const todayMs = Date.UTC(Number(view.now.slice(0, 4)), Number(view.now.slice(5, 7)) - 1, Number(view.now.slice(8, 10)))
+    const mondayMs = todayMs - ((new Date(todayMs).getUTCDay() + 6) % 7) * DAY_MS
+    const fromDay = new Date(mondayMs - 52 * 7 * DAY_MS).toISOString().slice(0, 10)
+    const map = {}
+    for (const row of view.rows) {
+      if (!keep(row)) continue
+      const day = row[ROW_HOUR].slice(0, 10)
+      if (day >= fromDay) map[day] = (map[day] ?? 0) + tokensOf(row)
+    }
+    return map
+  }
+
+  const activeDaysFromRows = (view, keep = () => true) => {
+    const days = new Set()
+    for (const row of view.rows) {
+      if (keep(row) && tokensOf(row) > 0) days.add(row[ROW_HOUR].slice(0, 10))
+    }
+    return [...days].sort()
+  }
+
+  for (const timeZone of ['UTC', 'America/New_York', 'Asia/Shanghai', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+    const full = await env.rt.usageView({ timeZone })
+    // Unfiltered call preserves legacy shape with no extra meta properties.
+    assert.equal('firstHour' in full, false)
+    assert.equal('modelTotals' in full, false)
+    assert.equal('dailyTotals' in full, false)
+    assert.equal('activeDays' in full, false)
+
+    const bounded7d = await env.rt.usageView({
+      timeZone,
+      sinceMs: now - 14 * DAY_MS,
+      includeMeta: true,
+    })
+    assert.ok(bounded7d.rows.length < full.rows.length)
+
+    // 7d summarize + previous comparison must match unfiltered exactly.
+    const range7d = RANGES.find(r => r.id === '7d')
+    const fullSum = summarize(full, range7d)
+    const boundedSum = summarize(bounded7d, range7d)
+    assert.deepEqual(boundedSum.total, fullSum.total)
+    assert.equal(boundedSum.previous, fullSum.previous)
+    assert.deepEqual(boundedSum.buckets.map(b => b.sum), fullSum.buckets.map(b => b.sum))
+
+    // Lifetime metadata parity: firstHour, modelTotals rank, dailyTotals (53w), activeDays.
+    assert.equal(bounded7d.firstHour, full.rows[0][ROW_HOUR])
+    const boundedRanks = Object.entries(bounded7d.modelTotals).sort((a, b) => b[1] - a[1]).map(([key]) => key)
+    assert.deepEqual(boundedRanks, rankModelsFromRows(full))
+    assert.deepEqual({ ...bounded7d.dailyTotals }, dailyFromRows(full))
+    assert.deepEqual(bounded7d.activeDays, activeDaysFromRows(full))
+
+    // Custom span spanning the DST boundary matches unfiltered exactly.
+    const dstSpan = spanRange('2026-03-07', '2026-03-09')
+    const boundedDst = await env.rt.usageView({
+      timeZone,
+      sinceMs: Date.parse('2026-03-04T00:00:00Z'),
+      untilMs: Date.parse('2026-03-10T00:00:00Z'),
+      includeMeta: true,
+    })
+    const fullDstSum = summarize(full, dstSpan)
+    const boundedDstSum = summarize(boundedDst, dstSpan)
+    assert.deepEqual(boundedDstSum.total, fullDstSum.total)
+    assert.equal(boundedDstSum.previous, fullDstSum.previous)
+
+    // Focus drill-down by owner and model (including a model absent in recent 7d).
+    const fullB1At = full.owners.findIndex(o => o.key === 'b1')
+    const focusedOwner = await env.rt.usageView({
+      timeZone,
+      sinceMs: now - 14 * DAY_MS,
+      focusKey: 'owner:b1',
+      includeMeta: true,
+    })
+    assert.deepEqual({ ...focusedOwner.dailyTotals }, dailyFromRows(full, r => r[ROW_OWNER] === fullB1At))
+    assert.deepEqual(focusedOwner.activeDays, activeDaysFromRows(full, r => r[ROW_OWNER] === fullB1At))
+
+    const fullProAt = full.models.findIndex(m => m.key === 'deepseek/v4-pro')
+    const focusedModel = await env.rt.usageView({
+      timeZone,
+      sinceMs: now - 14 * DAY_MS,
+      focusKey: 'model:deepseek/v4-pro',
+      includeMeta: true,
+    })
+    assert.ok(focusedModel.models.some(m => m.key === 'deepseek/v4-pro'))
+    assert.deepEqual({ ...focusedModel.dailyTotals }, dailyFromRows(full, r => r[ROW_MODEL] === fullProAt))
+    assert.deepEqual(focusedModel.activeDays, activeDaysFromRows(full, r => r[ROW_MODEL] === fullProAt))
+
+    // ownerKey filter returns only that owner's rows.
+    const onlyB2 = await env.rt.usageView({ timeZone, sinceMs: now - 30 * DAY_MS, ownerKey: 'b2' })
+    assert.deepEqual(onlyB2.owners.map(o => o.key), ['b2'])
+    assert.ok(onlyB2.rows.length > 0)
+  }
+
+  // Empty selected window with older usage still returns non-null firstHour.
+  const emptyWindow = await env.rt.usageView({
+    timeZone: 'UTC',
+    sinceMs: Date.parse('2020-01-01T00:00:00Z'),
+    untilMs: Date.parse('2020-01-02T00:00:00Z'),
+    includeMeta: true,
+  })
+  assert.deepEqual(emptyWindow.rows, [])
+  assert.equal(typeof emptyWindow.firstHour, 'string')
+})
+
+test('usage channel endpoint forwards optional filter parameters', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+  const full = (await call('usage', { timeZone: 'UTC' })).value
+  const filtered = (await call('usage', {
+    timeZone: 'UTC',
+    ownerKey: 'b1',
+    sinceMs: 0,
+    untilMs: 2 * HOUR,
+    includeMeta: true,
+  })).value
+  assert.deepEqual(filtered.owners.map(o => o.key), ['b1'])
+  assert.equal(filtered.firstHour, full.rows[0][ROW_HOUR])
+  assert.ok(Object.keys(filtered.modelTotals).length > 0)
+  assert.ok(Array.isArray(filtered.activeDays))
 })

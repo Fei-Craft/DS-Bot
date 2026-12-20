@@ -1251,9 +1251,23 @@ export function install(rt) {
           }
           return ok(values)
         }
-        case 'usage':
+        case 'usage': {
           await rt.load()
-          return ok(await rt.usageView({ timeZone: typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined }))
+          const timeZone = typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined
+          const sinceMs = typeof body.sinceMs === 'number' && Number.isFinite(body.sinceMs) ? body.sinceMs : undefined
+          const untilMs = typeof body.untilMs === 'number' && Number.isFinite(body.untilMs) ? body.untilMs : undefined
+          const ownerKey = typeof body.ownerKey === 'string' && body.ownerKey !== '' ? body.ownerKey.slice(0, 128) : undefined
+          const focusKey = typeof body.focusKey === 'string' && body.focusKey !== '' ? body.focusKey.slice(0, 192) : undefined
+          const includeMeta = body.includeMeta === true ? true : undefined
+          return ok(await rt.usageView({
+            timeZone,
+            ...(sinceMs !== undefined ? { sinceMs } : {}),
+            ...(untilMs !== undefined ? { untilMs } : {}),
+            ...(ownerKey !== undefined ? { ownerKey } : {}),
+            ...(focusKey !== undefined ? { focusKey } : {}),
+            ...(includeMeta ? { includeMeta } : {}),
+          }))
+        }
         case 'room-progress': {
           // Any part id of the group's own Session means the group itself.
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)

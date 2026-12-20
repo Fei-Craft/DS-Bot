@@ -7,7 +7,7 @@ import { modelLine } from './bot-models-page.js'
 import { modelRefOf } from './bot-model-batch.js'
 import { nextText, useSchedules } from './schedules.js'
 import { platformOf } from './im-page.js'
-import { RANGES, compact, summarize } from './usage-data.js'
+import { DAY_MS, RANGES, compact, summarize } from './usage-data.js'
 import { effectsOf, layoutOf, themesOf } from './themes.js'
 import { isLocalRoute } from './agent-routes.js'
 import { t } from './i18n.js'
@@ -40,7 +40,7 @@ function useWeek(actions, wanted) {
     if (!wanted || typeof actions.usage !== 'function') return undefined
     let stopped = false
     let timer
-    const load = () => Promise.resolve(actions.usage()).then((view) => {
+    const load = () => Promise.resolve(actions.usage({ sinceMs: Date.now() - 7 * DAY_MS })).then((view) => {
       if (stopped || !view?.rows) return
       const range = RANGES.find(entry => entry.id === '7d')
       const sum = summarize(view, range)

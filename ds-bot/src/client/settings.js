@@ -892,7 +892,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
         body(),
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
           shown === 'usage' ? errorLine : null,
-          h(PageBoundary, { reset: shown }, h(UsagePage, { roster, actions, focusId: usageFocus }))) : null),
+          h(PageBoundary, { reset: shown }, h(UsagePage, { roster, actions, focusId: usageFocus, active: shown === 'usage' }))) : null),
       searchSpot && !tour && !leaving ? h('div', {
         className: 'bt-tour-spot bt-search-spot',
         'data-leaving': searchSpot.leaving ? '' : undefined,

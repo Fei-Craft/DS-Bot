@@ -5,8 +5,9 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 async function load() {
   const code = await loadClientBundle("export { Chart, UsagePage, USAGE_CSS } from './src/client/usage-page.js'")
   const harness = makeStatefulReact()
+  const react = { ...harness.React, startTransition: fn => fn() }
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : react))
   return { harness, ...mod.exports }
 }
 
@@ -121,4 +122,92 @@ test('Usage Chart renders cohesive hairline-seamed stacks, legend cross-highligh
   assert.equal(singleRows.length, 1)
   assert.equal(findAll(singleRows[0], n => n.props?.className === 'bt-us-tip-share').length, 0)
   harness.unmount()
+})
+
+test('UsagePage pauses polling while active is false and resumes immediately when active becomes true', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => harness.unmount())
+  const calls = []
+  const sampleView = {
+    owners: [{ key: 'b1', kind: 'bot', id: 'b1', name: 'Chief' }],
+    models: [{ key: 'deepseek/v4', provider: 'deepseek', model: 'v4', name: 'V4' }],
+    kinds: ['chat'],
+    rows: [['2026-12-20 10', 0, 0, 0, 100, 0, 0, 50, 1]],
+    now: '2026-12-20 12',
+    scanning: false,
+    firstHour: '2026-01-01 00',
+    modelTotals: { 'deepseek/v4': 150 },
+    dailyTotals: { '2026-12-20': 150 },
+    activeDays: ['2026-01-01', '2026-12-20'],
+    metaFocus: null,
+  }
+  const actions = {
+    usage: (options) => {
+      calls.push(options)
+      return Promise.resolve(sampleView)
+    },
+  }
+  const roster = { byId: { b1: { id: 'b1', name: 'Chief' } }, roomsById: {} }
+
+  // Mounted while inactive: emits zero usage calls even as timers advance.
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: false }))
+  t.mock.timers.tick(60_000)
+  assert.equal(calls.length, 0)
+
+  // Becoming active triggers an immediate bounded refresh with metadata.
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  await Promise.resolve()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].includeMeta, true)
+  assert.equal(typeof calls[0].sinceMs, 'number')
+
+  // Polling runs while active.
+  t.mock.timers.tick(20_000)
+  await Promise.resolve()
+  assert.equal(calls.length, 2)
+
+  // Switching away pauses polling completely.
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: false }))
+  t.mock.timers.tick(60_000)
+  await Promise.resolve()
+  assert.equal(calls.length, 2)
+
+  // Returning to active resumes immediately.
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  await Promise.resolve()
+  assert.equal(calls.length, 3)
+
+  // Changing focusId while active refreshes immediately with focusKey.
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:b1' }))
+  await Promise.resolve()
+  assert.equal(calls.length, 4)
+  assert.equal(calls[3].focusKey, 'owner:b1')
+})
+
+test('UsagePage distinguishes empty selected window (non-null firstHour) from empty lifetime usage', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const roster = { byId: {}, roomsById: {} }
+  const actions = {
+    usage: () => Promise.resolve({
+      owners: [],
+      models: [],
+      kinds: [],
+      rows: [],
+      now: '2026-12-20 12',
+      scanning: false,
+      firstHour: '2026-01-01 00',
+      modelTotals: { 'deepseek/v4': 1000 },
+      dailyTotals: {},
+      activeDays: ['2026-01-01'],
+      metaFocus: null,
+    }),
+  }
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  await Promise.resolve()
+  await Promise.resolve()
+  const tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-us-empty').length, 0)
+  assert.ok(findAll(tree, n => n.props?.className === 'bt-us-top').length > 0)
 })
