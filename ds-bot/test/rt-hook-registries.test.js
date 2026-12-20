@@ -554,4 +554,85 @@ test('computer/index.js cancelApprovals filters real pendingAsks by approvalIds 
   assert.equal(rt.waitsForApproval('chief'), false)
 })
 
+test('late onLoad hook failure logs a warning and still retries on subsequent rt.load()', async (t) => {
+  const home = makeTempDir('ds-bot-late-onload-warn-')
+  const state = seedTeamState()
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const warnings = []
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const rt = {
+    ctx,
+    config: { home, diagnosticsFile: false, github: false },
+    dshHome: home,
+    home,
+    statePath: join(home, 'state.json'),
+    teamTools: [],
+    warn: (...args) => warnings.push(args),
+  }
+  installStore(rt)
+  await rt.load()
+
+  let attempts = 0
+  const offLoad = rt.onLoad(async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('transient late hydration failure')
+  })
+
+  // Allow the background late-onLoad microtask chain to settle.
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(attempts, 1)
+  assert.ok(
+    warnings.some(args => String(args[0]).includes('late onLoad hook failed') && String(args[1]).includes('transient late hydration failure')),
+    'late onLoad hook failure must log a warning instead of swallowing silently',
+  )
+
+  // Subsequent explicit rt.load() must retry and succeed.
+  await rt.load()
+  assert.equal(attempts, 2)
+  offLoad()
+})
+
+test('onBotDelete({ after: true }) runs after retainLocalAgentSession releases complete', async (t) => {
+  const home = makeTempDir('ds-bot-after-delete-order-')
+  const state = seedTeamState({
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', sessionId: 'chief', createdAt: 1 },
+      worker: { id: 'worker', name: 'Worker', role: 'Helper', sessionId: 'worker', createdAt: 2 },
+    },
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+
+  const ctx = fakeContext()
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+  t.after(() => ctx.dispose())
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  await rt.load()
+
+  const events = []
+  const origRetain = rt.retainLocalAgentSession
+  rt.retainLocalAgentSession = (part) => {
+    const origRelease = origRetain?.(part)
+    events.push(`retain:${part}`)
+    return () => {
+      events.push(`release:${part}`)
+      origRelease?.()
+    }
+  }
+  const offAfter = rt.onBotDelete(async (id) => {
+    events.push(`after:${id}`)
+  }, { after: true })
+
+  await rt.deleteBot('worker')
+  offAfter()
+
+  const releaseIdx = events.indexOf('release:worker')
+  const afterIdx = events.indexOf('after:worker')
+  assert.notEqual(releaseIdx, -1, 'retain release must run during deleteBot')
+  assert.notEqual(afterIdx, -1, 'after-delete hook must run during deleteBot')
+  assert.ok(releaseIdx < afterIdx, `expected release before after-delete hook, got: ${JSON.stringify(events)}`)
+})
+
+
 

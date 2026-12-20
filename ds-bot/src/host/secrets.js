@@ -619,6 +619,7 @@ export function install(rt) {
   }
 
   const secretsChangedListeners = new Set()
+  // Compatibility shim for unit tests that pre-inject rt.secretsChanged before install(rt).
   if (typeof rt.secretsChanged === 'function') secretsChangedListeners.add(rt.secretsChanged)
   const onSecretsChanged = (listener) => {
     if (typeof listener !== 'function') return () => {}

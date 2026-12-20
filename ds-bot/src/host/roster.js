@@ -2335,10 +2335,10 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
-        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
       }
+      for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
     } finally {
       deleting.delete(id)
     }

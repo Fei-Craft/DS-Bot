@@ -1153,7 +1153,9 @@ export function install(rt) {
     if (loaded !== null && !stopped) {
       void baseLoad().then(() => {
         if (!stopped && loadHooks.has(entry)) return runLoadHook(entry)
-      }).catch(() => {})
+      }).catch((error) => {
+        if (!stopped) warn('ds-bot: late onLoad hook failed: %s', error)
+      })
     }
     let active = true
     return () => {
