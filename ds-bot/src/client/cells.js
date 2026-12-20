@@ -39,7 +39,7 @@ import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.j
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { messagePopupRoot } from './popup-ownership.js'
+import { messagePopupRoot, registerPopupOwner } from './popup-ownership.js'
 import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
 import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
 
@@ -311,6 +311,7 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   const [copied, setCopied] = useState(false)
   const tools = useRef(null)
   const pop = useRef(null)
+  useLayoutEffect(() => registerPopupOwner(tools, pop), [])
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node)
   const scoped = panel !== null && popupRoot !== panel.node.ownerDocument.body
   const tick = useViewport(panel !== null)

@@ -22,6 +22,7 @@ import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { registerPopupOwner } from './popup-ownership.js'
 import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
@@ -1849,6 +1850,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
   const [box, setBox] = useState(null)
   const button = useRef(null)
   const menuRef = useRef(null)
+  useLayoutEffect(() => registerPopupOwner(button, menuRef), [])
   useEffect(() => { if (settingsOpen) setOpen(false) }, [settingsOpen])
   useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
   useEffect(() => {

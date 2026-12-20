@@ -111,7 +111,7 @@ function hasHigherModalThan(container, doc) {
 
 // Traps Tab / Shift+Tab and isolates background siblings with ref-counted `inert`
 // while a foreground modal (such as ShortcutsDialog or PresetConfigModal) is open.
-export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = useRef(false)
   useSafeLayoutEffect(() => {
     if (!active) return undefined
@@ -202,6 +202,10 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
         preferred.focus?.({ preventScroll: true })
         return
       }
+      if (!autoFocus) {
+        container.focus?.({ preventScroll: true })
+        return
+      }
       const controls = collectFocusableControls(allowedRoots, doc)
       ;(controls[0] ?? container).focus?.({ preventScroll: true })
     }
@@ -230,12 +234,14 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const onKeyDown = (event) => {
-      if (event.key !== 'Tab') return
+      if (event.key !== 'Tab' || event.defaultPrevented) return
       if (hasHigherModalThan(container, doc)) return
       sync()
+      const popups = allowedRoots.slice(1)
+      if (popups.some(popup => popup.contains(doc.activeElement))) return
       const controls = collectFocusableControls(allowedRoots, doc)
       event.preventDefault()
-      event.stopPropagation()
+      if (popups.length === 0) event.stopPropagation()
       if (controls.length === 0) {
         container.focus?.({ preventScroll: true })
         return
@@ -271,7 +277,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       releaseAll()
       restoreAfterCommit()
     }
-  }, [active, containerRef, initialFocusRef, isolateRootRef])
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus])
 }
 
 // -------------------------------------------------------------------------

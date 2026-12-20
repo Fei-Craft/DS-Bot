@@ -83,6 +83,7 @@ function RiskConfirmDialog({ preset, busy, error, onConfirm, onCancel }) {
   const titleId = useId()
   const descId = useId()
   const cancelRef = useRef(null)
+
   useEffect(() => {
     if (preset) setAck(false)
   }, [preset])

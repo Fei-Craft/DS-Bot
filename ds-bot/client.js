@@ -47855,7 +47855,7 @@ function hasHigherModalThan(container, doc) {
   }
   return false;
 }
-function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = (0, import_react6.useRef)(false);
   useSafeLayoutEffect(() => {
     if (!active) return void 0;
@@ -47935,6 +47935,10 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
         preferred.focus?.({ preventScroll: true });
         return;
       }
+      if (!autoFocus) {
+        container.focus?.({ preventScroll: true });
+        return;
+      }
       const controls2 = collectFocusableControls(allowedRoots, doc);
       (controls2[0] ?? container).focus?.({ preventScroll: true });
     };
@@ -47959,12 +47963,14 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       });
     };
     const onKeyDown = (event) => {
-      if (event.key !== "Tab") return;
+      if (event.key !== "Tab" || event.defaultPrevented) return;
       if (hasHigherModalThan(container, doc)) return;
       sync2();
+      const popups = allowedRoots.slice(1);
+      if (popups.some((popup) => popup.contains(doc.activeElement))) return;
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
-      event.stopPropagation();
+      if (popups.length === 0) event.stopPropagation();
       if (controls2.length === 0) {
         container.focus?.({ preventScroll: true });
         return;
@@ -47996,7 +48002,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       releaseAll();
       restoreAfterCommit();
     };
-  }, [active, containerRef, initialFocusRef, isolateRootRef]);
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus]);
 }
 var ESCAPE_PRIORITY = {
   PANEL: -1,
@@ -49596,7 +49602,7 @@ function Dialog({
   const dismissMode = dismiss ?? cfg.dismiss;
   const ariaModalEffective = ariaModal ?? cfg.ariaModal;
   const autoFocusEffective = autoFocus ?? cfg.autoFocus;
-  const trapEffective = focusTrap ?? (cfg.trap || ariaModalEffective);
+  const trapEffective = focusTrap ?? cfg.trap;
   const escapePriorityEffective = escapePriority ?? cfg.escapePriority ?? ESCAPE_PRIORITY.DIALOG;
   const hasMask = cfg.mask;
   const backdropEnabled = dismiss !== void 0 ? dismiss.includes("backdrop") : closeOnBackdrop;
@@ -49630,7 +49636,7 @@ function Dialog({
   useCloseLayer(() => {
     onCloseRef.current?.();
   }, open && !leaving && (hasMask || variant === "sheet") && escapeEnabled, { priority: escapePriorityEffective });
-  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef });
+  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef, autoFocus: autoFocusEffective });
   (0, import_react11.useEffect)(() => {
     if (!open || leaving || !autoFocusEffective || trapEffective) return;
     const active = typeof document !== "undefined" ? document.activeElement : null;
@@ -81932,6 +81938,7 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   const [copied, setCopied] = (0, import_react67.useState)(false);
   const tools = (0, import_react67.useRef)(null);
   const pop = (0, import_react67.useRef)(null);
+  (0, import_react67.useLayoutEffect)(() => registerPopupOwner(tools, pop), []);
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node);
   const scoped2 = panel !== null && popupRoot !== panel.node.ownerDocument.body;
   const tick = useViewport(panel !== null);
@@ -86030,6 +86037,7 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
   const [box, setBox] = (0, import_react71.useState)(null);
   const button = (0, import_react71.useRef)(null);
   const menuRef = (0, import_react71.useRef)(null);
+  (0, import_react71.useLayoutEffect)(() => registerPopupOwner(button, menuRef), []);
   (0, import_react71.useEffect)(() => {
     if (settingsOpen) setOpen(false);
   }, [settingsOpen]);
@@ -120843,6 +120851,14 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const tick = useViewport();
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
   const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
+  (0, import_react138.useLayoutEffect)(() => {
+    const releaseMain = registerPopupOwner(trigger, ref);
+    const releaseSub = registerPopupOwner(ref, sub2.subRef);
+    return () => {
+      releaseSub();
+      releaseMain();
+    };
+  }, [sub2.subRef]);
   (0, import_react138.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();

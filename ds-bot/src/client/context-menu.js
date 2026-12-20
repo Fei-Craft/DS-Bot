@@ -6,6 +6,7 @@ import { HEADER, currentPart, stripHeader } from './text.js'
 import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, ChevronDownIcon, PeopleIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { registerPopupOwner } from './popup-ownership.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -241,6 +242,14 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
   const tick = useViewport()
   const isSpecial = menu.kind === 'agent' || menu.kind === 'agent-session' || menu.kind === 'section' || menu.kind === 'section-add'
   const sub = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick })
+  useLayoutEffect(() => {
+    const releaseMain = registerPopupOwner(trigger, ref)
+    const releaseSub = registerPopupOwner(ref, sub.subRef)
+    return () => {
+      releaseSub()
+      releaseMain()
+    }
+  }, [sub.subRef])
   useEffect(() => {
     const onDown = (event) => { if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) actions.closeMenu() }
     const onKey = (event) => {

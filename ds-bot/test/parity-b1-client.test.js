@@ -127,7 +127,7 @@ test('CommandPalette uses ESCAPE_PRIORITY.PALETTE and ReleaseNotesDialog uses re
 
   const dialogSrc = readFileSync(new URL('../src/client/ui/dialog.js', import.meta.url), 'utf8')
   assert.match(dialogSrc, /const mask = [^=>]*=>\s*\(\{[^}]*trap:\s*true/)
-  assert.match(dialogSrc, /const trapEffective = focusTrap \?\? \(cfg\.trap \|\| ariaModalEffective\)/)
+  assert.match(dialogSrc, /const trapEffective = focusTrap \?\? cfg\.trap/)
   assert.match(dialogSrc, /palette:\s*mask\([^)]*ESCAPE_PRIORITY\.PALETTE\)/)
   assert.match(dialogSrc, /useModalFocusTrap\(/)
 

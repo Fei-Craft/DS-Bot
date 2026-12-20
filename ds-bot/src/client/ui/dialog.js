@@ -115,7 +115,7 @@ export function Dialog({
   const dismissMode = dismiss ?? cfg.dismiss
   const ariaModalEffective = ariaModal ?? cfg.ariaModal
   const autoFocusEffective = autoFocus ?? cfg.autoFocus
-  const trapEffective = focusTrap ?? (cfg.trap || ariaModalEffective)
+  const trapEffective = focusTrap ?? cfg.trap
   const escapePriorityEffective = escapePriority ?? cfg.escapePriority ?? ESCAPE_PRIORITY.DIALOG
   const hasMask = cfg.mask
   const backdropEnabled = dismiss !== undefined ? dismiss.includes('backdrop') : closeOnBackdrop
@@ -150,7 +150,7 @@ export function Dialog({
 
   useEscape(() => { onCloseRef.current?.() }, open && !leaving && escapeEnabled, { priority: escapePriorityEffective })
   useCloseLayer(() => { onCloseRef.current?.() }, open && !leaving && (hasMask || variant === 'sheet') && escapeEnabled, { priority: escapePriorityEffective })
-  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef })
+  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef, autoFocus: autoFocusEffective })
 
   useEffect(() => {
     if (!open || leaving || !autoFocusEffective || trapEffective) return
