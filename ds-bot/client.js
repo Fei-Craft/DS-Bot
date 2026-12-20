@@ -116922,6 +116922,16 @@ var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
   "ERR_INTERNAL",
   "SESSION_QUERY_CORRUPT_SESSION"
 ]);
+var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "SESSION_QUERY_CORRUPT_SESSION",
+  "session/log_unreadable",
+  "SESSION_DATA_CORRUPT",
+  "bot/session-corrupt"
+]);
+function hasExplicitCorruptSessionCode(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  return typeof error.code === "string" && EXPLICIT_CORRUPT_ERROR_CODES.has(error.code);
+}
 function isExplicitCorruptSessionError(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
   if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;

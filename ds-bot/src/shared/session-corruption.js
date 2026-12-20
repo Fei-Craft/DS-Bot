@@ -30,9 +30,27 @@ const MESSAGE_MATCHABLE_ERROR_CODES = new Set([
   'SESSION_QUERY_CORRUPT_SESSION',
 ])
 
+const EXPLICIT_CORRUPT_ERROR_CODES = new Set([
+  'SESSION_QUERY_CORRUPT_SESSION',
+  'session/log_unreadable',
+  'SESSION_DATA_CORRUPT',
+  'bot/session-corrupt',
+])
+
 /**
- * True only when the error explicitly identifies DSH session persistence or format
- * corruption by its error name or code (never a loose text match).
+ * True only when the error carries an explicit DSH session corruption error code
+ * (never a bare `error.name` or loose message match).
+ */
+export function hasExplicitCorruptSessionCode(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return false
+  return typeof error.code === 'string' && EXPLICIT_CORRUPT_ERROR_CODES.has(error.code)
+}
+
+/**
+ * True when the error explicitly identifies DSH session persistence or format
+ * corruption by its error name or code (never a loose text match). Callers that
+ * must exclude bare `error.name` spoofing from startup/preset hooks should use
+ * `hasExplicitCorruptSessionCode` instead and verify passively.
  */
 export function isExplicitCorruptSessionError(error) {
   if (error === undefined || error === null || typeof error !== 'object') return false

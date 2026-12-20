@@ -909,6 +909,56 @@ test('recover-session refuses to replace a usable foreground session on unrelate
     rt.inspectCorruptSession = origInspect
   }
 
+  // 3f) Bare name-only `SessionFormatError` (no explicit DSH corruption code) on a readable
+  //     log must go through passive `inspectCorruptSession(..., { bypassCache: true })` and
+  //     refuse to replace the Bot's foreground session (stub `rt.resolveAgent` directly to
+  //     preserve `error.name`, matching owned-agent `presets.mount()` throws).
+  const origResolveAgent = rt.resolveAgent
+  eventsMode = 'ok'
+  inspectCalls = 0
+  rt.corruptSessionOf = origCorruptOf
+  rt.inspectCorruptSession = async (_id, opts) => {
+    assert.equal(opts?.bypassCache, true)
+    inspectCalls += 1
+    return origInspect(_id, opts)
+  }
+  rt.resolveAgent = async (id) => {
+    if (id === 's-healthy-bot') {
+      const err = new Error('unrelated preset failure')
+      err.name = 'SessionFormatError'
+      throw err
+    }
+    return origResolveAgent(id)
+  }
+  try {
+    const bareNameRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(bareNameRes.ok, false)
+    assert.equal(inspectCalls, 1, 'bare SessionFormatError name must verify via inspectCorruptSession')
+    assert.equal(createdSeq, 0, 'bare SessionFormatError on readable log must never replace the foreground session')
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+    assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'passive events success must clear the false unverified quarantine')
+  } finally {
+    rt.inspectCorruptSession = origInspect
+    rt.resolveAgent = origResolveAgent
+  }
+
+  // 3g) Thrown `null` from resolveAgent must NOT be mistaken for successful resolution
+  //     and must NOT clear `corruptSession` or `sessionMissing`.
+  await rt.noteCorruptSession('s-healthy-bot', new Error('stale startup error'))
+  assert.ok(rt.corruptSessionOf('s-healthy-bot'), 'precondition: corrupt quarantine seeded before thrown null')
+  assert.equal(rt.botOf('m1')?.sessionMissing, 's-healthy-bot', 'precondition: sessionMissing set before thrown null')
+  rt.resolveAgent = async () => { throw null }
+  try {
+    await assert.rejects(() => rt.recoverMissingSession('m1'), err => err === null)
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+    assert.ok(rt.corruptSessionOf('s-healthy-bot'), 'thrown null must not clear corruptSession quarantine')
+    assert.equal(rt.botOf('m1')?.sessionMissing, 's-healthy-bot', 'thrown null must not clear sessionMissing')
+  } finally {
+    rt.resolveAgent = origResolveAgent
+    rt.clearCorruptSession('s-healthy-bot')
+  }
+
   // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
   eventsMode = 'ok'

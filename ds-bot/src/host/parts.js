@@ -54,7 +54,7 @@ import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
-import { isExplicitCorruptSessionError } from '../shared/session-corruption.js'
+import { hasExplicitCorruptSessionCode } from '../shared/session-corruption.js'
 import { normalizeView, readViewReply, resolveViewInput, viewCardText, viewReply, viewReplyText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 
@@ -10007,13 +10007,15 @@ export function install(rt) {
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
-      let resolveError = null
+      let resolveFailed = false
+      let resolveError
       try {
         await rt.resolveAgent(lostId)
       } catch (error) {
+        resolveFailed = true
         resolveError = error
       }
-      if (resolveError === null) {
+      if (!resolveFailed) {
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
         }
@@ -10059,13 +10061,12 @@ export function install(rt) {
       }
       let sourceCorrupt = false
       if (!missing) {
-        const explicitCorrupt = resolveError?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-          || isExplicitCorruptSessionError(resolveError)
+        const explicitCorrupt = hasExplicitCorruptSessionCode(resolveError)
         if (explicitCorrupt) {
           sourceCorrupt = true
         } else if (isCorruptSessionError(resolveError) || rt.isCorruptSessionError?.(resolveError) === true) {
-          // A message-only match without an explicit DSH corruption code/name must never
-          // trust a cached `unverified`/`unknown` quarantine entry that `resolveAgent`
+          // A message-only or bare error.name match without an explicit DSH corruption code
+          // must never trust a cached `unverified`/`unknown` quarantine entry that `resolveAgent`
           // itself may have synthesized for this same startup failure. Require either
           // concrete structural corruption or an independent passive log read that
           // explicitly confirms DSH corruption (even when no local log path is available).
