@@ -49,17 +49,24 @@ function legacyBotWorkFallback({ sessionId, bot, work, start }) {
   return entry
 }
 
-const effectiveBotSessionId = (sessionId, bot) =>
-  bot !== undefined && sessionId === bot.id && currentPart(bot) !== sessionId
-    ? currentPart(bot)
-    : sessionId
+const isBotAlias = (sessionId, bot, work) =>
+  bot !== undefined
+  && sessionId === bot.id
+  && currentPart(bot) !== sessionId
+  && !(Array.isArray(bot.parts) && bot.parts.includes(sessionId))
+  && work?.sessions?.[sessionId] === undefined
+  && work?.turns?.[sessionId] === undefined
+  && work?.steered?.[sessionId] === undefined
+
+const effectiveBotSessionId = (sessionId, bot, work) =>
+  isBotAlias(sessionId, bot, work) ? currentPart(bot) : sessionId
 
 // Resolve the host work entry belonging specifically to this Bot DM session.
 // `work.sessions[sessionId]` is the authoritative path on modern hosts; snapshots
 // missing `work.sessions` delegate to `legacyBotWorkFallback`.
 export function dmHostWork({ sessionId, bot, work }) {
   if (!bot || !work || typeof work !== 'object') return undefined
-  const effectiveSessionId = effectiveBotSessionId(sessionId, bot)
+  const effectiveSessionId = effectiveBotSessionId(sessionId, bot, work)
   const start = validTime(work.turns?.[effectiveSessionId])
   if (work.sessions == null) return legacyBotWorkFallback({ sessionId: effectiveSessionId, bot, work, start })
   const entry = work.sessions[effectiveSessionId]
@@ -319,7 +326,7 @@ function useRowEntrances(replacing) {
 // Resolve the server-side start timestamp for a running conversation so switching
 // away and back continues the elapsed timer instead of resetting to client mount time.
 export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
-  const botAlias = bot !== undefined && sessionId === bot.id && currentPart(bot) !== sessionId
+  const botAlias = isBotAlias(sessionId, bot, work)
   const direct = botAlias ? undefined : validTime(work?.turns?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) {
@@ -339,7 +346,7 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
     }
     const entry = work?.sessions !== undefined && work.sessions !== null
       ? (botAlias ? work.sessions[part] : work.sessions[sessionId])
-      : (sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : undefined)
+      : (sessionId === part || botAlias ? work?.bots?.[bot.id] : undefined)
     if (entry && entry.roomId === undefined && entry.switching !== true && (entry.botId === undefined || entry.botId === bot.id)) {
       const since = validTime(entry.since)
       if (since !== undefined) return since
@@ -353,7 +360,7 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
 }
 
 export function serverSteeredAt({ sessionId, bot, room, work }) {
-  const botAlias = bot !== undefined && sessionId === bot.id && currentPart(bot) !== sessionId
+  const botAlias = isBotAlias(sessionId, bot, work)
   const direct = botAlias ? undefined : validTime(work?.steered?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) return validTime(work?.steered?.[currentPart(room)]) ?? validTime(work?.steered?.[room.id])
@@ -384,8 +391,8 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   }) ?? 0
   // Pre-turn DM capability preparation (cold MCP startup before message injection):
   // surfaces immediately on the active DM part even while `running` is still false.
-  const isCurrentDm = bot !== undefined && effectiveBotSessionId(sessionId, bot) === currentPart(bot)
   const dmPrepKey = useWork?.((work) => {
+    const isCurrentDm = bot !== undefined && effectiveBotSessionId(sessionId, bot, work) === currentPart(bot)
     const entry = isCurrentDm ? dmPreparingOf(work, bot.id) : undefined
     if (!entry) return ''
     const since = typeof entry.since === 'number' && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : 0

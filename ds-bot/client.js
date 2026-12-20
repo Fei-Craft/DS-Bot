@@ -83793,10 +83793,11 @@ function legacyBotWorkFallback({ sessionId, bot, work, start }) {
   }
   return entry;
 }
-var effectiveBotSessionId = (sessionId, bot) => bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId ? currentPart(bot) : sessionId;
+var isBotAlias = (sessionId, bot, work) => bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId && !(Array.isArray(bot.parts) && bot.parts.includes(sessionId)) && work?.sessions?.[sessionId] === void 0 && work?.turns?.[sessionId] === void 0 && work?.steered?.[sessionId] === void 0;
+var effectiveBotSessionId = (sessionId, bot, work) => isBotAlias(sessionId, bot, work) ? currentPart(bot) : sessionId;
 function dmHostWork({ sessionId, bot, work }) {
   if (!bot || !work || typeof work !== "object") return void 0;
-  const effectiveSessionId = effectiveBotSessionId(sessionId, bot);
+  const effectiveSessionId = effectiveBotSessionId(sessionId, bot, work);
   const start = validTime(work.turns?.[effectiveSessionId]);
   if (work.sessions == null) return legacyBotWorkFallback({ sessionId: effectiveSessionId, bot, work, start });
   const entry = work.sessions[effectiveSessionId];
@@ -84009,7 +84010,7 @@ function useRowEntrances(replacing) {
   }, []);
 }
 function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
-  const botAlias = bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId;
+  const botAlias = isBotAlias(sessionId, bot, work);
   const direct = botAlias ? void 0 : validTime(work?.turns?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) {
@@ -84027,7 +84028,7 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
       const partTurn = validTime(work?.turns?.[part]);
       if (partTurn !== void 0) return partTurn;
     }
-    const entry = work?.sessions !== void 0 && work.sessions !== null ? botAlias ? work.sessions[part] : work.sessions[sessionId] : sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : void 0;
+    const entry = work?.sessions !== void 0 && work.sessions !== null ? botAlias ? work.sessions[part] : work.sessions[sessionId] : sessionId === part || botAlias ? work?.bots?.[bot.id] : void 0;
     if (entry && entry.roomId === void 0 && entry.switching !== true && (entry.botId === void 0 || entry.botId === bot.id)) {
       const since = validTime(entry.since);
       if (since !== void 0) return since;
@@ -84040,7 +84041,7 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   return void 0;
 }
 function serverSteeredAt({ sessionId, bot, room: room2, work }) {
-  const botAlias = bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId;
+  const botAlias = isBotAlias(sessionId, bot, work);
   const direct = botAlias ? void 0 : validTime(work?.steered?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) return validTime(work?.steered?.[currentPart(room2)]) ?? validTime(work?.steered?.[room2.id]);
@@ -84063,8 +84064,8 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const entry = bot !== void 0 ? dmHostWork({ sessionId, bot, work }) : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
     return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? validTime(entry.since) ?? 0 : 0;
   }) ?? 0;
-  const isCurrentDm = bot !== void 0 && effectiveBotSessionId(sessionId, bot) === currentPart(bot);
   const dmPrepKey = useWork?.((work) => {
+    const isCurrentDm = bot !== void 0 && effectiveBotSessionId(sessionId, bot, work) === currentPart(bot);
     const entry = isCurrentDm ? dmPreparingOf(work, bot.id) : void 0;
     if (!entry) return "";
     const since = typeof entry.since === "number" && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : 0;

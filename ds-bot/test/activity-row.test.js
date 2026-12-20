@@ -966,8 +966,11 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
   }), { since: 2_000, switching: true, folder: true })
 
   // Rotated Bot (viewing part 2+) must NOT fall back to archived part 1's `bot.id` key in serverTurnStart / serverSteeredAt;
-  // viewing an archived part must not leak part 2's timestamps either; logical bot.id still resolves currentPart(bot).
+  // viewing archived part 1 (`sessionId === bot.id` when `bot.parts` includes `bot.id`) MUST keep its own direct entries
+  // and NEVER inherit current part 2's work/turns/steered/moveAt; a logical `bot.id` (not in `parts` and no direct work)
+  // still resolves `currentPart(bot)`.
   const rotated = { id: 'b1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'] }
+  const logicalBot = { id: 'b1', sessionId: 'b1-p2', parts: ['b1-p1'] }
   assert.equal(serverTurnStart({
     sessionId: 'b1-p2',
     bot: rotated,
@@ -988,33 +991,31 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
     bot: rotated,
     work: { steered: { 'b1-p2': 2_500, b1: 1_500 } },
   }), undefined, 'archived part must not inherit current part or bot.id steeredAt')
-  assert.equal(serverTurnStart({
-    sessionId: 'b1',
-    bot: rotated,
-    work: { turns: { 'b1-p2': 2_000 }, sessions: {} },
-  }), 2_000, 'logical bot.id still resolves currentPart(bot) turn start')
+
+  // Archived Part 1 (`b1` in `bot.parts`): preserves its own direct entries and never inherits Part 2!
   assert.equal(serverTurnStart({
     sessionId: 'b1',
     bot: rotated,
     work: {
       turns: { b1: 1_000, 'b1-p2': 2_000 },
-      sessions: { b1: { botId: 'b1', since: 1_000 }, 'b1-p2': { botId: 'b1', since: 2_000 } },
+      sessions: { b1: { botId: 'b1', since: 1_000, tool: 'read_file' }, 'b1-p2': { botId: 'b1', since: 2_000, tool: 'bash' } },
     },
-  }), 2_000, 'logical bot.id prefers currentPart(bot) even when archived initial part b1 is also present')
+  }), 1_000, 'archived Part 1 (bot.id in parts) keeps its own direct work.turns[b1]')
   assert.equal(serverTurnStart({
     sessionId: 'b1',
     bot: rotated,
-    work: {
-      turns: {},
-      sessions: { b1: { botId: 'b1', since: 1_000 }, 'b1-p2': { botId: 'b1', since: 2_000 } },
-    },
-  }), 2_000, 'logical bot.id resolves currentPart(bot) work.sessions entry without inheriting archived b1')
+    work: { turns: { 'b1-p2': 2_000 }, sessions: { 'b1-p2': { botId: 'b1', since: 2_000, tool: 'bash' } } },
+  }), undefined, 'idle archived Part 1 (bot.id in parts) must not inherit Part 2 turn start')
   assert.equal(serverSteeredAt({
     sessionId: 'b1',
     bot: rotated,
     work: { steered: { b1: 1_500, 'b1-p2': 2_500 } },
-  }), 2_500, 'logical bot.id resolves currentPart(bot) steeredAt without inheriting archived b1')
-  // dmHostWork also resolves logical bot.id to currentPart(bot), matching serverTurnStart/serverSteeredAt.
+  }), 1_500, 'archived Part 1 keeps its own direct work.steered[b1]')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1',
+    bot: rotated,
+    work: { steered: { 'b1-p2': 2_500 } },
+  }), undefined, 'idle archived Part 1 must not inherit Part 2 steeredAt')
   assert.deepEqual(dmHostWork({
     sessionId: 'b1',
     bot: rotated,
@@ -1024,6 +1025,39 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
         b1: { botId: 'b1', since: 1_000, tool: 'read_file', note: 'Old part' },
         'b1-p2': { botId: 'b1', since: 2_000, tool: 'bash', note: 'Current part' },
       },
+    },
+  }), { botId: 'b1', since: 1_000, tool: 'read_file', note: 'Old part' }, 'archived Part 1 reads its own work.sessions[b1]')
+  assert.equal(dmHostWork({
+    sessionId: 'b1',
+    bot: rotated,
+    work: {
+      turns: { 'b1-p2': 2_000 },
+      sessions: { 'b1-p2': { botId: 'b1', since: 2_000, switching: true, folder: true } },
+    },
+  }), undefined, 'idle archived Part 1 must not inherit Part 2 folder switch')
+
+  // Logical bot.id alias (`bot.id` NOT in `bot.parts` and no direct `work` entries): resolves `currentPart(bot)`.
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: logicalBot,
+    work: { turns: { 'b1-p2': 2_000 }, sessions: {} },
+  }), 2_000, 'logical bot.id resolves currentPart(bot) turn start')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: logicalBot,
+    work: { turns: {}, sessions: { 'b1-p2': { botId: 'b1', since: 2_000 } } },
+  }), 2_000, 'logical bot.id resolves currentPart(bot) work.sessions entry')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1',
+    bot: logicalBot,
+    work: { steered: { 'b1-p2': 2_500 } },
+  }), 2_500, 'logical bot.id resolves currentPart(bot) steeredAt')
+  assert.deepEqual(dmHostWork({
+    sessionId: 'b1',
+    bot: logicalBot,
+    work: {
+      turns: { 'b1-p2': 2_000 },
+      sessions: { 'b1-p2': { botId: 'b1', since: 2_000, tool: 'bash', note: 'Current part' } },
     },
   }), { botId: 'b1', since: 2_000, tool: 'bash', note: 'Current part' }, 'dmHostWork resolves logical bot.id to currentPart(bot) work.sessions entry')
   assert.equal(dmHostWork({
@@ -1364,9 +1398,9 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     away: false,
     useRoster: sel => sel({
       byId: {
-        b1: { id: 'b1', sessionId: 'b1-part-2', name: 'Chief', parts: ['b1-part-1'] },
-        'b1-part-1': { id: 'b1', sessionId: 'b1-part-2', name: 'Chief', parts: ['b1-part-1'] },
-        'b1-part-2': { id: 'b1', sessionId: 'b1-part-2', name: 'Chief', parts: ['b1-part-1'] },
+        b1: { id: 'b1', sessionId: 'b1-part-2', name: 'Chief', parts: ['b1', 'b1-part-1'] },
+        'b1-part-1': { id: 'b1', sessionId: 'b1-part-2', name: 'Chief', parts: ['b1', 'b1-part-1'] },
+        'b1-part-2': { id: 'b1', sessionId: 'b1-part-2', name: 'Chief', parts: ['b1', 'b1-part-1'] },
       },
       roomsById: {},
     }),
@@ -1386,13 +1420,15 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     assert.equal(textOf(findNode(rowEn, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
     assert.match(textOf(findNode(rowEn, n => n.props?.className === 'bt-typing-time')), /^· (3|4)s$/)
 
-    // 1b. Archived DM part must NOT inherit active part's Preparing tools state.
-    tree = render(React.createElement(ActivityIndicator, makeProps('b1-part-1')))
-    for (const timer of pendingTimers.splice(0)) {
-      if (timer.ms <= 200) timer.fn()
+    // 1b. Archived DM parts (both non-botId and archived Part 1 whose sessionId === bot.id) must NOT inherit active part's Preparing tools state.
+    for (const archivedId of ['b1-part-1', 'b1']) {
+      tree = render(React.createElement(ActivityIndicator, makeProps(archivedId)))
+      for (const timer of pendingTimers.splice(0)) {
+        if (timer.ms <= 200) timer.fn()
+      }
+      tree = render(React.createElement(ActivityIndicator, makeProps(archivedId)))
+      assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, `archived DM part ${archivedId} must not show active part preparation status`)
     }
-    tree = render(React.createElement(ActivityIndicator, makeProps('b1-part-1')))
-    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, 'archived DM part must not show active part preparation status')
 
     // 2. Switching locale to Chinese localizes the preparation phrase without host hardcoding.
     activeLocale = 'zh'
