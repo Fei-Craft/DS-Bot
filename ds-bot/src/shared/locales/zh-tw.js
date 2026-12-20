@@ -219,6 +219,7 @@ const DELTA_DICT = {
   "Network debug": "網路除錯",
   "Built-in": "內建",
   "Tool prefixes": "工具字首",
+  "Community plugins": "社群外掛",
   "Safe appearance: the background and your stylesheet are off in this window. Turn them back on in Settings → Appearance.": "安全外觀：這個視窗關掉了背景和自訂樣式表。到 設定 → 外觀 可以重新開啟。",
   "Interface font": "介面字型",
   "Code font": "程式碼字型",
