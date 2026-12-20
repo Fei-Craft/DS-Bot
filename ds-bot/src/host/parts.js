@@ -9561,10 +9561,79 @@ export function install(rt) {
       await groupNewPartLocks.get(lockKey)
     }
   }
+  const isExplicitMissingError = error => error?.code === 'session/not-found'
+    || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+    || error?.name === 'SessionPersistenceNotFoundError'
+  const isInspectionFailure = rec => rec.status === 'unrepairable'
+    && Array.isArray(rec.violations)
+    && rec.violations.length > 0
+    && rec.violations.every(v => v?.code === 'inspection-error')
+  const isStructuralCorrupt = rec => rec !== undefined
+    && (rec.status === 'repairable' || rec.status === 'unrepairable' || rec.status === 'parse-error')
+    && !isInspectionFailure(rec)
   const isLostGroupSessionError = error => isMissingSessionError(error)
-    || error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+    || hasExplicitCorruptSessionCode(error)
     || isCorruptSessionError(error)
     || rt.isCorruptSessionError?.(error) === true
+
+  // Verify that `sessionId` itself is actually missing or corrupt via passive read-only
+  // inspection before retiring or replacing it. Never trust bare `error.name`, loose message
+  // matches, synthetic `inspection-error` records, or explicit corruption codes thrown for
+  // a different session during startup/preset mount.
+  async function verifyLostOrCorruptSession(sessionId, resolveError) {
+    let missing = isExplicitMissingError(resolveError)
+    const controller = serviceOf(ctx, 'sessionController')
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (!missing && isMissingSessionError(resolveError)) {
+      if (typeof controller?.events === 'function') {
+        try {
+          await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
+          missing = false
+          rt.clearCorruptSession?.(sessionId)
+        } catch (probeError) {
+          missing = isExplicitMissingError(probeError)
+            || /^session "[^"]+" not found$/.test(String(probeError?.message ?? ''))
+        }
+      } else if (typeof persistence?.stat === 'function') {
+        try {
+          const stat = await persistence.stat(sessionId)
+          missing = stat === undefined
+        } catch (statError) {
+          missing = statError?.code === 'ENOENT' || isExplicitMissingError(statError)
+        }
+      } else {
+        missing = false
+      }
+    }
+    if (missing) return { missing: true, corrupt: false }
+
+    let corrupt = false
+    const hasExplicitCode = hasExplicitCorruptSessionCode(resolveError)
+    if (hasExplicitCode
+      || isCorruptSessionError(resolveError)
+      || rt.isCorruptSessionError?.(resolveError) === true) {
+      const existing = rt.corruptSessionOf?.(sessionId)
+      if (isStructuralCorrupt(existing)) {
+        corrupt = true
+      } else {
+        const confirmed = await rt.inspectCorruptSession?.(sessionId, { bypassCache: true })
+        corrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
+        // Only fall back to trusting an explicit corruption code when the host provides
+        // neither passive `events` nor `sessionPersistence.stat` to verify `sessionId`
+        // directly, and the error does not identify a different sessionId.
+        if (!corrupt && hasExplicitCode) {
+          const hasVerifier = typeof controller?.events === 'function' || typeof persistence?.stat === 'function'
+          const errorSid = typeof resolveError?.sessionId === 'string' && resolveError.sessionId !== ''
+            ? resolveError.sessionId
+            : undefined
+          if (!hasVerifier && (errorSid === undefined || errorSid === sessionId)) {
+            corrupt = true
+          }
+        }
+      }
+    }
+    return { missing: false, corrupt }
+  }
 
   async function persistGroupNewPartMutation({ isStale, snapshot, apply }) {
     if (isStale()) return { committed: false, stale: true }
@@ -9758,6 +9827,8 @@ export function install(rt) {
           agent = await rt.resolveAgent(targetSid)
         } catch (error) {
           if (!isLostGroupSessionError(error)) throw error
+          const verified = await verifyLostOrCorruptSession(targetSid, error)
+          if (!verified.missing && !verified.corrupt) throw error
           if (memberGone(botId) || room.sessions?.[botId] !== targetSid) {
             skipped.push({ botId, name: bot.name, reason: 'failed' })
             continue
@@ -9772,14 +9843,11 @@ export function install(rt) {
           }
           rt.ensureRoomLog?.(room)
           const anchorSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
-          const isCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-            || isCorruptSessionError(error)
-            || rt.isCorruptSessionError?.(error) === true
           const retiredSegment = {
             sessionId: targetSid,
             endedAt: Date.now(),
             cleanPart: true,
-            ...(isCorrupt ? { corrupt: true } : { missing: true }),
+            ...(verified.corrupt ? { corrupt: true } : { missing: true }),
           }
           const outcome = await persistGroupNewPartMutation({
             isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || rt.isRoomMemberActive?.(room.id, botId) === true,
@@ -9892,7 +9960,7 @@ export function install(rt) {
                 roomId: room.id,
                 archiveOnly: true,
                 since: Date.now(),
-                ...(isCorrupt ? { sourceCorrupt: true } : { missing: true }),
+                ...(verified.corrupt ? { sourceCorrupt: true } : { missing: true }),
               }
             },
           })
@@ -10030,63 +10098,8 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       }
-      const isExplicitMissingError = error => error?.code === 'session/not-found'
-        || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
-        || error?.name === 'SessionPersistenceNotFoundError'
-      let missing = isExplicitMissingError(resolveError)
-      if (!missing && isMissingSessionError(resolveError)) {
-        // Message-only missing match (e.g. codeless startup error mentioning "session"
-        // and "not found"): verify via passive read-only lookup before replacing.
-        const controller = serviceOf(ctx, 'sessionController')
-        const persistence = serviceOf(ctx, 'sessionPersistence')
-        if (typeof controller?.events === 'function') {
-          try {
-            await controller.events({ address: { kind: 'session', sessionId: lostId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
-            missing = false
-            rt.clearCorruptSession?.(lostId)
-          } catch (probeError) {
-            missing = isExplicitMissingError(probeError)
-              || /^session "[^"]+" not found$/.test(String(probeError?.message ?? ''))
-          }
-        } else if (typeof persistence?.stat === 'function') {
-          try {
-            const stat = await persistence.stat(lostId)
-            missing = stat === undefined
-          } catch (statError) {
-            missing = statError?.code === 'ENOENT' || isExplicitMissingError(statError)
-          }
-        } else {
-          missing = false
-        }
-      }
-      let sourceCorrupt = false
-      if (!missing) {
-        const explicitCorrupt = hasExplicitCorruptSessionCode(resolveError)
-        if (explicitCorrupt) {
-          sourceCorrupt = true
-        } else if (isCorruptSessionError(resolveError) || rt.isCorruptSessionError?.(resolveError) === true) {
-          // A message-only or bare error.name match without an explicit DSH corruption code
-          // must never trust a cached `unverified`/`unknown` quarantine entry that `resolveAgent`
-          // itself may have synthesized for this same startup failure. Require either
-          // concrete structural corruption or an independent passive log read that
-          // explicitly confirms DSH corruption (even when no local log path is available).
-          const isInspectionFailure = rec => rec.status === 'unrepairable'
-            && Array.isArray(rec.violations)
-            && rec.violations.length > 0
-            && rec.violations.every(v => v?.code === 'inspection-error')
-          const isStructuralCorrupt = rec => rec !== undefined
-            && (rec.status === 'repairable' || rec.status === 'unrepairable' || rec.status === 'parse-error')
-            && !isInspectionFailure(rec)
-          const existing = rt.corruptSessionOf?.(lostId)
-          if (isStructuralCorrupt(existing)) {
-            sourceCorrupt = true
-          } else {
-            const confirmed = await rt.inspectCorruptSession?.(lostId, { bypassCache: true })
-            sourceCorrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
-          }
-        }
-        if (!sourceCorrupt) throw resolveError
-      }
+      const verified = await verifyLostOrCorruptSession(lostId, resolveError)
+      if (!verified.missing && !verified.corrupt) throw resolveError
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
         return { sessionId: rt.chatOf(bot.id), recovered: false }
@@ -10127,7 +10140,7 @@ export function install(rt) {
       state.switching[lostId] = {
         botId: bot.id,
         missing: true,
-        ...(sourceCorrupt ? { sourceCorrupt: true } : {}),
+        ...(verified.corrupt ? { sourceCorrupt: true } : {}),
         since: Date.now(),
       }
       rt.chatOwners.set(freshId, bot.id)

@@ -959,6 +959,34 @@ test('recover-session refuses to replace a usable foreground session on unrelate
     rt.clearCorruptSession('s-healthy-bot')
   }
 
+  // 3h) Explicit corruption code thrown for a DIFFERENT session during startup/preset mount
+  //     must NOT replace a readable foreground session when passive events() succeeds for lostId.
+  const crossErr = Object.assign(
+    new Error('stored session "s-other-session" is corrupt'),
+    { code: 'SESSION_QUERY_CORRUPT_SESSION', sessionId: 's-other-session' },
+  )
+  eventsMode = 'ok'
+  inspectCalls = 0
+  rt.inspectCorruptSession = async (_id, opts) => {
+    assert.equal(opts?.bypassCache, true)
+    inspectCalls += 1
+    return origInspect(_id, opts)
+  }
+  rt.resolveAgent = async (id) => {
+    if (id === 's-healthy-bot') throw crossErr
+    return origResolveAgent(id)
+  }
+  try {
+    await assert.rejects(() => rt.recoverMissingSession('m1'), err => err === crossErr)
+    assert.equal(inspectCalls, 1, 'explicit corruption code must still verify lostId passively')
+    assert.equal(createdSeq, 0, 'cross-session corrupt error must never replace a readable foreground session')
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+  } finally {
+    rt.inspectCorruptSession = origInspect
+    rt.resolveAgent = origResolveAgent
+    rt.clearCorruptSession('s-healthy-bot')
+  }
+
   // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
   eventsMode = 'ok'

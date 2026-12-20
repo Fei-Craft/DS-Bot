@@ -571,3 +571,36 @@ test('group-new-part enforces read-only window and input validation, and recover
   assert.equal(ro.ok, false)
   assert.equal(ro.error.code, 'bot/read-only')
 })
+
+test('group-new-part refuses to retire a healthy group session on loose corrupt/missing text or cross-session corrupt code', async (t) => {
+  const { ctx, rt, archived } = openGroupHost(t)
+  const origResolve = ctx.sessionController.resolveAgent
+  let eventsCalls = 0
+  ctx.sessionController.events = async ({ address }) => {
+    assert.equal(address.sessionId, 'g-b2-1')
+    eventsCalls += 1
+    return { cursor: 1, records: [], hasMore: false }
+  }
+
+  const cases = [
+    new Error('startup plugin threw SessionFormatError while booting'),
+    new Error('Session backend not found'),
+    Object.assign(new Error('stored session "s-other" is corrupt'), { code: 'SESSION_QUERY_CORRUPT_SESSION', sessionId: 's-other' }),
+  ]
+
+  for (const injected of cases) {
+    ctx.sessionController.resolveAgent = async (id) => {
+      if (id === 'g-b2-1') throw injected
+      return origResolve(id)
+    }
+    const beforeCalls = eventsCalls
+    const res = await rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'] })
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.value.switched, [], `must not retire healthy g-b2-1 for: ${injected.message}`)
+    assert.deepEqual(res.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'failed' }])
+    assert.equal(eventsCalls, beforeCalls + 1, `must passively verify g-b2-1 for: ${injected.message}`)
+    assert.equal(rt.roomOf('r1').sessions.b2, 'g-b2-1')
+    assert.equal(archived.includes('g-b2-1'), false)
+    assert.equal((rt.roomOf('r1').segments?.b2 ?? []).some(seg => seg.sessionId === 'g-b2-1'), false)
+  }
+})
