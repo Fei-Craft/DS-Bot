@@ -1,4 +1,4 @@
-import { createElement as h, useRef, useState } from 'react'
+import { createElement as h, useId, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
@@ -30,6 +30,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [image, setImage] = useState(null)
   const [library, setLibrary] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const moreId = useId()
   const [name, setName] = useState(start?.name ?? '')
   const [mode, setMode] = useState('model')
   const [model, setModel] = useState(() => startModel(roster))
@@ -174,13 +175,14 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         type: 'button',
         className: 'bt-create-more-toggle',
         'aria-expanded': moreOpen,
+        'aria-controls': moreOpen ? moreId : undefined,
         onClick: () => setMoreOpen(open => !open),
       },
       h('span', { className: 'bt-create-more-lead' },
         h('span', { className: 'bt-create-more-chevron', 'data-open': moreOpen || undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
         h('span', { className: 'bt-create-more-title' }, t('More options'))),
       !moreOpen ? h('span', { className: 'bt-create-more-summary' }, moreSummary) : null),
-      moreOpen ? h('div', { className: 'bt-create-more-body' },
+      moreOpen ? h('div', { id: moreId, className: 'bt-create-more-body' },
         h('div', { className: 'bt-create-looks' },
           h(CharacterGrid, {
             look, hasPhoto: Boolean(image),
@@ -217,6 +219,9 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           h('span', { className: 'bt-field-label' }, t('Agent preset')),
           h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
           createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null) : null),
+    !moreOpen && !local && createPresetError && createPresetNote
+      ? h('span', { className: 'bt-note bt-danger', role: 'alert' }, createPresetNote)
+      : null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),

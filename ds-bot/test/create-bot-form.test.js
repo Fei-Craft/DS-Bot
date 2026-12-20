@@ -63,6 +63,7 @@ const react = {
   },
   Fragment: 'fragment',
   useCallback: fn => fn,
+  useId: () => 'bt-id',
   useMemo: make => make(),
   useEffect() {}, useLayoutEffect() {},
   useState: (init) => {
@@ -132,6 +133,7 @@ test('the form opens collapsed on Model API with Name, Instructions, Model, Shuf
   assert.ok(button('Shuffle'))
   const toggle = moreButton()
   assert.equal(toggle.props['aria-expanded'], false)
+  assert.equal(toggle.props['aria-controls'], undefined)
   assert.match(flatten(toggle).join(' '), /More options/)
   assert.match(flatten(toggle).join(' '), /Model API/)
   assert.match(flatten(toggle).join(' '), /Default/)
@@ -142,7 +144,11 @@ test('the form opens collapsed on Model API with Name, Instructions, Model, Shuf
   assert.equal(button('Model API'), undefined)
 
   expandMore()
-  assert.equal(moreButton().props['aria-expanded'], true)
+  const expandedToggle = moreButton()
+  assert.equal(expandedToggle.props['aria-expanded'], true)
+  assert.ok(expandedToggle.props['aria-controls'])
+  const moreBody = collect(n => n.type === 'div' && n.props.className === 'bt-create-more-body')[0]
+  assert.equal(moreBody.props.id, expandedToggle.props['aria-controls'])
   assert.ok(button('Upload photo'))
   assert.ok(button('Library'))
   assert.equal(button('Model API').props['aria-pressed'], true)

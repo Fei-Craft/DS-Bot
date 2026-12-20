@@ -419,6 +419,43 @@ test('Create Bot shows the host default when the inherited preset is unavailable
   })
 })
 
+test('Create Bot surfaces preset errors while More options is collapsed without duplicating when expanded', async () => {
+  const code = await loadBundle("export { CreateBot } from './src/client/create-bot.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { CreateBot } = mod.exports
+    const standard = { id: 'standard', name: 'Standard' }
+    for (const [presetsAction, expected] of [
+      [async () => { throw new Error('network failed') }, 'The preset list could not be loaded.'],
+      [async () => ({ presets: [], dsBotDefault: { ...standard, effective: { ...standard, usable: false, problem: 'No usable default preset' } } }), 'No usable default preset'],
+    ]) {
+      const draw = () => harness.render(harness.React.createElement(CreateBot, {
+        roster: { ...baseRoster, prefs: {} }, actions: { presets: presetsAction }, onCreated: () => {},
+      }))
+      const moreToggle = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-create-more-toggle'))[0]
+      const alerts = tree => findAll(tree, n => n.props?.role === 'alert')
+
+      draw()
+      await new Promise(resolve => setImmediate(resolve))
+      const collapsed = draw()
+      assert.equal(moreToggle(collapsed).props['aria-expanded'], false)
+      assert.equal(alerts(collapsed).length, 1)
+      assert.equal(textOf(alerts(collapsed)[0]), expected)
+
+      moreToggle(collapsed).props.onClick()
+      const expanded = draw()
+      assert.equal(moreToggle(expanded).props['aria-expanded'], true)
+      assert.equal(alerts(expanded).length, 1)
+      assert.equal(textOf(alerts(expanded)[0]), expected)
+      harness.unmount()
+    }
+  })
+})
+
 test('group settings distinguish user mentions from admin assignments', async () => {
   const code = await loadBundle(`
     export { GroupSettingsForm } from './src/client/group-settings.js'

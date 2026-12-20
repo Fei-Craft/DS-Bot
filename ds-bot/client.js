@@ -91317,6 +91317,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [image, setImage] = (0, import_react84.useState)(null);
   const [library, setLibrary] = (0, import_react84.useState)(false);
   const [moreOpen, setMoreOpen] = (0, import_react84.useState)(false);
+  const moreId = (0, import_react84.useId)();
   const [name, setName] = (0, import_react84.useState)(start?.name ?? "");
   const [mode, setMode] = (0, import_react84.useState)("model");
   const [model, setModel] = (0, import_react84.useState)(() => startModel(roster));
@@ -91491,6 +91492,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           type: "button",
           className: "bt-create-more-toggle",
           "aria-expanded": moreOpen,
+          "aria-controls": moreOpen ? moreId : void 0,
           onClick: () => setMoreOpen((open) => !open)
         },
         (0, import_react84.createElement)(
@@ -91503,7 +91505,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       ),
       moreOpen ? (0, import_react84.createElement)(
         "div",
-        { className: "bt-create-more-body" },
+        { id: moreId, className: "bt-create-more-body" },
         (0, import_react84.createElement)(
           "div",
           { className: "bt-create-looks" },
@@ -91579,6 +91581,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         ) : null
       ) : null
     ),
+    !moreOpen && !local && createPresetError && createPresetNote ? (0, import_react84.createElement)("span", { className: "bt-note bt-danger", role: "alert" }, createPresetNote) : null,
     error ? (0, import_react84.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react84.createElement)(
       "div",
