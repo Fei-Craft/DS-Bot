@@ -1151,6 +1151,8 @@ var init_zh = __esm({
       "Settings pages": "设置页面",
       "Advanced settings": "高级设置",
       "Back to models": "返回模型",
+      "Back to Connectors": "返回连接器",
+      "Not connected": "未连接",
       "Open Plugins": "打开插件页",
       "Open settings": "打开设置",
       "Open settings file": "打开配置文件",
@@ -5512,6 +5514,8 @@ var init_ja = __esm({
       "Settings pages": "設定ページ",
       "Advanced settings": "詳細設定",
       "Back to models": "モデルに戻る",
+      "Back to Connectors": "コネクターに戻る",
+      "Not connected": "未接続",
       "Open Plugins": "プラグインを開く",
       "Open settings": "設定を開く",
       "Open settings file": "設定ファイルを開く",
@@ -10201,6 +10205,8 @@ var init_ko = __esm({
       "Settings pages": "설정 페이지",
       "Advanced settings": "고급 설정",
       "Back to models": "모델로 돌아가기",
+      "Back to Connectors": "커넥터로 돌아가기",
+      "Not connected": "연결되지 않음",
       "Open Plugins": "플러그인 열기",
       "Open settings": "설정 열기",
       "Open settings file": "설정 파일 열기",
@@ -14916,6 +14922,8 @@ var init_es = __esm({
       "Settings pages": "Páginas de ajustes",
       "Advanced settings": "Ajustes avanzados",
       "Back to models": "Volver a modelos",
+      "Back to Connectors": "Volver a conectores",
+      "Not connected": "No conectado",
       "Open Plugins": "Abrir Plugins",
       "Open settings": "Abrir ajustes",
       "Open settings file": "Abrir archivo de ajustes",
@@ -19612,6 +19620,8 @@ var init_fr = __esm({
       "Settings pages": "Pages de paramètres",
       "Advanced settings": "Paramètres avancés",
       "Back to models": "Retour aux modèles",
+      "Back to Connectors": "Retour aux connecteurs",
+      "Not connected": "Non connecté",
       "Open Plugins": "Ouvrir les extensions",
       "Open settings": "Ouvrir les paramètres",
       "Open settings file": "Ouvrir le fichier de configuration",
@@ -24301,6 +24311,8 @@ var init_de = __esm({
       "Settings pages": "Einstellungsseiten",
       "Advanced settings": "Erweiterte Einstellungen",
       "Back to models": "Zurück zu den Modellen",
+      "Back to Connectors": "Zurück zu den Konnektoren",
+      "Not connected": "Nicht verbunden",
       "Open Plugins": "Plugins öffnen",
       "Open settings": "Einstellungen öffnen",
       "Open settings file": "Konfigurationsdatei öffnen",
@@ -76234,6 +76246,78 @@ function openPage(url) {
   return Boolean(window.open(url, "_blank", "noopener,noreferrer"));
 }
 
+// src/client/clipboard.js
+function fallbackCopyText(text) {
+  if (typeof document === "undefined" || !document.body || typeof document.execCommand !== "function") return false;
+  const area = document.createElement("textarea");
+  area.value = String(text ?? "");
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  const previous = document.activeElement;
+  area.focus();
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy") === true;
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  if (previous && typeof previous.focus === "function") previous.focus();
+  return ok;
+}
+async function writeClipboardText(text) {
+  const value = String(text ?? "");
+  if (value === "") return false;
+  const nativeCopy = typeof window !== "undefined" ? window.dsBotApp?.copyText : void 0;
+  if (typeof nativeCopy === "function") {
+    try {
+      const result = await nativeCopy(value);
+      if (result?.ok === true) return true;
+    } catch {
+    }
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+    }
+  }
+  return fallbackCopyText(value);
+}
+var MAX_CODE_COPIES = 50;
+var codeCopies = /* @__PURE__ */ new Map();
+var autoCopyInFlight = /* @__PURE__ */ new Map();
+var copyWatchers = /* @__PURE__ */ new Set();
+var copyCode = (code) => {
+  if (!code) return Promise.resolve(false);
+  return writeClipboardText(code).then((ok) => {
+    if (!ok) return false;
+    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
+    for (const watcher of copyWatchers) watcher();
+    return true;
+  });
+};
+var autoCopyCode = (code) => {
+  if (!code) return Promise.resolve(false);
+  if ((codeCopies.get(code) ?? 0) > 0) return Promise.resolve(true);
+  const existing = autoCopyInFlight.get(code);
+  if (existing) return existing;
+  const pending = copyCode(code).finally(() => {
+    if (autoCopyInFlight.get(code) === pending) autoCopyInFlight.delete(code);
+  });
+  autoCopyInFlight.set(code, pending);
+  return pending;
+};
+var watchCopies = (watcher) => {
+  copyWatchers.add(watcher);
+  return () => copyWatchers.delete(watcher);
+};
+
 // src/client/connector-marks.js
 var import_react58 = require("react");
 var svg = (...kids) => (0, import_react58.createElement)("svg", { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
@@ -76445,7 +76529,10 @@ function BrowserPanel({ connector, actions, run: run2 }) {
     "span",
     { className: "bt-connector-form-actions" },
     (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-    (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+    (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+      cancelSignInEpoch(connector.id);
+      void run2(actions.connectorCancel(connector.id));
+    } }, t("Cancel"))
   );
   return (0, import_react59.createElement)(
     "div",
@@ -76467,30 +76554,39 @@ function BrowserPanel({ connector, actions, run: run2 }) {
     )
   );
 }
-var MAX_CODE_COPIES = 50;
-var codeCopies = /* @__PURE__ */ new Map();
-var copyWatchers = /* @__PURE__ */ new Set();
-var copyCode = (code) => navigator.clipboard?.writeText(code).then(() => {
-  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
-  for (const watcher of copyWatchers) watcher();
-}, () => {
-});
-var watchCopies = (watcher) => {
-  copyWatchers.add(watcher);
-  return () => copyWatchers.delete(watcher);
-};
+function detailStatusText(connector) {
+  if (connector.state === "off" && !(connector.auth?.allowlist && !connector.auth.client?.id)) return t("Not connected");
+  return statusText2(connector);
+}
 function DevicePanel({ connector, actions, run: run2, onUseToken }) {
   const { userCode, verificationUri, verificationUriComplete } = connector.pending;
   const openUrl = verificationUriComplete || verificationUri;
   const hostLabel = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
   const copies = (0, import_react59.useSyncExternalStore)(watchCopies, () => codeCopies.get(userCode) ?? 0);
+  (0, import_react59.useEffect)(() => {
+    if (!userCode) return void 0;
+    void autoCopyCode(userCode);
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const onFocus = () => {
+      if ((codeCopies.get(userCode) ?? 0) === 0) void autoCopyCode(userCode);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [userCode]);
   return (0, import_react59.createElement)(
     "div",
-    { className: "bt-connector-form" },
+    { className: "bt-connector-form bt-connector-device-panel" },
     (0, import_react59.createElement)(
       "div",
       { className: "bt-connector-device" },
-      (0, import_react59.createElement)("code", { className: "bt-connector-code" }, userCode),
+      (0, import_react59.createElement)("button", {
+        type: "button",
+        className: "bt-connector-code-btn",
+        title: t("Copy"),
+        onClick: () => void copyCode(userCode)
+      }, (0, import_react59.createElement)("code", { className: "bt-connector-code" }, userCode)),
       (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(userCode) }, t("Copy")),
       (0, import_react59.createElement)(
         "span",
@@ -76502,9 +76598,22 @@ function DevicePanel({ connector, actions, run: run2, onUseToken }) {
       "div",
       { className: "bt-connector-form-row" },
       (0, import_react59.createElement)("span", { className: "bt-connector-wait" }, t("Paste the code on {host} and authorize.", { host: hostLabel })),
-      (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(openUrl) }, t("Open again")),
-      connector.auth?.token === true && onUseToken ? (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id), onUseToken) }, t("Use a token instead")) : null,
-      (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+      (0, import_react59.createElement)(
+        "span",
+        { className: "bt-connector-form-actions" },
+        (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
+          void copyCode(userCode);
+          openPage(openUrl);
+        } }, t("Open again")),
+        connector.auth?.token === true && onUseToken ? (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
+          cancelSignInEpoch(connector.id);
+          void run2(actions.connectorCancel(connector.id), onUseToken);
+        } }, t("Use a token instead")) : null,
+        (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          cancelSignInEpoch(connector.id);
+          void run2(actions.connectorCancel(connector.id));
+        } }, t("Cancel"))
+      )
     )
   );
 }
@@ -76623,12 +76732,28 @@ function TokenPanel({ connector, actions, run: run2, onDone }) {
     )
   );
 }
-var openSignIn = (win, id, view) => {
+var signInEpochs = /* @__PURE__ */ new Map();
+var epochOf = (id) => signInEpochs.get(id) ?? 0;
+var cancelSignInEpoch = (id) => {
+  signInEpochs.set(id, epochOf(id) + 1);
+};
+var openSignIn = (win, id, view, isActive = null) => {
+  if (isActive && !isActive()) {
+    win.close();
+    return;
+  }
   const pending = view?.connectors?.find((entry) => entry.id === id)?.pending;
   if (pending?.kind === "browser") return void win.go(pending.url);
   if (pending?.kind === "device") {
     const target = pending.verificationUriComplete || pending.verificationUri;
-    return void Promise.resolve(copyCode(pending.userCode)).then(() => win.go(target));
+    const epoch = epochOf(id);
+    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
+      if (epochOf(id) !== epoch || isActive && !isActive()) {
+        win.close();
+        return;
+      }
+      win.go(target);
+    });
   }
   win.close();
 };
@@ -76638,24 +76763,29 @@ function useAutoOpenCliSignIn(connector, enabled = true) {
   const phase = connector?.cli?.setup?.phase;
   const pending = connector?.pending;
   (0, import_react59.useEffect)(() => {
-    if (!enabled) return;
+    if (!enabled) return void 0;
+    let active = true;
     if (phase === "downloading" || phase === "verifying") {
       sawInstall.current = true;
-      return;
+      return void 0;
     }
     if (sawInstall.current && pending?.kind === "device" && pending.userCode && openedCode.current !== pending.userCode) {
       sawInstall.current = false;
       openedCode.current = pending.userCode;
       const target = pending.verificationUriComplete || pending.verificationUri;
-      void Promise.resolve(copyCode(pending.userCode)).then(() => {
-        if (target) openPage(target);
+      const epoch = epochOf(connector.id);
+      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
+        if (active && epochOf(connector.id) === epoch && target) openPage(target);
       });
-      return;
+      return () => {
+        active = false;
+      };
     }
     if (!pending && connector?.state !== "connecting") {
       sawInstall.current = false;
     }
-  }, [enabled, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
+    return void 0;
+  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
 }
 var X_MODES = [["cli", "Grok CLI"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
@@ -76911,7 +77041,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
+function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null, detail = false }) {
   const [form, setForm] = (0, import_react59.useState)(null);
   const [busy, setBusy] = (0, import_react59.useState)(false);
   const [error, setError] = (0, import_react59.useState)(initialError);
@@ -76944,11 +77074,18 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
   const locked = busy || readOnly;
   const row = (0, import_react59.useRef)(null);
+  const liveRef = (0, import_react59.useRef)(true);
+  (0, import_react59.useEffect)(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
   const signIn = () => {
     if (readOnly) return;
     const win = reserveWindow();
-    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
+    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view, () => liveRef.current), () => win.close());
   };
   const connect = () => {
     if (readOnly || allowlistBlocked) return void 0;
@@ -76958,28 +77095,91 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (connector.auth?.kind === "oauth") return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm("token");
     return void 0;
   };
-  const button = (label, onClick) => (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+  const button = (label, onClick, primary = false) => (0, import_react59.createElement)("button", { type: "button", className: primary ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
     if (!readOnly) onClick();
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
   else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
+  else if (installingCli) actionsNode = button(t("Cancel"), () => {
+    cancelSignInEpoch(connector.id);
+    void run2(actions.connectorCancel(connector.id));
+  });
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id))), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
   else {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react59.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: locked, onClick: () => {
         if (!readOnly) setForm("token");
       } }, t("Use a token instead")) : null,
-      (0, import_react59.createElement)("button", { key: "connect", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
+      (0, import_react59.createElement)("button", { key: "connect", type: "button", className: detail ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
       // An added server that has no sign-in token yet still needs a way to be removed.
       connector.custom ? (0, import_react59.createElement)("button", { key: "remove", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
         if (!readOnly) void run2(actions.connectorDisconnect(connector.id));
       } }, t("Remove")) : null
     ];
+  }
+  const showReadOnly = connector.readOnly !== void 0 && on2 && connector.state === "ready";
+  const showCliPanel = connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
+  const showAllowlist = allowlistBlocked && !pending?.kind;
+  const showClient = !readOnly && connector.state === "needs-client" && !pending?.kind;
+  const showToken = !readOnly && form === "token";
+  const hasPanel = Boolean(pending?.kind || showCliPanel || showAllowlist || showClient || showToken);
+  if (detail) {
+    return (0, import_react59.createElement)(
+      "div",
+      { ref: row, className: "bt-conn-detail", "data-state": connector.state },
+      (0, import_react59.createElement)(
+        "div",
+        { className: "bt-conn-hero", "data-state": connector.state },
+        (0, import_react59.createElement)("span", { className: "bt-conn-hero-icon" }, (0, import_react59.createElement)(ConnectorMark, { connector })),
+        (0, import_react59.createElement)(
+          "div",
+          { className: "bt-conn-hero-copy" },
+          (0, import_react59.createElement)(
+            "div",
+            { className: "bt-conn-hero-head" },
+            (0, import_react59.createElement)("span", { className: "bt-conn-hero-name" }, connector.name),
+            connector.custom ? (0, import_react59.createElement)("span", { className: "bt-tag" }, t("Added")) : null
+          ),
+          connector.about ? (0, import_react59.createElement)("p", { className: "bt-conn-hero-about" }, t(connector.about)) : null,
+          (0, import_react59.createElement)(
+            "div",
+            { className: "bt-conn-hero-meta", "data-state": connector.state },
+            (0, import_react59.createElement)("span", { className: "bt-conn-dot", "data-state": connector.state, "aria-hidden": true }),
+            (0, import_react59.createElement)("span", { className: "bt-conn-hero-status" }, detailStatusText(connector))
+          )
+        ),
+        actionsNode ? (0, import_react59.createElement)("div", { className: "bt-conn-hero-actions" }, actionsNode) : null
+      ),
+      hasPanel ? (0, import_react59.createElement)(
+        "div",
+        { className: "bt-set-card bt-conn-panel-card" },
+        (0, import_react59.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
+          if (!readOnly) setForm("token");
+        } }),
+        showCliPanel ? (0, import_react59.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
+          setXMode(next);
+          setError(null);
+        } }) : null,
+        showAllowlist ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
+        showClient ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+        showToken ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+          setForm(null);
+          setError(null);
+        } }) : null
+      ) : null,
+      error ? (0, import_react59.createElement)("div", { className: "bt-conn-error", role: "alert" }, hostText(error)) : null,
+      showReadOnly ? (0, import_react59.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react59.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, disabled: readOnly, onChange: (checked) => {
+          if (!readOnly) void run2(actions.connectorSet(connector.id, { readOnly: checked }));
+        } })
+      ) : null
+    );
   }
   return (0, import_react59.createElement)(
     "div",
@@ -76996,7 +77196,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       ),
       actionsNode ? (0, import_react59.createElement)("span", { className: "bt-connector-actions" }, actionsNode) : null
     ),
-    connector.readOnly !== void 0 && on2 && connector.state === "ready" ? (0, import_react59.createElement)(
+    showReadOnly ? (0, import_react59.createElement)(
       "div",
       { className: "bt-connector-ro" },
       (0, import_react59.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, disabled: readOnly, onChange: (checked) => {
@@ -77010,9 +77210,9 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
-    allowlistBlocked && !pending?.kind ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-    !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-    !readOnly && form === "token" ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+    showAllowlist ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
+    showClient ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+    showToken ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
       setError(null);
     } }) : null,
@@ -77631,12 +77831,16 @@ var CONNECTOR_CSS = `
 .bt-connector-chips{display:flex;flex-wrap:wrap;gap:6px}
 .bt-connector-chips .bt-secret-seg{height:26px;padding:0 10px;border:.5px solid var(--bt-line)}
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
-.bt-connector-ro{padding-left:48px}
-.bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.bt-connector-ro{margin:2px -16px 0;border-top:.5px solid var(--bt-line)}
+.bt-connector-ro:last-child{margin-bottom:-14px}
+.bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}
 .bt-connector-copied-text svg{flex:none;width:13px;height:13px;color:var(--bt-green)}
-.bt-connector-code{font-family:ui-monospace,Menlo,monospace;font-size:16px;letter-spacing:.12em;padding:4px 10px;border-radius:8px;background:var(--bt-hover)}
+.bt-connector-code-btn{display:inline-flex;align-items:center;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}
+.bt-connector-code-btn:hover .bt-connector-code{background:var(--bt-active)}
+.bt-connector-code-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-connector-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;line-height:20px;font-weight:600;letter-spacing:.14em;padding:5px 12px;border-radius:8px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink);transition:background-color .12s ease}
 .bt-connector-bot .bt-set-copy{min-width:0}
 .bt-x-form{gap:10px}
 .bt-x-seg{align-self:flex-start}
@@ -90504,6 +90708,14 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
 // src/client/connectors-page.js
 var import_react83 = require("react");
 init_i18n();
+var ROUTE_STATE_TTL_MS = 5e3;
+function peekRouteState(routeStateRef, route) {
+  const nav = routeStateRef?.current?.nav;
+  if (!nav) return null;
+  if (typeof nav.at === "number" && Date.now() - nav.at > ROUTE_STATE_TTL_MS) return null;
+  if (nav.route !== route) return null;
+  return nav;
+}
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
 var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
@@ -90539,6 +90751,13 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const [busy, setBusy] = (0, import_react83.useState)(false);
   const [error, setError] = (0, import_react83.useState)(null);
   const fresh = useJustConnected(app.state);
+  const liveRef = (0, import_react83.useRef)(true);
+  (0, import_react83.useEffect)(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
   useAutoOpenCliSignIn(app, app.auth?.kind === "cli" && showsSignIn);
   const run2 = (task, after, failed) => {
     setBusy(true);
@@ -90556,7 +90775,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
       const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view), (failure) => {
+      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view, () => liveRef.current), (failure) => {
         win.close();
         onOpen(failure?.message ?? String(failure));
       });
@@ -90564,7 +90783,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (auth.kind === "oauth") {
       onSignIn();
       const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view), () => win.close());
+      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view, () => liveRef.current), () => win.close());
     }
     return void run2(actions.connectorConnect(app.id, {}));
   };
@@ -90581,7 +90800,10 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (actionDisabled) return void 0;
     if (allowlistBlocked) return onOpen();
     if (off || canCliSignIn) return connect();
-    if (installingCli) return void run2(actions.connectorCancel(app.id));
+    if (installingCli) {
+      cancelSignInEpoch(app.id);
+      return void run2(actions.connectorCancel(app.id));
+    }
     if (canRetry) {
       if (app.auth?.kind === "cli") return connect();
       return void run2(actions.connectorRetry(app.id), void 0, (failure) => onOpen(failure?.message ?? String(failure)));
@@ -90642,17 +90864,92 @@ function Section({ title, apps, actions, open, onAll, place, signInPlaces, readO
     (0, import_react83.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly })
   );
 }
-function Subview({ title, onBack, rootRef, children }) {
+function Subview({ title, onBack, rootRef, bare: bare3 = false, children }) {
   return (0, import_react83.createElement)(
     "div",
     { ref: rootRef, className: "bt-app-sub" },
-    (0, import_react83.createElement)(
+    bare3 ? null : (0, import_react83.createElement)(
       "div",
       { className: "bt-app-sub-head" },
       (0, import_react83.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react83.createElement)(ChevronLeftIcon)),
       (0, import_react83.createElement)("h3", null, title)
     ),
     children
+  );
+}
+function ConnectorBotsSection({ connector, bots, actions, run: run2, readOnly = false }) {
+  const [overrides, setOverrides] = (0, import_react83.useState)({});
+  const seqRef = (0, import_react83.useRef)(0);
+  const queueRef = (0, import_react83.useRef)(Promise.resolve());
+  const mountedRef = (0, import_react83.useRef)(true);
+  (0, import_react83.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react83.useEffect)(() => {
+    setOverrides({});
+  }, [connector.id]);
+  if (connector.state !== "ready") return null;
+  const list = Array.isArray(bots) ? bots : [];
+  if (list.length === 0) return null;
+  const bridged = connector.bridged === true || connector.id === "x";
+  const eligible = bridged ? list : list.filter((bot) => !isLocalAgentBot(bot));
+  if (eligible.length === 0) return null;
+  const offFor = Array.isArray(connector.offFor) ? connector.offFor : [];
+  const toggleBot = (botId, checked) => {
+    if (readOnly) return;
+    const seq = ++seqRef.current;
+    setOverrides((cur) => ({ ...cur, [botId]: { enabled: checked, seq } }));
+    const connectorId = connector.id;
+    const clear = () => {
+      if (!mountedRef.current) return;
+      setOverrides((cur) => {
+        if (cur[botId]?.seq !== seq) return cur;
+        const next = { ...cur };
+        delete next[botId];
+        return next;
+      });
+    };
+    const job = queueRef.current.then(
+      () => run2(actions.connectorSet(connectorId, { botId, enabled: checked })),
+      () => run2(actions.connectorSet(connectorId, { botId, enabled: checked }))
+    );
+    queueRef.current = job.finally(clear);
+  };
+  return (0, import_react83.createElement)(
+    "section",
+    { className: "bt-set-section" },
+    (0, import_react83.createElement)("h3", null, t("Bots")),
+    (0, import_react83.createElement)(
+      "div",
+      { className: "bt-set-card" },
+      eligible.map((bot) => {
+        const enabled = Object.hasOwn(overrides, bot.id) ? overrides[bot.id].enabled : !offFor.includes(bot.id);
+        return (0, import_react83.createElement)(
+          "div",
+          { key: bot.id, className: "bt-set-row bt-conn-bot-row" },
+          (0, import_react83.createElement)(BotAvatar, { bot, size: 24, badge: false, live: false }),
+          (0, import_react83.createElement)(
+            "span",
+            { className: "bt-conn-bot-info" },
+            (0, import_react83.createElement)("span", { className: "bt-conn-bot-name" }, bot.name),
+            bot.role ? (0, import_react83.createElement)("span", { className: "bt-tag" }, bot.role) : null
+          ),
+          (0, import_react83.createElement)(
+            "span",
+            { className: "bt-set-control" },
+            (0, import_react83.createElement)(Switch, {
+              label: bot.name,
+              on: enabled,
+              disabled: readOnly,
+              onChange: (checked) => toggleBot(bot.id, checked)
+            })
+          )
+        );
+      })
+    )
   );
 }
 function ConnectedSummary({ apps, count, onClick }) {
@@ -90665,15 +90962,43 @@ function ConnectedSummary({ apps, count, onClick }) {
     (0, import_react83.createElement)(ChevronRightIcon)
   );
 }
-function ConnectorsPage({ roster, actions, only = null }) {
+function viewFromRoute(route, extra = null) {
+  if (!route) return null;
+  if (route === "connected") return "connected";
+  if (route === "custom") return { kind: "custom", name: extra?.name ?? "", url: extra?.url ?? "" };
+  if (route.startsWith("app:")) return { app: route.slice(4), ...extra?.initialError ? { initialError: extra.initialError } : {} };
+  return null;
+}
+function routeFromView(next) {
+  if (next === null || next === void 0) return null;
+  if (next === "connected") return "connected";
+  if (next === "custom" || next?.kind === "custom") return "custom";
+  if (next?.app) return `app:${next.app}`;
+  return null;
+}
+function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null }) {
   const readOnly = Boolean(roster?.readOnly);
+  const useSettingsRoute = only === null && typeof actions?.openSettings === "function";
+  const routed = route !== null && route !== "";
   const [category, setCategory] = (0, import_react83.useState)("");
-  const [view, setView] = (0, import_react83.useState)(null);
+  const [localView, setLocalView] = (0, import_react83.useState)(null);
+  const [routeExtra, setRouteExtra] = (0, import_react83.useState)(() => routed ? peekRouteState(routeStateRef, route) : null);
   const [error, setError] = (0, import_react83.useState)(null);
   const signInPlaces = (0, import_react83.useRef)({});
   const rootRef = (0, import_react83.useRef)(null);
   const savedScroll = (0, import_react83.useRef)(null);
   const scrollIntent = (0, import_react83.useRef)(null);
+  (0, import_react83.useEffect)(() => {
+    if (!routed) {
+      setRouteExtra(null);
+      if (routeStateRef?.current) routeStateRef.current.nav = null;
+      return;
+    }
+    const next = peekRouteState(routeStateRef, route);
+    if (routeStateRef?.current) routeStateRef.current.nav = null;
+    setRouteExtra((prev) => next ?? (prev?.route === route ? prev : null));
+  }, [routed, route, routeStateRef]);
+  const view = routed ? viewFromRoute(route, routeExtra) : localView;
   const scrollBox = () => rootRef.current?.closest?.(".bt-settings-scroll") ?? null;
   (0, import_react83.useLayoutEffect)(() => {
     const intent = scrollIntent.current;
@@ -90688,9 +91013,28 @@ function ConnectorsPage({ roster, actions, only = null }) {
     else box.scrollTop = clamped;
   }, [view, category]);
   const enterView = (next) => {
-    if (view === null) savedScroll.current = scrollBox()?.scrollTop ?? null;
+    const targetRoute = routeFromView(next);
+    if (useSettingsRoute && targetRoute) {
+      if (routeStateRef?.current) {
+        if (!routed) routeStateRef.current.scrollTop = scrollBox()?.scrollTop ?? null;
+        if (typeof next === "object" && next !== null && (next.initialError || next.name || next.url)) {
+          routeStateRef.current.nav = {
+            route: targetRoute,
+            at: Date.now(),
+            ...next.initialError ? { initialError: next.initialError } : {},
+            ...next.name ? { name: next.name } : {},
+            ...next.url ? { url: next.url } : {}
+          };
+        } else {
+          routeStateRef.current.nav = null;
+        }
+      }
+      actions.openSettings("connectors", targetRoute);
+      return;
+    }
+    if (localView === null) savedScroll.current = scrollBox()?.scrollTop ?? null;
     scrollIntent.current = { kind: "top" };
-    setView(next);
+    setLocalView(next);
   };
   const selectCategory = (next) => {
     if (next !== category) scrollIntent.current = { kind: "top" };
@@ -90717,9 +91061,13 @@ function ConnectorsPage({ roster, actions, only = null }) {
   const count = accounts.length + connected.filter((app) => app.id !== "mail").length;
   const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
   const back = () => {
+    if (routed && useSettingsRoute) {
+      actions.openSettings("connectors");
+      return;
+    }
     scrollIntent.current = { kind: "restore", top: savedScroll.current };
     savedScroll.current = null;
-    setView(null);
+    setLocalView(null);
   };
   const banner = error ? (0, import_react83.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   const mailCard = () => (0, import_react83.createElement)(
@@ -90739,27 +91087,29 @@ function ConnectorsPage({ roster, actions, only = null }) {
       (0, import_react83.createElement)(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url }) })
     ));
   }
-  if (view?.app === "mail") return (0, import_react83.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef }, banner, mailCard());
+  if (view?.app === "mail") return (0, import_react83.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef, bare: routed }, banner, mailCard());
   const shown = view?.app ? apps.find((app) => app.id === view.app) : null;
   if (shown) {
     return (0, import_react83.createElement)(
       Subview,
-      { title: shown.name, onBack: back, rootRef },
-      (0, import_react83.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react83.createElement)(ConnectorRow, {
+      { title: shown.name, onBack: back, rootRef, bare: routed },
+      banner,
+      (0, import_react83.createElement)(ConnectorRow, {
         connector: shown,
         actions,
         readOnly,
+        detail: true,
         initialError: view.initialError ?? null,
         onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
-      })),
-      shown.about && shown.state !== "off" ? (0, import_react83.createElement)("p", { className: "bt-app-about" }, t(shown.about)) : null
+      }),
+      (0, import_react83.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly })
     );
   }
   if (view === "connected") {
     const rows2 = connected.filter((app) => app.id !== "mail");
     return (0, import_react83.createElement)(
       Subview,
-      { title: t("Connected"), onBack: back, rootRef },
+      { title: t("Connected"), onBack: back, rootRef, bare: routed },
       banner,
       (0, import_react83.createElement)(
         "div",
@@ -90775,7 +91125,7 @@ function ConnectorsPage({ roster, actions, only = null }) {
   if (view === "custom" || view?.kind === "custom") {
     return (0, import_react83.createElement)(
       Subview,
-      { title: t("Other MCP server"), onBack: back, rootRef },
+      { title: t("Other MCP server"), onBack: back, rootRef, bare: routed },
       banner,
       (0, import_react83.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react83.createElement)(AddMenu, {
         key: `${view?.name ?? ""}:${view?.url ?? ""}`,
@@ -90879,13 +91229,42 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-app-sub{display:flex;flex-direction:column;gap:12px}
+.bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.bt-app-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-conn-detail{display:flex;flex-direction:column;gap:16px}
+.bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
+.bt-conn-hero-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:44px;height:44px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-card-shadow);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
+.bt-conn-hero-icon svg{width:24px;height:24px;transition:filter .3s ease,opacity .3s ease}
+.bt-conn-hero:not([data-state=ready]) .bt-conn-hero-icon svg{filter:grayscale(1);opacity:.6}
+.bt-conn-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-conn-hero-head{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-conn-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-about{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-conn-hero-meta{display:flex;align-items:center;gap:6px;margin-top:2px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-conn-hero-meta[data-state=ready]{color:var(--bt-ink-2)}
+.bt-conn-hero-meta[data-state=error]{color:var(--bt-danger)}
+.bt-conn-hero-status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-meta[data-state=error] .bt-conn-hero-status{white-space:normal}
+.bt-conn-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-conn-dot[data-state=ready]{background:var(--bt-green)}
+.bt-conn-dot[data-state=error]{background:var(--bt-danger)}
+.bt-conn-dot[data-state=needs-sign-in],.bt-conn-dot[data-state=needs-client]{background:var(--bt-star)}
+.bt-conn-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
+.bt-conn-dot[data-state=connecting]{background:var(--bt-accent);animation:bt-conn-breathe 1.4s ease-in-out infinite}
+@keyframes bt-conn-breathe{50%{opacity:.35}}
+.bt-conn-hero-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+@container (max-width:460px){.bt-conn-hero{flex-wrap:wrap}.bt-conn-hero-actions{flex-basis:100%;justify-content:flex-end;padding-top:4px}}
+.bt-conn-panel-card .bt-connector-form{padding:14px 16px}
+.bt-conn-panel-card .bt-connector-device-panel{gap:10px}
+.bt-conn-panel-card .bt-connector-code{font-size:17px;line-height:22px;padding:6px 14px}
+.bt-conn-error{padding:10px 14px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:17px}
+.bt-conn-bot-row{gap:12px;flex-direction:row;align-items:center}
+.bt-conn-bot-info{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+.bt-conn-bot-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
-[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done{animation:none}}
+[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after,[data-bt-effects=off] .bt-conn-dot{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done,.bt-conn-dot{animation:none}}
 `;
 
 // src/client/create-bot.js
@@ -99346,13 +99725,22 @@ function XaiPlanSettings({ actions, apply: apply2, provider }) {
         retry: () => actions.xaiPlan()
       }[kind]();
       if (win) {
-        if (windowRef.current === win) windowRef.current = null;
         if (!live2.current || version2 !== generation.current) {
+          if (windowRef.current === win) windowRef.current = null;
           win.close();
         } else {
           const target = next?.pending?.kind === "device" ? next.pending.verificationUriComplete || next.pending.verificationUri : next?.pending?.kind === "browser" ? next.pending.url : "";
-          if (target) win.go(target);
-          else win.close();
+          if (next?.pending?.kind === "device" && next.pending.userCode) {
+            await autoCopyCode(next.pending.userCode).catch(() => false);
+          }
+          if (windowRef.current === win) windowRef.current = null;
+          if (!live2.current || version2 !== generation.current) {
+            win.close();
+          } else if (target) {
+            win.go(target);
+          } else {
+            win.close();
+          }
         }
       }
       if (live2.current && version2 === generation.current) {
@@ -99411,7 +99799,6 @@ function XaiPlanSettings({ actions, apply: apply2, provider }) {
   });
 }
 function XaiPlanControls({ status, pending = null, error = "", notice = "", models: models2 = [], showEmptyModels = true, operate }) {
-  const [copiedCode, setCopiedCode] = (0, import_react98.useState)("");
   const [pasting, setPasting] = (0, import_react98.useState)(false);
   const [pasteInput, setPasteInput] = (0, import_react98.useState)("");
   const state = status?.state;
@@ -99419,16 +99806,29 @@ function XaiPlanControls({ status, pending = null, error = "", notice = "", mode
   const flow = status?.pending;
   const working = pending !== null;
   const isBrowserSigningIn = state === "signing-in" && flow?.kind === "browser";
+  const deviceCode = state === "signing-in" && flow?.kind === "device" ? flow.userCode ?? "" : "";
+  const codeCopyCount = (0, import_react98.useSyncExternalStore)(watchCopies, () => deviceCode ? codeCopies.get(deviceCode) ?? 0 : 0);
   (0, import_react98.useEffect)(() => {
     if (!isBrowserSigningIn) {
       setPasting(false);
       setPasteInput("");
     }
   }, [isBrowserSigningIn]);
+  (0, import_react98.useEffect)(() => {
+    if (!deviceCode) return void 0;
+    void autoCopyCode(deviceCode);
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const onFocus = () => {
+      if ((codeCopies.get(deviceCode) ?? 0) === 0) void autoCopyCode(deviceCode);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [deviceCode]);
   const copyUserCode = (code) => {
     if (!code) return;
-    void navigator?.clipboard?.writeText?.(code).then(() => setCopiedCode(code), () => {
-    });
+    void copyCode(code);
   };
   const button = (label, kind, body, disabled = working, extraClass = "") => (0, import_react98.createElement)("button", {
     key: `${kind}:${body?.method ?? ""}`,
@@ -99490,10 +99890,10 @@ function XaiPlanControls({ status, pending = null, error = "", notice = "", mode
           { className: "bt-connector-device" },
           (0, import_react98.createElement)("code", { className: "bt-connector-code" }, flow.userCode),
           (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUserCode(flow.userCode) }, t("Copy")),
-          copiedCode === flow.userCode ? (0, import_react98.createElement)(
+          codeCopyCount > 0 ? (0, import_react98.createElement)(
             "span",
             { className: "bt-connector-copied", role: "status" },
-            (0, import_react98.createElement)("span", { className: "bt-connector-copied-text" }, (0, import_react98.createElement)(CheckIcon), t("Copied to clipboard"))
+            (0, import_react98.createElement)("span", { key: codeCopyCount, className: "bt-connector-copied-text" }, (0, import_react98.createElement)(CheckIcon), t("Copied to clipboard"))
           ) : null
         )
       ) : null,
@@ -106389,6 +106789,10 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const bot = shown === "bots" && id && !creatingBot ? roster.byId[id] : void 0;
   const room2 = shown === "groups" && id ? roster.roomsById[id] : void 0;
   const provider = shown === "models" && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null;
+  const rawConnector = shown === "connectors" && (text === "connected" || text === "custom" || /^app:./.test(text)) ? text : null;
+  const connectorAppId = rawConnector?.startsWith("app:") ? rawConnector.slice(4) : null;
+  const connectorEntry = connectorAppId && connectorAppId !== "mail" ? (roster?.connectors?.connectors ?? []).find((entry) => entry.id === connectorAppId) : null;
+  const connector = rawConnector && (!connectorAppId || connectorAppId === "mail" || connectorEntry) ? rawConnector : null;
   return {
     shown,
     id,
@@ -106397,10 +106801,12 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
     bot,
     room: room2,
     provider,
+    connector,
+    connectorEntry,
     engine: engine && shown === "plugins",
     sub: rawSub,
     diagnostics: diagnostics ? rawSub ?? "" : null,
-    depth: bot || creatingBot || room2 || provider || engine && shown === "plugins" ? 1 : 0
+    depth: bot || creatingBot || room2 || provider || connector || engine && shown === "plugins" ? 1 : 0
   };
 }
 function settingsPage(page, id, env) {
@@ -106447,7 +106853,7 @@ function settingsPage(page, id, env) {
     case "schedules":
       return (0, import_react107.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0 });
     case "connectors":
-      return (0, import_react107.createElement)(ConnectorsPage, { roster, actions, only: env.only });
+      return (0, import_react107.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef });
     case "plugins":
       return (0, import_react107.createElement)(PluginsPage, {
         roster,
@@ -106496,6 +106902,7 @@ function settingsRoutePage(route, env) {
   if (route.engine) return (0, import_react107.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, jump: env.jump }, { only: "plugins" }));
   if (route.creatingBot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
   if (provider) return (0, import_react107.createElement)(ProviderPage, { key: provider, route: provider, actions, roster });
+  if (route.connector) return (0, import_react107.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
   return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
@@ -106550,6 +106957,7 @@ function useLive2({ env, start }) {
   const [trail, setTrail] = (0, import_react108.useState)([start]);
   const [error, setError] = (0, import_react108.useState)("");
   const pluginsView = (0, import_react108.useRef)(env.plugins ?? null);
+  const connectorStateRef = (0, import_react108.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
   const go = (0, import_react108.useCallback)((page, id = null) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
@@ -106572,7 +106980,7 @@ function useLive2({ env, start }) {
       setError("");
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, jump: trail.length },
+    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? (0, import_react108.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -106827,6 +107235,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [tour, setTour] = (0, import_react109.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react109.useRef)(null);
   const pluginsView = (0, import_react109.useRef)(null);
+  const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
   const tourNonceRef = (0, import_react109.useRef)(1);
   const tourRef = (0, import_react109.useRef)(tour);
   tourRef.current = tour;
@@ -106843,8 +107252,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       return hostActions.openSettings(...route2);
     };
     const same2 = (asked) => asked?.page === nextPage && (asked.id ?? null) === nextId;
+    if (nextPage !== "connectors" || !nextId) connectorStateRef.current.nav = null;
+    if (nextPage !== "connectors" || counted) connectorStateRef.current.scrollTop = null;
     if (tourRef.current || same2(routeRef.current)) {
-      if (transition.busy() && !same2(askedRef.current)) transition.cancel();
+      if (transition.busy() && !same2(askedRef.current)) {
+        connectorStateRef.current.nav = null;
+        transition.cancel();
+      }
       return apply2();
     }
     if (transition.busy() && same2(askedRef.current)) return void 0;
@@ -106871,6 +107285,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react109.useCallback)(() => {
+    connectorStateRef.current.nav = null;
+    connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
   }, [dismissTour, closeWindow]);
@@ -106915,14 +107331,16 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   })).filter((group) => group.pages.length > 0), [hasProviders, hasServices, hasAnyAccount, hasWebSearch, ownWindow]);
   const extra = dshPages(dsh);
   const opened = settingsRoute({ page, id, roster, actions, dsh });
-  const { shown, section, bot, room: room2, creatingBot, provider: providerRoute, engine: enginePlugins, depth } = opened;
+  const { shown, section, bot, room: room2, creatingBot, provider: providerRoute, connector: connectorRoute, connectorEntry, engine: enginePlugins, depth } = opened;
+  const connectorAppId = connectorRoute?.startsWith("app:") ? connectorRoute.slice(4) : null;
   const isDiagRoute = opened.diagnostics !== null;
   const diagSubTarget = opened.diagnostics;
   const activeGroup = section ? null : groups.find((group) => group.pages.some(([key]) => key === shown)) ?? groups[0];
   const usageFocus = shown === "usage" && id ? id : null;
   const atHome = shown === "overview";
-  const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
-  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
+  const connectorLabel = connectorRoute === "connected" ? t("Connected") : connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
+  const label = section ? section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
+  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
     pendingSettingRef.current = null;
     clearSearchHighlight();
@@ -106973,7 +107391,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react109.useEffect)(() => {
     anchors.box.current?.querySelector?.('[aria-selected="true"], [aria-current=location]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activePart]);
-  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
+  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
   const anchored = (0, import_react109.useRef)(null);
   const requests = (0, import_react109.useRef)({ pageKey, route: null, parts: {} });
   if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} };
@@ -106994,6 +107412,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react109.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
+      connectorStateRef.current.nav = null;
+      connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
     }
   }, [leaving, clearSearchHighlight]);
@@ -107108,7 +107528,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     const box = scrollRef.current;
     const target = box?.querySelector?.(`[data-part="${key}"]`);
     if (!box || !target) return;
-    const top = key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const saved = key === "connectors" && !smooth ? connectorStateRef.current.scrollTop : null;
+    const top = typeof saved === "number" ? saved : key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
     box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion2() ? "smooth" : "auto" });
   };
   const diagOpenToken = isDiagRoute ? jump + 1 : 0;
@@ -107266,7 +107687,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       scrollToPart(shown, false);
     };
     const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(settle) : 0;
-    const later = setTimeout(settle, 420);
+    const later = setTimeout(() => {
+      settle();
+      if (typeof ResizeObserver !== "function" && shown === "connectors") connectorStateRef.current.scrollTop = null;
+    }, 420);
     let observer2 = null;
     let stopObserve = 0;
     const box = scrollRef.current;
@@ -107284,6 +107708,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         observer2?.disconnect();
         observer2 = null;
         pendingAdvancedScroll.current = false;
+        connectorStateRef.current.scrollTop = null;
       }, 3e3);
     }
     return () => {
@@ -107305,11 +107730,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
     pendingSettingRef.current = null;
+    if (!connectorRoute) connectorStateRef.current.scrollTop = null;
     heading.current = null;
   };
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
+    connectorStateRef.current.scrollTop = null;
     clearSearchHighlight();
     if (tabbed) {
       userScrolled.current = false;
@@ -107420,6 +107847,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     deviceSaves,
     jump,
     pluginsView,
+    connectorStateRef,
     startTour: () => startTour("full"),
     openAdvanced: advancedToken,
     openMoreColors: moreColorsToken,
@@ -107538,7 +107966,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         "div",
         { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0 },
         back ? (0, import_react109.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react109.createElement)(ChevronLeftIcon)) : null,
-        (0, import_react109.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
+        (0, import_react109.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
         (0, import_react109.createElement)(
           "div",
           { className: "bt-settings-head-end" },
@@ -116499,7 +116927,7 @@ function buildSessionRecoveryCommands(logPath, { platform = "posix" } = {}) {
 // src/client/session-recovery-card.js
 var import_react126 = require("react");
 init_i18n();
-function fallbackCopyText(text) {
+function fallbackCopyText2(text) {
   if (typeof document === "undefined" || !document.body) return false;
   const area = document.createElement("textarea");
   area.value = String(text ?? "");
@@ -116523,9 +116951,9 @@ function fallbackCopyText(text) {
 }
 var defaultCopyText2 = (text) => {
   if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-    return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopyText(text));
+    return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopyText2(text));
   }
-  return Promise.resolve(fallbackCopyText(text));
+  return Promise.resolve(fallbackCopyText2(text));
 };
 var SESSION_RECOVERY_CSS = `
 .bt-sr-toggle{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;margin-left:-10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
