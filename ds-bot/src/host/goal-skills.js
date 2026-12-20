@@ -1,11 +1,10 @@
 // Registers the bundled goal-grill and report-ds-bot-issue skills when the skills service is available.
 import { readFileSync } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, sep } from 'node:path'
 
 const PROVIDER = 'ds-bot-goal'
 const SKILLS = ['goal-grill', 'report-ds-bot-issue']
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), 'skills')
+const ROOT = join(import.meta.dirname, 'skills')
 
 export function unpackedPath(path) {
   return path.replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`)

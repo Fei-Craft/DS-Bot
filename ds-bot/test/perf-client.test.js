@@ -19,7 +19,7 @@ import { readSkinSurfaceVars, writeSkinSurfaceVars } from '../src/client/skin.js
 import { STORAGE } from '../src/client/storage.js'
 import { install as installMobile } from '../src/host/mobile.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness'), 'package.json'))('jsdom')
 const clientDir = fileURLToPath(new URL('../src/client/', import.meta.url))
 

@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createQuestionDrafts, mergeRescuedDraft, readRescuedForChat, blockingQuestionId } from '../src/client/question-draft.js'
 import { indexRoster } from '../src/client/sources.js'
 import { STORAGE } from '../src/client/storage.js'
 
-const PLUGIN_DIR = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN_DIR = dirname(import.meta.dirname)
 
 const memoryStorage = () => {
   const values = new Map()

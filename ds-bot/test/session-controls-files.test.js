@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { install as installFolders } from '../src/host/folders.js'
@@ -173,7 +172,7 @@ test('W6 PR C: readDraftText reads un-flushed debounced drafts from in-memory ca
 })
 
 test('W6 PR C: Settings General hides DS Bot Enter-while-running row when DSH owns composer-enter (plugin mode) and shows it in desktop own-window mode', async () => {
-  const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+  const pluginDir = dirname(import.meta.dirname)
   const { outputFiles } = await build({
     stdin: {
       contents: `export { GeneralPage } from './src/client/settings.js'`,

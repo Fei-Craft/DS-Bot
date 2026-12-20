@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { CHARACTERS, PICKER_SHAPES, SHAPES } from '../src/client/characters.js'
 import { flatten } from '../src/client/avatar/sdf.js'
 import { rigFor } from '../src/client/avatar/rig.js'
@@ -14,7 +13,7 @@ import { CLIPS, TURN, blinkClip } from '../src/client/avatar/clips.js'
 import { FACES, eyePolygons, mixEye } from '../src/client/avatar/face.js'
 import { STATES } from '../src/client/avatar/states.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const REST = { x: 0, y: 0, yaw: 0, pitch: 0, roll: 0, sq: 0, scale: 0, gx: 0, gy: 0, lid: 0, pupil: 0, face: FACES.neutral, closed: [0, 0], accent: null }
 
 const box = (points) => {

@@ -2,12 +2,11 @@
 // and per-entry skip reporting. Fixtures are the P0 sample set (fake data only).
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import test from 'node:test'
 import { parseCookieFile, summarizeBySite } from '../src/cookie-parse.mjs'
 
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'cookies')
+const fixtures = join(import.meta.dirname, 'fixtures', 'cookies')
 const parse = (name) => parseCookieFile(readFileSync(join(fixtures, name)))
 
 // Every file carries the same eight fake cookies in a different spelling; all of them

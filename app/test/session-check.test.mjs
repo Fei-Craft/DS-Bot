@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { zstdCompressSync } from 'node:zlib'
 import { HostProcess } from '../src/host-process.mjs'
 import { CHECK_PROFILE } from '../src/profile.mjs'
@@ -51,7 +50,7 @@ describe('the first-run check', () => {
     writeFileSync(list, JSON.stringify(['session-known', 'session-newer']))
     const cwd = join(home, 'profiles', CHECK_PROFILE)
     mkdirSync(cwd, { recursive: true })
-    const app = dirname(dirname(fileURLToPath(import.meta.url)))
+    const app = dirname(import.meta.dirname)
     const check = new HostProcess({
       entry: join(app, 'src', 'host.mjs'), cwd, env: { ...process.env, DSH_HOME: home, DS_BOT_CHECK: list },
       pnpm: join(app, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs'), onFailure: () => {},

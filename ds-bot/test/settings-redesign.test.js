@@ -2,10 +2,9 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
-const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const repoRoot = dirname(dirname(import.meta.dirname))
 
 async function loadBundle(contents) {
   const { outputFiles } = await build({

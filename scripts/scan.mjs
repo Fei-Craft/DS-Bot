@@ -12,8 +12,7 @@
 // either, such as a maintainer's machine or account names.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, relative } from 'node:path'
 
 const MUST = 'must fix'
 const KEEP = 'can stay'
@@ -186,7 +185,7 @@ function isAllowedLocalScanExtra(targetRoot) {
   // for a clean export containing scripts/scan.mjs alongside an untracked local .scan-extra
   // byte-identical to this checkout's untracked root .scan-extra.
   if (!existsSync(join(targetRoot, SELF))) return false
-  const checkout = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const checkout = join(import.meta.dirname, '..')
   const checkoutReal = realPath(checkout)
   if (checkoutReal === null || gitToplevel(checkout) !== checkoutReal) return false
   if (gitTracksScanExtra(checkout)) return false
@@ -195,7 +194,7 @@ function isAllowedLocalScanExtra(targetRoot) {
   return readFileSync(checkoutExtra).equals(readFileSync(targetExtra))
 }
 function extraPatterns() {
-  const local = join(dirname(fileURLToPath(import.meta.url)), '..', '.scan-extra')
+  const local = join(import.meta.dirname, '..', '.scan-extra')
   const sources = [
     ['SCAN_EXTRA_PATTERNS', process.env.SCAN_EXTRA_PATTERNS ?? ''],
     ['.scan-extra', existsSync(local) ? readFileSync(local, 'utf8') : ''],

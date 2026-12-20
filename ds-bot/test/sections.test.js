@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
@@ -11,7 +10,7 @@ import { orderConversations, reorderIdList } from '../src/shared/conversation-or
 import { fakeContext } from './fake-ctx.js'
 import { makeStatefulReact } from './stateful-react.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { outputFiles } = await build({
   stdin: {
     contents: "export { ContextMenu } from './src/client/context-menu.js'\nexport { SIDEBAR_CSS, TeamSidebar } from './src/client/sidebar.js'\nexport { SHELL_CSS } from './src/client/styles.js'\nexport { SPRING_SLIDE } from './src/client/motion.js'",

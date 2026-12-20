@@ -3,9 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { createRuntime } from '../index.js'
 import {
   PRIVACY_CLASSES,
@@ -20,7 +19,7 @@ import {
 } from '../src/host/storage-manifest.js'
 import { fakeContext } from './fake-ctx.js'
 
-const DS_BOT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const DS_BOT_ROOT = resolve(import.meta.dirname, '..')
 
 function makeTeam(extra = {}) {
   return {

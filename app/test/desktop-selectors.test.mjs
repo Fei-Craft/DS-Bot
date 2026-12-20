@@ -3,12 +3,11 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { checkDesktopSelectors, scanFile } from '../../scripts/check-desktop-selectors.mjs'
 
-const REPO_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const REPO_ROOT = dirname(dirname(import.meta.dirname))
 const APP_ROOT = join(REPO_ROOT, 'app')
 
 async function loadClientModules(exportsSource) {

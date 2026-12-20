@@ -4,9 +4,8 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const root = join(fileURLToPath(import.meta.url), '..', '..')
+const root = join(import.meta.filename, '..', '..')
 const repo = join(root, '..')
 const harnessDir = join(root, 'dev', 'harness')
 const packageFile = join(harnessDir, 'package.json')

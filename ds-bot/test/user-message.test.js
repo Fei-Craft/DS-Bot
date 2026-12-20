@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 // The user's own bubble on both sides of DSH 0.2.1-alpha.3: before it, the primitives
 // projected user text (`projectUserText`); since, the host draws user contents by the
 // `conversation.chat.user.content` factory it hands every slot (#1616).
-const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const root = dirname(import.meta.dirname)
 const bundle = await build({
   stdin: { contents: "export * from './src/client/user-message.js'", resolveDir: root },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',

@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { bundledDshPackages, classifyStalePins, planRepair, repair, stalePins } from '../bin/ds-bot-doctor.mjs'
 
 // #1449: after a DSH upgrade a profile whose manifest pins official DSH runtime
@@ -13,7 +12,7 @@ import { bundledDshPackages, classifyStalePins, planRepair, repair, stalePins } 
 // never appear. The doctor names those pins, removes only the incompatible ones, and
 // reconciles the profile so a restart needs no separate manual install.
 
-const DOCTOR = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ds-bot-doctor.mjs')
+const DOCTOR = join(import.meta.dirname, '..', 'bin', 'ds-bot-doctor.mjs')
 const RUNNING = '0.2.2-rc.2'
 const FAKE_PNPM = 'true'
 

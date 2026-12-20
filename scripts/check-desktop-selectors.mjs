@@ -6,9 +6,9 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, relative, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const REPO_ROOT = resolve(import.meta.dirname, '..')
 const DEFAULT_ENTRY = resolve(REPO_ROOT, 'app/ui/src/main.js')
 
 export const PLUGIN_ONLY_RE = /(?:^|\/)[^/]*-dsh\.[cm]?js$/

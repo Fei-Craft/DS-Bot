@@ -2,13 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 // voice.js imports react; the client tests bundle it and stub react, as the
 // other client tests do.
 const bundle = await build({
-  stdin: { contents: "export { watchReply, transcribeUtterance } from './src/client/voice.js'", resolveDir: dirname(dirname(fileURLToPath(import.meta.url))) },
+  stdin: { contents: "export { watchReply, transcribeUtterance } from './src/client/voice.js'", resolveDir: dirname(import.meta.dirname) },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })

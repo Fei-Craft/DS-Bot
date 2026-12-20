@@ -29,7 +29,6 @@
 //   node scripts/composer-slot-guard.mjs --write  prunes removed `forbiddenLegacy` entries only
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseModule, unwrapExpr, walkAst } from './lib/acorn.mjs'
 
 const PLUGIN = resolve(import.meta.dirname, '..')
@@ -1088,7 +1087,7 @@ export function pruneLegacy(allowlist, scanned) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const scanned = scanComposerSlots(undefined, { allowlist: readAllowlist() })
   if (process.argv.includes('--write')) {
     const pruned = pruneLegacy(readAllowlist(), scanned)

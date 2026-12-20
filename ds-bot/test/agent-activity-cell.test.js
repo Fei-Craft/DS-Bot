@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 // The AssistantCell behavior of a local-agent turn: the aggregated actions row
 // rides on thinking visibility, the live action feeds the activity row even
 // while the transcript stays clean.
-const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const root = dirname(import.meta.dirname)
 const bundle = await build({
   stdin: {
     contents: "export { AssistantCell, AgentActivityRow } from './src/client/cells.js'",

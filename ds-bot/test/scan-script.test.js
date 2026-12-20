@@ -4,9 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 
-const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const REPO = dirname(dirname(import.meta.dirname))
 const REAL_SCANNER = join(REPO, 'scripts', 'scan.mjs')
 const roots = []
 after(() => {

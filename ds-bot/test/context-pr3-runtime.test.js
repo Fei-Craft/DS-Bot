@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { capabilitiesForKind } from '../src/host/context-runtime.js'
@@ -12,9 +12,8 @@ import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { fakeContext } from './fake-ctx.js'
-import { fileURLToPath } from 'node:url'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const FIXTURES = join(__dirname, 'fixtures')
 const FAKE_ACP = join(FIXTURES, 'fake-acp.mjs')
 const FAKE_CODEX = join(FIXTURES, 'fake-codex.mjs')

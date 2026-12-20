@@ -1,13 +1,12 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
 import { dirname, join, sep } from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { install, maintenanceProvider, skillResourcePath } from '../src/host/maintenance-skills.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
 
-const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'host', 'skills')
+const SKILLS_DIR = join(import.meta.dirname, '..', 'src', 'host', 'skills')
 
 function skillFiles(skillName) {
   const dir = join(SKILLS_DIR, skillName)

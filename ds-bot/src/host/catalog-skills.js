@@ -1,9 +1,8 @@
 // Built-in Catalog skills: original DS Bot practices that a Bot loads with use_pack only after a Bot is given them in catalog mode.
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), 'skills', 'catalog')
+const ROOT = join(import.meta.dirname, 'skills', 'catalog')
 export const CATALOG_SKILLS = ['prove-it-works', 'verification-skill', 'bug-fix-goal', 'test-first', 'blast-radius', 'sharpen-ask']
 export const CATALOG_PACK = 'verified-work'
 

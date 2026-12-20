@@ -417,11 +417,11 @@ function smokePrimaryRuntime(root) {
   execFileSync(entries.node, ['--version'], { stdio: 'inherit', timeout: 30_000 })
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) {
   const { values } = parseArgs({ options: {
     target: { type: 'string' }, output: { type: 'string' }, cache: { type: 'string' },
   } })
-  const here = dirname(fileURLToPath(import.meta.url))
+  const here = import.meta.dirname
   const target = values.target ?? runtimeTarget(process.platform, process.arch)
   if (target === undefined || !Object.hasOwn(lock.targets, target)) {
     throw new Error(`Usage: node scripts/prepare-runtime.mjs [--target <${Object.keys(lock.targets).join('|')}>] [--output <directory>] [--cache <directory>]`)

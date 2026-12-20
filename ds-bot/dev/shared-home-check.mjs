@@ -11,7 +11,6 @@
 // one Main Bot, and each end either saved its change or refused it with a message.
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { connectApp, sleep } from './desktop-linux/lib.mjs'
 
 const [name, webPort, repo, rendererPort] = process.argv.slice(2)
@@ -19,7 +18,7 @@ if (!name || !webPort || !repo || !rendererPort) {
   console.error('usage: node dev/shared-home-check.mjs <desktop-name> <web-port> <dsh-repo> <renderer-port>')
   process.exit(2)
 }
-const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const ROOT = dirname(dirname(import.meta.dirname))
 const HOME = join(ROOT, `.dsh-test-desktop-${name}`)
 const saved = () => JSON.parse(readFileSync(join(HOME, 'bot', 'state.json'), 'utf8'))
 const names = team => Object.values(team.bots).map(bot => bot.name).sort()

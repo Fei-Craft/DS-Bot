@@ -13,9 +13,8 @@
 import { spawn } from 'node:child_process'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const SELF = fileURLToPath(import.meta.url)
+const SELF = import.meta.filename
 
 const role = process.env.STUBBORN_ROLE ?? 'leader'
 const marker = process.env.STUBBORN_TREE_MARKER

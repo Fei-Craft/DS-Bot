@@ -21,7 +21,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import semver from 'semver'
 import { findExecutable, launchOf } from '../src/host/local-agents/discover.js'
 
@@ -487,7 +487,7 @@ function main(argv) {
 function invokedDirectly() {
   if (process.argv[1] === undefined) return false
   try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+    return realpathSync(import.meta.filename) === realpathSync(process.argv[1])
   } catch {
     return import.meta.url === pathToFileURL(process.argv[1]).href
   }

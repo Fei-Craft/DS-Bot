@@ -4,10 +4,9 @@
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
-const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const repoRoot = dirname(dirname(import.meta.dirname))
 
 async function loadSchedulesModule() {
   const { outputFiles } = await build({

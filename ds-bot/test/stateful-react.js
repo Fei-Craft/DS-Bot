@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
-const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const repoRoot = dirname(dirname(import.meta.dirname))
 
 export async function loadClientBundle(contents) {
   const { outputFiles } = await build({

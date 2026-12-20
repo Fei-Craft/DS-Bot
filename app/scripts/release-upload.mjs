@@ -3,7 +3,6 @@
 // Usage: node scripts/release-upload.mjs <tag> <file>...
 import { spawn } from 'node:child_process'
 import { basename } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const DEFAULT_CONCURRENCY = 5
 const DEFAULT_RETRY_DELAYS_MS = [5_000, 15_000, 30_000]
@@ -119,7 +118,7 @@ export async function uploadReleaseAssets(tag, files, options = {}) {
   if (failure !== undefined) throw failure
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const [tag, ...files] = process.argv.slice(2)
   if (!tag || files.length === 0) {
     console.error('release-upload: usage: node scripts/release-upload.mjs <tag> <file>...')

@@ -13,7 +13,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import React, { act, createElement as h, useSyncExternalStore } from 'react'
 import ReactDOM from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -21,7 +20,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import * as pluginEntry from '../plugin.js'
 import { fakeContext } from './fake-ctx.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const CLIENT_BUNDLE = readFileSync(join(PLUGIN, 'client.js'), 'utf8')
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness'), 'package.json'))('jsdom')
 

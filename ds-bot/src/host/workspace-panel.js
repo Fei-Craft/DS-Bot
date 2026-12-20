@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { expandHome, within } from './folders.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
@@ -881,7 +881,7 @@ function loadKoffi() {
   const candidates = [import.meta.url]
   const harness = process.env.DSH_HARNESS?.trim()
   if (harness) candidates.push(join(harness, 'package.json'))
-  candidates.push(resolve(dirname(fileURLToPath(import.meta.url)), '../../dev/harness/package.json'))
+  candidates.push(resolve(import.meta.dirname, '../../dev/harness/package.json'))
   for (const from of candidates) {
     try {
       cachedKoffi = createRequire(from)('koffi')

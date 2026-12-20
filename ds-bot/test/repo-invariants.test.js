@@ -337,3 +337,86 @@ test('MAIN_ONLY_TOOLS stays bound directly to BUILTIN_PACKS["team-admin"].tools 
     'MAIN_ONLY_TOOLS must not diverge from BUILTIN_PACKS["team-admin"].tools; register new Main-Bot tools inside the team-admin pack',
   )
 })
+
+function isImportMetaUrl(node) {
+  return Boolean(
+    node
+    && node.type === 'MemberExpression'
+    && !node.computed
+    && node.object?.type === 'MetaProperty'
+    && node.object.meta?.name === 'import'
+    && node.object.property?.name === 'meta'
+    && node.property?.type === 'Identifier'
+    && node.property.name === 'url',
+  )
+}
+
+export function findLegacyImportMetaUrl(file, source) {
+  const ast = parseModule(source)
+  const localAliases = new Set(['fileURLToPath'])
+  for (const stmt of ast.body) {
+    if (stmt.type !== 'ImportDeclaration') continue
+    if (stmt.source?.value !== 'node:url' && stmt.source?.value !== 'url') continue
+    for (const spec of stmt.specifiers) {
+      if (spec.type === 'ImportSpecifier' && spec.imported?.name === 'fileURLToPath' && spec.local?.name) {
+        localAliases.add(spec.local.name)
+      }
+    }
+  }
+  const hits = []
+  walkAst(ast, (node) => {
+    if (node.type !== 'CallExpression' || node.arguments.length !== 1) return
+    if (!isImportMetaUrl(node.arguments[0])) return
+    const fn = calleeName(node.callee)
+    if (localAliases.has(fn)) {
+      hits.push(`${file}: use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url)`)
+    }
+  })
+  return hits
+}
+
+const ESM_GUARD_SKIP_DIRS = new Set(['node_modules', 'dist', 'out', 'build', 'release', '.git', 'coverage'])
+
+function walkEsmFiles(dir, prefix, out) {
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    if (ent.isDirectory()) {
+      if (ESM_GUARD_SKIP_DIRS.has(ent.name)) continue
+      walkEsmFiles(join(dir, ent.name), `${prefix}/${ent.name}`, out)
+    } else if (ent.isFile() && /\.m?js$/.test(ent.name)) {
+      out.push({ rel: `${prefix}/${ent.name}`, abs: join(dir, ent.name) })
+    }
+  }
+}
+
+test('Node ESM files use import.meta.dirname / import.meta.filename instead of fileURLToPath(import.meta.url)', () => {
+  const roots = [
+    { prefix: 'ds-bot', dir: PLUGIN },
+    { prefix: 'app', dir: join(REPO, 'app') },
+    { prefix: 'scripts', dir: join(REPO, 'scripts') },
+    { prefix: 'mobile/scripts', dir: join(REPO, 'mobile', 'scripts') },
+    { prefix: 'browser-plugins/bench', dir: join(REPO, 'browser-plugins', 'bench') },
+  ]
+  const files = []
+  for (const root of roots) {
+    if (!existsSync(root.dir)) continue
+    walkEsmFiles(root.dir, root.prefix, files)
+  }
+  const violations = []
+  for (const f of files) {
+    const text = readFileSync(f.abs, 'utf8')
+    if (!text.includes('import.meta')) continue
+    violations.push(...findLegacyImportMetaUrl(f.rel, text))
+  }
+  assert.deepEqual(violations, [])
+
+  // Negative & positive self-checks.
+  assert.equal(findLegacyImportMetaUrl('bad1.mjs', 'const f = fileURLToPath(import.meta.url)').length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad2.mjs', 'const d = dirname(fileURLToPath(import.meta.url))').length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad3.mjs', 'const d = path.dirname(fileURLToPath(import.meta.url))').length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad4.mjs', "import { fileURLToPath as toPath } from 'node:url'\nconst f = toPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad5.mjs', "import * as url from 'node:url'\nconst f = url.fileURLToPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('ok1.mjs', "const p = fileURLToPath(new URL('../foo.js', import.meta.url))").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok2.mjs', "const p = fileURLToPath(import.meta.resolve('pkg'))").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok3.mjs', 'const p = fileURLToPath(dynamicUrl)').length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok4.mjs', "const s = 'fileURLToPath(import.meta.url)'").length, 0)
+})

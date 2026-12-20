@@ -14,7 +14,6 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
 export const BASELINE_PATH = join(PLUGIN_ROOT, 'test', 'rt-contract-baseline.json')
@@ -503,6 +502,6 @@ function main() {
   if (args.has('--check') && problems.length > 0) process.exit(1)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   main()
 }

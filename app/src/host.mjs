@@ -7,7 +7,6 @@ import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve, win32 } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { inspect } from 'node:util'
 import { loadLayeredEnv, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
@@ -420,6 +419,6 @@ export const canonical = (file, platform = process.platform) => {
   return foldDriveCase(spelling ?? realpathOr(file, resolveLexically(file, platform)))
 }
 
-if (process.argv[1] !== undefined && canonical(process.argv[1]) === canonical(fileURLToPath(import.meta.url))) {
+if (process.argv[1] !== undefined && canonical(process.argv[1]) === canonical(import.meta.filename)) {
   serve(bootHost)
 }

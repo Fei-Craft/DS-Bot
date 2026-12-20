@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, sep } from 'node:path'
 
 const PROVIDER = 'ds-bot-manual'
 const SKILL = 'ds-bot-manual'
-const DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), 'skills', SKILL)
+const DIRECTORY = join(import.meta.dirname, 'skills', SKILL)
 
 export function manualDirectory(path = DIRECTORY) {
   return path.replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`)

@@ -4,14 +4,13 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { applyCookies, applyImportToTargets, applyOrigins, CookieImports, filterCookiesBySites, friendlyCookieError, previewOf, seedOriginsInPartition, splitPartitionedCookies, toSetDetails } from '../src/cookie-import.mjs'
 import { parseCookieFile } from '../src/cookie-parse.mjs'
 
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'cookies')
+const fixtures = join(import.meta.dirname, 'fixtures', 'cookies')
 const parse = (name) => parseCookieFile(readFileSync(join(fixtures, name)))
 
 test('toSetDetails maps a normalized cookie to the Electron set call', () => {

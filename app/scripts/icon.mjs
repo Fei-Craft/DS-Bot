@@ -9,11 +9,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { characterMarkup, MASK_ID } from '../../ds-bot/src/client/characters.js'
 import { mockKeychainArgs } from '../src/legacy.mjs'
 
-const here = fileURLToPath(import.meta.url)
+const here = import.meta.filename
 const assets = join(dirname(here), '..', 'assets')
 const ICO_SIZES = [16, 20, 24, 32, 36, 40, 48, 64, 72, 96, 128, 256]
 // The Linux hicolor set: 1024x1024 is not a registered hicolor directory, so a single large

@@ -1,9 +1,8 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
-const BUNDLED_MCP_STDIO = join(dirname(fileURLToPath(import.meta.url)), 'mcp-stdio.js')
+const BUNDLED_MCP_STDIO = join(import.meta.dirname, 'mcp-stdio.js')
 const extractedBridges = new Map()
 
 // Electron's ASAR reader does not span external CLI processes spawned by Node:
