@@ -92,6 +92,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/result',
     'on agent/disposed',
     'on agent/inbox/inserted',
+    'on agent/disposed',
     'on agent/assistant-stream',
     'on session/event',
     'effect ds-bot: lost hand-offs',
@@ -217,6 +218,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/inbox/inserted',
     'on agent/created',
     'effect ds-bot: browser plugin',
+    'effect ds-bot: browser plugins cleanup',
     'on agent/status',
     'on agent/created',
     'on agent/disposed',
@@ -293,6 +295,25 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: load state',
     'effect ds-bot: local agents',
   ])
+})
+
+test('changing workspace-write grants refreshes tools and invalidates approval reviews', async t => {
+  const { rt, call, stop } = start()
+  t.after(stop)
+  await call('state')
+  rt.save = async () => {}
+  const calls = []
+  rt.cancelApprovalReviews = filter => calls.push(['cancel', filter, rt.state.prefs.botEscalationGrant === true])
+  rt.syncScopedTools = () => calls.push(['sync', rt.state.prefs.botEscalationGrant === true])
+  rt.notifyLocalAgentToolsChanged = () => calls.push(['notify', rt.state.prefs.botEscalationGrant === true])
+  assert.equal((await call('set-prefs', { botEscalationGrant: true })).ok, true)
+  assert.deepEqual(calls.splice(0), [['cancel', {}, true], ['sync', true], ['notify', true]])
+  assert.equal((await call('set-prefs', { botEscalationGrant: true })).ok, true)
+  assert.equal((await call('set-prefs', {})).ok, true)
+  assert.equal((await call('set-prefs', { botEscalationGrant: 'yes' })).ok, false)
+  assert.deepEqual(calls, [])
+  assert.equal((await call('set-prefs', { botEscalationGrant: false })).ok, true)
+  assert.deepEqual(calls, [['cancel', {}, false], ['sync', false], ['notify', false]])
 })
 
 test('the client channel answers from the saved state', async (t) => {

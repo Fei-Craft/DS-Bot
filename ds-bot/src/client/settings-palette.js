@@ -1,7 +1,7 @@
 // What can be found in Settings, for the window's input (settings-intent.js): every page
 // and control, the Bots, group chats and models, and the match of a few words on them.
 import { modelLine, modelName } from './bot-models-page.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { shortcutsForHost } from './shortcuts-model.js'
 import { pluginText, shownPlugins } from './plugin-text.js'
 import { layoutOf } from './themes.js'

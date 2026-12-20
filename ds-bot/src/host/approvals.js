@@ -324,8 +324,11 @@ export function install(rt) {
   // Queued user input is not a user/message until the pending tool yields.
   ctx.on('session/event', (session, event) => {
     const input = event.type === 'agent/inbox/spliced' && event.data?.inserted?.some(message => ['user', REFERENCE_KIND, REPLY_KIND].includes(message.source?.kind))
-    if (!input && event.type !== 'working-directory/change' && event.type !== 'workspace-root/change') return
+    const invalidated = input || event.type === 'working-directory/change' || event.type === 'workspace-root/change'
+    const transcript = ['user/message', 'assistant/message', 'tool/result', 'tool/ptc-dispatch'].includes(event.type)
+    if (!invalidated && !transcript) return
     for (const entry of pending.values()) {
+      if (!invalidated && !entry.secondReview?.checkingContext) continue
       if (reviewSessionIds(rt, entry).includes(session.id)) entry.cancelReview()
     }
   })
@@ -558,12 +561,31 @@ export function install(rt) {
     if (parent && agent.session.header.origin === 'subagent') return followParent
     return undefined
   }
+  const settlementOwner = (agent) => {
+    const immediate = ownerNow(agent)
+    if (immediate !== followParent) return immediate
+    const sessionId = sessionOf(agent)
+    const seen = new Set([sessionId])
+    let header = agent.session.header
+    while (header?.origin === 'subagent' && header.parentSession && seen.size < 16) {
+      const id = header.parentSession
+      if (seen.has(id)) return undefined
+      seen.add(id)
+      const owner = ownerAt(sessionId, id, seen)
+      if (owner) return owner
+      const session = ctx.get?.('sessions')?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
+      header = session?.id === id ? session.header : undefined
+    }
+    return undefined
+  }
   const ownerFingerprint = owner => JSON.stringify({
     sessionId: owner?.sessionId,
     ownerSessionId: owner?.ownerSessionId,
     lineageSessionIds: owner?.lineageSessionIds ?? [],
     botId: owner?.botId,
     roomId: owner?.roomId,
+    taskId: owner?.taskId,
+    archived: owner?.archived,
   })
   // Archived/switching segments are superseded by a newer part whose user restrictions
   // `reviewContext` would not inspect, so they route directly to manual approval.
@@ -822,7 +844,9 @@ export function install(rt) {
           completionSettled = true
           resolveCompletion(terminal)
         }
-        const finalizeChain = (code, outcome = 'manual') => {
+        const finalizeChain = (code) => {
+          const outcome = code === 'superseded' ? 'superseded' : 'manual'
+          chainState.checkingContext = false
           if (!pending.has(id)) {
             chainState.finish(chainState.terminal ?? { outcome, reviewed: true, reasonCode: code })
             return
@@ -837,7 +861,7 @@ export function install(rt) {
         }
         chainState.abort = (code = 'superseded') => {
           chainReviewer.abort()
-          finalizeChain(code, code === 'superseded' ? 'superseded' : 'manual')
+          finalizeChain(code)
         }
         changed(entry)
         let chainTimer
@@ -880,7 +904,12 @@ export function install(rt) {
             return
           }
           if (verdict?.outcome === 'not-covered') return finalizeChain('grant-not-covering')
-          const currentOwner = await ownerOf(request.agent)
+          const reviewedOwner = await ownerOf(request.agent, chainReviewer.signal)
+          if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
+          chainState.checkingContext = true
+          const room = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
+          const relay = rt.sessionOfRoom?.(room)
+          const roomSeq = room?.seq
           if (JSON.stringify(await reviewContext(rt, owner, chainReviewer.signal)) !== JSON.stringify(firstDecision.context)) {
             throw reviewError('stale-context', 'The conversation changed while saving the review')
           }
@@ -893,13 +922,18 @@ export function install(rt) {
           // owner lineage and cancellation are judged at one settlement point.
           if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
           if (chainReviewer.signal.aborted || !enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
+          const currentRoom = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
+          if (rt.sessionOfRoom?.(currentRoom) !== relay || currentRoom?.seq !== roomSeq) {
+            throw reviewError('stale-context', 'The group conversation changed while saving the review')
+          }
           if (!grantEscalationEnabled()) throw reviewError('grant-expired', 'Bot-to-Bot workspace-write grants are no longer enabled')
           if (grant.grantor === owner.botId) throw reviewError('grant-expired', 'An executor cannot authorize its own request')
           const main = rt.isMain?.(grant.grantor) === true
           const admin = entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf(entry.roomId), grant.grantor) === true
           const currentRole = main ? 'main' : admin ? 'group-admin' : undefined
           if (currentRole !== grant.role) throw reviewError('grant-expired', 'The grantor no longer holds the role verified by the grant')
-          if (currentOwner === undefined || ownerFingerprint(currentOwner) !== ownerFingerprint(owner)) {
+          const currentOwner = settlementOwner(request.agent)
+          if (ownerFingerprint(reviewedOwner) !== ownerFingerprint(owner) || ownerFingerprint(currentOwner) !== ownerFingerprint(owner)) {
             throw reviewError('grant-expired', 'The executor or its session and group ownership changed')
           }
           if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
@@ -1092,11 +1126,23 @@ export function install(rt) {
   rt.groupTurnApprovalIds = (sessionId, turn) => [...pending.values()]
     .filter(entry => entry.sessionId === sessionId && entry.activityTurn === turn && entry.answer && !entry.privacy)
     .map(entry => entry.id)
+  const approvalSources = new Set()
+  const registerApprovalSource = (source) => {
+    if (!source || typeof source !== 'object') return () => {}
+    approvalSources.add(source)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      approvalSources.delete(source)
+    }
+  }
   const approvalReviewsView = () => rt.state.approvalReviews ?? []
   const waitsForApproval = (sessionId) => {
     if ([...pending.values()].some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
-    if (rt.readOnly?.() !== undefined) {
-      return readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))
+    if (rt.readOnly?.() !== undefined && readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
+    for (const source of [...approvalSources]) {
+      if (source.waitsForApproval?.(sessionId) === true) return true
     }
     return false
   }
@@ -1252,6 +1298,9 @@ export function install(rt) {
       entry.cancel()
       cancelled = true
     }
+    for (const source of [...approvalSources]) {
+      if (source.cancelApprovals?.(sessionId, turnOrOptions) === true) cancelled = true
+    }
     return cancelled
   }
   const cancelApprovalReviews = ({ botId, roomId } = {}) => {
@@ -1264,6 +1313,7 @@ export function install(rt) {
     for (const entry of Array.from(pending.values())) entry.cancel?.()
     pending.clear()
     approvalListeners.clear()
+    approvalSources.clear()
     executions.clear()
     actionScope.disable()
   }, 'ds-bot: approval review')
@@ -1376,5 +1426,5 @@ export function install(rt) {
     }
     return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.', completion: entry.secondReview.completion }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval, authorizePendingEscalation })
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, registerApprovalSource, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval, authorizePendingEscalation })
 }

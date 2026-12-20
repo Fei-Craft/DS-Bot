@@ -697,6 +697,68 @@ test('binding: a group relay rotation before settlement voids the grant', async 
   assert.equal(await outcome(result), 'rejected')
 })
 
+for (const [change, reasonCode] of [
+  ['owner', 'grant-expired'],
+  ['relay', 'stale-context'],
+  ['ledger', 'stale-context'],
+  ['transcript', 'superseded'],
+]) {
+  test(`binding: a group ${change} change during final native validation voids the grant`, { timeout: 5000 }, async t => {
+    let release
+    const held = new Promise(resolve => { release = resolve })
+    let started
+    const validating = new Promise(resolve => { started = resolve })
+    t.after(() => release())
+    const { rt, ask, waitManual, rooms, outcome, workingDirectory, agents, listeners } = setupV2(t, {
+      script: secondScript(highAllow(), covered),
+    })
+    rooms.r.seq = 1
+    const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+    const entry = await waitManual()
+    const ensure = workingDirectory.ensure
+    workingDirectory.ensure = async agent => {
+      started()
+      await held
+      return ensure(agent)
+    }
+    const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
+    assert.equal(grant.ok, true)
+    await validating
+    if (change === 'owner') rt.groupOwners.set('g', { botId: 'p', roomId: 'r' })
+    if (change === 'relay') rooms.r.sessionId = 'relay-new'
+    if (change === 'ledger') rooms.r.seq += 1
+    if (change === 'transcript') listeners.get('session/event')(agents['relay-current'].session, user('Do not run it.', 2))
+    release()
+    assert.deepEqual(await grant.completion, { outcome: change === 'transcript' ? 'superseded' : 'manual', reviewed: true, reasonCode })
+    const audit = await waitAudit(rt, entry.id)
+    assert.equal(audit.length, 1)
+    assert.equal(audit[0].reasonCode, reasonCode)
+    assert.equal(await settledOrOpen(result), 'unsettled')
+    rt.answerApproval(entry.id, 'reject')
+    assert.equal(await outcome(result), 'rejected')
+  })
+}
+
+test('binding: a grant submitted after the review permission is withdrawn audits superseded', async t => {
+  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), covered),
+  })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rooms.r.permission = 'read-only'
+  rt.cancelApprovalReviews({ roomId: 'r' })
+  const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  assert.deepEqual(await grant.completion, { outcome: 'superseded', reviewed: true, reasonCode: 'superseded' })
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'superseded')
+  assert.equal(audit[0].reasonCode, 'superseded')
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
 test('binding: a Main Bot losing the role before settlement fails closed', async t => {
   let release
   const hold = new Promise(resolve => { release = resolve })
