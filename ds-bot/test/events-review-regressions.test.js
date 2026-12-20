@@ -2063,15 +2063,20 @@ test('R4-P1-2: principalScoped API event without explicit target recovers ONLY a
   delete cleanTeam._dirs
   writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
 
-  const principalB1Only = {
-    keyId: 'key_b1_only',
-    canAccessBot: botId => botId === 'b1',
-    canAccessRoom: () => false,
-  }
-
-  // Process 1: create two matching push watches: W_ok (b1, authorized) and W_deny (b2, forbidden).
+  // Process 1: create a real persisted API token authorized ONLY for b1, and
+  // two matching push watches: W_ok (b1, authorized) and W_deny (b2, forbidden).
   const h1 = createHost(t, { home: sharedHome, workRoot })
   await h1.rt.load()
+
+  const createdTok = await h1.rt.apiEndpoint('api-token-create', {
+    name: 'Scoped CI b1-only',
+    scopes: ['event:ingest'],
+    targetScope: 'selected',
+    botIds: ['b1'],
+  })
+  const scopedKeyId = createdTok.meta.keyId
+  const principalB1Only = h1.rt.apiPrincipalByKeyId(scopedKeyId)
+  assert.ok(principalB1Only, 'live principal must resolve for created API token')
 
   const wOk = (await h1.call('events-watch-save', {
     watch: {
@@ -2103,7 +2108,7 @@ test('R4-P1-2: principalScoped API event without explicit target recovers ONLY a
       eventType: 'deploy.ready',
       eventId: 'evt-scoped-1',
       summary: 'Scoped deploy #1 (persisted snapshot)',
-    }, { keyId: 'key_b1_only', principal: principalB1Only }),
+    }, { keyId: scopedKeyId, principal: principalB1Only }),
     /Simulated crash/,
   )
   h1.rt.events.router.executeDeliveryPlan = origExecute
@@ -2115,8 +2120,8 @@ test('R4-P1-2: principalScoped API event without explicit target recovers ONLY a
     trust: 'external_untrusted',
     eventType: 'deploy.ready',
     summary: 'Legacy scoped deploy #2 (no snapshot)',
-    dedupeKey: `api:${JSON.stringify(['key_b1_only', 'ci-scoped', 'evt-scoped-legacy-2'])}`,
-    meta: { keyId: 'key_b1_only', principalScoped: true },
+    dedupeKey: `api:${JSON.stringify([scopedKeyId, 'ci-scoped', 'evt-scoped-legacy-2'])}`,
+    meta: { keyId: scopedKeyId, principalScoped: true },
   })
 
   assert.equal(h1.followups.length, 0, 'neither event delivered before crash')
@@ -2138,12 +2143,13 @@ test('R4-P1-2: principalScoped API event without explicit target recovers ONLY a
   assert.equal(legacyAfterCold.decisions.length, 0, 'legacy principalScoped event without snapshot must NOT get permanent no_match')
 
   // Authorized producer sends an idempotent retry for the legacy event -> MUST succeed and deliver ONLY to b1!
+  const principalB1Live = h2.rt.apiPrincipalByKeyId(scopedKeyId)
   const legacyRetry = await h2.rt.eventsIngest({
     sourceId: 'ci-scoped',
     eventType: 'deploy.ready',
     eventId: 'evt-scoped-legacy-2',
     summary: 'Legacy scoped deploy #2 (no snapshot)',
-  }, { keyId: 'key_b1_only', principal: principalB1Only })
+  }, { keyId: scopedKeyId, principal: principalB1Live })
   assert.equal(legacyRetry.status, 'accepted')
   assert.equal(legacyRetry.recovered, true)
   assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 2, 'authorized retry must recover legacy event to b1')
@@ -2163,7 +2169,7 @@ test('R4-P1-2: principalScoped API event without explicit target recovers ONLY a
       eventType: 'deploy.ready',
       eventId: 'evt-scoped-retarget-3',
       summary: 'Scoped deploy #3 (retarget guard)',
-    }, { keyId: 'key_b1_only', principal: principalB1Only }),
+    }, { keyId: scopedKeyId, principal: principalB1Live }),
     /Crash before dispatch/,
   )
   h2.rt.events.router.executeDeliveryPlan = origExecute2
@@ -3286,4 +3292,373 @@ test('R8-P2-1: POST /v1/events dryRun=true does not poison idempotency dedupeKey
   assert.equal(retryRes.status, 'duplicate')
   assert.equal(retryRes.ledgerEventId, realRes.ledgerEventId)
   assert.equal(h.followups.length, 1)
+})
+
+// =============================================================================
+// R9-P1-1: Cold recovery re-verifies live API principal authorization by keyId
+// across orphan deliveryPlans, staged `planned`, and unaccepted `immediate` retries
+// =============================================================================
+test('R9-P1-1: Cold recovery re-verifies live API token auth by keyId across orphan, planned, and unaccepted immediate retries', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-reauth-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-reauth-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  // Token A: will be revoked before cold recovery (orphan + immediate unaccepted + immediate already-accepted)
+  const tokRevoked = await h1.rt.apiEndpoint('api-token-create', {
+    name: 'Revocable CI Token',
+    scopes: ['event:ingest'],
+    targetScope: 'selected',
+    botIds: ['b1', 'b2'],
+  })
+  const revokedKeyId = tokRevoked.meta.keyId
+  const revokedPrincipal = h1.rt.apiPrincipalByKeyId(revokedKeyId)
+
+  // Token B: will be narrowed from [b1, b2] to [b2] only before cold recovery (staged `planned` fan-out)
+  const tokNarrowed = await h1.rt.apiEndpoint('api-token-create', {
+    name: 'Narrowable CI Token',
+    scopes: ['event:ingest'],
+    targetScope: 'selected',
+    botIds: ['b1', 'b2'],
+  })
+  const narrowedKeyId = tokNarrowed.meta.keyId
+  assert.ok(h1.rt.apiPrincipalByKeyId(narrowedKeyId), 'live principal must resolve for narrowed token')
+
+  const wB1 = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Push watch B1',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ci-reauth' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wB2 = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Push watch B2',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ci-reauth' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // 1) Orphan deliveryPlan recorded under Token A, then crash before dispatch
+  const origExec = h1.rt.events.router.executeDeliveryPlan
+  h1.rt.events.router.executeDeliveryPlan = async () => {
+    const err = new Error('Crash after orphan append')
+    err.code = 'ELOCKLOST'
+    throw err
+  }
+  await assert.rejects(
+    () => h1.rt.eventsIngest({
+      sourceId: 'ci-reauth',
+      eventType: 'deploy.orphan',
+      eventId: 'ev-reauth-orphan',
+      summary: 'Orphan under soon-revoked token',
+      botId: 'b1',
+    }, { keyId: revokedKeyId, principal: revokedPrincipal }),
+    /Crash after orphan append/,
+  )
+  h1.rt.events.router.executeDeliveryPlan = origExec
+
+  // 2) Staged `planned` multi-target fan-out under Token B (narrowed from [b1,b2] -> [b2] before restart)
+  const evPlanned = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'ci-reauth', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.planned',
+    summary: 'Planned fan-out under soon-narrowed token',
+    meta: { keyId: narrowedKeyId, principalScoped: true },
+    deliveryPlan: [
+      {
+        deliveryKey: h1.rt.events.router.deliveryKeyOf('ev_planned_narrow', wB1.id, 'bot:b1'),
+        watchId: wB1.id,
+        watchVersion: wB1.version,
+        target: { kind: 'bot', botId: 'b1' },
+        targetKey: 'bot:b1',
+        mode: 'wake',
+        isVirtual: false,
+      },
+      {
+        deliveryKey: h1.rt.events.router.deliveryKeyOf('ev_planned_narrow', wB2.id, 'bot:b2'),
+        watchId: wB2.id,
+        watchVersion: wB2.version,
+        target: { kind: 'bot', botId: 'b2' },
+        targetKey: 'bot:b2',
+        mode: 'wake',
+        isVirtual: false,
+      },
+    ],
+    id: 'ev_planned_narrow',
+  })
+  h1.rt.events.router.stagePlannedDeliveries(evPlanned, evPlanned.deliveryPlan)
+
+  // 3) Pending `immediate` unaccepted retry under Token A (must be denied without delivery after revoke!)
+  const evImmUnaccepted = await h1.rt.events.ledger.recordEvent({
+    id: 'ev_imm_unaccepted',
+    source: { kind: 'api', id: 'ci-reauth', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.imm',
+    summary: 'Immediate unaccepted retry under soon-revoked token',
+    meta: { keyId: revokedKeyId, principalScoped: true },
+  })
+  // 4) Pending `immediate` ALREADY accepted before crash under Token A (must reconcile accepted, never redeliver!)
+  const evImmAccepted = await h1.rt.events.ledger.recordEvent({
+    id: 'ev_imm_accepted',
+    source: { kind: 'api', id: 'ci-reauth', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.imm_acc',
+    summary: 'Immediate already-accepted under soon-revoked token',
+    meta: { keyId: revokedKeyId, principalScoped: true },
+  })
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  const existingPending = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  existingPending.push(
+    {
+      kind: 'immediate',
+      deliveryKey: h1.rt.events.router.deliveryKeyOf(evImmUnaccepted.id, wB1.id, 'bot:b1'),
+      eventId: evImmUnaccepted.id,
+      watchId: wB1.id,
+      watchVersion: wB1.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+      event: evImmUnaccepted,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    {
+      kind: 'immediate',
+      deliveryKey: h1.rt.events.router.deliveryKeyOf(evImmAccepted.id, wB1.id, 'bot:b1'),
+      eventId: evImmAccepted.id,
+      watchId: wB1.id,
+      watchVersion: wB1.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+      targetAccepted: { outcome: 'delivered', sessionId: 'b1' },
+      event: evImmAccepted,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+  )
+  writeFileSync(pendingPath, JSON.stringify(existingPending, null, 2))
+
+  // Revoke Token A and narrow Token B to only `b2` BEFORE cold restart!
+  await h1.rt.apiEndpoint('api-token-revoke', { keyId: revokedKeyId })
+  await h1.rt.apiEndpoint('api-token-update', { keyId: narrowedKeyId, botIds: ['b2'] })
+  await h1.dispose()
+
+  // Cold restart + recovery
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  // Revoked token A MUST deliver 0 times to b1; narrowed token B MUST deliver ONLY to b2 (never b1)!
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 0, 'revoked and narrowed tokens must NEVER deliver to b1 on cold recovery')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 1, 'narrowed token must still recover its still-authorized b2 target')
+  assert.match(h2.followups[0].msg.content[0].text, /Planned fan-out under soon-narrowed token/)
+
+  // Verify terminal ledger decisions on every entry and zero remaining pending deliveries
+  const plannedAfter = h2.rt.events.ledger.readEvent('ev_planned_narrow')
+  assert.ok(plannedAfter.decisions.some(d => d.watchId === wB1.id && d.outcome === 'denied_source_scope'), 'narrowed b1 planned entry must record denied_source_scope')
+  assert.ok(plannedAfter.decisions.some(d => d.watchId === wB2.id && d.outcome === 'delivered'), 'still-authorized b2 planned entry must deliver')
+
+  const unaccAfter = h2.rt.events.ledger.readEvent('ev_imm_unaccepted')
+  assert.ok(unaccAfter.decisions.some(d => d.outcome === 'denied_source_scope'), 'unaccepted immediate retry for revoked token must record denied_source_scope')
+
+  const accAfter = h2.rt.events.ledger.readEvent('ev_imm_accepted')
+  assert.ok(accAfter.decisions.some(d => d.outcome === 'delivered' && d.deduplicated === true), 'already-accepted immediate entry must reconcile delivered without redelivering')
+
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0, 'all pending entries must be finalized and pruned')
+})
+
+// =============================================================================
+// R9-P1-2: Recovery queue must never starve behind >200 older unrecoverable
+// legacy principalScoped events
+// =============================================================================
+test('R9-P1-2: Orphan recovery queue excludes unrecoverable legacy principalScoped entries before limit and never starves newer events', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-starve-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-starve-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  const watch = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Recoverable push watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ci-newer' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Seed 210 older legacy `principalScoped: true` events WITHOUT deliveryPlan/watchId/target
+  const baseTime = Date.now() - 100_000
+  const legacyIds = []
+  for (let i = 0; i < 210; i += 1) {
+    const rec = await h1.rt.events.ledger.recordEvent({
+      source: { kind: 'api', id: 'legacy-src', name: 'Legacy' },
+      trust: 'external_untrusted',
+      eventType: 'legacy.unscoped',
+      summary: `Old legacy scoped #${i}`,
+      createdAt: baseTime + i,
+      meta: { keyId: 'k_old', principalScoped: true },
+    }, { nowMs: baseTime + i })
+    legacyIds.push(rec.id)
+  }
+
+  // Seed 2 newer recoverable events AFTER the 210 legacy records
+  for (let j = 1; j <= 2; j += 1) {
+    const evId = `ev_newer_${j}`
+    await h1.rt.events.ledger.recordEvent({
+      id: evId,
+      source: { kind: 'push', id: 'ci-newer', name: 'CI Newer' },
+      trust: 'external_untrusted',
+      eventType: 'build.ready',
+      summary: `Newer recoverable event #${j}`,
+      createdAt: baseTime + 500 + j,
+      deliveryPlan: [{
+        deliveryKey: h1.rt.events.router.deliveryKeyOf(evId, watch.id, 'bot:b1'),
+        watchId: watch.id,
+        watchVersion: watch.version,
+        target: { kind: 'bot', botId: 'b1' },
+        targetKey: 'bot:b1',
+        mode: 'wake',
+        isVirtual: false,
+      }],
+    }, { nowMs: baseTime + 500 + j })
+  }
+  await h1.dispose()
+
+  // Cold restart + recoverPending: MUST recover BOTH newer events despite 210 older skipped legacy entries!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 2, 'both newer events must recover without starvation behind 210 legacy entries')
+  assert.match(h2.followups[0].msg.content[0].text, /Newer recoverable event #1/)
+  assert.match(h2.followups[1].msg.content[0].text, /Newer recoverable event #2/)
+  // Legacy entries still must not be poisoned with permanent `no_match`
+  assert.equal(h2.rt.events.ledger.readEvent(legacyIds[0]).decisions.length, 0)
+})
+
+// =============================================================================
+// R9-P2-1 & R9-P2-2: Group Task Board `task_change` emits on task deletion and
+// tracks real actor (admin/user cancelling another member's task) + causal chain
+// =============================================================================
+test('R9-P2-1/P2-2: room task_change tracks real actor (not owner) for ignoreSelf/causalChain and emits on task deletion', async (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r9-task-'))
+  t.after(() => rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const seed = makeBaseTeam(workRoot)
+  // Make b2 the admin of r1 so b2 can cancel b1's task!
+  seed.rooms.r1.admin = 'b2'
+  const h = createHost(t, { workRoot, seed })
+  await h.rt.load()
+
+  // Owner b1 watches room r1 for task_change with default ignoreSelf: true
+  const ownerWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Owner b1 task watch',
+      kind: 'room',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { roomId: 'r1', events: ['task_change'], ignoreSelf: true, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  // Admin b2 also watches room r1 for task_change with default ignoreSelf: true
+  const adminWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Admin b2 task watch',
+      kind: 'room',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { roomId: 'r1', events: ['task_change'], ignoreSelf: true, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const waitUntil = async (pred, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs
+    while (!pred() && Date.now() < deadline) await delay(10)
+  }
+
+  const groupTaskTool = h.rt.teamTools.find(item => item?.name === 'group_task')
+  assert.ok(groupTaskTool)
+
+  // 1) b1 opens its own task -> b1 suppressed by ignoreSelf, b2 receives it
+  await groupTaskTool.execute({ action: 'open', goal: 'Ship event recovery' }, { agent: { id: 'g_b1' } })
+  const task1 = Object.values(h.rt.state.rooms.r1.tasks).find(x => x.goal === 'Ship event recovery')
+  assert.ok(task1)
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b2').length >= 1)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0, 'b1 opening own task must be suppressed by ignoreSelf')
+
+  // 2) Admin b2 cancels b1's task while running inside a watch causal chain ->
+  //    b1 MUST be notified (actor is b2, NOT b1!), b2 is suppressed, AND causalChain propagates from b2 (NOT owner b1)!
+  const b2CountBefore = h.followups.filter(f => f.sessionId === 'b2').length
+  await h.runPreStep('g_b1', [{
+    role: 'user',
+    content: [{ type: 'text', text: 'Owner unrelated watch' }],
+    source: { kind: 'bot', role: 'event', watchId: 'w_owner_unrelated', causalChain: { hopCount: 1, watchIds: ['w_owner_unrelated'], botIds: ['b1'], roomIds: ['r1'] } },
+  }])
+  await h.runPreStep('g_b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: 'Triggered upstream watch' }],
+    source: { kind: 'bot', role: 'event', watchId: 'w_upstream', causalChain: { hopCount: 1, watchIds: ['w_upstream'], botIds: ['b2'], roomIds: ['r1'] } },
+  }])
+  await groupTaskTool.execute(
+    { action: 'cancel', id: task1.id, reason: 'Superseded by new plan' },
+    { agent: { id: 'g_b2' } },
+  )
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b1').length >= 1)
+  await delay(40)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 1, 'owner b1 must NOT be suppressed when admin b2 cancels b1 task')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, b2CountBefore, 'admin b2 must be suppressed by ignoreSelf on own cancel')
+  const cancelEv = h.rt.events.ledger.listEvents({ watchId: ownerWatch.id, eventType: 'room.task_change' })[0]
+  assert.equal(cancelEv.payload.botId, 'b1')
+  assert.equal(cancelEv.payload.actorId, 'b2')
+  assert.equal(cancelEv.payload.status, 'cancelled')
+  assert.equal(cancelEv.payload.prevStatus, 'active')
+  assert.ok(cancelEv.causalChain?.watchIds?.includes('w_upstream'), 'causal chain must propagate from real actor b2')
+  assert.ok(!cancelEv.causalChain?.watchIds?.includes('w_owner_unrelated'), 'causal chain must NOT inherit unrelated chain from task owner b1')
+  assert.match(cancelEv.body, /Actor: Builder \(b2\)/)
+
+  // 3) b1 opens a second task, then the User cancels it from the overview panel -> b1 MUST be notified with actorId='user'
+  await groupTaskTool.execute({ action: 'open', goal: 'User-cancelled task' }, { agent: { id: 'g_b1' } })
+  const task2 = Object.values(h.rt.state.rooms.r1.tasks).find(x => x.goal === 'User-cancelled task')
+  assert.ok(task2)
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b2').length >= b2CountBefore + 1)
+  const cancelRes = h.rt.taskCancel('r1', task2.id)
+  assert.ok(cancelRes.task)
+  await h.rt.save()
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b1').length >= 2)
+  const userCancelEv = h.rt.events.ledger.listEvents({ watchId: ownerWatch.id, eventType: 'room.task_change' })[0]
+  assert.equal(userCancelEv.payload.actorId, 'user')
+  assert.equal(userCancelEv.payload.status, 'cancelled')
+
+  // 4) Deleting a task directly from room.tasks + rt.save() MUST emit room.task_change with status='deleted'!
+  delete h.rt.state.rooms.r1.tasks[task1.id]
+  await h.rt.save()
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b1').length >= 3)
+  const delEv = h.rt.events.ledger.listEvents({ watchId: ownerWatch.id, eventType: 'room.task_change' })[0]
+  assert.equal(delEv.payload.taskId, task1.id)
+  assert.equal(delEv.payload.status, 'deleted')
+  assert.equal(delEv.payload.prevStatus, 'cancelled')
+  assert.equal(delEv.payload.deleted, true)
+  assert.match(delEv.summary, /deleted/)
+  assert.ok(adminWatch.id)
 })

@@ -81,6 +81,8 @@ export interface HostRuntime {
   /** @owner src/host/api/index.js */
   apiEndpoint: any
   /** @owner src/host/api/index.js */
+  apiPrincipalByKeyId: any
+  /** @owner src/host/api/index.js */
   apiReconcile: any
   /** @owner src/host/mobile.js */
   apiVersion: any

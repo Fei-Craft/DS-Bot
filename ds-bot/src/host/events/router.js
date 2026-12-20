@@ -2343,6 +2343,33 @@ export function createEventRouter(rt, eventLedger, {
     quietTimer.unref?.()
   }
 
+  // Re-verifies live API token authorization (existence, revocation, pause, expiry,
+  // `event:ingest` scope, and current target whitelist / Bot privacy) during cold
+  // restart recovery and deferred/coalesced delivery retries.
+  function createRecoveryAccessChecker(ev) {
+    if (ev?.meta?.principalScoped !== true) return undefined
+    if (typeof rt.apiPrincipalByKeyId !== 'function') return undefined
+    const keyId = typeof ev?.meta?.keyId === 'string' ? ev.meta.keyId.trim() : ''
+    if (!keyId) return () => false
+    return (target) => {
+      if (!target) return true
+      const livePrincipal = rt.apiPrincipalByKeyId(keyId)
+      if (!livePrincipal) return false
+      if (typeof livePrincipal.hasScope === 'function' && !livePrincipal.hasScope('event:ingest')) {
+        return false
+      }
+      if (target.kind === 'bot') {
+        return typeof livePrincipal.canAccessBot === 'function' ? livePrincipal.canAccessBot(target.botId) === true : false
+      }
+      if (target.kind === 'room') {
+        if (typeof livePrincipal.canAccessRoom === 'function') return livePrincipal.canAccessRoom(target.roomId) === true
+        if (typeof livePrincipal.canAccessGroup === 'function') return livePrincipal.canAccessGroup(target.roomId) === true
+        return false
+      }
+      return true
+    }
+  }
+
   async function drainDeferred(nowMs = Date.now(), { token: explicitToken } = {}) {
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token) || deferredQueue.size === 0) return 0
@@ -2384,6 +2411,39 @@ export function createEventRouter(rt, eventLedger, {
       }
       for (const item of byEntity.values()) {
         if (!isTokenValid(token)) break
+        const recoveryAccess = createRecoveryAccessChecker(item.event)
+        if (typeof recoveryAccess === 'function' && watch.target && !recoveryAccess(watch.target)) {
+          await eventLedger.recordDecision({
+            eventId: item.event.id,
+            deliveryKey: item.deliveryKey,
+            watchId: watch.id,
+            subId: watch.id,
+            outcome: 'denied_source_scope',
+            reason: 'Principal is no longer authorized to deliver to this target',
+            target: watch.target,
+          }, { privateBotId: item.privateBotId, nowMs })
+          for (const prevItem of item.folded ?? []) {
+            if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
+              eventId: prevItem.eventId,
+              watchId: watch.id,
+              targetKey: targetKey(watch.target),
+              privateBotId: prevItem.privateBotId,
+              nowMs,
+            })) {
+              await eventLedger.recordDecision({
+                eventId: prevItem.eventId,
+                deliveryKey: prevItem.deliveryKey,
+                watchId: watch.id,
+                subId: watch.id,
+                outcome: 'denied_source_scope',
+                reason: 'Principal is no longer authorized to deliver to this target',
+                target: watch.target,
+              }, { privateBotId: prevItem.privateBotId, nowMs })
+            }
+          }
+          removePendingKeys(item.deliveryKeys, token)
+          continue
+        }
         const res = await deliverNow(item.event, watch, {
           privateBotId: item.privateBotId,
           expectedVersion: item.watchVersion,
@@ -2463,6 +2523,40 @@ export function createEventRouter(rt, eventLedger, {
       }
       removePending(entry.deliveryKey, token)
       return { outcome: 'skipped_stale_watch', skipped: true }
+    }
+    const recoveryAccess = createRecoveryAccessChecker(entry.latestEvent)
+    if (typeof recoveryAccess === 'function' && liveWatch.target && !recoveryAccess(liveWatch.target)) {
+      await eventLedger.recordDecision({
+        eventId: entry.latestEvent.id,
+        deliveryKey: entry.deliveryKey,
+        watchId: entry.watchId,
+        subId: entry.watchId,
+        outcome: 'denied_source_scope',
+        reason: 'Principal is no longer authorized to deliver to this target',
+        target: liveWatch.target,
+      }, { privateBotId: entry.privateBotId, nowMs })
+      for (const prevItem of entry.folded ?? []) {
+        if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
+          eventId: prevItem.eventId,
+          watchId: entry.watchId,
+          targetKey: targetKey(liveWatch.target),
+          privateBotId: prevItem.privateBotId ?? undefined,
+          nowMs,
+        })) {
+          await eventLedger.recordDecision({
+            eventId: prevItem.eventId,
+            deliveryKey: prevItem.deliveryKey,
+            watchId: entry.watchId,
+            subId: entry.watchId,
+            outcome: 'denied_source_scope',
+            reason: 'Principal is no longer authorized to deliver to this target',
+            target: liveWatch.target,
+          }, { privateBotId: prevItem.privateBotId ?? undefined, nowMs })
+        }
+      }
+      finalizeClaimedOneShotIfMatches(entry.watchId, entry.deliveryKey, { nowMs, token })
+      removePending(entry.deliveryKey, token)
+      return { outcome: 'denied_source_scope', denied: true, targetKey: targetKey(liveWatch.target) }
     }
     const res = await deliverNow(entry.latestEvent, liveWatch, {
       privateBotId: entry.privateBotId,
@@ -3250,101 +3344,134 @@ export function createEventRouter(rt, eventLedger, {
     if (!isTokenValid(activeToken)) return { recovered, pruned }
 
     const pendingCoveredKeys = new Set()
+    const pendingEventIds = new Set()
     for (const p of pendingDeliveries) {
       if (p.deliveryKey) pendingCoveredKeys.add(p.deliveryKey)
+      if (p.eventId) pendingEventIds.add(p.eventId)
       if (Array.isArray(p.foldedDeliveryKeys)) {
         for (const fk of p.foldedDeliveryKeys) pendingCoveredKeys.add(fk)
       }
     }
 
-    // Phase 1: Recover incomplete/orphaned ledger events per-target (P1-1 & P1-2)
+    // Phase 1: Recover incomplete/orphaned ledger events per-target (P1-1 & P1-2),
+    // excluding already-covered pending keys and unrecoverable legacy principalScoped
+    // records BEFORE batching and paginating across batches so older skipped entries
+    // can never starve newer recoverable events.
     const privateBotIds = Object.values(rt.state?.bots ?? {})
       .filter(b => b?.private === true && b.id)
       .map(b => b.id)
-    const orphans = eventLedger.findOrphanedEventsAsync
-      ? await eventLedger.findOrphanedEventsAsync({ privateBotIds, nowMs })
-      : (eventLedger.findOrphanedEvents?.({ privateBotIds, nowMs }) ?? [])
-    if (!isTokenValid(activeToken)) return { recovered, pruned }
-    for (const ev of orphans) {
-      if (!isTokenValid(activeToken)) break
-      const evPrivateBotId = ev.privateBotId ?? undefined
+    const ORPHAN_PAGE_LIMIT = 200
+    const processedOrphanIds = new Set()
+    while (isTokenValid(activeToken)) {
+      const scanOpts = {
+        privateBotIds,
+        nowMs,
+        limit: ORPHAN_PAGE_LIMIT,
+        excludeEventIds: processedOrphanIds,
+        excludeDeliveryKeys: pendingCoveredKeys,
+        excludeLegacyEventIds: pendingEventIds,
+        skipUnrecoverableLegacy: true,
+      }
+      const orphans = eventLedger.findOrphanedEventsAsync
+        ? await eventLedger.findOrphanedEventsAsync(scanOpts)
+        : (eventLedger.findOrphanedEvents?.(scanOpts) ?? [])
+      if (!isTokenValid(activeToken) || orphans.length === 0) break
 
-      if (Array.isArray(ev.deliveryPlan)) {
-        if (ev.deliveryPlan.length === 0) {
-          if (!eventLedger.hasAnyTerminalDecision?.(ev.id, { privateBotId: evPrivateBotId, nowMs })) {
-            await eventLedger.recordDecision({
+      for (const ev of orphans) {
+        if (!isTokenValid(activeToken)) break
+        processedOrphanIds.add(ev.id)
+        const evPrivateBotId = ev.privateBotId ?? undefined
+        const recoveryAccess = createRecoveryAccessChecker(ev)
+
+        if (Array.isArray(ev.deliveryPlan)) {
+          if (ev.deliveryPlan.length === 0) {
+            if (!eventLedger.hasAnyTerminalDecision?.(ev.id, { privateBotId: evPrivateBotId, nowMs })) {
+              await eventLedger.recordDecision({
+                eventId: ev.id,
+                outcome: 'no_match',
+              }, { privateBotId: evPrivateBotId, nowMs })
+            }
+            continue
+          }
+          const remaining = ev.deliveryPlan.filter((entry) => {
+            if (!entry?.deliveryKey) return false
+            if (pendingCoveredKeys.has(entry.deliveryKey)) return false
+            return !eventLedger.hasTerminalDecision?.(entry.deliveryKey, {
               eventId: ev.id,
-              outcome: 'no_match',
-            }, { privateBotId: evPrivateBotId, nowMs })
+              watchId: entry.watchId,
+              targetKey: entry.targetKey,
+              privateBotId: entry.privateBotId ?? evPrivateBotId,
+              nowMs,
+            })
+          })
+          if (remaining.length === 0) continue
+          const results = await executeDeliveryPlan(ev, remaining, {
+            nowMs,
+            token: activeToken,
+            canAccessTarget: recoveryAccess,
+            privateBotId: evPrivateBotId,
+            recordNoMatchIfEmpty: false,
+          })
+          for (const entry of remaining) pendingCoveredKeys.add(entry.deliveryKey)
+          for (const res of results) {
+            if (res?.outcome && !res.skipped) recovered += 1
           }
           continue
         }
-        const remaining = ev.deliveryPlan.filter((entry) => {
-          if (!entry?.deliveryKey) return false
-          if (pendingCoveredKeys.has(entry.deliveryKey)) return false
-          return !eventLedger.hasTerminalDecision?.(entry.deliveryKey, {
-            eventId: ev.id,
-            watchId: entry.watchId,
-            targetKey: entry.targetKey,
-            privateBotId: entry.privateBotId ?? evPrivateBotId,
+
+        // Legacy ledger event without a persisted deliveryPlan:
+        if (pendingEventIds.has(ev.id) || pendingDeliveries.some(p => p.eventId === ev.id)) continue
+        // Legacy `principalScoped` event without an authorized target snapshot and without an
+        // explicit watchId/target: do NOT write a permanent `no_match` that blocks an authorized
+        // producer's idempotent retry (P1-2).
+        if (ev.meta?.principalScoped === true && !ev.watchId && !ev.target) {
+          continue
+        }
+
+        const legacyWatch = ev.watchId ? watches.find(w => w.id === ev.watchId) : undefined
+        const legacyEligibleWatch = legacyWatch && legacyWatch.enabled && legacyWatch.status === 'active'
+          && canWatchReceiveEvent(rt, legacyWatch, ev).allowed
+          ? legacyWatch
+          : undefined
+        const legacyAccessCheck = ev.meta?.principalScoped === true
+          ? (t => Boolean(ev.target && targetKey(t) === targetKey(ev.target)) && (!recoveryAccess || recoveryAccess(t)))
+          : recoveryAccess
+        const legacyPlan = planEventDeliveries(ev, {
+          watch: legacyEligibleWatch,
+          directTarget: !ev.watchId && ev.target ? ev.target : null,
+          canAccessTarget: legacyAccessCheck,
+          privateBotId: evPrivateBotId,
+          expectedVersion: legacyEligibleWatch?.version,
+        })
+        if (legacyPlan.length > 0) {
+          const results = await executeDeliveryPlan(ev, legacyPlan, {
             nowMs,
+            token: activeToken,
+            canAccessTarget: legacyAccessCheck,
+            privateBotId: evPrivateBotId,
+            recordNoMatchIfEmpty: false,
           })
-        })
-        if (remaining.length === 0) continue
-        const results = await executeDeliveryPlan(ev, remaining, {
-          nowMs,
-          token: activeToken,
-          privateBotId: evPrivateBotId,
-          recordNoMatchIfEmpty: false,
-        })
-        for (const entry of remaining) pendingCoveredKeys.add(entry.deliveryKey)
-        for (const res of results) {
-          if (res?.outcome && !res.skipped) recovered += 1
+          for (const entry of legacyPlan) pendingCoveredKeys.add(entry.deliveryKey)
+          for (const res of results) {
+            if (res?.outcome && !res.skipped) recovered += 1
+          }
+        } else {
+          const deniedByPrincipal = Boolean(
+            typeof recoveryAccess === 'function'
+            && ev.target
+            && !recoveryAccess(ev.target),
+          )
+          await eventLedger.recordDecision({
+            eventId: ev.id,
+            ...(ev.watchId ? { watchId: ev.watchId, subId: ev.watchId } : {}),
+            outcome: deniedByPrincipal ? 'denied_source_scope' : 'no_match',
+            ...(deniedByPrincipal ? { reason: 'Principal is no longer authorized to deliver to this target', target: ev.target } : {}),
+          }, { privateBotId: evPrivateBotId, nowMs })
         }
-        continue
       }
-
-      // Legacy ledger event without a persisted deliveryPlan:
-      if (pendingDeliveries.some(p => p.eventId === ev.id)) continue
-      // Legacy `principalScoped` event without an authorized target snapshot and without an
-      // explicit watchId/target: do NOT write a permanent `no_match` that blocks an authorized
-      // producer's idempotent retry (P1-2).
-      if (ev.meta?.principalScoped === true && !ev.watchId && !ev.target) {
-        continue
-      }
-
-      const legacyWatch = ev.watchId ? watches.find(w => w.id === ev.watchId) : undefined
-      const legacyEligibleWatch = legacyWatch && legacyWatch.enabled && legacyWatch.status === 'active'
-        && canWatchReceiveEvent(rt, legacyWatch, ev).allowed
-        ? legacyWatch
-        : undefined
-      const legacyPlan = planEventDeliveries(ev, {
-        watch: legacyEligibleWatch,
-        directTarget: !ev.watchId && ev.target ? ev.target : null,
-        canAccessTarget: ev.meta?.principalScoped === true
-          ? (t => Boolean(ev.target && targetKey(t) === targetKey(ev.target)))
-          : undefined,
-        privateBotId: evPrivateBotId,
-        expectedVersion: legacyEligibleWatch?.version,
-      })
-      if (legacyPlan.length > 0) {
-        const results = await executeDeliveryPlan(ev, legacyPlan, {
-          nowMs,
-          token: activeToken,
-          privateBotId: evPrivateBotId,
-          recordNoMatchIfEmpty: false,
-        })
-        for (const entry of legacyPlan) pendingCoveredKeys.add(entry.deliveryKey)
-        for (const res of results) {
-          if (res?.outcome && !res.skipped) recovered += 1
-        }
-      } else {
-        await eventLedger.recordDecision({
-          eventId: ev.id,
-          outcome: 'no_match',
-        }, { privateBotId: evPrivateBotId, nowMs })
-      }
+      if (orphans.length < ORPHAN_PAGE_LIMIT) break
     }
+    if (!isTokenValid(activeToken)) return { recovered, pruned }
 
     // Phase 2: Replay or re-arm durable pending-deliveries entries
     for (const item of pendingDeliveries.slice()) {
@@ -3366,7 +3493,12 @@ export function createEventRouter(rt, eventLedger, {
       }
 
       if (item.kind === 'planned') {
-        const res = await dispatchPlanEntry(item.event, item, { nowMs, token: activeToken })
+        const recoveryAccess = createRecoveryAccessChecker(item.event)
+        const res = await dispatchPlanEntry(item.event, item, {
+          nowMs,
+          token: activeToken,
+          canAccessTarget: recoveryAccess,
+        })
         if (res?.outcome && !res.skipped) recovered += 1
         else if (res?.skipped) pruned += 1
       } else if (item.kind === 'immediate') {
@@ -3402,6 +3534,42 @@ export function createEventRouter(rt, eventLedger, {
             outcome: reconciled?.outcome ?? 'skipped_stale_watch',
             ...(reconciled ? { deduplicated: true, ...(reconciled.sessionId ? { sessionId: reconciled.sessionId } : {}) } : { reason: 'Watch deleted before pending delivery recovery' }),
           }, { privateBotId: item.privateBotId ?? undefined, nowMs })
+          removePending(item.deliveryKey, activeToken)
+          pruned += 1
+          continue
+        }
+        const recoveryAccess = createRecoveryAccessChecker(item.event)
+        if (typeof recoveryAccess === 'function' && targetWatch.target && !recoveryAccess(targetWatch.target)) {
+          // If the target already accepted this delivery before the crash, reconcile
+          // that terminal outcome without redelivering; otherwise deny retries now that
+          // the API principal is revoked or narrowed.
+          let reconciled = item.targetAccepted ?? null
+          if (!reconciled && contextReceivedKeys.has(item.deliveryKey)) {
+            reconciled = { outcome: 'context_queued' }
+          } else if (!reconciled && notifyReceivedKeys.has(item.deliveryKey)) {
+            reconciled = { outcome: 'notified' }
+          } else if (!reconciled) {
+            try {
+              reconciled = await checkTargetAlreadyAccepted(targetWatch, item.deliveryKey, {
+                attemptedSessionIds: item.attemptedSessionIds,
+              })
+            } catch {
+              // Treat probe failure as not yet accepted so revoked principal is fail-closed.
+            }
+          }
+          await eventLedger.recordDecision({
+            eventId: item.eventId,
+            deliveryKey: item.deliveryKey,
+            watchId: item.watchId,
+            subId: item.watchId,
+            outcome: reconciled?.outcome ?? 'denied_source_scope',
+            ...(reconciled
+              ? { deduplicated: true, ...(reconciled.sessionId ? { sessionId: reconciled.sessionId } : {}) }
+              : { reason: 'Principal is no longer authorized to deliver to this target', target: targetWatch.target }),
+          }, { privateBotId: item.privateBotId ?? undefined, nowMs })
+          if (!item.isVirtual) {
+            finalizeClaimedOneShotIfMatches(item.watchId, item.deliveryKey, { nowMs, token: activeToken })
+          }
           removePending(item.deliveryKey, activeToken)
           pruned += 1
           continue

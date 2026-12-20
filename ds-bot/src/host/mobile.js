@@ -521,7 +521,7 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         const actorTrusted = typeof source.actorTrusted === 'boolean'
           ? source.actorTrusted
           : (typeof nestedSrc?.actorTrusted === 'boolean' ? nestedSrc.actorTrusted : undefined)
-        const eventType = strField(source.eventType) ?? strField(env?.eventType)
+        const eventType = vaultLocked ? undefined : (strField(source.eventType) ?? strField(env?.eventType))
         const trust = strField(source.trust) ?? strField(env?.trust)
         const title = vaultLocked ? undefined : (strField(source.title) ?? strField(env?.title))
         const summary = vaultLocked ? undefined : (strField(source.summary) ?? strField(env?.summary))

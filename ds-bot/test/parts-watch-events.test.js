@@ -408,5 +408,80 @@ test('mobile.js roomItems projects non-silent watch-event rows, hides silent/def
   assert.equal(lockedRow.watchName, undefined, 'locked vault must omit watchName')
   assert.equal(lockedRow.sourceName, undefined, 'locked vault must omit sourceName')
   assert.equal(lockedRow.actor, undefined, 'locked vault must omit actor')
+  assert.equal(lockedRow.eventType, undefined, 'locked vault must omit externally controllable eventType')
   assert.equal(lockedRow.turn, 4)
+})
+
+test('parts.js displayItems redacts externally controllable threadKey, entityKey, sourceId, and eventType through group vault redaction', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-parts-watch-vault-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    bots: { b1: { id: 'b1', name: 'Chief', role: 'Lead', sessionId: 'b1-part1', instructions: '', createdAt: 1000 } },
+    rooms: {},
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+    revision: 1,
+  }))
+  const ctx = fakeContext()
+  Object.assign(ctx, {
+    llm: { listProviders: () => [] },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+    sessionController: { prompt: async () => ({ ok: true }), resolveAgent: async () => { throw new Error('none') }, selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }) },
+    sessions: { flush: async () => true },
+  })
+  const rt = createRuntime(ctx, { home: dir, memoryReview: false, events: { disableTimers: true } })
+  t.after(async () => { await ctx.dispose() })
+  await rt.load()
+  const redact = value => (typeof value === 'string'
+    ? value.replace(/TOP_SECRET_KEY/g, '[redacted]')
+    : value)
+  rt.redactGroupVault = (_partId, value) => (typeof value === 'string' ? redact(value) : value)
+
+  const events = [
+    { type: 'turn/start', seq: 1, time: 3000, data: { turn: 1 } },
+    {
+      type: 'user/message',
+      seq: 2,
+      time: 3001,
+      data: {
+        content: [{ type: 'text', text: '[External Event] Alert for TOP_SECRET_KEY' }],
+        source: {
+          kind: 'bot',
+          role: 'event',
+          eventId: 'ev_vault1',
+          watchId: 'wch_vault1',
+          watchName: 'Watch TOP_SECRET_KEY',
+          sourceKind: 'api',
+          sourceId: 'src:TOP_SECRET_KEY',
+          sourceName: 'Webhook TOP_SECRET_KEY',
+          actor: 'actor:TOP_SECRET_KEY',
+          eventType: 'deploy.TOP_SECRET_KEY',
+          threadKey: 'thread:TOP_SECRET_KEY',
+          entityKey: 'entity:TOP_SECRET_KEY',
+          trust: 'external_untrusted',
+          title: 'Title TOP_SECRET_KEY',
+          summary: 'Summary TOP_SECRET_KEY',
+          body: 'Body TOP_SECRET_KEY',
+          source: { kind: 'api', id: 'nested-src:TOP_SECRET_KEY', name: 'Nested TOP_SECRET_KEY' },
+          event: { id: 'ev_vault1', eventType: 'nested.TOP_SECRET_KEY', title: 'Nested Title TOP_SECRET_KEY' },
+        },
+      },
+    },
+  ]
+
+  const items = rt.displayItems('b1-part1', events)
+  const row = items.find(item => item.kind === 'event' && item.role === 'event')
+  assert.ok(row)
+  assert.equal(row.threadKey, 'thread:[redacted]')
+  assert.equal(row.entityKey, 'entity:[redacted]')
+  assert.equal(row.sourceId, 'src:[redacted]')
+  assert.equal(row.eventType, 'deploy.[redacted]')
+  assert.equal(row.source.id, 'nested-src:[redacted]')
+  assert.equal(row.event.eventType, 'nested.[redacted]')
+  assert.ok(!JSON.stringify(row).includes('TOP_SECRET_KEY'), 'no unredacted secret may survive displayItems event projection')
 })

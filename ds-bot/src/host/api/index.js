@@ -360,6 +360,7 @@ export function install(rt, deps = {}) {
   rt.apiViaView = () => runs.apiViaView()
   rt.apiEndpoint = apiEndpoint
   rt.apiReconcile = reconcile
+  rt.apiPrincipalByKeyId = keyId => auth.principalByKeyId(keyId)
 
   const onProcessExit = () => removeOwnEndpointFile()
   process.once('exit', onProcessExit)

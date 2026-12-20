@@ -314,7 +314,13 @@ export function install(rt) {
       const title = String(input.title ?? input.summary ?? input.eventType ?? 'event').slice(0, 240)
       const summary = String(input.summary ?? title).slice(0, 500)
       const meta = principal
-        ? { ...(input.meta && typeof input.meta === 'object' ? input.meta : {}), principalScoped: true }
+        ? {
+            ...(input.meta && typeof input.meta === 'object' ? input.meta : {}),
+            principalScoped: true,
+            ...(typeof principal.keyId === 'string' && principal.keyId.trim() !== '' && !(input.meta?.keyId)
+              ? { keyId: principal.keyId.trim() }
+              : {}),
+          }
         : input.meta
       const eventPreview = {
         id: eventId,
@@ -757,7 +763,7 @@ export function install(rt) {
       ...(hasStructuredPayload ? { payload: payload.payload } : {}),
       meta: {
         ...(payload.url ? { url: String(payload.url).slice(0, 500) } : {}),
-        ...(keyId ? { keyId } : {}),
+        ...(principal?.keyId || keyId ? { keyId: String(principal?.keyId ?? keyId).trim() } : {}),
       },
       dryRun,
     }, { directTarget, principal })

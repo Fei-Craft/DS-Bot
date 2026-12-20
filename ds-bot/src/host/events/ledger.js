@@ -282,7 +282,12 @@ export function createEventLedger(rt) {
     return false
   }
 
-  function collectIncompleteEventsFromRecords(allRecords, limit) {
+  function collectIncompleteEventsFromRecords(allRecords, limit = 200, {
+    excludeEventIds,
+    excludeDeliveryKeys,
+    excludeLegacyEventIds,
+    skipUnrecoverableLegacy = true,
+  } = {}) {
     const eventsById = new Map()
     const decidedEventIds = new Set()
     const terminalEventIds = new Set()
@@ -323,17 +328,23 @@ export function createEventLedger(rt) {
     const orphans = []
     for (const ev of eventsById.values()) {
       if (ev.dryRun === true || ev.auditOnly === true || ev.eventType === 'events.probe_paused') continue
+      if (excludeEventIds?.has(ev.id)) continue
       if (Array.isArray(ev.deliveryPlan)) {
         if (ev.deliveryPlan.length === 0) {
           if (terminalEventIds.has(ev.id)) continue
           orphans.push(ev)
         } else {
-          const remaining = ev.deliveryPlan.filter(entry => !isPlanEntryTerminal(ev.id, entry))
+          const remaining = ev.deliveryPlan.filter(entry => (
+            !isPlanEntryTerminal(ev.id, entry)
+            && !(entry?.deliveryKey && excludeDeliveryKeys?.has(entry.deliveryKey))
+          ))
           if (remaining.length === 0) continue
           orphans.push(ev)
         }
       } else {
         if (decidedEventIds.has(ev.id)) continue
+        if (excludeLegacyEventIds?.has(ev.id)) continue
+        if (skipUnrecoverableLegacy && ev.meta?.principalScoped === true && !ev.watchId && !ev.target) continue
         orphans.push(ev)
       }
     }
@@ -341,9 +352,25 @@ export function createEventLedger(rt) {
     return orphans.slice(0, limit)
   }
 
-  async function findOrphanedEventsAsync({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
+  async function findOrphanedEventsAsync({
+    privateBotIds = [],
+    nowMs = Date.now(),
+    limit = 200,
+    excludeEventIds,
+    excludeDeliveryKeys,
+    excludeLegacyEventIds,
+    skipUnrecoverableLegacy = true,
+  } = {}) {
     if (typeof rt.ledger?.openAsync !== 'function') {
-      return findOrphanedEvents({ privateBotIds, nowMs, limit })
+      return findOrphanedEvents({
+        privateBotIds,
+        nowMs,
+        limit,
+        excludeEventIds,
+        excludeDeliveryKeys,
+        excludeLegacyEventIds,
+        skipUnrecoverableLegacy,
+      })
     }
     const books = [...booksToScan({ nowMs })]
     for (const bid of privateBotIds) {
@@ -359,10 +386,23 @@ export function createEventLedger(rt) {
         allRecords.push(rec)
       }
     }
-    return collectIncompleteEventsFromRecords(allRecords, limit)
+    return collectIncompleteEventsFromRecords(allRecords, limit, {
+      excludeEventIds,
+      excludeDeliveryKeys,
+      excludeLegacyEventIds,
+      skipUnrecoverableLegacy,
+    })
   }
 
-  function findOrphanedEvents({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
+  function findOrphanedEvents({
+    privateBotIds = [],
+    nowMs = Date.now(),
+    limit = 200,
+    excludeEventIds,
+    excludeDeliveryKeys,
+    excludeLegacyEventIds,
+    skipUnrecoverableLegacy = true,
+  } = {}) {
     const books = [...booksToScan({ nowMs })]
     for (const bid of privateBotIds) {
       if (bid) books.push(...booksToScan({ privateBotId: bid, nowMs }))
@@ -377,7 +417,12 @@ export function createEventLedger(rt) {
         allRecords.push(rec)
       }
     }
-    return collectIncompleteEventsFromRecords(allRecords, limit)
+    return collectIncompleteEventsFromRecords(allRecords, limit, {
+      excludeEventIds,
+      excludeDeliveryKeys,
+      excludeLegacyEventIds,
+      skipUnrecoverableLegacy,
+    })
   }
 
   function normalizeEnvelopeView(ev, decisions = []) {

@@ -7655,7 +7655,7 @@ export function install(rt) {
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
           const out = {
             ...(typeof raw.kind === 'string' && raw.kind !== '' ? { kind: raw.kind } : {}),
-            ...(typeof raw.id === 'string' && raw.id !== '' ? { id: raw.id } : {}),
+            ...(typeof raw.id === 'string' && raw.id !== '' ? { id: safeText(raw.id) } : {}),
             ...(typeof raw.name === 'string' && raw.name !== '' ? { name: safeText(raw.name) } : {}),
             ...(typeof raw.actor === 'string' && raw.actor !== '' ? { actor: safeText(raw.actor) } : {}),
             ...(typeof raw.actorTrusted === 'boolean' ? { actorTrusted: raw.actorTrusted } : {}),
@@ -7667,7 +7667,7 @@ export function install(rt) {
           const out = {}
           if (typeof raw.id === 'string' && raw.id !== '') out.id = raw.id
           if (typeof raw.watchId === 'string' && raw.watchId !== '') out.watchId = raw.watchId
-          if (typeof raw.eventType === 'string' && raw.eventType !== '') out.eventType = raw.eventType
+          if (typeof raw.eventType === 'string' && raw.eventType !== '') out.eventType = safeText(raw.eventType)
           if (typeof raw.trust === 'string' && raw.trust !== '') out.trust = raw.trust
           if (typeof raw.title === 'string' && raw.title !== '') out.title = safeText(raw.title)
           if (typeof raw.summary === 'string' && raw.summary !== '') out.summary = safeText(raw.summary)
@@ -7691,13 +7691,13 @@ export function install(rt) {
           ...(typeof source.watchName === 'string' && source.watchName !== '' ? { watchName: safeText(source.watchName) } : {}),
           ...(typeof source.subId === 'string' && source.subId !== '' ? { subId: source.subId } : {}),
           ...(typeof source.sourceKind === 'string' && source.sourceKind !== '' ? { sourceKind: source.sourceKind } : {}),
-          ...(typeof source.sourceId === 'string' && source.sourceId !== '' ? { sourceId: source.sourceId } : {}),
+          ...(typeof source.sourceId === 'string' && source.sourceId !== '' ? { sourceId: safeText(source.sourceId) } : {}),
           ...(typeof source.sourceName === 'string' && source.sourceName !== '' ? { sourceName: safeText(source.sourceName) } : {}),
           ...(typeof source.actor === 'string' && source.actor !== '' ? { actor: safeText(source.actor) } : {}),
           ...(typeof source.actorTrusted === 'boolean' ? { actorTrusted: source.actorTrusted } : {}),
-          ...(typeof source.eventType === 'string' && source.eventType !== '' ? { eventType: source.eventType } : {}),
-          ...(typeof source.threadKey === 'string' && source.threadKey !== '' ? { threadKey: source.threadKey } : {}),
-          ...(typeof source.entityKey === 'string' && source.entityKey !== '' ? { entityKey: source.entityKey } : {}),
+          ...(typeof source.eventType === 'string' && source.eventType !== '' ? { eventType: safeText(source.eventType) } : {}),
+          ...(typeof source.threadKey === 'string' && source.threadKey !== '' ? { threadKey: safeText(source.threadKey) } : {}),
+          ...(typeof source.entityKey === 'string' && source.entityKey !== '' ? { entityKey: safeText(source.entityKey) } : {}),
           ...(typeof source.trust === 'string' && source.trust !== '' ? { trust: source.trust } : {}),
           ...(typeof source.title === 'string' && source.title !== '' ? { title: safeText(source.title) } : {}),
           ...(typeof source.summary === 'string' && source.summary !== '' ? { summary: safeText(source.summary) } : {}),
