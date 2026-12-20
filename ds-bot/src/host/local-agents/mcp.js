@@ -1,6 +1,7 @@
 // The loopback MCP server: one per CLI session, Streamable HTTP on 127.0.0.1
-// with a random port and a per-session bearer token. It serves only the DS
-// Bot team tools; every call is handed to the adapter, which emits it as a
+// with a random port and a per-session bearer token. It serves the DS Bot
+// team tools and the MCP capabilities attached to this Bot; every call is
+// handed to the adapter, which emits it as a
 // DSH tool call and answers here once the result arrives.
 import { constants as bufferConstants } from 'node:buffer'
 import { createServer } from 'node:http'

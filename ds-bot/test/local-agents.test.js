@@ -3848,6 +3848,66 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
   }
 })
 
+test('the loopback bridge carries MCP capabilities attached to that Bot', async (t) => {
+  const ctx = fakeContext()
+  const library = {
+    'layerfs-admin': { name: 'layerfs-admin', kind: 'mcp' },
+    notes: { name: 'notes', kind: 'skill' },
+    ops: { name: 'ops', kind: 'pack', items: ['layerfs-admin', 'notes'] },
+  }
+  const bots = {
+    n: { id: 'n', capabilities: ['layerfs-admin', 'notes'] },
+    other: { id: 'other', capabilities: [] },
+    pack: { id: 'pack', capabilities: [] },
+  }
+  const rt = {
+    ctx,
+    state: { bots, localAgents: { custom: [{ id: 'x', name: 'X', command: process.execPath, args: [] }], sessions: {} } },
+    teamTools: [{ name: 'message_bot' }],
+    warn() {},
+    save: async () => {},
+    botOf: id => bots[id],
+    selfOf: sessionId => sessionId === 's-other' ? 'other' : sessionId === 's-pack' ? 'pack' : 'n',
+    capabilityLibraryView: () => Object.values(library),
+    expandCapabilities(names) {
+      const expanded = new Set()
+      for (const name of names) {
+        const item = library[name]
+        if (!item) throw new Error(`No capability named ${name}.`)
+        if (item.kind === 'pack') {
+          for (const childName of item.items ?? []) {
+            const child = library[childName]
+            if (!child || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Pack ${name} refers to an unavailable capability ${childName}.`)
+            expanded.add(childName)
+          }
+        } else if (item.kind === 'mcp' || item.kind === 'skill') {
+          expanded.add(name)
+        } else {
+          throw new Error(`Capability ${name} has an unknown kind.`)
+        }
+      }
+      return expanded
+    },
+    loadedPacksOf: sessionId => sessionId === 's-pack' ? new Set(['ops']) : new Set(),
+  }
+  installLocalAgents(rt)
+  t.after(() => ctx.dispose())
+  const adapter = ctx.adapters?.[0]?.adapter
+  const given = ['message_bot', 'bash', 'mcp__layerfs-admin__store_list', 'mcp__notes__read', 'mcp__other-mcp__ping', 'schedule_create']
+    .map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  const namesOf = sessionId => adapter.deps.toolsFor({ tools: given, sessionId }, sessionId).map(tool => tool.name)
+  const own = namesOf('s-n')
+  assert.ok(own.includes('mcp__layerfs-admin__store_list'), 'an attached MCP capability crosses')
+  assert.ok(own.includes('message_bot'), 'team tools still cross')
+  assert.ok(own.includes('schedule_create'), 'harness schedule tools still cross')
+  for (const name of ['bash', 'mcp__notes__read', 'mcp__other-mcp__ping']) {
+    assert.ok(!own.includes(name), `${name} stays out`)
+  }
+  assert.ok(!namesOf('s-other').includes('mcp__layerfs-admin__store_list'), 'another Bot does not receive it')
+  assert.ok(namesOf('s-pack').includes('mcp__layerfs-admin__store_list'), 'a pack loaded in this session crosses')
+  assert.ok(!adapter.deps.toolsFor({ tools: given }).some(tool => tool.name === 'mcp__layerfs-admin__store_list'), 'a call with no session does not guess')
+})
+
 test('clearing reasoningEffort restores ACP thought_level after session/load and Host restart', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-effort-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

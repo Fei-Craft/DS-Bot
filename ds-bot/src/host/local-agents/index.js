@@ -10,6 +10,7 @@ import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
+import { bridgeAllows, userMcpPrefixes } from './bridged-mcp.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
@@ -570,29 +571,35 @@ export function install(rt, {
       // schedule tools ride along too: they are not team tools (they belong to the
       // harness preset), but without them the CLI finds no scheduling tool in the
       // MCP catalog at all and falls back on its own native scheduler — invisible
-      // to the user's team — exactly what the bridge instructions forbid.
+      // to the user's team — exactly what the bridge instructions forbid. MCP capabilities attached to this Bot cross too.
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
+      const prefixes = userMcpPrefixes(rt, sessionId)
+      const allow = tool => bridgeAllows(names, prefixes, tool)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(tool => names.has(tool.name))
+      if (live !== undefined) return live.filter(allow)
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
-      // restrictions remain authoritative (#2553).
+      // restrictions remain authoritative (#2553). Tools known only by an attached
+      // MCP prefix still come from the options list, the same Agent catalog.
       if (liveAgent !== undefined) {
         const probed = toolSchemasByName(ctx, liveAgent, names)
-        if (probed !== undefined && probed.length > 0) return probed
+        if (probed !== undefined && probed.length > 0) {
+          const extra = (options?.tools ?? []).filter(tool => allow(tool) && !names.has(tool?.name))
+          return extra.length > 0 ? probed.concat(extra) : probed
+        }
       }
-      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool.name))
+      const fromOptions = (options?.tools ?? []).filter(allow)
       if (fromOptions.length > 0) return fromOptions
       // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
       // the host cannot enumerate or look up bound tools by name: project the Bot's
       // currently scoped team/local-agent tools directly.
       const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
       if (ptcOnly && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
-        return rt.scopedToolsOf(sessionId).filter(tool => names.has(tool.name))
+        return rt.scopedToolsOf(sessionId).filter(allow)
       }
       return []
     },
