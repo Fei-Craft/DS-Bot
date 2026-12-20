@@ -67,7 +67,7 @@
 .dsb-risk-check input{accent-color:var(--bt-accent);width:15px;height:15px;margin:0}
 .dsb-risk-error{margin:0;font-size:12px;line-height:16px;color:var(--bt-danger)}
 .dsb-risk-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:4px}
-.dsb-risk-danger-btn{background:var(--bt-danger)!important;color:var(--bt-accent-ink,#fff)!important}
+.dsb-risk-danger-btn{background:var(--bt-danger)!important;color:var(--bt-danger-ink)!important}
 
 /* Classic DSH question card & plan review card (inside DeepView in transcript tail). */
 .dsb-cq-pager{display:flex;align-items:center;gap:8px;margin-bottom:4px}
