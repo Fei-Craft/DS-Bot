@@ -12,6 +12,7 @@ import type { LearningProposal } from './learning.ts'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
 import { useSensitiveWipe } from './sensitive-wipe.ts'
 import { ViewCard } from './view.tsx'
+import { QueuedMessagesBody, type QueueUpdateAction, type QueueUpdateOutcome } from './queued-messages.tsx'
 import type { TailCardSpec } from './tail-model.ts'
 
 type Call = (endpoint: string, payload?: unknown) => Promise<unknown>
@@ -542,7 +543,7 @@ export function ViewJumpBody({ label, onJump, p }: { label: string; onJump: () =
 // The one composition of tail card specs into framed cards: DeepViewCard owns the
 // frame, the title row and the geometry; the bodies own the content. Chat.tsx
 // renders spec rows through this and nothing else.
-export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, call }: {
+export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, queueRunning = false, canSendIdleQueue = false, canQueueUpdate = true, onQueueUpdate, onQueueWithdraw, onQueueError, call }: {
   spec: TailCardSpec
   p: Palette
   indent?: boolean
@@ -553,6 +554,12 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
   onOpenProviders?: () => void
   onOpenBotDetails?: () => void
   onTopUp?: () => void
+  queueRunning?: boolean
+  canSendIdleQueue?: boolean
+  canQueueUpdate?: boolean
+  onQueueUpdate?: (itemId: string, action: QueueUpdateAction) => Promise<QueueUpdateOutcome | void>
+  onQueueWithdraw?: (text: string) => void
+  onQueueError?: (message: string) => void
   call: Call
 }) {
   switch (spec.kind) {
@@ -643,6 +650,21 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
       )
     case 'btw':
       return <BtwTailCard spec={spec} p={p} indent={indent} call={call} />
+    case 'queued':
+      return (
+        <DeepViewCard variant="active" indent={indent} p={p}>
+          <QueuedMessagesBody
+            queue={spec.queue}
+            running={queueRunning}
+            canSendIdle={canSendIdleQueue}
+            mutable={canQueueUpdate}
+            onUpdate={onQueueUpdate ?? (async () => {})}
+            onWithdraw={onQueueWithdraw}
+            onError={onQueueError}
+            p={p}
+          />
+        </DeepViewCard>
+      )
     default:
       return null
   }

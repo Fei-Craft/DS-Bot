@@ -16,7 +16,7 @@ import {
   TrashIcon,
   WithdrawIcon,
 } from '../../ui/icons.tsx'
-import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
+import { type as typeScale, type Palette } from '../../ui/tokens.ts'
 import {
   canWithdrawRow,
   editableQueueText,
@@ -39,11 +39,11 @@ export interface QueueUpdateOutcome {
   code?: string
 }
 
-// Compact queued-messages row rendered directly above the mobile Composer.
-// Matches desktop QueueDockPresenter: 1 row renders directly, 2+ rows collapse
-// behind an expandable count header, previews mask secrets, and every control
-// meets the 44x44 logical pixel touch-target minimum.
-export function QueuedMessagesRow({
+// Compact queued-messages body rendered inside the canonical DeepViewCard tail
+// carrier. Matches desktop QueueDockPresenter: 1 row renders directly, 2+ rows
+// collapse behind an expandable count header, previews mask secrets, and every
+// control meets the 44x44 logical pixel touch-target minimum.
+export function QueuedMessagesBody({
   queue,
   running,
   canSendIdle,
@@ -122,7 +122,7 @@ export function QueuedMessagesRow({
   }
 
   return (
-    <View style={[styles.panel, { backgroundColor: p.card, borderColor: p.line2 }]}>
+    <View style={styles.root}>
       {rowCount > 1 ? (
         <Pressable
           accessibilityRole="button"
@@ -285,19 +285,14 @@ export function QueuedMessagesRow({
 }
 
 const styles = StyleSheet.create({
-  panel: {
-    marginHorizontal: 12,
-    marginBottom: 6,
-    borderRadius: radius.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
+  root: {
+    marginVertical: -6,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     minHeight: 44,
-    paddingHorizontal: 12,
   },
   headerCount: {
     flex: 1,
@@ -310,8 +305,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: 44,
-    paddingLeft: 12,
-    paddingRight: 2,
+    marginRight: -10,
   },
   leadIcon: {
     marginRight: 8,

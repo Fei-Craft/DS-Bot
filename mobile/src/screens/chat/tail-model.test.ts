@@ -108,3 +108,15 @@ test('a tail landing is provisional for views: the inline upgrade may jump once 
   assert.equal(focusSettled(inlineJump, 'view:s1:v1', 'tail'), true)
   assert.equal(focusSettled(undefined, 'view:s1:v1', 'inline'), false)
 })
+
+test('queued messages render as the bottom-most tail card directly above the composer', () => {
+  const cards = buildTailCards({
+    sessionId: 's1',
+    approvals: [{ id: 'a1' } as never],
+    queued: [{ id: 'q1', content: [{ type: 'text', text: 'follow up' }], source: { kind: 'user' } }],
+  })
+  assert.deepEqual(cards.map(card => card.kind), ['approval', 'queued'])
+  const rows = buildChatRows(messages, cards, true, 's1')
+  assert.deepEqual(rows.map(row => row.key), ['tail:queued', 'tail:approval:a1', 'stream:s1', 'msg:bot-3', 'msg:user-2'])
+})
+

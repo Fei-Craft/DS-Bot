@@ -33,7 +33,7 @@ import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-v
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
-import { QueuedMessagesRow, type QueueUpdateAction, type QueueUpdateOutcome } from './chat/queued-messages.tsx'
+import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
 import { filterUserQueueRows, mergeWithdrawnDraft, reconcileQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
@@ -857,6 +857,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const handleQueueWithdraw = useCallback((text: string) => {
     keepDraftText(chatKey, mergeWithdrawnDraft(draftTextOf(chatKey), text))
   }, [chatKey])
+  const handleQueueError = useCallback((message: string) => {
+    setCommandError({ key: chatKey, text: message })
+  }, [chatKey])
 
   // Chronological rows (oldest first) with stable keys and the desktop's time stamps.
   const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
@@ -962,8 +965,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       sessionId: entry.sessionId,
     })),
     btw,
+    queued: queueRows,
     sessionId,
-  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, sessionId])
+  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, queueRows, sessionId])
 
   // FlatList data: index 0 is the screen bottom. The tail rows lead reversed, then
   // the streaming seam, then the newest-first messages — the visual seam between the
@@ -1064,7 +1068,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     return () => clearTimeout(timer)
   }, [chatKey, focus, focusToken, inlineViewEntries, tailFocusRows, jumpToRowKey])
   const inlineViewSig = inlineViews.map(entry => `${entry.rowKey}:${entry.view.id ?? ''}`).join('|')
-  const listExtraData = useMemo(() => ({ openSteps, inlineViewSig }), [openSteps, inlineViewSig])
+  const listExtraData = useMemo(
+    () => ({ openSteps, inlineViewSig, running, canSendIdleQueue, canQueueUpdate }),
+    [openSteps, inlineViewSig, running, canSendIdleQueue, canQueueUpdate],
+  )
   // Group rows show each member's name, color and mark; a team refresh that changes
   // none of these keeps the same map, so the rows are not drawn again.
   const memberKey = JSON.stringify((team?.bots ?? []).map(entry => [entry.id, entry.name, entry.color, entry.avatar?.shape, entry.avatar?.imageRef ?? entry.avatar?.image?.length]))
@@ -1083,7 +1090,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onJumpToRow={jumpToRowKey}
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
             onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
-            onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')} />
+            onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')}
+            queueRunning={running}
+            canSendIdleQueue={canSendIdleQueue}
+            canQueueUpdate={canQueueUpdate}
+            onQueueUpdate={handleQueueUpdate}
+            onQueueWithdraw={handleQueueWithdraw}
+            onQueueError={handleQueueError} />
         </ErrorBoundary>
       )
     }
@@ -1100,7 +1113,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, running, canSendIdleQueue, canQueueUpdate, handleQueueUpdate, handleQueueWithdraw, handleQueueError, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (
@@ -1200,18 +1213,6 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ) : null}
       </View>
       {activity.entry !== null ? <ActionRow bot={activity.entry.bot} doing={activity.entry.doing} state={activity.entry.state} p={p} dark={dark} active={activity.visible} opacity={activityOpacity} /> : null}
-      {queueRows.length > 0 ? (
-        <QueuedMessagesRow
-          queue={queueRows}
-          running={running}
-          canSendIdle={canSendIdleQueue}
-          mutable={canQueueUpdate}
-          onUpdate={handleQueueUpdate}
-          onWithdraw={handleQueueWithdraw}
-          onError={message => setCommandError({ key: chatKey, text: message })}
-          p={p}
-        />
-      ) : null}
       <Composer
         key={chatKey}
         chatKey={chatKey}

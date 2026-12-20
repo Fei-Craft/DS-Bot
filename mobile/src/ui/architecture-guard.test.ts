@@ -221,33 +221,23 @@ export function checkChatZones(source: ts.SourceFile): string[] {
   }
 
   let actionRows = 0
-  let queuedRows = 0
   for (let i = listAt + 1; i < composerAt; i += 1) {
     const entry = expanded[i]
     if (entry.kind === 'expr') {
       errors.push(`forbidden non-JSX expression above composer: {${entry.text}}`)
       continue
     }
-    if (entry.tag === 'ActionRow') {
-      actionRows += 1
-      // ActionRow must be self-closing or have zero children so it cannot smuggle docks/banners.
-      if (ts.isJsxElement(entry.node) && expandChildrenFailClosed(entry.node.children, source).length > 0) {
-        errors.push('ActionRow must be self-closing with no children')
-      }
+    if (entry.tag !== 'ActionRow') {
+      errors.push(`forbidden element above composer: ${entry.tag}`)
       continue
     }
-    if (entry.tag === 'QueuedMessagesRow') {
-      queuedRows += 1
-      // QueuedMessagesRow must be self-closing with no children so it cannot smuggle arbitrary chrome.
-      if (ts.isJsxElement(entry.node) && expandChildrenFailClosed(entry.node.children, source).length > 0) {
-        errors.push('QueuedMessagesRow must be self-closing with no children')
-      }
-      continue
+    actionRows += 1
+    // ActionRow must be self-closing or have zero children so it cannot smuggle docks/banners.
+    if (ts.isJsxElement(entry.node) && expandChildrenFailClosed(entry.node.children, source).length > 0) {
+      errors.push('ActionRow must be self-closing with no children')
     }
-    errors.push(`forbidden element above composer: ${entry.tag}`)
   }
   if (actionRows > 1) errors.push(`at most one ActionRow above composer, found ${actionRows}`)
-  if (queuedRows > 1) errors.push(`at most one QueuedMessagesRow above composer, found ${queuedRows}`)
 
   for (const item of after) {
     if (item.startsWith('@expr:')) errors.push(`forbidden non-JSX expression after composer: {${item.slice(6)}}`)

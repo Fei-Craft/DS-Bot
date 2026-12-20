@@ -1,4 +1,4 @@
-import type { Approval, Bot, ConnectorRequest, MailRequest, Question, SecretRequest, ShownView } from '../../connection.ts'
+import type { Approval, Bot, ConnectorRequest, MailRequest, Question, QueuedMessage, SecretRequest, ShownView } from '../../connection.ts'
 import type { LearningProposal } from './learning.ts'
 
 // The pending-tail data model, pure and testable: what cards hang under the newest
@@ -25,6 +25,7 @@ export type TailCardSpec =
   | { kind: 'view'; id: string; focusKey: string; sessionId: string; view: ShownView }
   | { kind: 'view-jump'; id: string; focusKey: string; rowKey: string; label: string }
   | { kind: 'btw'; id: string; focusKey: string; card: TailBtwCard; sessionId: string }
+  | { kind: 'queued'; id: 'queued'; focusKey: 'queued'; queue: QueuedMessage[] }
 
 export interface TailInput {
   blocked?: { bot: Bot; providerName?: string }
@@ -43,6 +44,7 @@ export interface TailInput {
   views?: { sessionId: string; view: ShownView }[]
   jumpRows?: { rowKey: string; label: string; viewId: string; sessionId: string }[]
   btw?: TailBtwCard[]
+  queued?: QueuedMessage[]
   sessionId: string
 }
 
@@ -94,6 +96,9 @@ export function buildTailCards(input: TailInput): TailCardSpec[] {
   }
   for (const card of input.btw ?? []) {
     cards.push({ kind: 'btw', id: `btw:${card.id}`, focusKey: `btw:${card.id}`, card, sessionId: input.sessionId })
+  }
+  if ((input.queued?.length ?? 0) > 0) {
+    cards.push({ kind: 'queued', id: 'queued', focusKey: 'queued', queue: input.queued! })
   }
   const seen = new Set<string>()
   return cards.filter(card => {
