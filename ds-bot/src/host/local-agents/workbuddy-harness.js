@@ -374,8 +374,14 @@ export class WorkbuddyHarnessEngine {
       this.lastStderrText = (this.lastStderrText + String(chunk)).slice(-8000)
       this.deps.onStderr?.(String(chunk))
     })
-    const peer = new JsonRpcPeer((message) => {
-      child.stdin.write(`${JSON.stringify(message)}\n`)
+    const peer = new JsonRpcPeer((message, onWritten) => {
+      if (child.stdin.destroyed || child.stdin.writableEnded || !child.stdin.writable) {
+        if (onWritten !== undefined) throw Object.assign(new Error(`${this.name} stdin is closed`), { code: 'LOCAL_AGENT_EXIT' })
+        return
+      }
+      child.stdin.write(`${JSON.stringify(message)}\n`, (err) => {
+        onWritten?.(err ? Object.assign(new Error(`${this.name} write failed: ${err.message}`), { code: 'LOCAL_AGENT_EXIT', cause: err }) : undefined)
+      })
     })
     wireProcess(child, peer)
     peer.requestHandler = (method, params) => this.onRequest(method, params, peer)
@@ -499,9 +505,27 @@ export class WorkbuddyHarnessEngine {
     const session = this.findSession(params?.sessionId, peer)
     if (session === undefined) return
     if (session.promptTurn?.cancelled && method === 'session/update') {
-      // A cancelled turn's trailing frames are dropped, except the terminal
-      // idle that confirms the cancel: the waiting prompt still needs it.
+      // A cancelled turn's trailing output frames are dropped, except:
+      // - terminal idle (needed to settle the waiting prompt),
+      // - config_option_update (must keep mode/sandbox cache synced so the next
+      //   turn's fail-closed holdMode() never trusts stale config),
+      // - terminal tool_call_update (must clear session.toolCalls so
+      //   toolRunning() never wedges).
       const update = params?.update ?? {}
+      if (update.sessionUpdate === 'config_option_update') {
+        if (Array.isArray(update.configOptions)) {
+          session.configOptions = update.configOptions
+          this.rememberConfig(update.configOptions)
+        }
+        return
+      }
+      if (update.sessionUpdate === 'tool_call_update') {
+        const id = update.toolCallId
+        if (id !== undefined && (update.status === 'completed' || update.status === 'failed')) {
+          session.toolCalls.delete(id)
+        }
+        return
+      }
       if (update.sessionUpdate !== 'state_update' || update.state !== 'idle') return
     }
     if (method !== 'session/update') return
@@ -582,10 +606,12 @@ export class WorkbuddyHarnessEngine {
   onStateUpdate(session, update) {
     const turn = session.promptTurn
     if (update.state === 'idle') {
+      session.toolCalls.clear()
       if (turn !== undefined) {
         if (!turn.cancelled) {
           const snapshot = usageOf(update.usage)
-          const usage = snapshot === undefined ? undefined : this.usageDelta(session, snapshot)
+          const rawCalls = positiveInt(update.usage?.calls) ?? positiveInt(update.usage?.requests)
+          const usage = snapshot === undefined ? undefined : this.usageDelta(session, snapshot, rawCalls)
           const stopReason = update.stopReason ?? 'end_turn'
           const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
           if (attachment?.state === 'detached') {
@@ -710,9 +736,11 @@ export class WorkbuddyHarnessEngine {
   // previous cumulative baseline so later turns report only their own delta;
   // if a snapshot resets below baseline (e.g. after compaction), treat the
   // fresh snapshot as the new baseline.
-  usageDelta(session, snapshot) {
+  usageDelta(session, snapshot, rawCalls) {
     const prev = session.usageBaseline
+    const prevCalls = session.usageBaselineCalls
     session.usageBaseline = snapshot
+    if (rawCalls !== undefined) session.usageBaselineCalls = rawCalls
     if (prev === undefined) return snapshot
     const deltaField = (key) => {
       const cur = snapshot[key] ?? 0
@@ -724,8 +752,8 @@ export class WorkbuddyHarnessEngine {
     const cacheReadTokens = deltaField('cacheReadTokens')
     const cacheWriteTokens = deltaField('cacheWriteTokens')
     const reasoningTokens = deltaField('reasoningTokens')
-    const calls = snapshot.calls !== undefined
-      ? (prev.calls !== undefined && snapshot.calls >= prev.calls ? snapshot.calls - prev.calls : snapshot.calls)
+    const calls = rawCalls !== undefined
+      ? (prevCalls !== undefined && rawCalls >= prevCalls ? rawCalls - prevCalls : rawCalls)
       : undefined
     return {
       inputTokens,
@@ -935,6 +963,7 @@ export class WorkbuddyHarnessEngine {
         if (mcp !== undefined) this.caps.mcpMode = mode
         return { reply, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
+        if (signal?.aborted) throw error
         lastError = error
         const text = String(error?.message ?? error)
         if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || mcp === undefined || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text) || i === mcpModes.length - 1) throw error
@@ -959,11 +988,12 @@ export class WorkbuddyHarnessEngine {
         if (mcp !== undefined) this.caps.mcpMode = mode
         return { reply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
+        if (signal?.aborted) throw error
         // A previous process may still be releasing this saved session
         // (-32015 in the transcripts): retry the same bridge a few times.
         if (error?.code === -32015) {
           if (busyRetries >= 5) throw error
-          await delay(150 * 2 ** busyRetries)
+          await delay(150 * 2 ** busyRetries, signal)
           busyRetries++
           if (peer.closeError !== undefined) throw peer.closeError
           continue
@@ -1225,7 +1255,9 @@ export class WorkbuddyHarnessEngine {
   compact(session, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     const listed = this.commands.get(session.acpSessionId) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, onBeforeSend, onDispatch, beforeDispatch }).catch(() => {})
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, onBeforeSend, onDispatch, beforeDispatch }).catch((error) => {
+      if (!signal?.aborted) session.push({ type: 'error', error })
+    })
     return true
   }
 
@@ -1354,4 +1386,15 @@ export class WorkbuddyHarnessEngine {
   }
 }
 
-const delay = ms => new Promise(resolvePromise => setTimeout(resolvePromise, ms))
+const delay = (ms, signal) => new Promise((resolvePromise, rejectPromise) => {
+  if (signal?.aborted) { rejectPromise(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })); return }
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort)
+    resolvePromise()
+  }, ms)
+  const onAbort = () => {
+    clearTimeout(timer)
+    rejectPromise(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+})

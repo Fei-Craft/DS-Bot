@@ -737,3 +737,61 @@ test('concurrent startPeer and close never orphan a child or leave stale peer at
     await closeEngine(engine)
   }
 })
+
+test('compact() forwards pre-dispatch prompt rejection to session queue instead of swallowing it', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    engine.commands.set(session.acpSessionId, ['compact'])
+    const started = engine.compact(session, {
+      beforeDispatch: () => { throw Object.assign(new Error('pre-dispatch fail'), { code: 'LOCAL_AGENT_EXIT' }) },
+    })
+    assert.equal(started, true)
+    const event = await session.next()
+    assert.equal(event.type, 'error')
+    assert.equal(event.error.code, 'LOCAL_AGENT_EXIT')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('cancelled turn still syncs config_option_update and clears toolCalls on idle', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'read-only', requiredPreset: () => 'read-only' })
+    session.toolCalls.set('tc-1', { toolCallId: 'tc-1', title: 'bash' })
+    session.promptTurn = { cancelled: true, settle: () => {} }
+    session.running = true
+    assert.equal(engine.toolRunning(session), true)
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          { configId: 'mode', category: 'mode', type: 'select', currentValue: 'bypass', options: [{ value: 'plan', name: 'Plan' }, { value: 'bypass', name: 'Bypass' }] },
+        ],
+      },
+    })
+    assert.equal(engine.modeHeld(session), false, 'widened mode during cancel updates local cache')
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'cancelled' },
+    })
+    assert.equal(engine.toolRunning(session), false, 'idle clears leaked toolCalls after cancel')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('usageDelta preserves raw calls=1 baseline so 1->2 reports delta 1, not 2', () => {
+  const engine = makeEngine()
+  const session = {}
+  const d1 = engine.usageDelta(session, { inputTokens: 100, outputTokens: 20 }, 1)
+  const d2 = engine.usageDelta(session, { inputTokens: 180, outputTokens: 50, calls: 2 }, 2)
+  assert.equal(d1.calls, undefined)
+  assert.equal(d2.calls, undefined, '1 -> 2 cumulative calls is a delta of 1, not 2')
+  const d3 = engine.usageDelta(session, { inputTokens: 300, outputTokens: 90, calls: 5 }, 5)
+  assert.equal(d3.calls, 3, '2 -> 5 cumulative calls reports delta 3')
+})
