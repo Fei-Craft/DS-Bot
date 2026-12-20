@@ -408,7 +408,7 @@ export function Composer({
   const voiceBusy = voice.state === 'requesting' || voice.state === 'starting' || voice.state === 'finishing'
   const dictating = listening || voiceBusy
   const voiceStatus = listening ? t('Listening… Tap the mic to finish.')
-    : voice.state === 'starting' ? t('Starting voice input…')
+    : voice.state === 'requesting' || voice.state === 'starting' ? t('Starting voice input…')
     : voice.state === 'finishing' ? t('Transcribing…')
     : null
   const voiceError = voice.state === 'permission-denied' ? t('Microphone permission denied. Tap the mic to try again.')
@@ -636,7 +636,7 @@ export function Composer({
     }
   }
 
-  const multi = text.includes('\n') || text.length > 80 || attachments.length > 0 || menuOpen || pickerOpen || pickError !== null || dragging
+  const multi = text.includes('\n') || text.length > 80 || attachments.length > 0 || menuOpen || pickerOpen || pickError !== null || voiceStatus !== null || voiceError !== null || dragging
   return (
     <View style={{ marginBottom: bottom }}>
       <View style={[styles.card, { backgroundColor: p.card, borderRadius: multi ? radius.composerLong : radius.composer, borderColor: dragging ? p.accent : p.line2 }]}>
@@ -709,11 +709,15 @@ export function Composer({
             <Text accessibilityLiveRegion="polite" style={[typeScale.small, { color: voiceError === null ? p.accent : p.danger, flex: 1, minWidth: 0 }]}>
               {voiceError ?? voiceStatus}
             </Text>
-            {voiceError !== null ? (
-              <Pressable accessibilityRole="button" accessibilityLabel={t('Dismiss')} hitSlop={8} onPress={voice.cancel} style={styles.pickErrorClose}>
-                <CloseIcon size={12} color={p.ink3} />
-              </Pressable>
-            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={voiceError !== null ? t('Dismiss') : t('Cancel dictation')}
+              hitSlop={8}
+              onPress={voice.cancel}
+              style={styles.pickErrorClose}
+            >
+              <CloseIcon size={12} color={p.ink3} />
+            </Pressable>
           </View>
         ) : null}
         {menuOpen && canAttachImages && canAttachFiles ? (

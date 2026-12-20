@@ -80,7 +80,17 @@ function patchManifest(manifest) {
   const root = manifest.manifest
   const perms = ensureList(root, 'uses-permission')
   for (const name of REQUIRED_PERMISSIONS) {
-    if (!perms.some(item => item?.$?.['android:name'] === name)) {
+    let found = false
+    for (let i = perms.length - 1; i >= 0; i -= 1) {
+      const attrs = perms[i]?.$
+      if (attrs?.['android:name'] !== name) continue
+      if (attrs['tools:node'] === 'remove' || found) {
+        perms.splice(i, 1)
+      } else {
+        found = true
+      }
+    }
+    if (!found) {
       perms.push({ $: { 'android:name': name } })
     }
   }

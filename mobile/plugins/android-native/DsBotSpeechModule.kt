@@ -2,6 +2,8 @@ package io.github.fei2411.dsbot.system
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -18,8 +20,11 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
   companion object {
     const val NAME = "DsBotSpeech"
     private const val READY_EVENT = "DsBotSpeechReady"
+    private const val STARTING_TIMEOUT_MS = 10_000L
+    private const val FINISHING_TIMEOUT_MS = 10_000L
   }
 
+  private val mainHandler = Handler(Looper.getMainLooper())
   private var session: Session? = null
 
   init {
@@ -59,6 +64,7 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
       return@onMainThread
     }
     session = next
+    next.scheduleTimeout(STARTING_TIMEOUT_MS)
     try {
       next.recognizer.setRecognitionListener(next)
       next.recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -72,17 +78,12 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
 
   @ReactMethod
   fun stop() = onMainThread {
-    val current = session ?: return@onMainThread
-    try {
-      current.recognizer.stopListening()
-    } catch (_: RuntimeException) {
-      current.fail("failed")
-    }
+    session?.stop()
   }
 
   @ReactMethod
   fun cancel() = onMainThread {
-    session?.complete(null)
+    session?.cancelSession()
   }
 
   override fun onHostResume() = Unit
@@ -100,10 +101,40 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     private val requestId: String,
     private val promise: Promise,
   ) : RecognitionListener {
-    private fun close(): Boolean {
+    private var stopping = false
+    private var timeoutRunnable: Runnable? = null
+
+    fun scheduleTimeout(delayMs: Long) {
+      clearTimeout()
+      val runnable = Runnable {
+        if (session === this@Session) {
+          fail("failed")
+        }
+      }
+      timeoutRunnable = runnable
+      mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun clearTimeout() {
+      timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+      timeoutRunnable = null
+    }
+
+    fun stop() {
+      if (session !== this || stopping) return
+      stopping = true
+      scheduleTimeout(FINISHING_TIMEOUT_MS)
+      runCatching { recognizer.stopListening() }.onFailure { fail("failed") }
+    }
+
+    private fun close(cancelFirst: Boolean = false): Boolean {
       if (session !== this) return false
       session = null
-      recognizer.destroy()
+      clearTimeout()
+      if (cancelFirst) {
+        runCatching { recognizer.cancel() }
+      }
+      runCatching { recognizer.destroy() }
       return true
     }
 
@@ -111,8 +142,12 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
       if (close()) promise.resolve(text)
     }
 
+    fun cancelSession() {
+      if (close(cancelFirst = true)) promise.resolve(null)
+    }
+
     fun fail(code: String) {
-      if (close()) promise.reject(code, "Android speech recognition did not complete")
+      if (close(cancelFirst = true)) promise.reject(code, "Android speech recognition did not complete")
     }
 
     override fun onResults(results: Bundle?) {
@@ -129,8 +164,11 @@ class DsBotSpeechModule(private val context: ReactApplicationContext) :
     }
 
     override fun onReadyForSpeech(params: Bundle?) {
-      if (session === this && context.hasActiveReactInstance()) {
-        context.emitDeviceEvent(READY_EVENT, requestId)
+      if (session === this && !stopping) {
+        clearTimeout()
+        if (context.hasActiveReactInstance()) {
+          context.emitDeviceEvent(READY_EVENT, requestId)
+        }
       }
     }
     override fun onBeginningOfSpeech() = Unit
