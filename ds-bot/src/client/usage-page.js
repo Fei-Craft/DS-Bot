@@ -688,6 +688,17 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
       setSaving(false)
     }
   }
+  const reset = async () => {
+    setRowErr('')
+    setSaving(true)
+    try {
+      await onReset(model.key)
+    } catch (failure) {
+      setRowErr(failure?.message ?? String(failure))
+    } finally {
+      setSaving(false)
+    }
+  }
   const badge = !resolved.priced
     ? h('span', { className: 'bt-us-badge bt-us-badge-warn' }, t('Unpriced'))
     : resolved.local
@@ -733,7 +744,7 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
     rowErr ? h('div', { className: 'bt-us-field-err', role: 'alert' }, rowErr) : null,
     !readOnly ? h('div', { className: 'bt-us-price-actions' },
       resolved.source === 'custom'
-        ? h('button', { type: 'button', className: 'bt-us-card-reset', disabled: saving, onClick: () => void onReset(model.key) }, t('Reset'))
+        ? h('button', { type: 'button', className: 'bt-us-card-reset', disabled: saving, onClick: () => void reset() }, t('Reset'))
         : null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: () => void save() }, t('Save'))) : null)
 }
@@ -785,15 +796,17 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const warnNum = Number(warnText) || DEFAULT_BUDGET_WARN_AT
   const tone = pct >= 100 ? 'danger' : pct >= warnNum ? 'warn' : 'ok'
   const formatAmount = value => (unit === 'tokens' ? compact(value) : formatUsd(value))
-  const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText) => {
+  const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText, onFailure) => {
     setErr('')
     const limitVal = Number(nextLimit)
     const warnVal = Math.round(Number(nextWarn))
     if (nextEnabled && (!Number.isFinite(limitVal) || limitVal <= 0)) {
+      onFailure?.()
       setErr(t('Daily budget limit must be greater than zero.'))
       return
     }
     if (!Number.isInteger(warnVal) || warnVal < 1 || warnVal > 100) {
+      onFailure?.()
       setErr(t('Warning threshold must be between 1% and 100%.'))
       return
     }
@@ -806,14 +819,16 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         warnAt: warnVal,
       })
     } catch (failure) {
+      onFailure?.()
       setErr(failure?.message ?? String(failure))
     } finally {
       setSaving(false)
     }
   }
   const toggle = (next) => {
+    const prevEnabled = enabled
     setEnabled(next)
-    void persist(next, unit, limitText, warnText)
+    void persist(next, unit, limitText, warnText, () => setEnabled(prevEnabled))
   }
   return h('section', { className: 'bt-us-card bt-us-budget', style: { '--i': 0 } },
     h('div', { className: 'bt-us-card-head' },
@@ -909,22 +924,24 @@ export function UsagePage({ roster, actions, focusId }) {
   }
   const budgetConfig = localBudget ?? savedBudget
   const saveModelPricing = async (modelKey, entry) => {
-    const next = { ...(pricing ?? {}) }
-    if (entry === null) delete next[modelKey]
-    else next[modelKey] = entry
-    setLocalPricing(next)
     if (typeof actionsRef.current?.setPrefs === 'function') {
       await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } })
     }
+    setLocalPricing((prev) => {
+      const next = { ...(prev ?? savedPricing ?? {}) }
+      if (entry === null) delete next[modelKey]
+      else next[modelKey] = entry
+      return next
+    })
     if (typeof actionsRef.current?.usage === 'function') {
       void Promise.resolve(actionsRef.current.usage()).then(value => startTransition(() => setView(value)), () => {})
     }
   }
   const saveBudget = async (nextBudget) => {
-    setLocalBudget(nextBudget)
     if (typeof actionsRef.current?.setPrefs === 'function') {
       await actionsRef.current.setPrefs({ usageBudget: nextBudget })
     }
+    setLocalBudget(nextBudget)
     if (typeof actionsRef.current?.usage === 'function') {
       void Promise.resolve(actionsRef.current.usage()).then(value => startTransition(() => setView(value)), () => {})
     }

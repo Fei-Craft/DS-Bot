@@ -6,7 +6,8 @@ async function load() {
   const code = await loadClientBundle("export { Chart, UsagePage, USAGE_CSS } from './src/client/usage-page.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
+  const react = { ...harness.React, startTransition: fn => fn() }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : react))
   return { harness, ...mod.exports }
 }
 
@@ -122,3 +123,77 @@ test('Usage Chart renders cohesive hairline-seamed stacks, legend cross-highligh
   assert.equal(findAll(singleRows[0], n => n.props?.className === 'bt-us-tip-share').length, 0)
   harness.unmount()
 })
+
+test('UsagePage keeps persisted pricing and daily budget when setPrefs rejects', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const nowHour = '2026-06-01 12'
+  const view = {
+    owners: [{ key: 'b1', kind: 'bot', id: 'b1', name: 'Ops' }],
+    models: [{ key: 'acme/unpriced-model', provider: 'acme', model: 'unpriced-model', name: 'Unpriced Model' }],
+    kinds: ['chat'],
+    rows: [[nowHour, 0, 0, 0, 1000, 0, 0, 500, 1]],
+    now: nowHour,
+    scanning: false,
+    dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 0, usedUsd: 0, usedTokens: 1500, pct: 0, warned: false, exceeded: false },
+  }
+  const roster = {
+    byId: { b1: { id: 'b1', name: 'Ops' } },
+    roomsById: {},
+    prefs: {
+      usagePricing: null,
+      usageBudget: { enabled: false, unit: 'usd', limit: 10, warnAt: 80 },
+    },
+  }
+  const actions = {
+    usage: async () => view,
+    setPrefs: async () => { throw new Error('Host rejected preferences') },
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, focusId: 'pricing' }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  // Switch to Cost mode so DailyBudgetCard is visible alongside the open PricingDrawer.
+  const costBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Cost')[0]
+  assert.ok(costBtn)
+  costBtn.props.onClick()
+  tree = draw()
+
+  // Attempt to save custom pricing for the unpriced model; setPrefs rejects.
+  const pricingRow = findAll(tree, n => n.props?.className === 'bt-us-price-row')[0]
+  assert.ok(pricingRow)
+  const rateInputs = findAll(pricingRow, n => n.type === 'input')
+  rateInputs[0].props.onChange({ target: { value: '2' } })
+  rateInputs[3].props.onChange({ target: { value: '8' } })
+  tree = draw()
+  const updatedPricingRow = findAll(tree, n => n.props?.className === 'bt-us-price-row')[0]
+  const savePricingBtn = findAll(updatedPricingRow, n => n.type === 'button' && textOf(n) === 'Save')[0]
+  assert.ok(savePricingBtn)
+  await savePricingBtn.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw()
+
+  // Inline error is shown and model remains Unpriced (no unpersisted optimistic Custom badge).
+  const afterPricingRow = findAll(tree, n => n.props?.className === 'bt-us-price-row')[0]
+  assert.match(textOf(afterPricingRow), /Host rejected preferences/)
+  assert.match(textOf(afterPricingRow), /Unpriced/)
+  assert.doesNotMatch(textOf(afterPricingRow), /Custom/)
+
+  // Attempt to toggle Daily budget switch on; setPrefs rejects and Switch rolls back to off.
+  const budgetCard = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  assert.ok(budgetCard)
+  const budgetSwitch = findAll(budgetCard, n => n.props?.role === 'switch')[0]
+  assert.ok(budgetSwitch)
+  assert.equal(budgetSwitch.props['aria-checked'], false)
+  budgetSwitch.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw()
+
+  const afterBudgetCard = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  const afterBudgetSwitch = findAll(afterBudgetCard, n => n.props?.role === 'switch')[0]
+  assert.equal(afterBudgetSwitch.props['aria-checked'], false)
+  assert.equal(findAll(afterBudgetCard, n => n.props?.role === 'progressbar').length, 0)
+  assert.match(textOf(afterBudgetCard), /Host rejected preferences/)
+})
+

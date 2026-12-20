@@ -105396,6 +105396,12 @@ init_i18n();
 function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {
   const budgetUsedText = budget?.unit === "tokens" ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0);
   const budgetLimitText = budget?.unit === "tokens" ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0);
+  const models2 = data.models ?? [];
+  const hasCustom = models2.some((entry) => entry.source === "custom");
+  const updatedDates = models2.map((entry) => entry.updatedAt).filter((date) => typeof date === "string" && date !== "").sort();
+  const pricingUpdatedAt = updatedDates.at(-1) ?? DEFAULT_PRICING_UPDATED_AT;
+  const pricingSource = hasCustom ? t("Custom") : t("Default");
+  const pricingCaption = `${t("Estimated from model pricing")} · ${pricingSource} (${pricingUpdatedAt})`;
   return (0, import_react105.createElement)(
     Dialog,
     {
@@ -105430,7 +105436,7 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
     (0, import_react105.createElement)(
       "div",
       { className: "bt-spend-models" },
-      (data.models ?? []).map((entry) => {
+      models2.map((entry) => {
         const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: "model" });
         const logo = providerId ? (0, import_react105.createElement)(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: "model", size: 13 }) : null;
         const right = !entry.priced ? (0, import_react105.createElement)("span", { className: "bt-spend-badge-warn" }, t("Unpriced")) : entry.local ? (0, import_react105.createElement)("span", { className: "bt-spend-row-local" }, entry.avoidedCost > 0 ? `${formatUsd(0)} · ${t("saved {amount}", { amount: formatUsd(entry.avoidedCost) })}` : `${formatUsd(0)} · ${t("Local")}`) : (0, import_react105.createElement)("span", { className: "bt-spend-row-amt" }, formatUsd(entry.cost));
@@ -105457,7 +105463,7 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
       (0, import_react105.createElement)(
         "div",
         { className: "bt-spend-foot-line" },
-        (0, import_react105.createElement)("span", { className: "bt-spend-budget-txt" }, budget?.enabled && budget.limit > 0 ? t("Daily budget: {used} / {limit} ({pct}%)", { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct }) : t("Estimated from model pricing")),
+        (0, import_react105.createElement)("span", { className: "bt-spend-budget-txt", title: pricingCaption }, budget?.enabled && budget.limit > 0 ? t("Daily budget: {used} / {limit} ({pct}%)", { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct }) : pricingCaption),
         actions?.openSettings ? (0, import_react105.createElement)("button", {
           type: "button",
           className: "bt-spend-link",
@@ -105471,6 +105477,11 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
         "div",
         { className: "bt-spend-bar", "data-tone": budgetTone },
         (0, import_react105.createElement)("div", { className: "bt-spend-bar-fill", style: { width: `${Math.min(100, Math.max(0, budget.pct))}%` } })
+      ) : null,
+      budget?.enabled && budget.limit > 0 ? (0, import_react105.createElement)(
+        "div",
+        { className: "bt-spend-foot-line" },
+        (0, import_react105.createElement)("span", { className: "bt-spend-budget-txt", title: pricingCaption }, pricingCaption)
       ) : null
     )
   );
@@ -106258,6 +106269,17 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
       setSaving(false);
     }
   };
+  const reset = async () => {
+    setRowErr("");
+    setSaving(true);
+    try {
+      await onReset(model.key);
+    } catch (failure) {
+      setRowErr(failure?.message ?? String(failure));
+    } finally {
+      setSaving(false);
+    }
+  };
   const badge = !resolved.priced ? (0, import_react106.createElement)("span", { className: "bt-us-badge bt-us-badge-warn" }, t("Unpriced")) : resolved.local ? (0, import_react106.createElement)("span", { className: "bt-us-badge bt-us-badge-local" }, t("Local")) : (0, import_react106.createElement)("span", { className: "bt-us-badge" }, resolved.source === "custom" ? t("Custom") : t("Default"));
   const numField = (label, value, onChange) => (0, import_react106.createElement)(
     "label",
@@ -106318,7 +106340,7 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
     !readOnly ? (0, import_react106.createElement)(
       "div",
       { className: "bt-us-price-actions" },
-      resolved.source === "custom" ? (0, import_react106.createElement)("button", { type: "button", className: "bt-us-card-reset", disabled: saving, onClick: () => void onReset(model.key) }, t("Reset")) : null,
+      resolved.source === "custom" ? (0, import_react106.createElement)("button", { type: "button", className: "bt-us-card-reset", disabled: saving, onClick: () => void reset() }, t("Reset")) : null,
       (0, import_react106.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => void save() }, t("Save"))
     ) : null
   );
@@ -106376,15 +106398,17 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const warnNum = Number(warnText) || DEFAULT_BUDGET_WARN_AT;
   const tone = pct >= 100 ? "danger" : pct >= warnNum ? "warn" : "ok";
   const formatAmount = (value) => unit === "tokens" ? compact(value) : formatUsd(value);
-  const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText) => {
+  const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText, onFailure) => {
     setErr("");
     const limitVal = Number(nextLimit);
     const warnVal = Math.round(Number(nextWarn));
     if (nextEnabled && (!Number.isFinite(limitVal) || limitVal <= 0)) {
+      onFailure?.();
       setErr(t("Daily budget limit must be greater than zero."));
       return;
     }
     if (!Number.isInteger(warnVal) || warnVal < 1 || warnVal > 100) {
+      onFailure?.();
       setErr(t("Warning threshold must be between 1% and 100%."));
       return;
     }
@@ -106397,14 +106421,16 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         warnAt: warnVal
       });
     } catch (failure) {
+      onFailure?.();
       setErr(failure?.message ?? String(failure));
     } finally {
       setSaving(false);
     }
   };
   const toggle = (next) => {
+    const prevEnabled = enabled;
     setEnabled(next);
-    void persist(next, unit, limitText, warnText);
+    void persist(next, unit, limitText, warnText, () => setEnabled(prevEnabled));
   };
   return (0, import_react106.createElement)(
     "section",
@@ -106515,23 +106541,25 @@ function UsagePage({ roster, actions, focusId }) {
   }
   const budgetConfig = localBudget ?? savedBudget;
   const saveModelPricing = async (modelKey, entry) => {
-    const next = { ...pricing ?? {} };
-    if (entry === null) delete next[modelKey];
-    else next[modelKey] = entry;
-    setLocalPricing(next);
     if (typeof actionsRef.current?.setPrefs === "function") {
       await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } });
     }
+    setLocalPricing((prev) => {
+      const next = { ...prev ?? savedPricing ?? {} };
+      if (entry === null) delete next[modelKey];
+      else next[modelKey] = entry;
+      return next;
+    });
     if (typeof actionsRef.current?.usage === "function") {
       void Promise.resolve(actionsRef.current.usage()).then((value) => (0, import_react106.startTransition)(() => setView(value)), () => {
       });
     }
   };
   const saveBudget = async (nextBudget) => {
-    setLocalBudget(nextBudget);
     if (typeof actionsRef.current?.setPrefs === "function") {
       await actionsRef.current.setPrefs({ usageBudget: nextBudget });
     }
+    setLocalBudget(nextBudget);
     if (typeof actionsRef.current?.usage === "function") {
       void Promise.resolve(actionsRef.current.usage()).then((value) => (0, import_react106.startTransition)(() => setView(value)), () => {
       });
@@ -109631,6 +109659,7 @@ function changeNotify(change) {
   return current;
 }
 function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }) {
+  const notifyPrefs = useNotifyPrefs();
   const roster = useRoster((value) => value);
   const statuses = useSessionStatus((map) => map);
   const completions = (useBotCompletions ?? useEmptyObj)((value) => value);
@@ -109646,6 +109675,8 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   const lastTrayKey = (0, import_react111.useRef)(null);
   const actionsRef = (0, import_react111.useRef)(actions);
   actionsRef.current = actions;
+  const enabledRef = (0, import_react111.useRef)(notifyPrefs.enabled);
+  enabledRef.current = notifyPrefs.enabled;
   (0, import_react111.useEffect)(() => {
     const shell = bridge();
     const offSession = shell?.onOpenSession?.((sessionId) => {
@@ -109666,7 +109697,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     if (!alert || typeof alert !== "object") return;
     const day = typeof alert.day === "string" && alert.day !== "" ? alert.day : null;
     if (!day || lastBudgetDay.current === day) return;
-    if (current.enabled !== true) return;
+    if (enabledRef.current !== true) return;
     lastBudgetDay.current = day;
     const copy2 = budgetNoticeText(alert);
     const shell = bridge();
@@ -115570,11 +115601,14 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   }, [sessionId, rev, pricingSig, budgetSig]);
   if (!data || !(data.calls > 0)) return null;
   const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0);
-  const pillLabel = allUnpriced ? t("Unpriced") : data.localShare > 0 ? `${formatPillUsd(data.cloudSpend)} · ${t("{pct}% local", { pct: data.localShare })}` : formatPillUsd(data.cloudSpend);
+  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced;
+  const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend);
+  const pillLabel = allUnpriced ? t("Unpriced") : data.localShare > 0 ? `${spendText} · ${t("{pct}% local", { pct: data.localShare })}` : spendText;
   const budget = data.dailyBudget;
   const budgetTone = budget?.exceeded ? "danger" : budget?.warned ? "warn" : "ok";
-  const dotTone = allUnpriced || budget?.warned || budget?.exceeded ? "warn" : data.localShare > 0 ? "local" : "cloud";
+  const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? "warn" : data.localShare > 0 ? "local" : "cloud";
   const callsLabel = data.calls === 1 ? t("1 call") : t("{count} calls", { count: data.calls });
+  const pillTitle = partialUnpriced ? t("{count} unpriced", { count: data.unpricedCount }) : void 0;
   return (0, import_react124.createElement)(
     "div",
     { ref: wrapRef, className: "bt-spend-wrap" },
@@ -115586,6 +115620,7 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
         "aria-expanded": open,
         "aria-haspopup": "dialog",
         "aria-label": t("Conversation spend"),
+        title: pillTitle,
         onClick: () => setOpen((v) => !v)
       },
       (0, import_react124.createElement)("span", { className: "bt-spend-dot", "data-tone": dotTone, "aria-hidden": true }),

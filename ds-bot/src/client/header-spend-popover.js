@@ -4,12 +4,18 @@
 import { createElement as h } from 'react'
 import { Dialog } from './ui/dialog.js'
 import { ProviderLogo, matchProviderId } from './provider-logos.js'
-import { compact, formatUsd } from './usage-data.js'
+import { DEFAULT_PRICING_UPDATED_AT, compact, formatUsd } from './usage-data.js'
 import { t } from './i18n.js'
 
 export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {
   const budgetUsedText = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
   const budgetLimitText = budget?.unit === 'tokens' ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0)
+  const models = data.models ?? []
+  const hasCustom = models.some(entry => entry.source === 'custom')
+  const updatedDates = models.map(entry => entry.updatedAt).filter(date => typeof date === 'string' && date !== '').sort()
+  const pricingUpdatedAt = updatedDates.at(-1) ?? DEFAULT_PRICING_UPDATED_AT
+  const pricingSource = hasCustom ? t('Custom') : t('Default')
+  const pricingCaption = `${t('Estimated from model pricing')} · ${pricingSource} (${pricingUpdatedAt})`
 
   return h(Dialog, {
     variant: 'anchored',
@@ -29,7 +35,7 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
         h('div', { className: 'bt-spend-val' }, data.avoidedCost > 0 ? formatUsd(data.avoidedCost) : '—'),
         h('div', { className: 'bt-spend-sub' }, t('Local avoided')))),
     h('div', { className: 'bt-spend-models' },
-      (data.models ?? []).map((entry) => {
+      models.map((entry) => {
         const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model' })
         const logo = providerId ? h(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model', size: 13 }) : null
         const right = !entry.priced
@@ -48,9 +54,9 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
       })),
     h('div', { className: 'bt-spend-foot' },
       h('div', { className: 'bt-spend-foot-line' },
-        h('span', { className: 'bt-spend-budget-txt' }, budget?.enabled && budget.limit > 0
+        h('span', { className: 'bt-spend-budget-txt', title: pricingCaption }, budget?.enabled && budget.limit > 0
           ? t('Daily budget: {used} / {limit} ({pct}%)', { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct })
-          : t('Estimated from model pricing')),
+          : pricingCaption),
         actions?.openSettings
           ? h('button', {
               type: 'button',
@@ -61,5 +67,9 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
       budget?.enabled && budget.limit > 0
         ? h('div', { className: 'bt-spend-bar', 'data-tone': budgetTone },
             h('div', { className: 'bt-spend-bar-fill', style: { width: `${Math.min(100, Math.max(0, budget.pct))}%` } }))
+        : null,
+      budget?.enabled && budget.limit > 0
+        ? h('div', { className: 'bt-spend-foot-line' },
+            h('span', { className: 'bt-spend-budget-txt', title: pricingCaption }, pricingCaption))
         : null))
 }

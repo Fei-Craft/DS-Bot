@@ -72,15 +72,18 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   if (!data || !(data.calls > 0)) return null
 
   const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0)
+  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced
+  const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend)
   const pillLabel = allUnpriced
     ? t('Unpriced')
     : data.localShare > 0
-      ? `${formatPillUsd(data.cloudSpend)} · ${t('{pct}% local', { pct: data.localShare })}`
-      : formatPillUsd(data.cloudSpend)
+      ? `${spendText} · ${t('{pct}% local', { pct: data.localShare })}`
+      : spendText
   const budget = data.dailyBudget
   const budgetTone = budget?.exceeded ? 'danger' : budget?.warned ? 'warn' : 'ok'
-  const dotTone = allUnpriced || budget?.warned || budget?.exceeded ? 'warn' : data.localShare > 0 ? 'local' : 'cloud'
+  const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? 'warn' : data.localShare > 0 ? 'local' : 'cloud'
   const callsLabel = data.calls === 1 ? t('1 call') : t('{count} calls', { count: data.calls })
+  const pillTitle = partialUnpriced ? t('{count} unpriced', { count: data.unpricedCount }) : undefined
 
   return h('div', { ref: wrapRef, className: 'bt-spend-wrap' },
     h('button', {
@@ -89,6 +92,7 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
       'aria-expanded': open,
       'aria-haspopup': 'dialog',
       'aria-label': t('Conversation spend'),
+      title: pillTitle,
       onClick: () => setOpen(v => !v),
     },
       h('span', { className: 'bt-spend-dot', 'data-tone': dotTone, 'aria-hidden': true }),

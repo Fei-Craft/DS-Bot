@@ -294,6 +294,23 @@ function memoryLedger() {
       }
       return [...byKey.values()]
     },
+    groupsForSessions(sessions) {
+      const ids = sessions instanceof Set ? sessions : new Set(sessions)
+      if (ids.size === 0) return []
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        if (!ids.has(row.session)) continue
+        const key = `${row.provider}\n${row.model}`
+        const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
     checkpoint() { return undefined },
     close() {},
   }
@@ -383,6 +400,7 @@ export function sqliteLedger(DatabaseSync, path) {
     const grouped = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots ORDER BY session, provider, model, kind, slot')
     const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
     const groupedInSlotsByModel = db.prepare('SELECT provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY provider, model, slot')
+    const groupedForSession = db.prepare('SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session = ? GROUP BY provider, model')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
     const walPath = `${path}-wal`
@@ -470,6 +488,40 @@ export function sqliteLedger(DatabaseSync, path) {
         output: Number(row.output) || 0,
         calls: Number(row.calls) || 0,
       })),
+      groupsForSessions(sessions) {
+        const list = [...(sessions instanceof Set ? sessions : new Set(sessions))].filter(id => typeof id === 'string' && id !== '')
+        if (list.length === 0) return []
+        const mapRow = row => ({
+          provider: row.provider,
+          model: row.model,
+          input: Number(row.input) || 0,
+          cacheRead: Number(row.cacheRead) || 0,
+          cacheWrite: Number(row.cacheWrite) || 0,
+          output: Number(row.output) || 0,
+          calls: Number(row.calls) || 0,
+        })
+        if (list.length === 1) return groupedForSession.all(list[0]).map(mapRow)
+        if (list.length <= 500) {
+          const placeholders = list.map(() => '?').join(', ')
+          return db.prepare(`SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session IN (${placeholders}) GROUP BY provider, model`).all(...list).map(mapRow)
+        }
+        const byKey = new Map()
+        for (let i = 0; i < list.length; i += 500) {
+          const chunk = list.slice(i, i + 500)
+          const placeholders = chunk.map(() => '?').join(', ')
+          for (const row of db.prepare(`SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session IN (${placeholders}) GROUP BY provider, model`).all(...chunk)) {
+            const key = `${row.provider}\n${row.model}`
+            const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+            acc.input += Number(row.input) || 0
+            acc.cacheRead += Number(row.cacheRead) || 0
+            acc.cacheWrite += Number(row.cacheWrite) || 0
+            acc.output += Number(row.output) || 0
+            acc.calls += Number(row.calls) || 0
+            byKey.set(key, acc)
+          }
+        }
+        return [...byKey.values()]
+      },
       checkpoint: opts => checkpointWal(db, { walPath, ...opts }),
       close: () => {
         checkpointWal(db, { closing: true })
@@ -1450,7 +1502,6 @@ export function install(rt) {
     const customPricing = state.prefs?.usagePricing ?? null
     const byModel = new Map()
     const addModelRow = (row) => {
-      if (!sessionIds.has(row.session)) return
       const key = `${row.provider}/${row.model}`
       let entry = byModel.get(key)
       if (!entry) {
@@ -1475,9 +1526,11 @@ export function install(rt) {
       entry.output += row.output
       entry.calls += row.calls ?? 1
     }
-    for (const group of book.groups()) addModelRow(group)
+    for (const group of book.groupsForSessions(sessionIds)) addModelRow(group)
     if (ledger === undefined && early.length > 0) {
-      for (const row of early) addModelRow(row)
+      for (const row of early) {
+        if (sessionIds.has(row.session)) addModelRow(row)
+      }
     }
     let calls = 0
     let totalTokens = 0

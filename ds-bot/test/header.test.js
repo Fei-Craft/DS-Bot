@@ -930,3 +930,64 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
   podBars[1].props.onClick()
   assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
 })
+
+test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSpendPopover shows pricing source and date', async () => {
+  const { loadClientBundle, makeStatefulReact } = await import('./stateful-react.js')
+  const code = await loadClientBundle("export { HeaderSpendPill } from './src/client/header.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, (id) => {
+    if (id === 'react') return harness.React
+    if (id === 'react-dom') return { createPortal: el => el }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+    throw new Error(`unexpected require ${id}`)
+  })
+  const { HeaderSpendPill } = mod.exports
+  const findAll = (node, pred, out = []) => {
+    if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const textOf = node => (typeof node === 'string' || typeof node === 'number'
+    ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join('') : (node?.children ?? []).map(textOf).join(''))
+
+  const sessionData = {
+    sessionId: 's-mix',
+    calls: 3,
+    totalTokens: 150000,
+    localTokens: 0,
+    localShare: 0,
+    cloudSpend: 1.42,
+    avoidedCost: 0,
+    unpricedCount: 1,
+    unpricedTokens: 50000,
+    models: [
+      { key: 'anthropic/claude-sonnet-4', provider: 'anthropic', model: 'claude-sonnet-4', name: 'Claude Sonnet 4', calls: 2, tokens: 100000, cost: 1.42, avoidedCost: 0, priced: true, local: false, source: 'default', updatedAt: '2026-06-01' },
+      { key: 'acme/custom-x', provider: 'acme', model: 'custom-x', name: 'Custom X', calls: 1, tokens: 50000, cost: null, avoidedCost: 0, priced: false, local: false, source: 'unpriced', updatedAt: null },
+    ],
+    dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 1.42, pct: 0, warned: false, exceeded: false },
+  }
+  const actions = { sessionUsage: async () => sessionData, openSettings: () => {} }
+  const draw = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-mix', roster: { prefs: {} }, actions }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  const pillBtn = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  assert.ok(pillBtn)
+  assert.equal(pillBtn.props.title, '1 unpriced')
+  assert.equal(textOf(findAll(pillBtn, n => n.props?.className === 'bt-spend-text')[0]), '$1.42+')
+  assert.equal(findAll(pillBtn, n => n.props?.className === 'bt-spend-dot')[0].props['data-tone'], 'warn')
+
+  // Opening popover shows pricing source and updated date in footer.
+  pillBtn.props.onClick()
+  tree = draw()
+  const foot = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
+  assert.ok(foot)
+  assert.match(textOf(foot), /Estimated from model pricing · Default \(2026-06-01\)/)
+  harness.unmount()
+})
+

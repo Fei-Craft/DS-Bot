@@ -1757,3 +1757,28 @@ test('daily budget alert emits once per local day when threshold is crossed and 
   assert.equal(view.dailyBudget.warned, true)
   await host.ctx.dispose()
 })
+
+test('sqliteLedger.groupsForSessions queries only requested session ids and aggregates by model', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-sessions-query-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const book = sqliteLedger(DatabaseSync, join(home, 'usage.sqlite'))
+  t.after(() => book.close())
+  const now = Date.now()
+  book.add({ key: 'k1', session: 's1', time: now, provider: 'anthropic', model: 'claude-sonnet-4', kind: 'chat', input: 100, cacheRead: 10, cacheWrite: 5, output: 50, calls: 1 })
+  book.add({ key: 'k2', session: 's1', time: now + 1000, provider: 'anthropic', model: 'claude-sonnet-4', kind: 'chat', input: 200, cacheRead: 20, cacheWrite: 0, output: 100, calls: 1 })
+  book.add({ key: 'k3', session: 's2', time: now, provider: 'ollama', model: 'qwen3:32b', kind: 'chat', input: 500, cacheRead: 0, cacheWrite: 0, output: 250, calls: 2 })
+  book.add({ key: 'k4', session: 'other-session', time: now, provider: 'openai', model: 'gpt-4o', kind: 'chat', input: 9999, cacheRead: 0, cacheWrite: 0, output: 9999, calls: 9 })
+
+  const single = book.groupsForSessions(new Set(['s1']))
+  assert.equal(single.length, 1)
+  assert.deepEqual(single[0], { provider: 'anthropic', model: 'claude-sonnet-4', input: 300, cacheRead: 30, cacheWrite: 5, output: 150, calls: 2 })
+
+  const multi = book.groupsForSessions(new Set(['s1', 's2']))
+  assert.equal(multi.length, 2)
+  assert.ok(multi.some(r => r.provider === 'anthropic' && r.input === 300))
+  assert.ok(multi.some(r => r.provider === 'ollama' && r.input === 500 && r.calls === 2))
+  assert.ok(!multi.some(r => r.provider === 'openai'))
+  assert.deepEqual(book.groupsForSessions(new Set()), [])
+})
+

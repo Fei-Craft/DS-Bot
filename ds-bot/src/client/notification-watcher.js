@@ -48,6 +48,7 @@ export function changeNotify(change) {
 }
 
 export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }) {
+  const notifyPrefs = useNotifyPrefs()
   const roster = useRoster(value => value)
   const statuses = useSessionStatus(map => map)
   const completions = (useBotCompletions ?? useEmptyObj)(value => value)
@@ -63,6 +64,8 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   const lastTrayKey = useRef(null)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
+  const enabledRef = useRef(notifyPrefs.enabled)
+  enabledRef.current = notifyPrefs.enabled
 
   useEffect(() => {
     const shell = bridge()
@@ -83,7 +86,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     if (!alert || typeof alert !== 'object') return
     const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
     if (!day || lastBudgetDay.current === day) return
-    if (current.enabled !== true) return
+    if (enabledRef.current !== true) return
     lastBudgetDay.current = day
     const copy = budgetNoticeText(alert)
     const shell = bridge()
