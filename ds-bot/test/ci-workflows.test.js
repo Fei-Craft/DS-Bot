@@ -943,8 +943,20 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.docker, 'false')
   })
 
-  it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
-    for (const file of [
+  it('runs workflow contract tests in test.yml when workflows or tested root scripts change', () => {
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const testedRootScripts = new Set()
+    for (const entry of readdirSync(testDir)) {
+      if (!entry.endsWith('.test.js')) continue
+      const src = readFileSync(join(testDir, entry), 'utf8')
+      for (const match of src.matchAll(/scripts\/([a-z0-9-]+)\.mjs/gu)) {
+        const scriptRel = `scripts/${match[1]}.mjs`
+        if (existsSync(join(REPO_ROOT, scriptRel))) testedRootScripts.add(scriptRel)
+      }
+    }
+    assert.ok(testedRootScripts.has('scripts/scan.mjs'), 'expected ds-bot/test to cover scripts/scan.mjs')
+
+    for (const file of new Set([
       '.github/workflows/package.yml',
       '.github/workflows/full-package.yml',
       '.github/workflows/pr-triage-labels.yml',
@@ -954,14 +966,57 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/cut-release.yml',
       '.github/workflows/release-auto-fixes.yml',
       '.github/workflows/issue-housekeeping.yml',
-      'scripts/alpha-version.mjs',
-      'scripts/check-release-milestone.mjs',
-      'scripts/release-auto-fixes.mjs',
-      'scripts/issue-housekeeping.mjs',
-    ]) {
+      'scripts/scan.mjs',
+      ...[...testedRootScripts].sort(),
+    ])) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
     }
+  })
+
+  it('runs style-debt and all app-reading ds-bot tests in the app job cross-package guard step', () => {
+    const workflow = loadWorkflow('test.yml')
+    const guardStep = workflow.jobs.app.steps.find(
+      (step) => step.name === 'Run desktop hook lint and cross-package guards',
+    )
+    assert.ok(guardStep?.run, 'test.yml app job must define the cross-package guard step')
+
+    const listedTests = new Set([...guardStep.run.matchAll(/\b(test\/[a-z0-9-]+\.test\.js)\b/gu)].map((m) => m[1]))
+    assert.ok(listedTests.has('test/style-debt.test.js'), 'app cross-package guard must run test/style-debt.test.js')
+    for (const rel of listedTests) {
+      assert.ok(existsSync(join(PLUGIN_ROOT, rel)), `listed app cross-package guard test does not exist: ${rel}`)
+    }
+
+    // composer-slot-guard and ui-architecture-guard are skipped here because app/test/composer-slot-guard.test.mjs
+    // already executes both during `app` npm test.
+    const appGuardMirror = readFileSync(join(REPO_ROOT, 'app', 'test', 'composer-slot-guard.test.mjs'), 'utf8')
+    assert.match(appGuardMirror, /ds-bot\/scripts\/composer-slot-guard\.mjs/u)
+    assert.match(appGuardMirror, /ds-bot\/scripts\/ui-architecture-guard\.mjs/u)
+
+    const coveredElsewhere = new Set([
+      'ci-workflows.test.js',
+      'composer-slot-guard.test.js',
+      'ui-architecture-guard.test.js',
+    ])
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const expectedAppTests = new Set(['test/style-debt.test.js'])
+    for (const entry of readdirSync(testDir).sort()) {
+      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry)) continue
+      const src = readFileSync(join(testDir, entry), 'utf8')
+      const readsAppSource =
+        /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
+        /join\([^)]*?(?:REPO|repoRoot)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test)['"]/u.test(src) ||
+        (/readFileSync\(\s*join\(\s*(?:REPO_ROOT|REPO|repoRoot)\s*,/u.test(src) && /['"]app\/(?:src|ui|engine|test)\//u.test(src)) ||
+        /\.\.\/scripts\/style-debt\.mjs/u.test(src)
+      if (readsAppSource) expectedAppTests.add(`test/${entry}`)
+    }
+
+    const missing = [...expectedAppTests].filter((rel) => !listedTests.has(rel)).sort()
+    assert.deepEqual(
+      missing,
+      [],
+      `app job cross-package guard in .github/workflows/test.yml is missing app-reading ds-bot tests: ${missing.join(', ')}`,
+    )
   })
 
   it('runs full matrix and pins checkout_ref on release PRs to main (without macos-26-intel), workflow edits, ci/full-package label, and daily dev Nightly', () => {
