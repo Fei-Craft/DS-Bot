@@ -4,15 +4,15 @@ set -eu
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-STAGED="$(git -c core.quotepath=false diff --cached --name-only)"
-if [ -z "$STAGED" ]; then
+# Fast-exit when nothing is staged.
+if [ -z "$(git -c core.quotepath=false diff --cached --name-only)" ]; then
   exit 0
 fi
 
 echo "pre-commit: checking .editorconfig formatting on staged files..."
 node scripts/check-format.mjs --staged
 
-echo "pre-commit: running leak scan on staged index..."
+echo "pre-commit: running leak scan on staged files..."
 TMPBASE="${TMPDIR:-/tmp}"
 TMPBASE="${TMPBASE%/}"
 WORK="$(mktemp -d "${TMPBASE:-/tmp}/ds-bot-precommit.XXXXXX")"
@@ -26,27 +26,23 @@ SCAN_DIR="$WORK/tree"
 if command -v cygpath >/dev/null 2>&1; then
   SCAN_DIR="$(cygpath -m "$WORK/tree")"
 fi
-git checkout-index --all --force --prefix="$SCAN_DIR/"
+
+# Export only staged added/copied/modified/renamed files plus the root/package
+# metadata files that scripts/scan.mjs requires, avoiding a full-tree copy on
+# every commit and keeping pre-commit strictly isolated to the staged index.
+# Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
+{
+  git diff --cached --name-only -z --diff-filter=ACMR
+  git ls-files -z -- \
+    LICENSE \
+    ds-bot/package.json \
+    ds-bot/LICENSE \
+    README.md \
+    README.zh.md \
+    CONTRIBUTING.md \
+    CHANGELOG.md \
+    AGENTS.md \
+    .gitignore
+} | git checkout-index --force --prefix="$SCAN_DIR/" -z --stdin
+
 node scripts/scan.mjs "$SCAN_DIR"
-
-TOUCHED_DS_BOT=0
-TOUCHED_LINK=0
-if printf '%s\n' "$STAGED" | grep -qE '^ds-bot/'; then
-  TOUCHED_DS_BOT=1
-fi
-if printf '%s\n' "$STAGED" | grep -qE '^(link/|ds-bot/link\.js$)'; then
-  TOUCHED_LINK=1
-fi
-
-if [ "$TOUCHED_DS_BOT" -eq 1 ]; then
-  echo "pre-commit: running ds-bot lint..."
-  node ds-bot/scripts/lint.mjs
-
-  echo "pre-commit: checking ds-bot client/office/release-notes bundles..."
-  node ds-bot/scripts/build-client.mjs --check
-fi
-
-if [ "$TOUCHED_LINK" -eq 1 ]; then
-  echo "pre-commit: checking ds-bot link.js bundle..."
-  node ds-bot/scripts/build-link.mjs --check
-fi

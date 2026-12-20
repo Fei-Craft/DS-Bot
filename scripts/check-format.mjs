@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Zero-dependency .editorconfig checker for DS-Bot.
 //
-// Enforces the rules in root .editorconfig:
+// Mirrors the rules in root .editorconfig (kept zero-dependency so it runs
+// cleanly in CI and pre-commit without installing packages):
 //   charset = utf-8 (no BOM, valid UTF-8)
-//   end_of_line = lf (no CRLF or bare CR; *.cmd uses crlf per .gitattributes)
+//   end_of_line = lf (no CRLF or bare CR; *.cmd enforces crlf in working tree,
+//     while --staged allows LF blobs normalized by .gitattributes)
 //   insert_final_newline = true
-//   indent_style = space (no tab indentation)
+//   indent_style = space (no tab indentation, except Makefile/*.mk/*.go)
 //   trim_trailing_whitespace = true (except *.md)
 //
 // Usage:
@@ -32,6 +34,9 @@ const EXCLUDED_PATTERNS = [
 
 const BINARY_EXT = /\.(png|jpe?g|gif|ico|icns|webp|bmp|svgz|woff2?|ttf|otf|eot|pdf|zip|tar|gz|tgz|7z|rar|mp3|mp4|wav|ogg|webm|exe|dll|so|dylib|node|wasm|sqlite|db|bin|dat|p12|pem|class|jar|apk|aab|dmg|deb|AppImage)$/i
 
+// Files whose syntax or canonical formatter requires hard tabs.
+const TAB_INDENT_ALLOWED = /(^|\/)(GNUmakefile|Makefile|makefile)(\.[^/]+)?$|\.(go|mk)$/i
+
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 
 export function shouldExclude(relPath) {
@@ -41,7 +46,7 @@ export function shouldExclude(relPath) {
   return EXCLUDED_PATTERNS.some((re) => re.test(normalized))
 }
 
-export function checkBuffer(relPath, buf) {
+export function checkBuffer(relPath, buf, { staged = false } = {}) {
   const normalized = relPath.replaceAll('\\', '/')
   if (buf.length === 0 || buf.includes(0)) return []
 
@@ -61,12 +66,19 @@ export function checkBuffer(relPath, buf) {
   const lowerPath = normalized.toLowerCase()
   const isCmd = lowerPath.endsWith('.cmd')
   if (isCmd) {
-    // .gitattributes sets `*.cmd text eol=crlf`, so working-tree files use CRLF while
-    // staged index blobs (`git cat-file blob`) are normalized to LF; reject bare CR only.
     const bareCr = text.search(/\r(?!\n)/)
     if (bareCr !== -1) {
       const crLine = text.slice(0, bareCr).split('\n').length
       violations.push({ file: normalized, line: crLine, rule: 'end_of_line', message: 'bare CR line ending found (end_of_line = crlf)' })
+    } else if (!staged) {
+      // In working-tree mode (CI / local full check), enforce `[*.cmd] end_of_line = crlf`.
+      // In `--staged` mode, `git cat-file blob` returns Git's LF-normalized index blob
+      // (per `.gitattributes` `*.cmd text eol=crlf`), so LF is expected there.
+      const bareLf = text.search(/(?<!\r)\n/)
+      if (bareLf !== -1) {
+        const lfLine = text.slice(0, bareLf).split('\n').length
+        violations.push({ file: normalized, line: lfLine, rule: 'end_of_line', message: 'LF line ending found (end_of_line = crlf)' })
+      }
     }
   } else if (text.includes('\r')) {
     const crLine = text.slice(0, text.indexOf('\r')).split('\n').length
@@ -79,12 +91,13 @@ export function checkBuffer(relPath, buf) {
   }
 
   const isMarkdown = lowerPath.endsWith('.md')
+  const allowTabIndent = TAB_INDENT_ALLOWED.test(normalized)
   const rawLines = text.split('\n')
   const lines = text.endsWith('\n') ? rawLines.slice(0, -1) : rawLines
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].replace(/\r$/, '')
-    if (/^[ ]*\t/.test(line)) {
+    if (!allowTabIndent && /^[ ]*\t/.test(line)) {
       violations.push({ file: normalized, line: i + 1, rule: 'indent_style', message: 'tab indentation found (indent_style = space)' })
     }
     if (!isMarkdown && /[ \t]+$/.test(line)) {
@@ -183,7 +196,7 @@ function main() {
       })
       if (buf.includes(0)) continue
       checkedCount += 1
-      allViolations.push(...checkBuffer(relPath, buf))
+      allViolations.push(...checkBuffer(relPath, buf, { staged: true }))
     }
   } else {
     const files = getTrackedFiles(root)
@@ -200,7 +213,7 @@ function main() {
       const buf = readFileSync(absPath)
       if (buf.includes(0)) continue
       checkedCount += 1
-      allViolations.push(...checkBuffer(relPath, buf))
+      allViolations.push(...checkBuffer(relPath, buf, { staged: false }))
     }
   }
 

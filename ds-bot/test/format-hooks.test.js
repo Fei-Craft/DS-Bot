@@ -42,7 +42,7 @@ function copyLf(src, dest) {
   writeFileSync(dest, readFileSync(src, 'utf8').replaceAll('\r\n', '\n'))
 }
 
-function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit = 0 } = {}) {
+function createHookTestRepo() {
   const repo = tempDir('ds-bot-hooks-repo-')
   gitOk(repo, ['init'])
   gitOk(repo, ['config', 'user.name', 'Hook Test'])
@@ -51,7 +51,7 @@ function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit =
 
   mkdirSync(join(repo, 'scripts'), { recursive: true })
   mkdirSync(join(repo, '.githooks'), { recursive: true })
-  mkdirSync(join(repo, 'ds-bot', 'scripts'), { recursive: true })
+  mkdirSync(join(repo, 'ds-bot'), { recursive: true })
   mkdirSync(join(repo, 'link', 'src'), { recursive: true })
 
   copyLf(REAL_SCANNER, join(repo, 'scripts', 'scan.mjs'))
@@ -71,10 +71,6 @@ function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit =
   for (const name of ['README.md', 'README.zh.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'AGENTS.md', '.gitignore']) {
     writeFileSync(join(repo, name), name === '.gitignore' ? '.scan-extra\n' : `# ${name}\n`)
   }
-
-  writeFileSync(join(repo, 'ds-bot', 'scripts', 'lint.mjs'), `${lintExit ? "console.error('mock-lint-failed')\n" : ''}process.exit(${lintExit})\n`)
-  writeFileSync(join(repo, 'ds-bot', 'scripts', 'build-client.mjs'), `${buildClientExit ? "console.error('mock-build-client-failed')\n" : ''}process.exit(${buildClientExit})\n`)
-  writeFileSync(join(repo, 'ds-bot', 'scripts', 'build-link.mjs'), `${buildLinkExit ? "console.error('mock-build-link-failed')\n" : ''}process.exit(${buildLinkExit})\n`)
   writeFileSync(join(repo, 'link', 'src', 'index.ts'), 'export const ok = true\n')
 
   gitOk(repo, ['add', '.'])
@@ -86,13 +82,23 @@ function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit =
   return repo
 }
 
-test('checkBuffer enforces .editorconfig rules and respects *.md exception', () => {
+test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*.go tab exemptions', () => {
   assert.deepEqual(checkBuffer('src/ok.js', Buffer.from('const x = 1\n')), [])
   assert.deepEqual(checkBuffer('docs/note.md', Buffer.from('line with trailing spaces  \n')), [])
   assert.deepEqual(checkBuffer('docs/NOTE.MD', Buffer.from('line with trailing spaces  \n')), [])
   assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
   assert.deepEqual(checkBuffer('START.CMD', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
-  assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n')), [])
+  // *.cmd requires CRLF in working-tree mode, but allows Git's LF-normalized index blobs in --staged mode.
+  const cmdLfWorktree = checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n'))
+  assert.ok(cmdLfWorktree.some((v) => v.rule === 'end_of_line'))
+  assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n'), { staged: true }), [])
+  const cmdBareCr = checkBuffer('start.cmd', Buffer.from('@echo off\rexit /b 0\r\n'), { staged: true })
+  assert.ok(cmdBareCr.some((v) => v.rule === 'end_of_line'))
+  // Makefiles and Go files require hard tabs.
+  assert.deepEqual(checkBuffer('Makefile', Buffer.from('all:\n\techo ok\n')), [])
+  assert.deepEqual(checkBuffer('sub/GNUmakefile', Buffer.from('all:\n\techo ok\n')), [])
+  assert.deepEqual(checkBuffer('rules.mk', Buffer.from('all:\n\techo ok\n')), [])
+  assert.deepEqual(checkBuffer('cmd/main.go', Buffer.from('package main\nfunc main() {\n\tprintln("ok")\n}\n')), [])
   assert.deepEqual(checkBuffer('bin/data', Buffer.from([0x00, 0x01, 0x02])), [])
 
   const bom = checkBuffer('src/bom.js', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('x\n')]))
@@ -134,16 +140,19 @@ test('shouldExclude skips generated bundles, lockfiles, fixtures, and binaries',
   assert.equal(winCrlf[0]?.rule, 'end_of_line')
 })
 
-test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, and stale-bundle violations', () => {
+test('pre-commit hook strictly checks staged snapshot for format and leak-scan violations', () => {
   const repo = createHookTestRepo()
 
-  // 1. Clean commit succeeds.
-  writeFileSync(join(repo, 'clean.js'), 'export const a = 1\n')
-  gitOk(repo, ['add', 'clean.js'])
-  const cleanCommit = runGit(repo, ['commit', '-m', 'clean change'])
-  assert.equal(cleanCommit.status, 0, `clean commit failed: ${cleanCommit.stderr}\n${cleanCommit.stdout}`)
+  // 1. Clean commit succeeds even with unstaged formatting & secret violations in working tree,
+  //    and without ds-bot/dev/harness installed.
+  writeFileSync(join(repo, 'ds-bot', 'clean.js'), 'export const a = 1\n')
+  gitOk(repo, ['add', 'ds-bot/clean.js'])
+  writeFileSync(join(repo, 'ds-bot', 'clean.js'), `export const wip = '${syntheticToken()}'   \n`)
+  const cleanCommit = runGit(repo, ['commit', '-m', 'clean staged change with dirty worktree'])
+  assert.equal(cleanCommit.status, 0, `clean staged commit failed: ${cleanCommit.stderr}\n${cleanCommit.stdout}`)
+  gitOk(repo, ['checkout', '--', 'ds-bot/clean.js'])
 
-  // 2. Trailing whitespace blocks commit (and --staged checks index, not working tree).
+  // 2. Trailing whitespace in staged index blocks commit even when working tree is fixed.
   writeFileSync(join(repo, 'bad-ws.js'), 'export const ws = 1   \n')
   gitOk(repo, ['add', 'bad-ws.js'])
   writeFileSync(join(repo, 'bad-ws.js'), 'export const ws = 1\n')
@@ -168,53 +177,38 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   assert.match(`${tabCommit.stdout}\n${tabCommit.stderr}`, /indent_style/)
   gitOk(repo, ['reset', 'HEAD', 'tab.js'])
 
-  // 5. Leak-scan violation blocks commit.
+  // 5. Leak-scan violation in staged file blocks commit (even if removed from working tree).
   writeFileSync(join(repo, 'leak.js'), `export const key = '${syntheticToken()}'\n`)
   gitOk(repo, ['add', 'leak.js'])
+  writeFileSync(join(repo, 'leak.js'), 'export const key = "clean"\n')
   const leakCommit = runGit(repo, ['commit', '-m', 'leak'])
-  assert.notEqual(leakCommit.status, 0, 'commit with leak-scan finding must fail')
+  assert.notEqual(leakCommit.status, 0, 'commit with staged leak-scan finding must fail')
   assert.match(`${leakCommit.stdout}\n${leakCommit.stderr}`, /secret-github/)
   gitOk(repo, ['reset', 'HEAD', 'leak.js'])
 
-  // 6. Lint failure blocks ds-bot/ commit.
-  const lintFailRepo = createHookTestRepo({ lintExit: 1 })
-  writeFileSync(join(lintFailRepo, 'ds-bot', 'change.js'), 'export const c = 1\n')
-  gitOk(lintFailRepo, ['add', 'ds-bot/change.js'])
-  const lintCommit = runGit(lintFailRepo, ['commit', '-m', 'lint fail'])
-  assert.notEqual(lintCommit.status, 0, 'ds-bot commit with lint failure must fail')
-  assert.match(`${lintCommit.stdout}\n${lintCommit.stderr}`, /mock-lint-failed/)
+  // 6. Deleting a required root file is still caught by scan.mjs.
+  gitOk(repo, ['rm', 'LICENSE'])
+  const rmLicenseCommit = runGit(repo, ['commit', '-m', 'remove license'])
+  assert.notEqual(rmLicenseCommit.status, 0, 'deleting LICENSE must be blocked by leak/hygiene scan')
+  assert.match(`${rmLicenseCommit.stdout}\n${rmLicenseCommit.stderr}`, /no LICENSE at the root/)
+  gitOk(repo, ['reset', 'HEAD', 'LICENSE'])
+  gitOk(repo, ['checkout', '--', 'LICENSE'])
 
-  // 7. Stale client bundle blocks ds-bot/ commit.
-  const clientFailRepo = createHookTestRepo({ buildClientExit: 1 })
-  writeFileSync(join(clientFailRepo, 'ds-bot', 'change.js'), 'export const c = 1\n')
-  gitOk(clientFailRepo, ['add', 'ds-bot/change.js'])
-  const clientCommit = runGit(clientFailRepo, ['commit', '-m', 'stale client'])
-  assert.notEqual(clientCommit.status, 0, 'ds-bot commit with stale client bundle must fail')
-  assert.match(`${clientCommit.stdout}\n${clientCommit.stderr}`, /mock-build-client-failed/)
-
-  // 8. Stale link bundle blocks link/ commit.
-  const linkFailRepo = createHookTestRepo({ buildLinkExit: 1 })
-  writeFileSync(join(linkFailRepo, 'link', 'src', 'index.ts'), 'export const ok = false\n')
-  gitOk(linkFailRepo, ['add', 'link/src/index.ts'])
-  const linkCommit = runGit(linkFailRepo, ['commit', '-m', 'stale link'])
-  assert.notEqual(linkCommit.status, 0, 'link commit with stale link.js must fail')
-  assert.match(`${linkCommit.stdout}\n${linkCommit.stderr}`, /mock-build-link-failed/)
-
-  // 9. Non-ASCII path: clean root commit succeeds, and ds-bot/ non-ASCII path still triggers ds-bot/ gate even with core.quotepath=true.
+  // 7. Non-ASCII paths work cleanly for both pass and fail cases even with core.quotepath=true.
+  gitOk(repo, ['config', 'core.quotepath', 'true'])
   writeFileSync(join(repo, '中文干净.js'), 'export const zhOk = 1\n')
   gitOk(repo, ['add', '中文干净.js'])
   const nonAsciiOkCommit = runGit(repo, ['commit', '-m', 'clean non-ascii path'])
   assert.equal(nonAsciiOkCommit.status, 0, `clean non-ASCII commit failed: ${nonAsciiOkCommit.stderr}\n${nonAsciiOkCommit.stdout}`)
 
-  const nonAsciiRepo = createHookTestRepo({ lintExit: 1 })
-  gitOk(nonAsciiRepo, ['config', 'core.quotepath', 'true'])
-  writeFileSync(join(nonAsciiRepo, 'ds-bot', '中文文件.js'), 'export const zh = 1\n')
-  gitOk(nonAsciiRepo, ['add', 'ds-bot/中文文件.js'])
-  const nonAsciiCommit = runGit(nonAsciiRepo, ['commit', '-m', 'non-ascii path'])
-  assert.notEqual(nonAsciiCommit.status, 0, 'non-ASCII ds-bot/ path must not bypass ds-bot/ lint gate')
-  assert.match(`${nonAsciiCommit.stdout}\n${nonAsciiCommit.stderr}`, /mock-lint-failed/)
+  writeFileSync(join(repo, 'ds-bot', '中文文件.js'), `export const zhLeak = '${syntheticToken()}'\n`)
+  gitOk(repo, ['add', 'ds-bot/中文文件.js'])
+  const nonAsciiFailCommit = runGit(repo, ['commit', '-m', 'non-ascii leak path'])
+  assert.notEqual(nonAsciiFailCommit.status, 0, 'non-ASCII path with staged secret must fail')
+  assert.match(`${nonAsciiFailCommit.stdout}\n${nonAsciiFailCommit.stderr}`, /secret-github/)
+  gitOk(repo, ['reset', 'HEAD', 'ds-bot/中文文件.js'])
 
-  // 10. Paths with spaces are checked by --staged and allowed when clean.
+  // 8. Paths with spaces are checked by --staged and leak scan, and allowed when clean.
   writeFileSync(join(repo, 'space file.js'), 'export const sp = 1   \n')
   gitOk(repo, ['add', 'space file.js'])
   const spaceFailCommit = runGit(repo, ['commit', '-m', 'space path bad ws'])

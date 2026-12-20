@@ -13,3 +13,6 @@ trim_trailing_whitespace = false
 
 [*.cmd]
 end_of_line = crlf
+
+[{Makefile,GNUmakefile,makefile,*.mk,*.go}]
+indent_style = tab

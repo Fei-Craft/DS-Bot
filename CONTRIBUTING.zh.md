@@ -195,7 +195,7 @@ node scripts/check-format.mjs
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
-如果已运行 `node scripts/setup-hooks.mjs`，`.githooks/pre-commit` 会在每次提交前自动执行 `node scripts/check-format.mjs --staged`、暂存区泄漏扫描，以及在改动涉及 `ds-bot/` 或 `link/` 时自动运行 `oxlint` 和生成产物校验。
+如果已运行 `node scripts/setup-hooks.mjs`，`.githooks/pre-commit` 会在每次提交前自动对暂存区执行 `node scripts/check-format.mjs --staged` 和暂存区泄漏扫描（`scripts/scan.mjs`），不会检查未暂存的工作区改动，也不要求提前安装 `ds-bot/dev/harness`。完整的 `oxlint` 与生成产物校验请运行 `npm run lint` 或 `ds-bot/dev/check.sh`。
 
 「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则只要求一项检查 **Test result**，所有检查都通过它才通过。
 

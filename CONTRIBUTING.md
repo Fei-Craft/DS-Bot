@@ -195,7 +195,7 @@ node scripts/check-format.mjs
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
-If you ran `node scripts/setup-hooks.mjs`, `.githooks/pre-commit` automatically runs `node scripts/check-format.mjs --staged`, the staged leak scan, and (when `ds-bot/` or `link/` changes) `oxlint` and bundle freshness checks before each commit.
+If you ran `node scripts/setup-hooks.mjs`, `.githooks/pre-commit` automatically runs `node scripts/check-format.mjs --staged` and a staged-only leak scan (`scripts/scan.mjs`) before each commit without inspecting unstaged working-tree edits or requiring `ds-bot/dev/harness`. Run `npm run lint` / `ds-bot/dev/check.sh` for full lint and bundle freshness checks.
 
 A "must fix" finding fails CI; "can stay" findings are for reading. The branch rules require the single check **Test result**, which passes only when all the checks pass.
 
