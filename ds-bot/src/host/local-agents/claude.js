@@ -10,6 +10,9 @@ import { lineSplitter } from './lines.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'NotebookRead'])
+// Built-in file-edit tools write to explicit paths and never mutate the CLI's
+// working directory, unlike shells, subagents, or custom tools (#4402).
+const CWD_PRESERVING_TOOLS = new Set([...READ_TOOLS, 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 // Stop reasons that end an assistant message without expecting a tool result
 // or automatic continuation (note: `max_tokens` triggers Claude Code's
 // `max_output_tokens_recovery` continuation in the same turn).
@@ -572,7 +575,7 @@ class ClaudeSession {
           else if (block.type === 'thinking') this.emit({ type: 'thought', text: block.thinking ?? '' })
           else if (block.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
-            if (!READ_TOOLS.has(block.name)) this.cwd = undefined
+            if (!CWD_PRESERVING_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
@@ -650,7 +653,7 @@ class ClaudeSession {
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
-              if (optionId === 'allow' && !READ_TOOLS.has(tool)) this.cwd = undefined
+              if (optionId === 'allow' && !CWD_PRESERVING_TOOLS.has(tool)) this.cwd = undefined
               this.write({
                 type: 'control_response',
                 response: { subtype: 'success', request_id: requestId, response: optionId === 'allow' ? { behavior: 'allow', updatedInput: request.input ?? {} } : { behavior: 'deny', message: 'The user denied this action.' } },
