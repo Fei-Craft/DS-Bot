@@ -1743,10 +1743,11 @@ describe('CI workflow separation and path classification', () => {
     const buildOrTestRe = /\bnpm\s+(?:ci|test|run\s+(?:lint|build))\b/u
     for (const file of workflowFiles) {
       const wf = loadWorkflow(file)
+      const expectedPermissions = file === 'pr-fork-review-labels.yml' ? {} : { contents: 'read' }
       assert.deepEqual(
         wf.permissions,
-        { contents: 'read' },
-        `${file} must declare minimal top-level permissions: { contents: read }`,
+        expectedPermissions,
+        `${file} must declare minimal top-level permissions: ${JSON.stringify(expectedPermissions)}`,
       )
 
       for (const [jobName, job] of Object.entries(wf.jobs || {})) {
