@@ -154,6 +154,7 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
+  ['activity-row.js', lazyTarget('activity-row-lazy.js')],
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
