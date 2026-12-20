@@ -1,4 +1,4 @@
-import { createElement as h, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -13,9 +13,9 @@ import { ChatTail } from './chat-tail.js'
 import {
   ComposerArea,
   bytesToBase64,
-  clearFailedSends,
+  clearFailedSends as clearFailedSendsBase,
   extractDroppedFiles,
-  pruneFailedSends,
+  pruneFailedSends as pruneFailedSendsBase,
   stageAttachmentItems,
   withdrawQueuedText,
 } from './composer-area.js'
@@ -24,33 +24,9 @@ import { reconcileFailedSends, revokeUrl } from './failed-send-bar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
 import { createClassicSessionData } from './classic-session-data.js'
-import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
+import { ClassicPromptTrace, ClassicSessionBar, ClassicStatsFooter, useClassicTab } from './classic-session-ui.js'
 import { consumeActiveWorkspaceDrag, matchesWorkspaceDragDrop, peekActiveWorkspaceDrag } from './workspace-drag.js'
 import { readContainerSelection } from './text-selection.js'
-
-const loadClassicSessionUi = createChunkLoader(
-  () => import('./classic-session-ui.js'),
-  /\/classic-session-ui(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
-const LazyClassicSessionBar = createRetryableLazy(loadClassicSessionUi, m => m.ClassicSessionBar)
-const LazyClassicPromptTrace = createRetryableLazy(loadClassicSessionUi, m => m.ClassicPromptTrace)
-const LazyClassicStatsFooter = createRetryableLazy(loadClassicSessionUi, m => m.ClassicStatsFooter)
-const ClassicSessionBar = props => h(Suspense, { fallback: null }, h(LazyClassicSessionBar, props))
-const ClassicPromptTrace = props => h(Suspense, { fallback: null }, h(LazyClassicPromptTrace, props))
-const ClassicStatsFooter = props => h(Suspense, { fallback: null }, h(LazyClassicStatsFooter, props))
-
-function useClassicTab() {
-  const id = useId()
-  const [tab, setTab] = useState('conversation')
-  return {
-    id, tab, setTab,
-    panelProps: panel => ({
-      id: `${id}-panel-${panel}`,
-      role: 'tabpanel',
-      'aria-labelledby': `${id}-tab-${panel}`,
-    }),
-  }
-}
 
 const EMPTY_OBJ = Object.freeze({})
 const EMPTY_LIST = Object.freeze([])
@@ -60,8 +36,229 @@ const EMPTY_MAP = new Map()
 const CONNECTED_STATE = Object.freeze({ status: 'connected' })
 const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
 const MAX_CONFIRMED_SENDS = 256
+const MAX_PENDING_PER_CHAT = 32
 const hasRequestId = id => typeof id === 'string' && id !== ''
 const matchesRequest = (entry, id) => entry.requestId === id || entry.request.requestId === id
+
+// Per-feed optimistic pending bubble store so switching chats (unmounting/remounting `Chat`)
+// preserves in-flight or awaiting-confirmation messages instead of silently dropping them.
+const feedPendingStores = new WeakMap()
+
+function createPendingStore() {
+  return {
+    entriesByKey: new Map(),
+    confirmedByKey: new Map(),
+    listenersByKey: new Map(),
+    viewersByKey: new Map(),
+  }
+}
+
+const fallbackPendingStore = createPendingStore()
+
+function getPendingStore(feed) {
+  if (feed && typeof feed === 'object') {
+    let store = feedPendingStores.get(feed)
+    if (!store) {
+      store = createPendingStore()
+      feedPendingStores.set(feed, store)
+    }
+    return store
+  }
+  return fallbackPendingStore
+}
+
+function notifyPendingKey(store, key) {
+  const listeners = store.listenersByKey.get(key)
+  if (!listeners || listeners.size === 0) return
+  for (const listener of Array.from(listeners)) listener()
+}
+
+function getPendingList(store, key) {
+  if (!key) return EMPTY_LIST
+  return store.entriesByKey.get(key) ?? EMPTY_LIST
+}
+
+function isPendingConfirmed(store, key, requestId) {
+  if (!key || !hasRequestId(requestId)) return false
+  return store.confirmedByKey.get(key)?.has(requestId) === true
+}
+
+function markPendingConfirmed(store, key, requestId) {
+  if (!key || !hasRequestId(requestId)) return
+  let map = store.confirmedByKey.get(key)
+  if (!map) {
+    map = new Map()
+    store.confirmedByKey.set(key, map)
+  }
+  lruSet(map, requestId, true, MAX_CONFIRMED_SENDS)
+}
+
+function addPendingEntry(store, key, entry) {
+  if (!key) return
+  const list = store.entriesByKey.get(key) ?? EMPTY_LIST
+  if (
+    isPendingConfirmed(store, key, entry.request.requestId)
+    || isPendingConfirmed(store, key, entry.requestId)
+    || list.some(item => matchesRequest(item, entry.request.requestId))
+  ) {
+    entry.removed = true
+    revokeEntryUrls(entry)
+    return
+  }
+  const next = list.length >= MAX_PENDING_PER_CHAT ? [...list.slice(list.length - MAX_PENDING_PER_CHAT + 1), entry] : [...list, entry]
+  if (list.length >= MAX_PENDING_PER_CHAT) {
+    for (const dropped of list.slice(0, list.length - MAX_PENDING_PER_CHAT + 1)) {
+      dropped.removed = true
+      revokeEntryUrls(dropped)
+    }
+  }
+  store.entriesByKey.set(key, next)
+  notifyPendingKey(store, key)
+}
+
+function removePendingEntry(store, key, entry) {
+  if (!key) return
+  const list = store.entriesByKey.get(key)
+  if (!list || list.length === 0) return
+  const next = list.filter(item => item !== entry)
+  if (next.length === list.length) return
+  entry.removed = true
+  revokeEntryUrls(entry)
+  if (next.length === 0) store.entriesByKey.delete(key)
+  else store.entriesByKey.set(key, next)
+  notifyPendingKey(store, key)
+}
+
+function clearPendingForUsers(store, key, freshUsers, initial) {
+  if (!key || !Array.isArray(freshUsers) || freshUsers.length === 0) return
+  for (const item of freshUsers) {
+    if (!item) continue
+    const itemRequestId = typeof item.requestId === 'string' && item.requestId.trim() !== ''
+      ? item.requestId.trim()
+      : (typeof item.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
+    if (item.fromQueue !== true && hasRequestId(itemRequestId)) {
+      markPendingConfirmed(store, key, itemRequestId)
+    }
+  }
+  const list = store.entriesByKey.get(key)
+  if (!list || list.length === 0) return
+  const next = list.slice()
+  const removed = []
+  for (const item of freshUsers) {
+    if (item?.pendingAlreadyCleared === true) continue
+    const itemRequestId = typeof item?.requestId === 'string' && item.requestId.trim() !== ''
+      ? item.requestId.trim()
+      : (typeof item?.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
+    const itemImages = item.images ?? item.imageRefs?.length ?? 0
+    const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
+    const at = hasRequestId(itemRequestId)
+      ? next.findIndex(entry => matchesRequest(entry, itemRequestId))
+      : next.findIndex(entry => entry.text === item.text
+        && entry.imageCount === itemImages
+        && entry.fileCount === itemFiles
+        && (!initial || !Number.isFinite(item.time) || item.time >= entry.time - 2000))
+    if (at >= 0) removed.push(...next.splice(at, 1))
+  }
+  if (removed.length === 0) return
+  for (const entry of removed) {
+    entry.removed = true
+    revokeEntryUrls(entry)
+  }
+  if (next.length === 0) store.entriesByKey.delete(key)
+  else store.entriesByKey.set(key, next)
+  notifyPendingKey(store, key)
+}
+
+function resetPendingStore(store) {
+  const keys = Array.from(store.entriesByKey.keys())
+  for (const list of store.entriesByKey.values()) clearPendingEntries(list)
+  store.entriesByKey.clear()
+  store.confirmedByKey.clear()
+  for (const key of keys) notifyPendingKey(store, key)
+}
+
+function prunePendingStore(store, chatIds) {
+  for (const key of chatIds ?? []) {
+    const list = store.entriesByKey.get(key)
+    if (list) clearPendingEntries(list)
+    store.entriesByKey.delete(key)
+    store.confirmedByKey.delete(key)
+    notifyPendingKey(store, key)
+  }
+}
+
+export function clearPendingSends(feed) {
+  resetPendingStore(getPendingStore(feed))
+}
+
+function clearFailedSends() {
+  resetPendingStore(fallbackPendingStore)
+  return clearFailedSendsBase()
+}
+
+function pruneFailedSends(chatIds) {
+  prunePendingStore(fallbackPendingStore, chatIds)
+  return pruneFailedSendsBase(chatIds)
+}
+
+function isPendingKeyViewed(store, key) {
+  if (!key) return false
+  return (store.viewersByKey.get(key) ?? 0) > 0
+}
+
+function pruneSettledPending(store, key) {
+  if (!key) return
+  const list = store.entriesByKey.get(key)
+  if (!list || list.length === 0) return
+  const kept = []
+  let removedAny = false
+  for (const entry of list) {
+    if (entry.settled === true) {
+      entry.removed = true
+      revokeEntryUrls(entry)
+      removedAny = true
+    } else {
+      kept.push(entry)
+    }
+  }
+  if (!removedAny) return
+  if (kept.length === 0) store.entriesByKey.delete(key)
+  else store.entriesByKey.set(key, kept)
+  notifyPendingKey(store, key)
+}
+
+function usePendingEntries(store, key) {
+  useEffect(() => {
+    if (!key) return undefined
+    store.viewersByKey.set(key, (store.viewersByKey.get(key) ?? 0) + 1)
+    return () => {
+      const next = (store.viewersByKey.get(key) ?? 1) - 1
+      if (next <= 0) {
+        store.viewersByKey.delete(key)
+        // Once no view is showing this chat, drop already-settled entries (revoking their
+        // blob URLs) while preserving still-in-flight sends across chat switches.
+        pruneSettledPending(store, key)
+      } else {
+        store.viewersByKey.set(key, next)
+      }
+    }
+  }, [store, key])
+  const subscribe = useCallback((listener) => {
+    if (!key) return () => {}
+    let set = store.listenersByKey.get(key)
+    if (!set) {
+      set = new Set()
+      store.listenersByKey.set(key, set)
+    }
+    set.add(listener)
+    return () => {
+      set.delete(listener)
+      if (set.size === 0) store.listenersByKey.delete(key)
+    }
+  }, [store, key])
+  const getSnapshot = useCallback(() => getPendingList(store, key), [store, key])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
 
 export {
   ComposerArea,
@@ -352,7 +549,6 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   const traceActive = Boolean(classicData && classicTabs.tab === 'trace')
   const name = bot?.name ?? room?.name ?? (isAgent ? 'DSH Agent' : '')
 
-  const [pending, setPending] = useState([])
   const [dragging, setDragging] = useState(false)
   const [draggingWorkspaceFile, setDraggingWorkspaceFile] = useState(false)
   const [subagentStack, setSubagentStack] = useState([])
@@ -360,7 +556,6 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   const [retryableFailure, setRetryableFailure] = useState(null)
   const [hiddenQueueRev, setHiddenQueueRev] = useState(0)
   const [activePendingIds, setActivePendingIds] = useState(null)
-  const sendGen = useRef(0)
   const dragDepth = useRef(0)
   const addFilesRef = useRef(undefined)
   const withdrawRef = useRef(undefined)
@@ -368,29 +563,37 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   const insertTextRef = useRef(undefined)
   const runningRef = useRef(false)
   const transcriptRef = useRef(null)
-  const pendingRef = useRef(undefined)
-  pendingRef.current = pending
   const isRoomRef = useRef(isRoom)
   isRoomRef.current = isRoom
   const chatRef = useRef(null)
   const [composerRootEl, setComposerRootEl] = useState(null)
   const scroller = useRef(null)
   const seenQueuedIdsRef = useRef(new Set())
-  const activeChatKeyRef = useRef(null)
-  const confirmedSendsRef = useRef(new Map())
   const committedIdsRef = useRef(new Map())
   const queuedRowsRef = useRef(EMPTY_LIST)
 
+  const viewingSubagent = !isRoom && subagentStack.length > 0 ? subagentStack.at(-1) : null
+  const subagentContinuable = Boolean(viewingSubagent && viewingSubagent.mode === 'continuable')
+  const subagentReadOnly = Boolean(viewingSubagent && !subagentContinuable)
   useEffect(() => {
-    sendGen.current += 1
+    onViewingSubagentChange?.(Boolean(viewingSubagent))
+    return () => { onViewingSubagentChange?.(false) }
+  }, [Boolean(viewingSubagent), onViewingSubagentChange])
+  const viewedSessionId = viewingSubagent ? viewingSubagent.sessionId : activeSessionId
+  const composerSessionId = subagentContinuable ? viewedSessionId : activeSessionId
+  const activeChatId = hooks.useRoster(r => chatOfSession(r, composerSessionId)?.id ?? null)
+  const activeChatKey = activeChatId ?? composerSessionId
+  const activeChatKeyRef = useRef(activeChatKey)
+  activeChatKeyRef.current = activeChatKey
+  const pendingStore = getPendingStore(feed)
+  const pending = usePendingEntries(pendingStore, activeChatKey)
+
+  useEffect(() => {
     setSubagentStack([])
     setDmWriting(false)
     setRetryableFailure(null)
     seenQueuedIdsRef.current = new Set()
-    setPending(clearPendingEntries)
   }, [activeSessionId])
-
-  useEffect(() => () => { clearPendingEntries(pendingRef.current ?? []) }, [])
 
   const onWritingChange = useCallback((next) => {
     const flag = Boolean(next)
@@ -398,48 +601,19 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   }, [])
 
   const clearPendingUsers = useCallback((freshUsers, initial) => {
+    const key = activeChatKeyRef.current
     if (Array.isArray(freshUsers)) {
       const durableUsers = []
       for (const item of freshUsers) {
         if (!item) continue
-        const itemRequestId = typeof item.requestId === 'string' && item.requestId.trim() !== ''
-          ? item.requestId.trim()
-          : (typeof item.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
-        if (item.fromQueue !== true && hasRequestId(itemRequestId)) {
-          lruSet(confirmedSendsRef.current, itemRequestId, true, MAX_CONFIRMED_SENDS)
-        }
         if (item.fromQueue !== true && item.durable === true) durableUsers.push(item)
       }
-      if (activeChatKeyRef.current && durableUsers.length > 0) {
-        reconcileFailedSends(activeChatKeyRef.current, durableUsers)
+      if (key && durableUsers.length > 0) {
+        reconcileFailedSends(key, durableUsers)
       }
     }
-    setPending((list) => {
-      if (list.length === 0) return list
-      const next = list.slice()
-      const removed = []
-      for (const item of freshUsers) {
-        if (item?.pendingAlreadyCleared === true) continue
-        const itemRequestId = typeof item?.requestId === 'string' && item.requestId.trim() !== ''
-          ? item.requestId.trim()
-          : (typeof item?.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
-        const itemImages = item.images ?? item.imageRefs?.length ?? 0
-        const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
-        const at = hasRequestId(itemRequestId)
-          ? next.findIndex(entry => matchesRequest(entry, itemRequestId))
-          : next.findIndex(entry => entry.text === item.text
-            && entry.imageCount === itemImages
-            && entry.fileCount === itemFiles
-            && (!initial || !Number.isFinite(item.time) || item.time >= entry.time - 2000))
-        if (at >= 0) removed.push(...next.splice(at, 1))
-      }
-      for (const entry of removed) {
-        entry.removed = true
-        revokeEntryUrls(entry)
-      }
-      return next.length === list.length ? list : next
-    })
-  }, [])
+    clearPendingForUsers(pendingStore, key, freshUsers, initial)
+  }, [pendingStore])
 
   const onSessionUser = useCallback((text, time, initial, summary) => {
     if (summary?.committed === true) {
@@ -468,15 +642,6 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     }], initial)
   }, [clearPendingUsers])
 
-  const viewingSubagent = !isRoom && subagentStack.length > 0 ? subagentStack.at(-1) : null
-  const subagentContinuable = Boolean(viewingSubagent && viewingSubagent.mode === 'continuable')
-  const subagentReadOnly = Boolean(viewingSubagent && !subagentContinuable)
-  useEffect(() => {
-    onViewingSubagentChange?.(Boolean(viewingSubagent))
-    return () => { onViewingSubagentChange?.(false) }
-  }, [Boolean(viewingSubagent), onViewingSubagentChange])
-  const viewedSessionId = viewingSubagent ? viewingSubagent.sessionId : activeSessionId
-  const composerSessionId = subagentContinuable ? viewedSessionId : activeSessionId
   const subagentAncestors = useMemo(() => {
     if (!viewingSubagent || subagentStack.length <= 1 || !activeSessionId) return undefined
     return [
@@ -505,10 +670,8 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   }, [composerSessionId])
   useEffect(() => {
     if (viewedSessionId === activeSessionId) return
-    sendGen.current += 1
     setDmWriting(false)
     seenQueuedIdsRef.current = new Set()
-    setPending(clearPendingEntries)
   }, [viewedSessionId, activeSessionId])
   const popSubagent = useCallback(() => {
     transcriptRef.current?.resetFollow?.()
@@ -554,10 +717,11 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   // Shown at once: the message can arrive on the follow/feed before the request returns.
   const send = useCallback(async (text, items = [], options = {}) => {
     transcriptRef.current?.followBottom?.()
-    const myGen = sendGen.current
     const explicitRequestId = typeof options?.requestId === 'string' && options.requestId.trim() !== ''
       ? options.requestId.trim()
       : undefined
+    const generatedFresh = options?.request === undefined && explicitRequestId === undefined
+    const freshFirstAttempt = options?.fresh === true || generatedFresh
     const request = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() }
     const sendMode = options?.mode === 'steer' ? 'steer' : (options?.mode === 'queue' ? 'queue' : undefined)
     const pendingAttachments = items.map(item => (item.isImage
@@ -580,22 +744,17 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       revoked: false,
       time: Date.now(),
     }
-    const confirmed = () => confirmedSendsRef.current.has(request.requestId) || confirmedSendsRef.current.has(entry.requestId)
-    setPending(list => {
-      if (confirmed() || list.some(item => matchesRequest(item, request.requestId))) {
-        entry.removed = true
-        revokeEntryUrls(entry)
-        return list
-      }
-      return [...list, entry]
-    })
     const targetId = composerSessionId
+    const targetKey = activeChatKeyRef.current ?? targetId
+    const confirmed = () => isPendingConfirmed(pendingStore, targetKey, request.requestId)
+      || isPendingConfirmed(pendingStore, targetKey, entry.requestId)
+    addPendingEntry(pendingStore, targetKey, entry)
     const pendingPlacement = entry.queued ? 'queued'
       : (runningRef.current && !isRoomRef.current && sendMode === 'steer' ? 'steering' : 'transcript')
     const cancelSent = confirmed() ? undefined
       : actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time, placement: pendingPlacement })
     let staged
-    const dispatchSend = async (forceReupload) => {
+    const dispatchSend = async (forceReupload, isFirstAttempt) => {
       if (staged === undefined || forceReupload) {
         staged = await stageAttachmentItems(items, actions, {
           forceReupload,
@@ -604,8 +763,11 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
           sessionId: targetId,
         })
       }
+      const isFresh = isFirstAttempt && (freshFirstAttempt || request.fresh === true) && !request.attempted && !forceReupload
+      request.attempted = true
       const sendOpts = {
         requestId: request.requestId,
+        ...(isFresh ? { fresh: true } : {}),
         ...(staged.images.length > 0 ? { images: staged.images } : {}),
         ...(staged.files.length > 0 ? { files: staged.files } : {}),
         ...(sendMode === 'steer' ? { mode: 'steer' } : {}),
@@ -614,13 +776,13 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     }
     try {
       try {
-        await dispatchSend(false)
+        await dispatchSend(false, true)
       } catch (firstError) {
         if (deliveryPhaseOf(firstError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
           request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
         }
         if (updateSendRequest(request, firstError) || (firstError?.code === 'bot/stale' && staged?.hadPreStaged)) {
-          await dispatchSend(firstError.code === 'bot/stale')
+          await dispatchSend(firstError.code === 'bot/stale', false)
         } else {
           throw firstError
         }
@@ -629,9 +791,9 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       // rollover before React committed a re-render), revoke immediately via `entry.removed`.
       entry.settled = true
       if (entry.removed) revokeEntryUrls(entry)
-      if (confirmed()) {
+      if (confirmed() || !isPendingKeyViewed(pendingStore, targetKey)) {
         if (typeof cancelSent === 'function') cancelSent()
-        if (sendGen.current === myGen) clearPendingUsers([{ requestId: request.requestId }], false)
+        removePendingEntry(pendingStore, targetKey, entry)
       }
     } catch (error) {
       if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
@@ -639,13 +801,10 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       }
       updateSendRequest(request, error)
       if (typeof cancelSent === 'function') cancelSent()
-      if (sendGen.current === myGen) {
-        entry.removed = true
-        setPending(list => list.filter(item => item !== entry))
-      }
+      removePendingEntry(pendingStore, targetKey, entry)
       throw error
     }
-  }, [composerSessionId, actions, clearPendingUsers])
+  }, [composerSessionId, actions, pendingStore])
 
   const roomId = room?.id
   const botId = bot?.id
@@ -808,10 +967,6 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     return null
   }, [readOnly, isRoom, botId, isAgent, activeSessionId, actions, send])
 
-  const activeChatId = hooks.useRoster(r => chatOfSession(r, composerSessionId)?.id ?? null)
-  const activeChatKey = activeChatId ?? composerSessionId
-  activeChatKeyRef.current = activeChatKey
-
   useEffect(() => {
     if (!feed || typeof feed.on !== 'function') return undefined
     return feed.on((event, data) => {
@@ -823,7 +978,11 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       if (activeChatKeyRef.current && (keys.has(activeChatKeyRef.current) || keys.has(composerSessionId) || keys.has(activeSessionId))) {
         keys.add(activeChatKeyRef.current)
       }
-      const receipt = [{ requestId: reqId, durable: true }]
+      const receipt = [{
+        requestId: reqId,
+        durable: true,
+        ...(data.recovered === true ? { recovered: true } : {}),
+      }]
       for (const key of keys) reconcileFailedSends(key, receipt)
     })
   }, [feed, activeSessionId, composerSessionId])

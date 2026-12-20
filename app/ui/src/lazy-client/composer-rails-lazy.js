@@ -5,7 +5,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadRails = createChunkLoader(
   () => import('../composer-rails.js'),
-  /\/composer-rails(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'composer-rails',
 )
 
 const LazyComposerQuotes = createRetryableLazy(loadRails, m => m.ComposerQuotes)
