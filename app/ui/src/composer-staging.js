@@ -1,7 +1,7 @@
 import { call } from '../../../ds-bot/src/client/api.js'
-import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
+import { fileSizeText } from './image-cache.js'
 
 const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
 const stagedByteCost = (size, isImage) => (isImage ? Math.ceil(size / 3) * 4 : size)

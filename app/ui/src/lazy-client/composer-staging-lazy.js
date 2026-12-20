@@ -32,4 +32,9 @@ const loadStaging = () => {
 }
 
 export const stageSingleAttachment = async (...args) => (await loadStaging()).stageSingleAttachment(...args)
-export const stageAttachmentItems = async (...args) => (await loadStaging()).stageAttachmentItems(...args)
+export const stageAttachmentItems = async (items, ...rest) => {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
+  }
+  return (await loadStaging()).stageAttachmentItems(items, ...rest)
+}

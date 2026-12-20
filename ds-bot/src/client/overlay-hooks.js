@@ -238,11 +238,12 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       if (event.key !== 'Tab' || event.isComposing || event.keyCode === 229) return
       if (hasHigherModalThan(container, doc)) return
       sync()
-      // Yield Tab to an open popup menu (portaled via registerPopupOwner or inline)
+      // Yield Tab to an open popup menu (portaled via registerPopupOwner or inline [role="menu"])
       // so the menu's own Tab handler can move focus inside or dismiss before trapping.
+      // Permanent dialog [role="listbox"] views (e.g. CommandPalette, ModelEditor) stay trapped.
       const activeEl = doc.activeElement
       const inOwnedPopup = Boolean(activeEl && allowedRoots.slice(1).some(root => typeof root.contains === 'function' && root.contains(activeEl)))
-      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === 'function' && activeEl.closest('[role="menu"],[role="listbox"]'))
+      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === 'function' && activeEl.closest('[role="menu"]'))
       if (inOwnedPopup || inPopupMenu) return
       const controls = collectFocusableControls(allowedRoots, doc)
       event.preventDefault()

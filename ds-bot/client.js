@@ -47988,7 +47988,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       sync2();
       const activeEl = doc.activeElement;
       const inOwnedPopup = Boolean(activeEl && allowedRoots.slice(1).some((root) => typeof root.contains === "function" && root.contains(activeEl)));
-      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === "function" && activeEl.closest('[role="menu"],[role="listbox"]'));
+      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === "function" && activeEl.closest('[role="menu"]'));
       if (inOwnedPopup || inPopupMenu) return;
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
@@ -50867,19 +50867,53 @@ function HoverTip({
 var import_react16 = require("react");
 var import_react_dom5 = require("react-dom");
 var MENU_EXIT_MS2 = 120;
+var MENU_FORM_CONTROL_SELECTOR = [
+  'button:not([disabled]):not([aria-disabled="true"]):not([tabindex="-1"])',
+  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'a[href]:not([aria-disabled="true"]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"]):not([disabled]):not([aria-disabled="true"])'
+].join(", ");
 function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   if (event.key !== "Tab" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return false;
   const active = typeof document === "undefined" ? null : document.activeElement;
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)));
   const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)));
-  if (!event.shiftKey && inMenu && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.classList?.contains?.("bt-folder-mode-done"))) {
+  if (inMenu) {
     const items = Array.from(menuEl.querySelectorAll?.(MENU_ITEM_SELECTOR) ?? []);
-    const target = active.classList?.contains?.("bt-folder-mode-done") ? items.find((el) => typeof active.compareDocumentPosition === "function" && active.compareDocumentPosition(el) & 4) : items[0];
-    if (target) {
-      event.preventDefault();
-      event.stopPropagation();
-      target.focus?.({ preventScroll: true });
-      return true;
+    if (items.length === 0) {
+      const controls2 = Array.from(menuEl.querySelectorAll?.(MENU_FORM_CONTROL_SELECTOR) ?? []).filter((el) => el.getAttribute?.("aria-hidden") !== "true" && !el.closest?.('[hidden],[inert],[aria-hidden="true"]'));
+      const idx = controls2.indexOf(active);
+      const next = idx < 0 ? event.shiftKey ? controls2.length - 1 : 0 : idx + (event.shiftKey ? -1 : 1);
+      if (next >= 0 && next < controls2.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        controls2[next].focus?.({ preventScroll: true });
+        return true;
+      }
+    } else {
+      const inlineForm = active.closest?.(".bt-folder-mkdir");
+      if (inlineForm) {
+        const formControls = Array.from(inlineForm.querySelectorAll?.(MENU_FORM_CONTROL_SELECTOR) ?? []).filter((el) => el.getAttribute?.("aria-hidden") !== "true" && !el.closest?.('[hidden],[inert],[aria-hidden="true"]'));
+        const idx = formControls.indexOf(active);
+        const next = idx < 0 ? event.shiftKey ? formControls.length - 1 : 0 : idx + (event.shiftKey ? -1 : 1);
+        if (next >= 0 && next < formControls.length) {
+          event.preventDefault();
+          event.stopPropagation();
+          formControls[next].focus?.({ preventScroll: true });
+          return true;
+        }
+      }
+      if (!event.shiftKey && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.classList?.contains?.("bt-folder-mode-done"))) {
+        const target = active.classList?.contains?.("bt-folder-mode-done") ? items.find((el) => typeof active.compareDocumentPosition === "function" && active.compareDocumentPosition(el) & 4) : items[0];
+        if (target) {
+          event.preventDefault();
+          event.stopPropagation();
+          target.focus?.({ preventScroll: true });
+          return true;
+        }
+      }
     }
   }
   if (inMenu || inTrigger) restoreFocus(triggerEl);
