@@ -29,7 +29,10 @@ import {
 import { runCli } from "./harness/helpers.mjs";
 import { loadConfig, redact, validateProductionWebhookUrl } from "../lib/config.js";
 import { renderSetupTemplate } from "../lib/template.js";
-import { createLedger } from "../lib/ledger.js";
+import { createLedger, sha256hex, withDirLock } from "../lib/ledger.js";
+import { createBridge } from "../lib/server-core.js";
+import { serveStdio } from "../lib/mcp-stdio.js";
+import { PassThrough } from "node:stream";
 
 test("answer.js redacts configured secrets in invalid archive bodyPreview and uses 0700 dirs on POSIX", async () => {
   const fake = await startFakeWebhook();
@@ -227,6 +230,483 @@ test("corrupt requestId idempotency record refuses to re-POST to webhook", async
   } finally {
     await client.close();
     await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- P1: stale lock generation race & atomic requestId arbitration ----------
+
+test("withDirLock: stale lock reclaim cannot delete a newly-acquired live lock", async () => {
+  const stateDir = mkStateDir();
+  const lockDir = path.join(stateDir, "race.lock");
+  try {
+    // Simulate a crashed holder's stale lock dir (with an old owner file).
+    fs.mkdirSync(lockDir, { recursive: true });
+    const staleOwner = path.join(lockDir, "owner-crashed0001");
+    fs.writeFileSync(staleOwner, '{"pid":99999}\n', "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleOwner, oldTime, oldTime);
+    fs.utimesSync(lockDir, oldTime, oldTime);
+
+    let active = 0;
+    let maxActive = 0;
+    const events = [];
+
+    let w1AtReclaim;
+    const w1ReachedReclaim = new Promise((resolve) => { w1AtReclaim = resolve; });
+    let resumeW1;
+    const w1Gate = new Promise((resolve) => { resumeW1 = resolve; });
+
+    let w2Entered;
+    const w2InSection = new Promise((resolve) => { w2Entered = resolve; });
+    let releaseW2;
+    const w2Hold = new Promise((resolve) => { releaseW2 = resolve; });
+
+    // Waiter 1 observes the stale lock and pauses right before stale cleanup.
+    const p1 = withDirLock(lockDir, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      events.push("w1:enter");
+      await new Promise((r) => setTimeout(r, 20));
+      events.push("w1:exit");
+      active -= 1;
+    }, {
+      staleMs: 1000,
+      retryMs: 15,
+      waitMs: 5000,
+      onBeforeStaleReclaim: async () => {
+        w1AtReclaim();
+        await w1Gate;
+      },
+    });
+
+    await w1ReachedReclaim;
+
+    // Waiter 2 reclaims the stale lock first and holds the live lock.
+    let w2OwnerFiles = [];
+    const p2 = withDirLock(lockDir, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      events.push("w2:enter");
+      w2OwnerFiles = fs.readdirSync(lockDir);
+      w2Entered();
+      await w2Hold;
+      // Waiter 1 has already resumed and retried; Waiter 2's live owner file must still be intact.
+      assert.deepEqual(fs.readdirSync(lockDir), w2OwnerFiles, "waiter 1 must not delete waiter 2's live lock");
+      events.push("w2:exit");
+      active -= 1;
+    }, { staleMs: 1000, retryMs: 15, waitMs: 5000 });
+
+    await w2InSection;
+    assert.equal(w2OwnerFiles.length, 1);
+    assert.match(w2OwnerFiles[0], /^owner-/);
+    assert.notEqual(w2OwnerFiles[0], "owner-crashed0001");
+
+    // Resume Waiter 1 while Waiter 2 still holds the live lock.
+    resumeW1();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(maxActive, 1, "waiter 1 must not enter critical section while waiter 2 holds lock");
+
+    releaseW2();
+    await Promise.all([p1, p2]);
+
+    assert.equal(maxActive, 1);
+    assert.deepEqual(events, ["w2:enter", "w2:exit", "w1:enter", "w1:exit"]);
+    assert.equal(fs.existsSync(lockDir), false, "lock directory must be cleaned up after release");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("delegate: stale requestId lock reclaim race never double-reserves or double-POSTs", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-stalerace01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+
+  try {
+    const reqId = "req-stale-race-0001";
+    const reqHash = sha256hex(reqId);
+    const reqLockDir = path.join(stateDir, "requests", `${reqHash}.lock`);
+    fs.mkdirSync(reqLockDir, { recursive: true });
+    const staleOwner = path.join(reqLockDir, "owner-deadproc01");
+    fs.writeFileSync(staleOwner, '{"pid":88888}\n', "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleOwner, oldTime, oldTime);
+    fs.utimesSync(reqLockDir, oldTime, oldTime);
+
+    let postCount = 0;
+    const postedJobIds = [];
+    const fetchImpl = async (_url, init) => {
+      postCount += 1;
+      postedJobIds.push(JSON.parse(init.body).jobId);
+      return new Response('{"success":true}', { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    let b1AtReclaim;
+    const b1Reached = new Promise((resolve) => { b1AtReclaim = resolve; });
+    let releaseB1;
+    const b1Gate = new Promise((resolve) => { releaseB1 = resolve; });
+
+    const ledger1 = createLedger({
+      stateDir,
+      redact: (t) => redact(t, cfg),
+      lockOptions: {
+        staleMs: 1000,
+        retryMs: 15,
+        onBeforeStaleReclaim: async () => {
+          b1AtReclaim();
+          await b1Gate;
+        },
+      },
+    });
+    const ledger2 = createLedger({
+      stateDir,
+      redact: (t) => redact(t, cfg),
+      lockOptions: { staleMs: 1000, retryMs: 15 },
+    });
+    await ledger1.ensureDirs();
+
+    const bridge1 = createBridge({ config: cfg, ledger: ledger1, fetchImpl });
+    const bridge2 = createBridge({ config: cfg, ledger: ledger2, fetchImpl });
+    const args = { requestId: reqId, target: "research", prompt: "exactly once across stale lock" };
+
+    const d1 = bridge1.callTool("delegate", args);
+    await b1Reached;
+
+    // Bridge 2 reclaims the stale lock first, reserves the job, and POSTs once.
+    const r2 = await bridge2.callTool("delegate", args);
+    assert.equal(r2.deduplicated, false);
+    assert.equal(postCount, 1);
+
+    // Bridge 1 resumes its stale cleanup attempt — must NOT break locks or re-POST.
+    releaseB1();
+    const r1 = await d1;
+
+    assert.equal(postCount, 1, "stale lock race must produce exactly one webhook POST");
+    assert.equal(postedJobIds.length, 1);
+    assert.equal(r1.jobId, r2.jobId, "both callers must converge on the same jobId");
+    assert.equal(r1.deduplicated, true, "second caller must deduplicate onto the winner's job");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("delegate: atomic compare-and-create on requests/<sha>.json arbitrates even if lock is bypassed", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-wxarbitr01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+
+  try {
+    const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+
+    let postCount = 0;
+    const fetchImpl = async () => {
+      postCount += 1;
+      return new Response('{"success":true}', { status: 200 });
+    };
+
+    const reqId = "req-wx-arbitrate-01";
+    const args = { requestId: reqId, target: "research", prompt: "compare and create" };
+
+    // Simulate worst-case concurrent entry past the mutex: caller A and caller B
+    // both observe existing === null, then both invoke saveRecord concurrently.
+    const racingLedger = {
+      ...ledger,
+      withRequestLock: async (id, fn) => {
+        return ledger.withRequestLock(id, async (existing, saveRecord) => {
+          // Force existing=null for the second caller to exercise exclusive saveRecord arbitration directly.
+          return fn(existing, saveRecord);
+        });
+      },
+    };
+
+    const bridgeWinner = createBridge({ config: cfg, ledger: racingLedger, fetchImpl });
+    const winner = await bridgeWinner.callTool("delegate", args);
+    assert.equal(winner.deduplicated, false);
+    assert.equal(postCount, 1);
+
+    // Now simulate a caller that saw existing === null before the winner wrote
+    // requests/<sha>.json, then calls saveRecord after the winner already won.
+    const staleReaderLedger = {
+      ...ledger,
+      withRequestLock: async (id, fn) => {
+        return ledger.withRequestLock(id, async (_existing, saveRecord) => {
+          return fn(null, saveRecord);
+        });
+      },
+    };
+    const bridgeLoser = createBridge({ config: cfg, ledger: staleReaderLedger, fetchImpl });
+    const loser = await bridgeLoser.callTool("delegate", args);
+
+    assert.equal(postCount, 1, "loser of exclusive request file creation must never POST");
+    assert.equal(loser.jobId, winner.jobId);
+    assert.equal(loser.deduplicated, true);
+    const jobsOnDisk = fs.readdirSync(path.join(stateDir, "jobs")).filter((f) => f.endsWith(".json"));
+    assert.equal(jobsOnDisk.length, 1, "loser must discard its unpublished job record");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("stale jobs lock and orphan lock reclaim safely without deleting live locks", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir, lockOptions: { staleMs: 1000, retryMs: 15 } });
+  await ledger.ensureDirs();
+  try {
+    const jobId = "job_11112222333344445555666677778888";
+    const jobLockDir = path.join(stateDir, "jobs", `${jobId}.lock`);
+    fs.mkdirSync(jobLockDir, { recursive: true });
+    const staleJobOwner = path.join(jobLockDir, "owner-stalejob1");
+    fs.writeFileSync(staleJobOwner, '{"pid":1}\n', "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleJobOwner, oldTime, oldTime);
+
+    await ledger.createJob({
+      jobId,
+      target: "research",
+      prompt: "stale job lock test",
+      tokenHash: sha256hex("tok-1"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-stale-job-0001",
+    });
+    assert.equal((await ledger.getJob(jobId))?.status, "submitted");
+
+    const orphanLockDir = path.join(stateDir, "archive", ".orphan.lock");
+    fs.mkdirSync(orphanLockDir, { recursive: true });
+    const staleOrphanOwner = path.join(orphanLockDir, "owner-staleorphan1");
+    fs.writeFileSync(staleOrphanOwner, '{"pid":1}\n', "utf8");
+    fs.utimesSync(staleOrphanOwner, oldTime, oldTime);
+
+    const res = await ledger.submitAnswer({
+      jobId: "job_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      providedTokenHash: sha256hex("nope"),
+      body: "orphan after stale lock",
+      mode: "success",
+    });
+    assert.equal(res.disposition, "missing");
+    assert.equal(res.orphanArchived, true);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- P2: detectFraming() split at byte 14 / whitespace / Content-Type ----------
+
+test("mcp-stdio: detectFraming handles Content-Length split at exact byte 14, spaces before colon, and leading Content-Type", async () => {
+  const runSplitCase = async (chunks) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outText = "";
+    output.on("data", (d) => { outText += d.toString("utf8"); });
+    let parseErrors = 0;
+
+    const stdio = serveStdio({
+      input,
+      output,
+      onParseError: () => { parseErrors += 1; },
+      handleRequest: async (msg) => {
+        if (msg.method === "ping") return { pong: true };
+        return undefined;
+      },
+    });
+
+    for (const chunk of chunks) {
+      input.write(chunk);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    input.end();
+    await stdio.done;
+    return { outText, parseErrors };
+  };
+
+  const pingBody = JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" });
+  const pingLen = Buffer.byteLength(pingBody, "utf8");
+
+  // Case 1: Split right after exact 14-byte "Content-Length"
+  const c1 = await runSplitCase(["Content-Length", `: ${pingLen}\r\n\r\n${pingBody}`]);
+  assert.equal(c1.parseErrors, 0, `byte-14 split caused parse error: ${c1.outText}`);
+  assert.match(c1.outText, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(c1.outText.includes('"pong":true'));
+
+  // Case 2: Split after "Content-Length   " (optional horizontal whitespace before ':')
+  const c2 = await runSplitCase(["Content-Length   ", `: ${pingLen}\r\n\r\n${pingBody}`]);
+  assert.equal(c2.parseErrors, 0, `whitespace-before-colon split caused parse error: ${c2.outText}`);
+  assert.match(c2.outText, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(c2.outText.includes('"pong":true'));
+
+  // Case 3: Leading Content-Type header split at byte 12 before Content-Length
+  const c3 = await runSplitCase([
+    "Content-Type",
+    `: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${pingLen}\r\n\r\n${pingBody}`,
+  ]);
+  assert.equal(c3.parseErrors, 0, `Content-Type header caused parse error: ${c3.outText}`);
+  assert.match(c3.outText, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(c3.outText.includes('"pong":true'));
+
+  // Case 4: Malformed "Content-Length\n" (no colon) still reports -32700 parse error
+  const c4 = await runSplitCase(["Content-Length\n"]);
+  assert.equal(c4.parseErrors, 1);
+  assert.ok(c4.outText.includes("-32700"));
+});
+
+// ---------- P2: in-flight wait() aborts immediately on stdin EOF & notifications/cancelled ----------
+
+test("wait: aborts immediately on stdin EOF without lingering for the full wait budget", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+
+    const waitForLine = (pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for stdout line; got: ${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (pred(msg)) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "wait-eof", version: "1" } } })}\n`);
+    await waitForLine((m) => m.id === 1);
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-wait-eof-0001", target: "research", prompt: "stay pending" } } })}\n`);
+    const delRes = await waitForLine((m) => m.id === 2);
+    const { jobId } = JSON.parse(delRes.result.content[0].text);
+
+    // Start a 15-minute wait, then close stdin shortly after.
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wait", arguments: { jobId, timeoutMs: 900000 } } })}\n`);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const t0 = Date.now();
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 0, `expected clean exit 0 on stdin EOF, got ${code}; stderr=${stderr}`);
+    assert.ok(elapsed < 2000, `in-flight wait must exit immediately on stdin EOF (took ${elapsed}ms)`);
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("wait: aborts immediately on notifications/cancelled while keeping session responsive", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const waitForLine = (pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for stdout line; got: ${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (pred(msg)) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "wait-cancel", version: "1" } } })}\n`);
+    await waitForLine((m) => m.id === 1);
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-wait-cancel-01", target: "research", prompt: "cancel me" } } })}\n`);
+    const delRes = await waitForLine((m) => m.id === 2);
+    const { jobId } = JSON.parse(delRes.result.content[0].text);
+
+    // Start a 15-minute wait (id=77), then cancel it with notifications/cancelled.
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/call", params: { name: "wait", arguments: { jobId, timeoutMs: 900000 } } })}\n`);
+    await new Promise((r) => setTimeout(r, 100));
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 77, reason: "caller cancelled" } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 78, method: "ping" })}\n`);
+
+    const pingRes = await waitForLine((m) => m.id === 78);
+    assert.deepEqual(pingRes.result, {});
+
+    const t0 = Date.now();
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 0);
+    assert.ok(elapsed < 2000, `server must exit immediately after cancelled wait (took ${elapsed}ms)`);
+    const lines = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(lines.find((m) => m.id === 77), undefined, "cancelled request must not emit a response");
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("bridge.callTool('wait', ..., { signal }): rejects immediately with code=cancelled on AbortSignal", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-waitabort01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  try {
+    const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+    const bridge = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async () => new Response('{"success":true}', { status: 200 }),
+    });
+    const job = await bridge.callTool("delegate", {
+      requestId: "req-wait-signal-01",
+      target: "research",
+      prompt: "abort directly",
+    });
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 60);
+    const t0 = Date.now();
+    await assert.rejects(
+      () => bridge.callTool("wait", { jobId: job.jobId, timeoutMs: 900000 }, { signal: ac.signal }),
+      (err) => err?.code === "cancelled",
+    );
+    assert.ok(Date.now() - t0 < 1000, "wait must abort promptly when signal fires");
+  } finally {
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

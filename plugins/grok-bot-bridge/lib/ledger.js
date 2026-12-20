@@ -2,7 +2,7 @@
 //
 // Layout inside the state directory:
 //   jobs/<jobId>.json              one canonical record per job, atomically replaced
-//   jobs/<jobId>.lock/             cross-process mkdir mutex around every mutation
+//   jobs/<jobId>.lock/             generation-safe cross-process dir mutex
 //   answers/<jobId>.txt            the one accepted answer body (first write wins)
 //   archive/<jobId>-late-<n>.txt   answers that arrived after the job went terminal
 //   archive/<jobId>-invalid-<n>.json  forensic metadata of token-mismatch attempts
@@ -14,9 +14,18 @@
 //     still resolve it, because the token proves the routine saw the payload;
 //   - every mutation happens inside the job lock and re-reads the record, so a
 //     status sweep and an answer racing the same moment cannot both win.
-import { createHash, timingSafeEqual } from 'node:crypto'
-import { mkdirSync, rmdirSync, statSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { link, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export const JOB_STATUSES = ['submitted', 'waiting', 'completed', 'failed', 'timed_out', 'unknown']
@@ -85,8 +94,10 @@ async function retryTransientFs(fn) {
   }
 }
 
+const LOCK_BUSY_CODES = new Set(['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'])
+
 async function writeTextAtomic(path, text, mode = 0o600) {
-  const temp = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
+  const temp = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   try {
     await writeFile(temp, text, { encoding: 'utf8', mode })
     await retryTransientFs(() => rename(temp, path))
@@ -96,7 +107,169 @@ async function writeTextAtomic(path, text, mode = 0o600) {
   }
 }
 
-export function createLedger({ stateDir, redact: redactFn }) {
+// Atomic compare-and-create write. Publishes the complete file via temp + hard
+// link where supported (zero partial-write window), falling back to O_CREAT |
+// O_EXCL ('wx') on filesystems without hard links. Returns true when this
+// caller created the file, or false when the file already existed (EEXIST).
+async function writeTextExclusive(path, text, mode = 0o600) {
+  const temp = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    await writeFile(temp, text, { encoding: 'utf8', mode })
+    try {
+      await retryTransientFs(() => link(temp, path))
+      return true
+    } catch (error) {
+      if (error?.code === 'EEXIST') return false
+      if (error?.code === 'ENOTSUP' || error?.code === 'EXDEV' || error?.code === 'EPERM' || error?.code === 'EACCES') {
+        try {
+          await writeFile(path, text, { encoding: 'utf8', mode, flag: 'wx' })
+          return true
+        } catch (wxError) {
+          if (wxError?.code === 'EEXIST') return false
+          throw wxError
+        }
+      }
+      throw error
+    }
+  } finally {
+    await rm(temp, { force: true }).catch(() => {})
+  }
+}
+
+// --- generation-safe cross-process directory mutex --------------------------
+// Each lock acquisition stages a private directory containing a unique
+// `owner-<128-bit-nonce>` file and atomically renames it onto `lockDir`.
+// Because a live lock directory is NEVER empty from the nanosecond it exists:
+//   - renameSync(stageDir, lockDir) fails with ENOTEMPTY/EEXIST on POSIX (and
+//     EPERM/EACCES/EEXIST on Windows) whenever a live lock is present;
+//   - stale reclaim unlinks ONLY the exact stale `owner-<oldGen>` filenames it
+//     observed and only calls rmdirSync(lockDir) if it actually unlinked a
+//     stale entry. If another waiter already reclaimed the stale lock and
+//     placed its own `owner-<newGen>` lock dir, unlinkSync(owner-<oldGen>)
+//     fails with ENOENT and rmdirSync cannot remove a non-empty dir anyway —
+//     so a slow waiter can NEVER delete another process's live lock;
+//   - release unlinks ONLY its own `owner-<myGen>`, so a stalled holder whose
+//     lock was reclaimed can NEVER delete the new holder's lock either.
+export async function withDirLock(lockDir, fn, {
+  label = lockDir,
+  staleMs = LOCK_STALE_MS,
+  retryMs = LOCK_RETRY_MS,
+  waitMs = LOCK_WAIT_MS,
+  onBeforeStaleReclaim = null,
+} = {}) {
+  const gen = randomBytes(16).toString('hex')
+  const ownerFile = `owner-${gen}`
+  const stageDir = `${lockDir}.stage-${process.pid}-${gen}`
+  const stageOwner = join(stageDir, ownerFile)
+  let stageCreated = false
+  let held = false
+
+  try {
+    mkdirSync(stageDir, { mode: 0o700 })
+    stageCreated = true
+    writeFileSync(stageOwner, `${JSON.stringify({ pid: process.pid, gen, createdAt: Date.now() })}\n`, { mode: 0o600 })
+
+    const started = Date.now()
+    let attempts = 0
+    while (!held) {
+      if (attempts > 0) {
+        const now = new Date()
+        try { utimesSync(stageOwner, now, now) } catch { /* ignore */ }
+      }
+      attempts += 1
+      try {
+        renameSync(stageDir, lockDir)
+        held = true
+        stageCreated = false
+        break
+      } catch (error) {
+        if (!LOCK_BUSY_CODES.has(error?.code)) throw error
+        let reclaimed = false
+        try {
+          const entries = readdirSync(lockDir)
+          if (entries.length === 0) {
+            // An empty lock dir cannot be a live lock (live locks are always
+            // born containing owner-<gen>). Only rmdir it; if a live lock took
+            // over in the meantime, rmdir fails safely with ENOTEMPTY.
+            if (typeof onBeforeStaleReclaim === 'function') {
+              await onBeforeStaleReclaim({ lockDir, staleEntries: [] })
+            }
+            try {
+              rmdirSync(lockDir)
+              reclaimed = true
+            } catch { /* ENOTEMPTY / ENOENT — retry normally */ }
+          } else {
+            const nowMs = Date.now()
+            const staleEntries = []
+            let hasFreshEntry = false
+            for (const entry of entries) {
+              try {
+                const info = statSync(join(lockDir, entry))
+                if (nowMs - info.mtimeMs > staleMs) {
+                  staleEntries.push(entry)
+                } else {
+                  hasFreshEntry = true
+                }
+              } catch {
+                hasFreshEntry = true
+              }
+            }
+            if (!hasFreshEntry && staleEntries.length > 0) {
+              if (typeof onBeforeStaleReclaim === 'function') {
+                await onBeforeStaleReclaim({ lockDir, staleEntries: [...staleEntries] })
+              }
+              let unlinkedAny = false
+              for (const entry of staleEntries) {
+                try {
+                  unlinkSync(join(lockDir, entry))
+                  unlinkedAny = true
+                } catch { /* ENOENT: another waiter already reclaimed this generation */ }
+              }
+              if (unlinkedAny) {
+                try {
+                  rmdirSync(lockDir)
+                } catch { /* ENOTEMPTY if a new live lock already moved in — safe */ }
+                reclaimed = true
+              }
+            }
+          }
+        } catch (inspectError) {
+          if (inspectError?.code === 'ENOENT' && (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST')) {
+            reclaimed = true
+          }
+        }
+
+        if (reclaimed) continue
+        if (Date.now() - started > waitMs) {
+          const timeout = new Error(`timed out acquiring the ledger lock for ${label}`)
+          timeout.code = 'lock_timeout'
+          throw timeout
+        }
+        await sleep(retryMs)
+      }
+    }
+
+    return await fn()
+  } finally {
+    if (held) {
+      let unlinkedMine = false
+      try {
+        await retryTransientFs(() => unlink(join(lockDir, ownerFile)))
+        unlinkedMine = true
+      } catch { /* ENOENT: our generation was already reclaimed — never touch lockDir */ }
+      if (unlinkedMine) {
+        try {
+          await rmdir(lockDir)
+        } catch { /* ENOTEMPTY / ENOENT: another waiter took over — safe */ }
+      }
+    }
+    if (stageCreated) {
+      await rm(stageDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+}
+
+export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   const redact = typeof redactFn === 'function' ? redactFn : (text) => String(text ?? '')
   const jobsDir = join(stateDir, 'jobs')
   const answersDir = join(stateDir, 'answers')
@@ -133,47 +306,17 @@ export function createLedger({ stateDir, redact: redactFn }) {
     }
   }
 
-  // --- cross-process mkdir mutex ------------------------------------------
-  // mkdir is atomic on every platform: exactly one creator wins. A holder that
-  // dies mid-mutation leaves the directory behind, so a lock untouched for
-  // LOCK_STALE_MS is broken — a small risk of overlap beats a permanent wedge.
+  // --- cross-process generation-safe lock ---------------------------------
   async function withLock(lockKey, fn) {
-    const dir = lockPath(lockKey)
-    const started = Date.now()
-    let held = false
-    while (!held) {
-      try {
-        mkdirSync(dir)
-        held = true
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error
-        try {
-          const info = statSync(dir)
-          if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-            rmdirSync(dir)
-            continue
-          }
-        } catch { /* lock vanished between stat and break — just retry */ }
-        if (Date.now() - started > LOCK_WAIT_MS) {
-          const timeout = new Error(`timed out acquiring the ledger lock for ${lockKey}`)
-          timeout.code = 'lock_timeout'
-          throw timeout
-        }
-        await sleep(LOCK_RETRY_MS)
-      }
-    }
-    try {
-      return await fn()
-    } finally {
-      try { rmdirSync(dir) } catch { /* broken by the stale sweeper */ }
-    }
+    return withDirLock(lockPath(lockKey), fn, { ...lockOptions, label: lockKey })
   }
 
   // --- requestId idempotency records ---------------------------------------
-  // requests/<requestId>.json holds { requestId, contentDigest, jobId|null,
-  // createdAt }. The record is written inside the request lock BEFORE the
-  // webhook POST, so a concurrent or post-crash retry can never produce a
-  // second submission for the same logical delegation.
+  // requests/<sha256(requestId)>.json holds { requestId, contentDigest,
+  // jobId|null, createdAt }. The record is created exclusively (link / wx)
+  // inside the request lock BEFORE the webhook POST, so a concurrent or
+  // post-crash retry can never produce a second submission for the same
+  // logical delegation.
 
   function assertRequestId(requestId) {
     if (!isValidRequestId(requestId)) {
@@ -206,46 +349,40 @@ export function createLedger({ stateDir, redact: redactFn }) {
     }
   }
 
+  async function readRequestRawWithRetry(requestId) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const rec = await readRequestRaw(requestId)
+      if (rec !== null && rec.corrupt !== true) return rec
+      if (attempt < 3) await sleep(15)
+    }
+    return readRequestRaw(requestId)
+  }
+
   // Execute `fn` holding the per-requestId mutex. `fn(existing, saveRecord)`
-  // receives the dedupe record or null plus an in-section persistence helper.
-  // The delegate path persists the record BEFORE the webhook POST through
-  // saveRecord, so a crash mid-POST can never lead to a second submission:
-  // any retry finds the record and deduplicates onto the original job.
+  // receives the dedupe record or null plus an atomic compare-and-create
+  // persistence helper. Even under worst-case filesystem races, only ONE
+  // caller can win exclusive creation of requests/<sha>.json and proceed to
+  // postWebhook(); any loser receives { created: false, existing } and must
+  // dedupe/conflict without posting.
   async function withRequestLock(requestId, fn) {
     assertRequestId(requestId)
-    const dir = requestLockPath(requestId)
-    const started = Date.now()
-    let held = false
-    while (!held) {
-      try {
-        mkdirSync(dir)
-        held = true
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error
-        try {
-          const info = statSync(dir)
-          if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-            rmdirSync(dir)
-            continue
-          }
-        } catch { /* gone — retry */ }
-        if (Date.now() - started > LOCK_WAIT_MS) {
-          const timeout = new Error(`timed out acquiring the request lock for ${requestId}`)
-          timeout.code = 'lock_timeout'
-          throw timeout
-        }
-        await sleep(LOCK_RETRY_MS)
-      }
-    }
-    try {
+    return withDirLock(requestLockPath(requestId), async () => {
       const existing = await readRequestRaw(requestId)
       const saveRecord = async (record) => {
-        await writeTextAtomic(requestPath(requestId), `${JSON.stringify(record, null, 2)}\n`)
+        const text = `${JSON.stringify(record, null, 2)}\n`
+        const created = await writeTextExclusive(requestPath(requestId), text)
+        if (created) return { created: true, record }
+        return { created: false, existing: await readRequestRawWithRetry(requestId) }
       }
-      return await fn(existing, saveRecord)
-    } finally {
-      try { rmdirSync(dir) } catch { /* broken by the stale sweeper */ }
-    }
+      return fn(existing, saveRecord)
+    }, { ...lockOptions, label: `request:${requestId}` })
+  }
+
+  async function discardUnpublishedJob(jobId) {
+    assertJobId(jobId)
+    await withLock(jobId, async () => {
+      await rm(jobPath(jobId), { force: true })
+    })
   }
 
   async function writeJob(job) {
@@ -469,47 +606,34 @@ export function createLedger({ stateDir, redact: redactFn }) {
   const ORPHAN_LOCK = '.orphan.lock'
   async function archiveOrphan(jobId, body) {
     const lockDir = join(archiveDir, ORPHAN_LOCK)
-    const started = Date.now()
-    let held = false
-    while (!held) {
-      try {
-        mkdirSync(lockDir)
-        held = true
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error
-        try {
-          const info = statSync(lockDir)
-          if (Date.now() - info.mtimeMs > LOCK_STALE_MS) { rmdirSync(lockDir); continue }
-        } catch { /* gone — retry */ }
-        if (Date.now() - started > LOCK_WAIT_MS) return false
-        await sleep(LOCK_RETRY_MS)
-      }
-    }
     try {
-      let names = []
-      try { names = await readdir(archiveDir) } catch { names = [] }
-      let count = 0
-      let bytes = 0
-      for (const name of names) {
-        if (!name.endsWith('-orphan.txt')) continue
-        count += 1
-        try { bytes += (await stat(join(archiveDir, name))).size } catch { /* vanished */ }
-      }
-      const safe = jobId.replace(/[^A-Za-z0-9_.-]/g, '_')
-      const target = `${safe}-orphan.txt`
-      const alreadyExists = names.includes(target)
-      const bodyBytes = Buffer.byteLength(body, 'utf8')
-      let oldBytes = 0
-      if (alreadyExists) {
-        try { oldBytes = (await stat(join(archiveDir, target))).size } catch { oldBytes = 0 }
-      } else if (count >= ORPHAN_MAX_FILES) {
-        return false
-      }
-      if (bytes - oldBytes + bodyBytes > ORPHAN_MAX_BYTES) return false
-      await writeTextAtomic(join(archiveDir, target), body)
-      return true
-    } finally {
-      try { rmdirSync(lockDir) } catch { /* broken by the stale sweeper */ }
+      return await withDirLock(lockDir, async () => {
+        let names = []
+        try { names = await readdir(archiveDir) } catch { names = [] }
+        let count = 0
+        let bytes = 0
+        for (const name of names) {
+          if (!name.endsWith('-orphan.txt')) continue
+          count += 1
+          try { bytes += (await stat(join(archiveDir, name))).size } catch { /* vanished */ }
+        }
+        const safe = jobId.replace(/[^A-Za-z0-9_.-]/g, '_')
+        const target = `${safe}-orphan.txt`
+        const alreadyExists = names.includes(target)
+        const bodyBytes = Buffer.byteLength(body, 'utf8')
+        let oldBytes = 0
+        if (alreadyExists) {
+          try { oldBytes = (await stat(join(archiveDir, target))).size } catch { oldBytes = 0 }
+        } else if (count >= ORPHAN_MAX_FILES) {
+          return false
+        }
+        if (bytes - oldBytes + bodyBytes > ORPHAN_MAX_BYTES) return false
+        await writeTextAtomic(join(archiveDir, target), body)
+        return true
+      }, { ...lockOptions, label: ORPHAN_LOCK })
+    } catch (error) {
+      if (error?.code === 'lock_timeout') return false
+      throw error
     }
   }
 
@@ -542,6 +666,7 @@ export function createLedger({ stateDir, redact: redactFn }) {
   return {
     ensureDirs,
     createJob,
+    discardUnpublishedJob,
     settleSubmission,
     getJob,
     listJobs,

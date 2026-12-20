@@ -38,7 +38,7 @@ async function main() {
     notify: (message) => log(message),
   })
 
-  async function handleRequest(message) {
+  async function handleRequest(message, _mode, { signal } = {}) {
     const method = message.method
     if (method === 'initialize') {
       return {
@@ -67,12 +67,15 @@ async function main() {
         throw error
       }
       try {
-        const out = await bridge.callTool(name, args)
+        const out = await bridge.callTool(name, args, { signal })
         return {
           content: [{ type: 'text', text: JSON.stringify(out, null, 2) }],
           isError: false,
         }
       } catch (error) {
+        if (error?.code === 'cancelled' && signal?.aborted) {
+          return undefined
+        }
         if (error?.code === 'unknown_tool') {
           // Protocol-level errors must never carry secrets either — redact
           // before they reach the wire, same as tool result text.

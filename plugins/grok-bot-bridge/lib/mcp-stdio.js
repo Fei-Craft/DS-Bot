@@ -19,7 +19,7 @@ function jsonRpcResult(id, result) {
   return { jsonrpc: '2.0', id, result }
 }
 
-export function serveStdio({ handleRequest, onParseError = () => {} }) {
+export function serveStdio({ handleRequest, onParseError = () => {}, input = process.stdin, output = process.stdout }) {
   let buffer = Buffer.alloc(0)
   let framing = null // 'headers' | 'lines', locked by the first valid message
   let closed = false
@@ -27,6 +27,8 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
   let skipBytes = 0
   let discardLine = false
   const inFlight = new Set()
+  const inFlightEntries = new Set() // all active request entries (for EOF abort)
+  const inFlightRequests = new Map() // requestId -> { controller, cancelled }
   let resolveDone
   const done = new Promise((resolve) => { resolveDone = resolve })
 
@@ -38,12 +40,24 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
   }
 
   function writeMessage(message) {
-    if (closed) return
+    if (closed || output.destroyed || output.writableEnded) return
     const text = JSON.stringify(message)
-    if (framing === 'headers') {
-      process.stdout.write(`Content-Length: ${Buffer.byteLength(text, 'utf8')}\r\n\r\n${text}`)
-    } else {
-      process.stdout.write(`${text}\n`)
+    try {
+      if (framing === 'headers') {
+        output.write(`Content-Length: ${Buffer.byteLength(text, 'utf8')}\r\n\r\n${text}`)
+      } else {
+        output.write(`${text}\n`)
+      }
+    } catch { /* broken stdout pipe during shutdown */ }
+  }
+
+  function cancelRequestById(requestId, reason) {
+    if (requestId === undefined || requestId === null) return
+    const entry = inFlightRequests.get(requestId)
+    if (!entry) return
+    entry.cancelled = true
+    if (!entry.controller.signal.aborted) {
+      entry.controller.abort(new Error(reason))
     }
   }
 
@@ -53,18 +67,35 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
       return
     }
     if (message.id === undefined) {
+      if (message.method === 'notifications/cancelled') {
+        const reason = typeof message.params?.reason === 'string' && message.params.reason.trim() !== ''
+          ? message.params.reason
+          : 'request cancelled'
+        cancelRequestById(message.params?.requestId, reason)
+      }
       // Notification — handle for side effects, never respond.
       try {
-        await handleRequest(message, null)
+        await handleRequest(message, null, {})
       } catch { /* notifications are fire-and-forget */ }
       return
     }
+    const controller = new AbortController()
+    const entry = { controller, cancelled: false }
+    inFlightEntries.add(entry)
+    inFlightRequests.set(message.id, entry)
+    if (stdinEnded) controller.abort(new Error('stdin closed'))
     try {
-      const result = await handleRequest(message, 'respond')
-      if (result !== undefined) writeMessage(jsonRpcResult(message.id, result))
+      const result = await handleRequest(message, 'respond', { signal: controller.signal })
+      if (!entry.cancelled && result !== undefined) writeMessage(jsonRpcResult(message.id, result))
     } catch (error) {
+      if (entry.cancelled) return
       const code = typeof error?.rpcCode === 'number' ? error.rpcCode : -32603
       writeMessage(jsonRpcError(message.id, code, String(error?.message ?? 'internal error').slice(0, 500)))
+    } finally {
+      inFlightEntries.delete(entry)
+      if (inFlightRequests.get(message.id) === entry) {
+        inFlightRequests.delete(message.id)
+      }
     }
   }
 
@@ -135,22 +166,25 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
   }
 
   // Framing detection, locked by the first message: bare JSON starts with
-  // '{' or '[' → newline mode; a Content-Length header → framed mode. Bytes
-  // that are still only a prefix of the header name are inconclusive.
+  // '{' or '[' → newline mode; Content-Length / Content-Type header → framed
+  // mode. Wait for ':' or '\n' while the leading bytes are still a prefix of a
+  // header name (including the exact 14-byte 'Content-Length' boundary and any
+  // horizontal whitespace before ':').
   function detectFraming() {
     if (framing !== null) return
-    const peek = buffer.subarray(0, 64).toString('utf8').replace(/^\s+/, '')
+    const peek = buffer.subarray(0, 256).toString('utf8').replace(/^\s+/, '')
     if (peek === '') return
     if (peek.startsWith('{') || peek.startsWith('[')) {
       framing = 'lines'
       return
     }
-    if (/^content-length\s*:/i.test(peek)) {
+    if (/^content-(?:length|type)[ \t]*:/i.test(peek)) {
       framing = 'headers'
       return
     }
     const lower = peek.toLowerCase()
-    if (lower.length < 14 && 'content-length'.startsWith(lower)) return
+    if ('content-length'.startsWith(lower) || 'content-type'.startsWith(lower)) return
+    if (buffer.length <= 256 && /^content-(?:length|type)[ \t]*$/i.test(peek)) return
     framing = 'lines' // anything else is a malformed line — report a parse error
   }
 
@@ -179,7 +213,18 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
     }
   }
 
-  process.stdin.on('data', (chunk) => {
+  function onInputClosed() {
+    if (stdinEnded) return
+    stdinEnded = true
+    for (const entry of inFlightEntries) {
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort(new Error('stdin closed'))
+      }
+    }
+    maybeResolveDone()
+  }
+
+  input.on('data', (chunk) => {
     let incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     if (skipBytes > 0) {
       if (incoming.length <= skipBytes) {
@@ -199,16 +244,15 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
     buffer = buffer.length === 0 ? incoming : Buffer.concat([buffer, incoming])
     pump()
   })
-  process.stdin.on('end', () => {
-    stdinEnded = true
-    maybeResolveDone()
-  })
-  process.stdin.resume()
+  input.on('end', onInputClosed)
+  input.on('close', onInputClosed)
+  input.resume()
 
   return {
     done,
     close() {
       closed = true
+      onInputClosed()
       resolveDone()
     },
   }

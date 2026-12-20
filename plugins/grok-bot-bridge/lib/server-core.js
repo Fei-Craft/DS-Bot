@@ -2,6 +2,7 @@
 // There is deliberately no run/cancel and no shell capability: this bridge can
 // submit work and collect answers, it cannot execute anything by itself.
 import { randomBytes } from 'node:crypto'
+import { redact } from './config.js'
 import { sha256hex, isValidJobId, isValidRequestId, contentDigestOf, MAX_ANSWER_BYTES } from './ledger.js'
 import { buildDelegatePayload } from './template.js'
 import { postWebhook } from './http.js'
@@ -108,6 +109,21 @@ export function truncateUtf8(buffer, cap) {
   return { text: buffer.subarray(0, end).toString('utf8'), truncated: true }
 }
 
+function sleepWithSignal(ms, signal) {
+  if (signal?.aborted) return Promise.reject(toolError('cancelled', 'wait cancelled'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(toolError('cancelled', 'wait cancelled'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
   function answerInstructions(jobId) {
     const stateDirArg = config.stateDir ? ` --state-dir ${quoteForShell(config.stateDir)}` : ''
@@ -155,37 +171,39 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     const { requestId, target, prompt, timeoutMs } = validateDelegationArgs(args)
     const digest = contentDigestOf({ target, prompt, timeoutMs })
 
-    const reservation = await ledger.withRequestLock(requestId, async (existing, saveRecord) => {
-      if (existing !== null) {
-        if (existing.corrupt === true) {
-          throw toolError('ledger_corrupt', `idempotency record for requestId "${requestId}" is unreadable — refusing to resubmit`)
-        }
-        if (existing.contentDigest !== digest) {
-          throw toolError('conflict', `requestId "${requestId}" was already used with different content — pick a fresh requestId for a new delegation`)
-        }
-        // Identical replay: return the original job, zero new submissions —
-        // whatever state it is in, including unknown-after-crash. Resubmitting
-        // could duplicate the run; the ambiguity is exactly what unknown is for.
-        const job = existing.jobId ? await ledger.getJob(existing.jobId) : null
-        if (job !== null) {
-          return {
-            response: {
-              ...ledger.publicJob(job),
-              ...answerInstructions(job.jobId),
-              deduplicated: true,
-              note: 'Identical requestId replay — the original job is returned and NO new submission was made.',
-            },
-          }
-        }
+    const resolveExisting = async (record) => {
+      if (record.corrupt === true) {
+        throw toolError('ledger_corrupt', `idempotency record for requestId "${requestId}" is unreadable — refusing to resubmit`)
+      }
+      if (record.contentDigest !== digest) {
+        throw toolError('conflict', `requestId "${requestId}" was already used with different content — pick a fresh requestId for a new delegation`)
+      }
+      // Identical replay: return the original job, zero new submissions —
+      // whatever state it is in, including unknown-after-crash. Resubmitting
+      // could duplicate the run; the ambiguity is exactly what unknown is for.
+      const job = record.jobId ? await ledger.getJob(record.jobId) : null
+      if (job !== null) {
         return {
           response: {
-            jobId: existing.jobId ?? null,
-            status: 'unknown',
+            ...ledger.publicJob(job),
+            ...answerInstructions(job.jobId),
             deduplicated: true,
-            note: 'The original job record is missing or unreadable; no new submission was made.',
+            note: 'Identical requestId replay — the original job is returned and NO new submission was made.',
           },
         }
       }
+      return {
+        response: {
+          jobId: record.jobId ?? null,
+          status: 'unknown',
+          deduplicated: true,
+          note: 'The original job record is missing or unreadable; no new submission was made.',
+        },
+      }
+    }
+
+    const reservation = await ledger.withRequestLock(requestId, async (existing, saveRecord) => {
+      if (existing !== null) return resolveExisting(existing)
 
       const jobId = `job_${randomBytes(16).toString('hex')}`
       const replyToken = randomBytes(32).toString('base64url')
@@ -196,12 +214,17 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       // request lock, and release the lock before the single network POST, so:
       //   1. a crash between the two writes never leaves a dangling request
       //      index pointing to a nonexistent job;
-      //   2. concurrent or post-crash retries always find both records and
-      //      deduplicate instead of re-posting;
+      //   2. saveRecord uses atomic exclusive creation (link / wx), so even in
+      //      a worst-case lock race only one winner enters postWebhook();
       //   3. the filesystem mutex is never held across a 20s network call, so a
       //      crash mid-POST leaves no stale lock behind.
       await ledger.createJob({ jobId, target, prompt, tokenHash, deadlineAt, requestId })
-      await saveRecord({ requestId, contentDigest: digest, jobId, createdAt: Date.now() })
+      const saved = await saveRecord({ requestId, contentDigest: digest, jobId, createdAt: Date.now() })
+      if (saved && saved.created === false) {
+        await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
+        if (saved.existing !== null) return resolveExisting(saved.existing)
+        throw toolError('ledger_corrupt', `idempotency record for requestId "${requestId}" is unreadable — refusing to resubmit`)
+      }
       notify(`job ${jobId} created for target "${target}"`)
       return { jobId, replyToken, deadlineAt }
     })
@@ -210,7 +233,13 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
 
     const { jobId, replyToken, deadlineAt } = reservation
     const payload = buildDelegatePayload({ jobId, target, prompt, replyToken, deadlineAt })
-    const outcome = await postWebhook({ url: config.webhookUrl, key: config.webhookKey, payload, fetchImpl })
+    const outcome = await postWebhook({
+      url: config.webhookUrl,
+      key: config.webhookKey,
+      payload,
+      fetchImpl,
+      redact: (text) => redact(text, config),
+    })
     const job = await ledger.settleSubmission(jobId, outcome)
     if (outcome.outcome === 'rejected') notify(`job ${jobId} rejected with HTTP ${outcome.status}`)
     if (outcome.outcome === 'uncertain') notify(`job ${jobId} submission outcome uncertain`)
@@ -231,17 +260,22 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     return { ...ledger.publicJob(job), generatedAt: Date.now() }
   }
 
-  async function wait(args) {
+  async function wait(args, { signal } = {}) {
     const jobId = args?.jobId
     if (!isValidJobId(jobId)) throw toolError('invalid_args', 'jobId must look like job_<32 hex chars>')
+    if (signal?.aborted) throw toolError('cancelled', 'wait cancelled')
     const budget = clampInt(args?.timeoutMs, WAIT_DEFAULT_MS, WAIT_MIN_MS, WAIT_MAX_MS)
     const started = Date.now()
     const until = started + budget
     const isPending = (j) => !j.corrupt && (j.status === 'submitted' || j.status === 'waiting' || j.status === 'unknown')
     let job = await ledger.getJob(jobId)
     if (job === null) throw toolError('not_found', `no job ${jobId}`)
+    if (signal?.aborted) throw toolError('cancelled', 'wait cancelled')
     while (isPending(job) && Date.now() < until) {
-      await new Promise(resolve => setTimeout(resolve, POLL_MS))
+      const remaining = until - Date.now()
+      if (remaining <= 0) break
+      await sleepWithSignal(Math.min(POLL_MS, remaining), signal)
+      if (signal?.aborted) throw toolError('cancelled', 'wait cancelled')
       job = await ledger.getJob(jobId)
       if (job === null) throw toolError('not_found', `no job ${jobId}`)
     }
@@ -288,11 +322,11 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     return out
   }
 
-  async function callTool(name, args) {
+  async function callTool(name, args, options = {}) {
     switch (name) {
       case 'delegate': return delegate(args)
       case 'status': return status(args)
-      case 'wait': return wait(args)
+      case 'wait': return wait(args, options)
       case 'result': return result(args)
       default: throw toolError('unknown_tool', `no tool named ${name}`)
     }

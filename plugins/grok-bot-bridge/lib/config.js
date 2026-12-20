@@ -313,20 +313,93 @@ export function loadConfig(env = process.env) {
   }
 }
 
+const MIN_URL_FRAGMENT_LEN = 4
+
+function addUrlFragmentVariants(secrets, value) {
+  if (typeof value !== 'string' || value.length < MIN_URL_FRAGMENT_LEN) return
+  secrets.add(value)
+  for (const transform of [encodeURI, encodeURIComponent, decodeURI, decodeURIComponent]) {
+    try {
+      const variant = transform(value)
+      if (typeof variant === 'string' && variant.length >= MIN_URL_FRAGMENT_LEN) {
+        secrets.add(variant)
+      }
+    } catch { /* ignore malformed percent-encoding */ }
+  }
+}
+
+function addStructuredUrlSecrets(secrets, rawOrUrl) {
+  let url
+  try {
+    url = rawOrUrl instanceof URL ? rawOrUrl : new URL(String(rawOrUrl))
+  } catch {
+    return
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return
+  secrets.add(url.href)
+  addUrlFragmentVariants(secrets, url.href)
+  if (url.password) secrets.add(url.password)
+
+  const pathname = url.pathname
+  const search = url.search
+  const hash = url.hash
+
+  if (pathname !== '/' || search !== '') {
+    addUrlFragmentVariants(secrets, `${pathname}${search}`)
+  }
+  if (pathname !== '/' || search !== '' || hash !== '') {
+    addUrlFragmentVariants(secrets, `${pathname}${search}${hash}`)
+  }
+  if (pathname && pathname !== '/') {
+    addUrlFragmentVariants(secrets, pathname)
+    const trimmedPath = pathname.replace(/\/+$/, '')
+    if (trimmedPath && trimmedPath !== '/') {
+      addUrlFragmentVariants(secrets, trimmedPath)
+    }
+  }
+  if (search && search !== '?') {
+    addUrlFragmentVariants(secrets, search)
+    const bareQuery = search.slice(1)
+    if (bareQuery.includes('=')) {
+      addUrlFragmentVariants(secrets, bareQuery)
+    }
+    for (const [k, v] of url.searchParams.entries()) {
+      if (v === '') continue
+      addUrlFragmentVariants(secrets, `${k}=${v}`)
+      addUrlFragmentVariants(secrets, `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    }
+  }
+  if (hash && hash !== '#') {
+    addUrlFragmentVariants(secrets, hash)
+  }
+}
+
 // Remove every occurrence of the configured secret values from a string
-// before it reaches a log line, the ledger or an error message. Exact-match
-// replacement only — the point is to never echo the operator's own secrets.
-// Applies to every non-empty secret regardless of length.
+// before it reaches a log line, the ledger or an error message. Covers exact
+// secrets regardless of length plus structured webhook URL fragments (non-
+// trivial pathname, query, and their encoded/decoded variants) so partial URL
+// reflections from remote endpoints cannot leak path or query credentials.
 export function redact(text, config) {
   let out = String(text ?? '')
   const secrets = new Set()
-  if (typeof config?.webhookKey === 'string' && config.webhookKey.length > 0) secrets.add(config.webhookKey)
-  if (config?.webhookUrl) secrets.add(String(config.webhookUrl))
-  for (const value of config?.redactValues ?? []) {
-    if (typeof value === 'string' && value.length > 0) secrets.add(value)
+  if (typeof config?.webhookKey === 'string' && config.webhookKey.length > 0) {
+    secrets.add(config.webhookKey)
+    if (config.webhookKey.length >= MIN_URL_FRAGMENT_LEN) {
+      try { secrets.add(encodeURIComponent(config.webhookKey)) } catch { /* ignore */ }
+    }
   }
-  // Replace longest secrets first so a shorter key that appears as a substring
-  // of a longer URL or credential cannot fragment redaction of the full value.
+  if (config?.webhookUrl) {
+    secrets.add(String(config.webhookUrl))
+    addStructuredUrlSecrets(secrets, config.webhookUrl)
+  }
+  for (const value of config?.redactValues ?? []) {
+    if (typeof value === 'string' && value.length > 0) {
+      secrets.add(value)
+      addStructuredUrlSecrets(secrets, value)
+    }
+  }
+  // Replace longest secrets first so a shorter key or URL fragment cannot
+  // split redaction of a longer full URL or credential.
   const sorted = [...secrets].sort((a, b) => b.length - a.length)
   for (const secret of sorted) {
     out = out.split(secret).join('***')

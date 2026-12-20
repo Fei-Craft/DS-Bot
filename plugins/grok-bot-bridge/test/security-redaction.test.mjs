@@ -16,8 +16,10 @@ import {
   TEST_KEY,
 } from "./harness/bridge-env.mjs";
 import { findLeaks, noLeakIn } from "./harness/helpers.mjs";
-import { validateProductionWebhookUrl, validateTestHarnessUrl } from "../lib/config.js";
-import { truncateUtf8 } from "../lib/server-core.js";
+import { loadConfig, redact, validateProductionWebhookUrl, validateTestHarnessUrl } from "../lib/config.js";
+import { postWebhook } from "../lib/http.js";
+import { createLedger } from "../lib/ledger.js";
+import { createBridge, truncateUtf8 } from "../lib/server-core.js";
 
 let fake;
 let stateDir;
@@ -219,6 +221,155 @@ test("error responses: raw remote body never reaches the model surface, JSON-RPC
     assert.fail("unknown method must throw");
   } catch (e) {
     assert.ok(noLeakIn(e.message, [TEST_KEY]));
+  }
+});
+
+test("redaction before truncation: secrets straddling 512-char body preview and 200-char network error boundaries never leak", async () => {
+  const secretUrl = "https://hooks.example.com/hooks/SECRET_BOUNDARY_PATH_99?sig=SIG_BOUNDARY_77";
+  const secretKey = "prod-bearer-secret-boundary-key-987654";
+  const cfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: secretUrl,
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: secretKey,
+  });
+  const redactFn = (t) => redact(t, cfg);
+
+  // 1. HTTP 400 body with URL straddling byte 512
+  const bodyWithUrl = `${"a".repeat(495)}${secretUrl}${"z".repeat(100)}`;
+  const r1 = await postWebhook({
+    url: cfg.webhookUrl,
+    key: cfg.webhookKey,
+    payload: { ping: 1 },
+    redact: redactFn,
+    fetchImpl: async () => new Response(bodyWithUrl, { status: 400 }),
+  });
+  assert.equal(r1.outcome, "rejected");
+  assert.ok(r1.preview.length <= 512);
+  assert.ok(noLeakIn(r1.preview, [secretUrl, "https://hooks.example.com", "SECRET_BOUNDARY", "SIG_BOUNDARY"]),
+    `512-char boundary leaked URL fragment: ${r1.preview.slice(480)}`);
+
+  // 2. HTTP 500 body with Bearer key straddling byte 512
+  const bodyWithKey = `${"b".repeat(500)}${secretKey}${"y".repeat(100)}`;
+  const r2 = await postWebhook({
+    url: cfg.webhookUrl,
+    key: cfg.webhookKey,
+    payload: { ping: 1 },
+    redact: redactFn,
+    fetchImpl: async () => new Response(bodyWithKey, { status: 500 }),
+  });
+  assert.equal(r2.outcome, "uncertain");
+  assert.ok(r2.preview.length <= 512);
+  assert.ok(noLeakIn(r2.preview, [secretKey, "prod-bearer-secret"]),
+    `512-char boundary leaked key fragment: ${r2.preview.slice(485)}`);
+
+  // 3. Pathological >16KiB response filled exclusively with repeated secrets
+  const floodBody = secretUrl.repeat(400);
+  const rFlood = await postWebhook({
+    url: cfg.webhookUrl,
+    key: cfg.webhookKey,
+    payload: { ping: 1 },
+    redact: redactFn,
+    fetchImpl: async () => new Response(floodBody, { status: 500 }),
+  });
+  assert.equal(rFlood.outcome, "uncertain");
+  assert.ok(noLeakIn(rFlood.preview, ["hooks.example.com", "SECRET_BOUNDARY", "SIG_BOUNDARY"]),
+    `secret-flood body leaked fragment: ${rFlood.preview}`);
+
+  // 4. Network error message with URL and key straddling index 200
+  const errWithUrl = `${"e".repeat(175)}${secretUrl}`;
+  const r3 = await postWebhook({
+    url: cfg.webhookUrl,
+    key: cfg.webhookKey,
+    payload: { ping: 1 },
+    redact: redactFn,
+    fetchImpl: async () => { throw new Error(errWithUrl); },
+  });
+  assert.equal(r3.outcome, "uncertain");
+  assert.ok(r3.error.length <= 200);
+  assert.ok(noLeakIn(r3.error, [secretUrl, "https://hooks.example.com", "SECRET_BOUNDARY"]),
+    `200-char network error boundary leaked URL fragment: ${r3.error}`);
+
+  const errWithKey = `${"k".repeat(180)}${secretKey}`;
+  const r4 = await postWebhook({
+    url: cfg.webhookUrl,
+    key: cfg.webhookKey,
+    payload: { ping: 1 },
+    redact: redactFn,
+    fetchImpl: async () => { throw new Error(errWithKey); },
+  });
+  assert.equal(r4.outcome, "uncertain");
+  assert.ok(r4.error.length <= 200);
+  assert.ok(noLeakIn(r4.error, [secretKey, "prod-bearer"]),
+    `200-char network error boundary leaked key fragment: ${r4.error}`);
+});
+
+test("structured URL redaction: reflected path/query fragments and encoded/decoded variants never leak to ledger", async () => {
+  const secretUrl = "https://example.com/hooks/SECRET_ROUTE_42?sig=ABC_TOKEN_99&v=2";
+  const cfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: secretUrl,
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-structured-01",
+  });
+
+  // Reflected path+query, path-only, query-only, k=v pair, and percent-encoded variant
+  for (const sample of [
+    "cannot POST /hooks/SECRET_ROUTE_42?sig=ABC_TOKEN_99&v=2",
+    "route /hooks/SECRET_ROUTE_42 not found",
+    "invalid query ?sig=ABC_TOKEN_99&v=2",
+    "bad signature sig=ABC_TOKEN_99",
+    `encoded ${encodeURIComponent("/hooks/SECRET_ROUTE_42?sig=ABC_TOKEN_99&v=2")}`,
+  ]) {
+    const out = redact(sample, cfg);
+    assert.ok(noLeakIn(out, ["SECRET_ROUTE_42", "ABC_TOKEN_99"]),
+      `structured redaction missed fragment in "${sample}" -> "${out}"`);
+  }
+
+  // Percent-encoded URL in config must also redact decoded reflection
+  const encodedCfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://example.com/hooks/my%20secret%20path?sig=tok%2Fval",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-encoded-01",
+  });
+  const decodedOut = redact("cannot POST /hooks/my secret path?sig=tok/val", encodedCfg);
+  assert.ok(noLeakIn(decodedOut, ["my secret path", "tok/val"]),
+    `decoded URL reflection leaked: "${decodedOut}"`);
+
+  // Trivial "/" or very short paths must NOT mangle ordinary prose
+  const trivialCfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://example.com/",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-trivial-01",
+  });
+  assert.equal(redact("status ok: a/b/c / error", trivialCfg), "status ok: a/b/c / error");
+
+  const shortPathCfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://example.com/x",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-shortpath-01",
+  });
+  assert.equal(redact("keep /x intact when path is trivial", shortPathCfg), "keep /x intact when path is trivial");
+
+  // End-to-end persistence check: remote 400 echoing /hooks/SECRET_ROUTE_42?sig=ABC_TOKEN_99
+  // must not persist any secret fragment into jobs/<jobId>.json on disk.
+  const dir = mkStateDir();
+  const e2eCfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: secretUrl,
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-structured-e2e-01",
+    GROKBOT_BRIDGE_STATE_DIR: dir,
+  });
+  try {
+    const ledger = createLedger({ stateDir: dir, redact: (t) => redact(t, e2eCfg) });
+    await ledger.ensureDirs();
+    const bridge = createBridge({
+      config: e2eCfg,
+      ledger,
+      fetchImpl: async () => new Response("cannot POST /hooks/SECRET_ROUTE_42?sig=ABC_TOKEN_99&v=2", { status: 400 }),
+    });
+    const view = await bridge.callTool("delegate", {
+      requestId: "req-reflect-path-01",
+      target: "research",
+      prompt: "check reflected error",
+    });
+    assert.equal(view.status, "failed");
+    const leaks = findLeaks(dir, ["SECRET_ROUTE_42", "ABC_TOKEN_99", "prod-key-structured-e2e-01"]);
+    assert.deepEqual(leaks, [], `reflected URL fragment leaked to disk: ${JSON.stringify(leaks)}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
