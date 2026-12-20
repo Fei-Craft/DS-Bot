@@ -18,7 +18,7 @@ import { ClockIcon, RefreshIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { freshConversationDescription, freshConversationLabel } from './copy.js'
 export { freshConversationDescription }
-import { NEW_PART_ALIASES } from './new-part-syntax.js'
+import { NEW_PART_ALIASES } from '../shared/new-part-syntax.js'
 import { currentPart } from './text.js'
 
 // The contribution name; DSH rejects a contribution whose name collides with a host

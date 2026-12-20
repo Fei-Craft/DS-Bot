@@ -1774,6 +1774,7 @@ export const DE = {
   'New browser tab': 'Neuer Browser-Tab',
   Terminal: 'Terminal',
   Files: 'Dateien',
+  'Start page': 'Startseite',
   'Close side chat': 'Nebenchat schließen',
   'Delete side chat': 'Nebenchat löschen',
   'Ask without interrupting': 'Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen',
@@ -4018,6 +4019,12 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Items": "Einträge",
+  "Previous": "Zurück",
+  "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+  "Preparing card…": "Karte wird vorbereitet…",
+  "Loading card…": "Karte wird geladen…",
+  "Search plugins": "Plugins durchsuchen",
 }
 
 export const HOST_ERRORS_DE = [

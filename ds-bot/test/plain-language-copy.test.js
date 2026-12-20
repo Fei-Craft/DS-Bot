@@ -10,7 +10,7 @@ const { outputFiles } = await build({
       export * from './brand.js'
       export * from './tool-labels.js'
       export * from './copy.js'
-      export * from './new-part-syntax.js'
+      export * from '../shared/new-part-syntax.js'
       export * from './new-part-model.js'
       export { NEW_PART } from './command-actions.js'
       export { ToolApprovalCard } from './approval-card.js'
