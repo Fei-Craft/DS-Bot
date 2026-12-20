@@ -40,6 +40,7 @@ export const BUILT_IN_THEMES = {
 // DeepSeek blue); fall back to near-black only on genuinely bright accents (such as
 // Mono dark #f4f4f4). One rule for desktop and phone alike.
 export const DARK_INK = '#141414'
+export const DANGER_LIGHT = '#e02135'
 export const DANGER_DARK = '#ff6b72'
 export const accentInk = accent => (contrast('#ffffff', accent) >= 4.2
   ? '#ffffff'
@@ -95,7 +96,7 @@ export function derivePaletteTokens(mode, dark, accent = mode.accent) {
     // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
     warn: dark ? '#f0b84a' : '#8a5a00',
     // Text and icons on a --bt-danger fill, computed for contrast in both modes.
-    dangerInk: accentInk(dark ? DANGER_DARK : INKS.red[1]),
+    dangerInk: accentInk(dark ? DANGER_DARK : DANGER_LIGHT),
   }
 }
 
