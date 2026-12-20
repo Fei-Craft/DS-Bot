@@ -129,20 +129,14 @@ export function createTeamPull({
     const liveSame = !isDelta && liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
     if (value.liveKey !== undefined) liveKey = value.liveKey
 
-    if (isDelta) {
-      if (value.activity !== undefined) activity.set(value.activity)
-      if (value.work !== undefined) work.set(value.work)
-      if (value.computerLive !== undefined) computer.set(value.computerLive)
-      if (value.memoryNews !== undefined) store.noteMemoryNews(value.memoryNews)
-      onLiveValue?.(value)
-    } else if (!liveSame) {
-      if (value.activity !== undefined && !deepEqual(value.activity, activity.getSnapshot())) {
+    if (isDelta || !liveSame) {
+      if (value.activity !== undefined && (isDelta || !deepEqual(value.activity, activity.getSnapshot()))) {
         activity.set(value.activity)
       }
-      if (value.work !== undefined && !deepEqual(value.work, work.getSnapshot())) {
+      if (value.work !== undefined && (isDelta || !deepEqual(value.work, work.getSnapshot()))) {
         work.set(value.work)
       }
-      if (value.computerLive !== undefined && !deepEqual(value.computerLive, computer.getSnapshot())) {
+      if (value.computerLive !== undefined && (isDelta || !deepEqual(value.computerLive, computer.getSnapshot()))) {
         computer.set(value.computerLive)
       }
       if (value.memoryNews !== undefined) store.noteMemoryNews(value.memoryNews)
@@ -152,20 +146,21 @@ export function createTeamPull({
     const current = roster.getSnapshot()
     const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0
     const liveChanged = deltaHasChanges || (value.liveKey !== undefined && value.liveKey !== prevLiveKey)
-    const rosterLiveSame = !isDelta && appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
-    if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
+    const applyLiveRoster = (base) => {
+      if (!base.ready) return
       if (isDelta) {
-        if (current.ready) {
-          const changed = mergeLiveRosterDelta(value, current)
-          if (Object.keys(changed).length > 0) roster.set({ ...current, ...changed })
-          if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
-          if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-        }
-      } else if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current)
-        if (Object.keys(changed).length > 0 && current.ready) roster.set({ ...current, ...changed })
-        if (value.liveKey !== undefined && current.ready) appliedRosterLiveKey = value.liveKey
+        const changed = mergeLiveRosterDelta(value, base)
+        if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed })
+        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
+        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+      } else if (appliedRosterLiveKey === undefined || value.liveKey === undefined || value.liveKey !== appliedRosterLiveKey) {
+        const changed = diffLiveRosterFields(value, base)
+        if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed })
+        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
       }
+    }
+    if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
+      applyLiveRoster(current)
       return liveChanged
     }
 
@@ -180,19 +175,7 @@ export function createTeamPull({
       || (hydrated.rooms ?? []).some(room => room?.avatar?.image !== latest.roomsById?.[room.id]?.avatar?.image)
     )
     if (sameState && !avatarsChanged) {
-      if (isDelta) {
-        const changed = mergeLiveRosterDelta(value, latest)
-        if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed })
-        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
-        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-      } else {
-        const latestRosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
-        if (!latestRosterLiveSame) {
-          const changed = diffLiveRosterFields(value, latest)
-          if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed })
-          if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-        }
-      }
+      applyLiveRoster(latest)
       return liveChanged
     }
 

@@ -34021,20 +34021,14 @@ function createTeamPull({
     const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
     const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
     if (value.liveKey !== void 0) liveKey = value.liveKey;
-    if (isDelta) {
-      if (value.activity !== void 0) activity.set(value.activity);
-      if (value.work !== void 0) work.set(value.work);
-      if (value.computerLive !== void 0) computer.set(value.computerLive);
-      if (value.memoryNews !== void 0) store.noteMemoryNews(value.memoryNews);
-      onLiveValue?.(value);
-    } else if (!liveSame) {
-      if (value.activity !== void 0 && !deepEqual(value.activity, activity.getSnapshot())) {
+    if (isDelta || !liveSame) {
+      if (value.activity !== void 0 && (isDelta || !deepEqual(value.activity, activity.getSnapshot()))) {
         activity.set(value.activity);
       }
-      if (value.work !== void 0 && !deepEqual(value.work, work.getSnapshot())) {
+      if (value.work !== void 0 && (isDelta || !deepEqual(value.work, work.getSnapshot()))) {
         work.set(value.work);
       }
-      if (value.computerLive !== void 0 && !deepEqual(value.computerLive, computer.getSnapshot())) {
+      if (value.computerLive !== void 0 && (isDelta || !deepEqual(value.computerLive, computer.getSnapshot()))) {
         computer.set(value.computerLive);
       }
       if (value.memoryNews !== void 0) store.noteMemoryNews(value.memoryNews);
@@ -34043,20 +34037,21 @@ function createTeamPull({
     const current2 = roster.getSnapshot();
     const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
     const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = !isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+    const applyLiveRoster = (base) => {
+      if (!base.ready) return;
       if (isDelta) {
-        if (current2.ready) {
-          const changed = mergeLiveRosterDelta(value, current2);
-          if (Object.keys(changed).length > 0) roster.set({ ...current2, ...changed });
-          if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
-          if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-        }
-      } else if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) roster.set({ ...current2, ...changed });
-        if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
+        const changed = mergeLiveRosterDelta(value, base);
+        if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed });
+        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
+        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      } else if (appliedRosterLiveKey === void 0 || value.liveKey === void 0 || value.liveKey !== appliedRosterLiveKey) {
+        const changed = diffLiveRosterFields(value, base);
+        if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed });
+        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       }
+    };
+    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      applyLiveRoster(current2);
       return liveChanged;
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
@@ -34066,19 +34061,7 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      if (isDelta) {
-        const changed = mergeLiveRosterDelta(value, latest);
-        if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed });
-        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
-        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-      } else {
-        const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-        if (!latestRosterLiveSame) {
-          const changed = diffLiveRosterFields(value, latest);
-          if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed });
-          if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-        }
-      }
+      applyLiveRoster(latest);
       return liveChanged;
     }
     if (!store.hasSeenRecords()) {
@@ -85151,64 +85134,30 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react71.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
+var SIDEBAR_ROSTER_FIELDS = [
+  "ready",
+  "readOnly",
+  "mainBotId",
+  "mainBotIds",
+  "bots",
+  "rooms",
+  "agents",
+  "sections",
+  "byId",
+  "roomsById",
+  "agentsById",
+  "agentOf",
+  "exchangeTurns",
+  "secretRequests",
+  "inbox",
+  "botTails",
+  "cloudAuth"
+];
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react71.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
-  const rosterReady = useRoster((value) => value.ready);
-  const rosterReadOnly = useRoster((value) => value.readOnly);
-  const rosterMainBotId = useRoster((value) => value.mainBotId);
-  const rosterMainBotIds = useRoster((value) => value.mainBotIds);
-  const rosterBots = useRoster((value) => value.bots);
-  const rosterRooms = useRoster((value) => value.rooms);
-  const rosterAgents = useRoster((value) => value.agents);
-  const rosterSections = useRoster((value) => value.sections);
-  const rosterById = useRoster((value) => value.byId);
-  const rosterRoomsById = useRoster((value) => value.roomsById);
-  const rosterAgentsById = useRoster((value) => value.agentsById);
-  const rosterAgentOf = useRoster((value) => value.agentOf);
-  const rosterExchangeTurns = useRoster((value) => value.exchangeTurns);
-  const rosterSecretRequests = useRoster((value) => value.secretRequests);
-  const rosterInbox = useRoster((value) => value.inbox);
-  const rosterBotTails = useRoster((value) => value.botTails);
-  const rosterCloudAuth = useRoster((value) => value.cloudAuth);
-  const roster = (0, import_react71.useMemo)(() => ({
-    ready: rosterReady,
-    readOnly: rosterReadOnly,
-    mainBotId: rosterMainBotId,
-    mainBotIds: rosterMainBotIds,
-    bots: rosterBots,
-    rooms: rosterRooms,
-    agents: rosterAgents,
-    sections: rosterSections,
-    byId: rosterById,
-    roomsById: rosterRoomsById,
-    agentsById: rosterAgentsById,
-    agentOf: rosterAgentOf,
-    exchangeTurns: rosterExchangeTurns,
-    secretRequests: rosterSecretRequests,
-    inbox: rosterInbox,
-    botTails: rosterBotTails,
-    cloudAuth: rosterCloudAuth
-  }), [
-    rosterReady,
-    rosterReadOnly,
-    rosterMainBotId,
-    rosterMainBotIds,
-    rosterBots,
-    rosterRooms,
-    rosterAgents,
-    rosterSections,
-    rosterById,
-    rosterRoomsById,
-    rosterAgentsById,
-    rosterAgentOf,
-    rosterExchangeTurns,
-    rosterSecretRequests,
-    rosterInbox,
-    rosterBotTails,
-    rosterCloudAuth
-  ]);
+  const roster = useRosterPick(useRoster, SIDEBAR_ROSTER_FIELDS);
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
