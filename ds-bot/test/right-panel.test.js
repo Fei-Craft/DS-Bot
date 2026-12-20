@@ -186,6 +186,24 @@ test('a bot in a window without a browser still gets Side chat in the `···`',
   assert.deepEqual(menuKeys(drawer('a', {})), ['side'])
 })
 
+test('Start page follows the sidebar tabs when the host supports it', () => {
+  let picks = 0
+  const actions = {
+    canOpenTerminal: () => true,
+    canOpenFiles: () => true,
+    canOpenRightStart: () => true,
+    openRightStart: () => { picks += 1 },
+  }
+  const bot = drawer('a', actions)
+  assert.deepEqual(menuKeys(bot), ['side', 'sep', 'terminal', 'files', 'start'])
+  assert.deepEqual(menuKeys(drawer('g', actions)), ['terminal', 'files', 'start'])
+  assert.equal(moreButton(drawer('plain', actions)), null)
+  const start = menuItem(bot, 'start')
+  assert.equal(start.label, 'Start page')
+  start.onPick()
+  assert.equal(picks, 1)
+})
+
 test('a group keeps only the column tabs, and nothing when they are absent', () => {
   const actions = { canOpenTerminal: () => true, canOpenFiles: () => true, newTerminal: () => {}, openFiles: () => {} }
   assert.deepEqual(menuKeys(drawer('g', actions)), ['terminal', 'files'])
