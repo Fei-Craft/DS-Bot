@@ -2,7 +2,13 @@
 /* The frame around the Bot views. The views bring their own stylesheets (main.js); these
    rules give the frame the sizes the views have in DSH. Colors come from the --bt-* variables. */
 html,body,#root{height:100%;margin:0;overflow:hidden;overflow:clip}
-body{--bt-reply-font-default:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;color-scheme:light;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif);-webkit-font-smoothing:antialiased}
+html,body,#root{overscroll-behavior:none}
+body{--bt-reply-font-default:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;color-scheme:light;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif);-webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none}
+/* Keep desktop chrome unselectable while restoring selection on content surfaces and preventing ghost drags on images/links. */
+img:not([draggable="true"]),a:not([draggable="true"]){-webkit-user-drag:none}
+input,textarea,[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],[data-text-interaction-source],[role="alert"],.bt-bubble,.bt-ububble,.bt-ubody,.bt-think-text,.bt-msg,.bt-note,.bt-error,.bt-toast,.bt-dialog-log,.bt-about-version,.bt-fail-reason,.bt-fail-tech,.bt-fail-row-details,.bt-task-code-preview,:not(.bt-q-fold)>.bt-q-text,.bt-q-error,.bt-q-summary,.bt-q-expand,.bt-q-kv-val,.bt-card-error-min,.dv-view-body,.dsb-dsh-user-bubble,.dsb-dsh-asst-body,.dsb-dsh-plugin-surface,.dsb-quote-full,.dsb-lightbox-cap,.md_markdown,pre,code,.dsb-tool-body,.dsb-code-box,.dsb-diff-file,.dsb-json-body,.dsb-ask-list,.dsb-retry-details,.dsb-trigger-body,.dsb-ctx-body,.dsb-turn-status,.dsb-tool-errline,.dsb-office-out,.dsb-office-warn,.dsb-deliverables,.dsb-composer-error,.dsb-failed-meta,.dsb-composer-notice-text,.dsb-plan-card-note,.dsb-risk-body,.dsb-risk-error,.dsb-term-cwd,.dsb-rp-error,.dsb-pv-path,.dsb-pv-body,.dsb-chg-banner,.dsb-chg-summary,.dsb-chg-body,.dsb-modal-desc,.dsb-modal-body,.dsb-preset-desc,.dsb-preset-code,.dsb-inv-error,.dsb-inv-fact,.dsb-inv-mono,.dsb-engine-field-err,.dsb-engine-notice,.dsb-engine-readonly,.dsb-engine-val{-webkit-user-select:text;user-select:text}
+button,summary,[role="tab"],[role="switch"],[role="menuitem"],.bt-q-fold,.bt-q-fold .bt-q-text{-webkit-user-select:none;user-select:none}
+.dsb-quote-note{-webkit-user-select:text;user-select:text}
 body[data-ds-dark-theme]{color-scheme:dark}
 ::-webkit-scrollbar{width:12px;height:12px}
 ::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:12px;background:var(--bt-line-2) content-box}
@@ -79,6 +85,9 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-changes-group>.bt-changes-row{margin-top:0}
 .dsb-changes-group>.bt-utime{margin-top:0}
 .dsb-vrow:empty{display:none}
+.dsb-vrow:has(> .dsb-tool-wrap:only-child > [data-bt-empty]):not(:has(> .dsb-tool-wrap > :not([data-bt-empty]))),
+.dsb-vrow:has(> .dsb-tool-wrap:only-child > .bt-q-inline[data-claimed]),
+.dsb-vrow:has(> .dsb-tool-wrap:only-child > .bt-q-inline > .bt-q-hold[data-claimed]){display:none}
 /* Skip offscreen layout/paint for settled transcript rows and cards while keeping floating hover tools outside containment. */
 .bt-ubody,.dsb-dsh-user-bubble{content-visibility:auto;contain-intrinsic-block-size:auto 72px}
 .bt-bubble{content-visibility:auto;contain-intrinsic-block-size:auto 100px}
@@ -93,6 +102,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier):is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-vrow:not([data-vkind="earlier"]) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
+.dsb-scroll[data-bt-virtual] .bt-earlier :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
 /* The first separator sits where DSH puts a transcript's opening time. */
 .dsb-flow>.bt-time-sep,.dsb-vrow>.bt-time-sep{margin:8px 0 2px}
 .dsb-flow>.bt-time-sep:first-child,.dsb-vrow:first-child>.bt-time-sep:first-child{margin:17px 0 6px}
@@ -217,7 +227,7 @@ body[data-ds-dark-theme] .dsb-quote-pill{background:color-mix(in srgb,var(--bt-a
 .dsb-ufile-icon svg{width:15px;height:15px}
 .dsb-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
 .dsb-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.dsb-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
+.dsb-uimg{display:block;max-width:100%;max-height:220px;width:auto;height:auto;object-fit:cover}
 .dsb-lightbox{display:grid;place-items:center}
 .dsb-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .dsb-lightbox-save{position:fixed;top:16px;right:60px;height:36px;padding:0 14px;border-radius:18px;display:inline-flex;align-items:center;gap:6px;background:var(--bt-card);color:var(--bt-ink);font-size:13px;font-weight:500;text-decoration:none;box-shadow:var(--bt-glass-shadow)}
@@ -251,7 +261,7 @@ body[data-ds-dark-theme] .dsb-quote-pill{background:color-mix(in srgb,var(--bt-a
 .md_markdown blockquote>p{margin:0}
 .md_markdown blockquote>*+*{margin-top:6px}
 .md_markdown hr{border:0;border-top:1px solid var(--bt-line-2);margin:14px 0}
-.md_markdown img{max-width:100%;border-radius:6px}
+.md_markdown img{max-width:100%;height:auto;border-radius:6px}
 .md_markdown ul.contains-task-list{list-style:none;padding-left:2px}
 .md_markdown li.task-list-item>input[type=checkbox]{margin:0 7px 0 0;vertical-align:-2px;accent-color:var(--bt-accent)}
 .bt-think-text .md_markdown :is(h1,h2,h3,h4,h5,h6){font-size:inherit;line-height:inherit;font-weight:600;padding-bottom:0;border-bottom:0;letter-spacing:0;color:inherit}

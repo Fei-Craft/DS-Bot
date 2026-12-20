@@ -3673,3 +3673,30 @@ test('public#1217: allowlisted remote MCP (Figma) refuses DCR sign-in and direct
   assert.match(askedExpired, /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/)
   assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'legacy needs-sign-in Figma must not emit a dead-end connector request card')
 })
+
+test('concurrent connector-set { botId, enabled } toggles merge atomically without losing earlier Bot disables', async (t) => {
+  const home = teamHome({
+    bots: {
+      m1: { id: 'm1', name: 'Chief', sessionId: 's1' },
+      b2: { id: 'b2', name: 'Reviewer', sessionId: 's2' },
+    },
+    connectors: {
+      context7: { connectedAt: 1, offFor: [] },
+    },
+  })
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+
+  await Promise.all([
+    rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'm1', enabled: false }),
+    rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'b2', enabled: false }),
+  ])
+  const afterDisable = rt.connectorsView().connectors.find(c => c.id === 'context7')
+  assert.deepEqual([...afterDisable.offFor].sort(), ['b2', 'm1'], 'both concurrent disables persist without overwriting each other')
+
+  await rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'm1', enabled: true })
+  const afterEnable = rt.connectorsView().connectors.find(c => c.id === 'context7')
+  assert.deepEqual(afterEnable.offFor, ['b2'], 're-enabling m1 preserves b2 disabled')
+})
