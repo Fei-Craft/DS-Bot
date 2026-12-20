@@ -89,7 +89,9 @@ function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit =
 test('checkBuffer enforces .editorconfig rules and respects *.md exception', () => {
   assert.deepEqual(checkBuffer('src/ok.js', Buffer.from('const x = 1\n')), [])
   assert.deepEqual(checkBuffer('docs/note.md', Buffer.from('line with trailing spaces  \n')), [])
+  assert.deepEqual(checkBuffer('docs/NOTE.MD', Buffer.from('line with trailing spaces  \n')), [])
   assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
+  assert.deepEqual(checkBuffer('START.CMD', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
   assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n')), [])
   assert.deepEqual(checkBuffer('bin/data', Buffer.from([0x00, 0x01, 0x02])), [])
 
@@ -194,6 +196,25 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   gitOk(linkFailRepo, ['add', 'link/src/index.ts'])
   const linkCommit = runGit(linkFailRepo, ['commit', '-m', 'stale link'])
   assert.notEqual(linkCommit.status, 0, 'link commit with stale link.js must fail')
+
+  // 9. Non-ASCII path under ds-bot/ still triggers ds-bot/ gate even with core.quotepath=true.
+  const nonAsciiRepo = createHookTestRepo({ lintExit: 1 })
+  gitOk(nonAsciiRepo, ['config', 'core.quotepath', 'true'])
+  writeFileSync(join(nonAsciiRepo, 'ds-bot', '中文文件.js'), 'export const zh = 1\n')
+  gitOk(nonAsciiRepo, ['add', 'ds-bot/中文文件.js'])
+  const nonAsciiCommit = runGit(nonAsciiRepo, ['commit', '-m', 'non-ascii path'])
+  assert.notEqual(nonAsciiCommit.status, 0, 'non-ASCII ds-bot/ path must not bypass ds-bot/ lint gate')
+
+  // 10. Paths with spaces are checked by --staged and allowed when clean.
+  writeFileSync(join(repo, 'space file.js'), 'export const sp = 1   \n')
+  gitOk(repo, ['add', 'space file.js'])
+  const spaceFailCommit = runGit(repo, ['commit', '-m', 'space path bad ws'])
+  assert.notEqual(spaceFailCommit.status, 0, 'staged file with spaces and trailing whitespace must fail')
+  assert.match(`${spaceFailCommit.stdout}\n${spaceFailCommit.stderr}`, /trim_trailing_whitespace/)
+  writeFileSync(join(repo, 'space file.js'), 'export const sp = 1\n')
+  gitOk(repo, ['add', 'space file.js'])
+  const spaceOkCommit = runGit(repo, ['commit', '-m', 'space path clean'])
+  assert.equal(spaceOkCommit.status, 0, `clean commit with spaces in path failed: ${spaceOkCommit.stderr}\n${spaceOkCommit.stdout}`)
 })
 
 test('check.sh and test.yml include format, build-link, and scan checks', () => {

@@ -4,7 +4,7 @@ set -eu
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-STAGED="$(git diff --cached --name-only)"
+STAGED="$(git -c core.quotepath=false diff --cached --name-only)"
 if [ -z "$STAGED" ]; then
   exit 0
 fi
@@ -24,7 +24,7 @@ trap cleanup EXIT INT TERM
 TREE="$(git write-tree)"
 mkdir -p "$WORK/tree"
 git archive --format=tar "$TREE" > "$WORK/tree.tar"
-tar -x -C "$WORK/tree" < "$WORK/tree.tar"
+(cd "$WORK/tree" && tar -xf -) < "$WORK/tree.tar"
 node scripts/scan.mjs "$WORK/tree"
 
 TOUCHED_DS_BOT=0

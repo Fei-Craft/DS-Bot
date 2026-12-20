@@ -58,8 +58,11 @@ export function checkBuffer(relPath, buf) {
     return violations
   }
 
-  const isCmd = normalized.endsWith('.cmd')
+  const lowerPath = normalized.toLowerCase()
+  const isCmd = lowerPath.endsWith('.cmd')
   if (isCmd) {
+    // .gitattributes sets `*.cmd text eol=crlf`, so working-tree files use CRLF while
+    // staged index blobs (`git cat-file blob`) are normalized to LF; reject bare CR only.
     const bareCr = text.search(/\r(?!\n)/)
     if (bareCr !== -1) {
       const crLine = text.slice(0, bareCr).split('\n').length
@@ -75,7 +78,7 @@ export function checkBuffer(relPath, buf) {
     violations.push({ file: normalized, line: lineCount, rule: 'insert_final_newline', message: 'missing final newline (insert_final_newline = true)' })
   }
 
-  const isMarkdown = normalized.endsWith('.md')
+  const isMarkdown = lowerPath.endsWith('.md')
   const rawLines = text.split('\n')
   const lines = text.endsWith('\n') ? rawLines.slice(0, -1) : rawLines
 
