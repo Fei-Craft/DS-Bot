@@ -1193,6 +1193,8 @@ export const JA = {
   "Settings pages": "設定ページ",
   "Advanced settings": "詳細設定",
   "Back to models": "モデルに戻る",
+  "Back to Connectors": "コネクターに戻る",
+  "Not connected": "未接続",
   "Open Plugins": "プラグインを開く",
   "Open settings": "設定を開く",
   "Open settings file": "設定ファイルを開く",
@@ -1746,6 +1748,7 @@ export const JA = {
   "New browser tab": "新しいブラウザタブ",
   "Terminal": "ターミナル",
   "Files": "ファイル",
+  "Start page": "スタートページ",
   "Close side chat": "サイドチャットを閉じる",
   "Delete side chat": "サイドチャットを削除",
   "Ask without interrupting": "現在の作業を止めずに質問する",
@@ -3916,6 +3919,13 @@ export const JA = {
   "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "プロバイダーのエンドポイントを定期的に確認し、新しいモデルを追加、変更されたモデルを更新します。Bot が使用するモデルは設定したままです。",
   "This provider changed while you were editing.": "編集中にこのプロバイダーが変更されました。",
   "Saving replaces the models that changed in the meantime with your list.": "保存すると、その間に変更されたモデルがあなたのリストで置き換えられます。",
+  "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
+  "Items": "項目",
+  "Previous": "前へ",
+  "The interface could not be shown": "インターフェースを表示できませんでした",
+  "Preparing card…": "カードを準備中…",
+  "Loading card…": "カードを読み込み中…",
+  "Search plugins": "プラグインを検索",
 }
 
 export const HOST_ERRORS_JA = [

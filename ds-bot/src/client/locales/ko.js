@@ -1188,6 +1188,8 @@ export const KO = {
   'Settings pages': '설정 페이지',
   'Advanced settings': '고급 설정',
   'Back to models': '모델로 돌아가기',
+  'Back to Connectors': '커넥터로 돌아가기',
+  'Not connected': '연결되지 않음',
   'Open Plugins': '플러그인 열기',
   'Open settings': '설정 열기',
   'Open settings file': '설정 파일 열기',
@@ -1772,6 +1774,7 @@ export const KO = {
   'New browser tab': '새 브라우저 탭',
   Terminal: '터미널',
   Files: '파일 트리',
+  'Start page': '시작 페이지',
   'Close side chat': '사이드 채팅 닫기',
   'Delete side chat': '사이드 채팅 삭제',
   'Ask without interrupting': '현재 작업을 방해하지 않고 질문하기',
@@ -3949,6 +3952,13 @@ export const KO = {
   "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "제공자의 엔드포인트를 주기적으로 확인해 새 모델을 추가하고 변경된 모델을 업데이트합니다. Bot이 사용하는 모델은 설정한 그대로 유지됩니다.",
   "This provider changed while you were editing.": "편집하는 동안 이 제공자가 변경되었습니다.",
   "Saving replaces the models that changed in the meantime with your list.": "저장하면 그동안 변경된 모델이 내 목록으로 대체됩니다.",
+  "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
+  "Items": "항목",
+  "Previous": "이전",
+  "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+  "Preparing card…": "카드 준비 중…",
+  "Loading card…": "카드 불러오는 중…",
+  "Search plugins": "플러그인 검색",
 }
 
 export const HOST_ERRORS_KO = [

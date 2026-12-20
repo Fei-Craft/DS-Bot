@@ -1193,6 +1193,8 @@ export const FR = {
   "Settings pages": "Pages de paramètres",
   "Advanced settings": "Paramètres avancés",
   "Back to models": "Retour aux modèles",
+  "Back to Connectors": "Retour aux connecteurs",
+  "Not connected": "Non connecté",
   "Open Plugins": "Ouvrir les extensions",
   "Open settings": "Ouvrir les paramètres",
   "Open settings file": "Ouvrir le fichier de configuration",
@@ -1746,6 +1748,7 @@ export const FR = {
   "New browser tab": "Nouvel onglet de navigateur",
   "Terminal": "Terminal",
   "Files": "Fichiers",
+  "Start page": "Page de démarrage",
   "Close side chat": "Fermer la discussion parallèle",
   "Delete side chat": "Supprimer la discussion parallèle",
   "Ask without interrupting": "Poser une question sans interrompre",
@@ -3916,6 +3919,13 @@ export const FR = {
   "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Vérifie périodiquement les points de terminaison de vos fournisseurs, ajoute les nouveaux modèles à leurs listes et met à jour ceux qui ont changé ; les modèles utilisés par vos Bots restent tels que vous les avez configurés.",
   "This provider changed while you were editing.": "Ce fournisseur a changé pendant que vous modifiiez.",
   "Saving replaces the models that changed in the meantime with your list.": "L’enregistrement remplace les modèles qui ont changé entre-temps par votre liste.",
+  "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
+  "Items": "Éléments",
+  "Previous": "Précédent",
+  "The interface could not be shown": "Impossible d’afficher l’interface",
+  "Preparing card…": "Préparation de la carte…",
+  "Loading card…": "Chargement de la carte…",
+  "Search plugins": "Rechercher des extensions",
 }
 
 export const HOST_ERRORS_FR = [
