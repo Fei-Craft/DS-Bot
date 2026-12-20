@@ -716,3 +716,66 @@ test('Chat re-attaches ResizeObserver to the remounted Composer DOM node after c
     console.error = origErr
   }
 })
+
+test('Overlays lazy shell catches chunk-load failure, resets retryable lazy wrapper, and recovers on Retry', async () => {
+  let allowLoad = false
+  let loadAttempts = 0
+  const { Overlays, coversConversation } = await loadBundledUi(`
+    export { Overlays, coversConversation } from './app/ui/src/overlays-lazy.js'
+  `, {
+    extraPlugins: [{
+      name: 'overlays-impl-flaky',
+      setup(bundler) {
+        bundler.onResolve({ filter: /overlays-impl\.js$/ }, () => ({ path: 'overlays-impl.js', namespace: 'ov-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'ov-stub' }, () => ({
+          contents: `
+            const React = require('react')
+            Object.defineProperty(exports, 'Overlays', {
+              enumerable: true,
+              get() {
+                if (!globalThis.__ovCheckLoad()) throw new Error('chunk load failed')
+                return function Overlays() {
+                  return React.createElement('div', { className: 'overlays-ok' }, 'ready')
+                }
+              },
+            })
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+    sandboxExtras: {
+      __ovCheckLoad: () => {
+        loadAttempts += 1
+        return allowLoad
+      },
+    },
+  })
+  assert.equal(coversConversation({ inbox: true }), true)
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const origErr = console.error
+  console.error = () => {}
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(Overlays, {}))
+    })
+    const errEl = container.querySelector('[data-boundary="overlays"]')
+    assert.ok(errEl, 'overlays lazy shell must catch failure in its own ChatErrorBoundary')
+    const retryBtn = errEl.querySelector('button')
+    assert.ok(retryBtn, 'overlays fallback must expose Retry button')
+    const attemptsBeforeRetry = loadAttempts
+    assert.ok(attemptsBeforeRetry >= 1)
+    allowLoad = true
+    await React.act(async () => { clickEl(retryBtn) })
+    assert.ok(container.querySelector('.overlays-ok'), 'Retry must reset LazyOverlays and mount Overlays cleanly')
+    assert.ok(loadAttempts > attemptsBeforeRetry, 'Retry must re-run the lazy loader after reset()')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    console.error = origErr
+  }
+})
