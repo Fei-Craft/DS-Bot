@@ -483,24 +483,25 @@ function AddSecret({ roster, actions, run, onDone }) {
   const [value, setValue] = useState('')
   const [reference, setReference] = useState('')
   const providers = providersOf(roster)
-  const activeProvider = source === 'value' ? null : providers.find(provider => provider?.kind === source)
-  const sourceLabel = providerNameOf(activeProvider) || source
+  const activeProvider = source === 'value' ? null : providers.find(provider => provider?.kind === source) ?? null
+  const effectiveSource = activeProvider ? activeProvider.kind : 'value'
+  const sourceLabel = providerNameOf(activeProvider) || effectiveSource
   const root = useRef(null)
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }) }, [])
   const nameReady = /^[A-Za-z][\w-]{0,63}$/.test(name.trim())
-  const ready = nameReady && (source === 'value' ? value.trim().length >= MIN_VALUE : validProviderReference(activeProvider, reference))
+  const ready = nameReady && (effectiveSource === 'value' ? value.trim().length >= MIN_VALUE : validProviderReference(activeProvider, reference))
   const save = () => {
     if (!ready) return
-    const payload = source === 'value'
+    const payload = effectiveSource === 'value'
       ? { name, purpose, value, scope: 'all' }
       : { name, purpose, reference: reference.trim(), providerId: activeProvider?.kind, scope: 'all' }
     void run(actions.secretSet(payload)).then(ok => { if (ok) { setValue(''); setReference(''); onDone() } })
   }
   return h('div', { ref: root, className: 'bt-set-row bt-set-paste bt-secret-add' },
-    h(SourceSwitch, { value: source, onChange: setSource, providers }),
+    h(SourceSwitch, { value: effectiveSource, onChange: setSource, providers }),
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
     h('input', { className: 'bt-input', 'aria-label': t('What it is for'), placeholder: t('What it is for'), value: purpose, autoComplete: 'off', onChange: event => setPurpose(event.target.value) }),
-    source !== 'value'
+    effectiveSource !== 'value'
       ? h('input', {
           className: 'bt-input bt-secret-ref-input',
           'aria-label': t('{provider} reference', { provider: sourceLabel }),
@@ -682,7 +683,9 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === 'function'
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === 'function'
   const hasSession = local && (canCheck || canUnlock || canLock)
-  const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true)
+  const statusAllowsUnlock = status !== null
+    && (status.canUnlock === true || (status.canUnlock !== false && status.state !== 'ready' && status.state !== 'unlocked' && status.state !== 'unavailable'))
+  const showUnlock = canUnlock && (provider.supportsStatus !== true || statusAllowsUnlock)
   const stateName = status && typeof status.state === 'string' ? status.state : ''
   const stateMeta = stateName ? providerStateMeta(stateName) : null
   const labelOf = value => (provider.builtin === true ? t(value) : value)

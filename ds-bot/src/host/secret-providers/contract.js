@@ -227,6 +227,9 @@ export function validateSecretProviderConfig(kind, configFields, raw) {
       if (url.protocol !== 'https:' || url.hostname === '') {
         throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" must use https.`)
       }
+      if (url.username !== '' || url.password !== '') {
+        throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" cannot include credentials.`)
+      }
     }
     normalized[field.key] = trimmed
   }

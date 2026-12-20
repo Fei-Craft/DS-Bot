@@ -1005,6 +1005,8 @@ test('applySecretProvidersPrefs enforces declared configFields even when driver.
     { declarative: { endpoint: 'http://insecure.local' } },
     { declarative: { endpoint: 'not-a-url' } },
     { declarative: { endpoint: 'https://vault.example.com/\nfoo' } },
+    { declarative: { endpoint: 'https://user:pass@vault.example.com' } },
+    { declarative: { endpoint: 'https://user@vault.example.com' } },
     { declarative: { endpoint: 'https://vault.example.com', mode: 'invalid' } },
     { declarative: { endpoint: 'https://vault.example.com', mode: '' } },
     { declarative: { mode: 'auto' } },
@@ -1104,7 +1106,7 @@ test('withDriverTimeout aborts the driver AbortSignal immediately on timeout for
   }
 })
 
-test('a stale timed-out unlock resolving late does not wipe a newer valid unlock session or cache', async (t) => {
+test('a stale timed-out unlock resolving late clears a clobbered session while an in-flight retry completes cleanly', async (t) => {
   const { rt } = makeRuntime(t, {
     secrets: [
       { name: 'FAKE_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
@@ -1112,26 +1114,26 @@ test('a stale timed-out unlock resolving late does not wipe a newer valid unlock
   })
   await rt.load()
   const gates = []
-  let session = false
+  let sessionSecret = null
   let clearCalls = 0
   const driver = {
     kind: 'fakevault',
     label: 'Fake Vault',
     referencePrefix: 'fv://',
     isReference: value => typeof value === 'string' && value.startsWith('fv://'),
-    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `val:${ref}`])),
-    status: async () => ({ providerId: 'fakevault', state: session ? 'ready' : 'locked' }),
-    unlock: async () => {
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `${sessionSecret ?? 'locked'}:${ref}`])),
+    status: async () => ({ providerId: 'fakevault', state: sessionSecret !== null ? 'ready' : 'locked' }),
+    unlock: async (_config, secret) => {
       const gate = Promise.withResolvers()
       gates.push(gate)
       await gate.promise
-      session = true
+      sessionSecret = secret
       return { providerId: 'fakevault', state: 'ready', canUnlock: false }
     },
     lock: async () => ({ providerId: 'fakevault', state: 'locked' }),
     clearSession: () => {
       clearCalls += 1
-      session = false
+      sessionSecret = null
     },
   }
   const dispose = rt.secrets.registerProvider(driver)
@@ -1154,19 +1156,21 @@ test('a stale timed-out unlock resolving late does not wipe a newer valid unlock
   gates[1].resolve()
   const view2 = await unlock2
   assert.equal(view2.state, 'ready')
-  assert.equal(session, true)
+  assert.equal(sessionSecret, 'attempt-2')
   await rt.resolveExternalForBot('m1')
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'attempt-2:fv://item/token')
   assert.equal(clearCalls, 0)
 
-  // 3. Unlock #1 finishes late: Unlock #2's session and cache must stay completely intact.
+  // 3. Unlock #1 finishes AFTER Unlock #2: U1 is the last writer and clobbered attempt-2
+  //    with attempt-1, so cleanup must fail closed by clearing the session and cache.
   gates[0].resolve()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(clearCalls, 0, 'stale unlock #1 must not call clearSession on newer unlock #2')
-  assert.equal(session, true, 'unlock #2 session must remain active')
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token', 'cached secrets from unlock #2 must stay intact')
+  assert.equal(clearCalls, 1, 'stale unlock #1 finishing after unlock #2 must fail closed and call clearSession')
+  assert.equal(sessionSecret, null, 'clobbered driver session must not survive')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined, 'cache must be invalidated when a late unlock clobbers the session')
 
-  // 4. Stale unlock #3 resolves late while unlock #4 is still in flight: unlock #4 must succeed.
+  // 4. Stale unlock #3 resolves late while unlock #4 is still in flight: unlock #4 finishes
+  //    last and overwrites cleanly, so unlock #4 succeeds with attempt-4.
   const ac3 = new AbortController()
   const unlock3 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'attempt-3' }, { trusted: true, signal: ac3.signal })
   ac3.abort()
@@ -1175,11 +1179,11 @@ test('a stale timed-out unlock resolving late does not wipe a newer valid unlock
   assert.equal(gates.length, 4)
   gates[2].resolve()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(clearCalls, 0)
+  assert.equal(clearCalls, 1, 'deferred cleanup must not clear while unlock #4 is in flight')
   gates[3].resolve()
   const view4 = await unlock4
   assert.equal(view4.state, 'ready')
-  assert.equal(session, true)
+  assert.equal(sessionSecret, 'attempt-4')
 
   // 5. If the user explicitly locks after a timed-out unlock, a late unlock must still be cleared.
   const ac5 = new AbortController()
@@ -1188,14 +1192,14 @@ test('a stale timed-out unlock resolving late does not wipe a newer valid unlock
   await assert.rejects(() => unlock5, error => error.code === 'ABORT_ERR')
   await rt.secrets.secretProviderLock({ providerId: 'fakevault' }, { trusted: true })
   const clearsAfterLock = clearCalls
-  assert.equal(session, false)
+  assert.equal(sessionSecret, null)
   gates[4].resolve()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(session, false, 'a late unlock arriving after an explicit lock must still clearSession')
+  assert.equal(sessionSecret, null, 'a late unlock arriving after an explicit lock must still clearSession')
   assert.equal(clearCalls, clearsAfterLock + 1)
 })
 
-test('concurrent and abandoned unlocks never leave silent unlocked sessions or allow superseded unlocks to succeed', async (t) => {
+test('concurrent and abandoned unlocks never leave silent unlocked sessions or allow out-of-order clobbering', async (t) => {
   const { rt } = makeRuntime(t, {
     secrets: [
       { name: 'FAKE_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
@@ -1203,36 +1207,54 @@ test('concurrent and abandoned unlocks never leave silent unlocked sessions or a
   })
   await rt.load()
   const gates = []
-  let session = false
+  let sessionSecret = null
   let clearCalls = 0
   const driver = {
     kind: 'fakevault',
     label: 'Fake Vault',
     referencePrefix: 'fv://',
     isReference: value => typeof value === 'string' && value.startsWith('fv://'),
-    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `val:${ref}`])),
-    status: async () => ({ providerId: 'fakevault', state: session ? 'ready' : 'locked' }),
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `${sessionSecret ?? 'locked'}:${ref}`])),
+    status: async () => ({ providerId: 'fakevault', state: sessionSecret !== null ? 'ready' : 'locked' }),
     unlock: async (_config, secret) => {
       const gate = Promise.withResolvers()
       gates.push(gate)
       await gate.promise
       if (secret === 'bad') throw Object.assign(new Error('Bad unlock secret.'), { code: 'FAKE_UNLOCK_FAILED' })
-      session = true
+      sessionSecret = secret
       return { providerId: 'fakevault', state: 'ready', canUnlock: false }
     },
     lock: async () => ({ providerId: 'fakevault', state: 'locked' }),
     clearSession: () => {
       clearCalls += 1
-      session = false
+      sessionSecret = null
     },
   }
   const dispose = rt.secrets.registerProvider(driver)
   t.after(dispose)
 
+  // (a) Concurrent out-of-order unlocks U1(account-A) & U2(account-B): U2 finishes first,
+  //     then U1 finishes second and overwrites driver session to account-A; host must reject U1,
+  //     clearSession, and invalidate cache so account-A never silently replaces account-B.
+  const u1o = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'account-A' }, { trusted: true })
+  const u2o = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'account-B' }, { trusted: true })
+  assert.equal(gates.length, 2)
+  gates[1].resolve()
+  const view2o = await u2o
+  assert.equal(view2o.state, 'ready')
+  assert.equal(sessionSecret, 'account-B')
+  await rt.resolveExternalForBot('m1')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'account-B:fv://item/token')
+  gates[0].resolve()
+  await assert.rejects(() => u1o, error => error.code === 'bot/refused' && /changed during unlock/.test(error.message))
+  assert.equal(clearCalls, 1, 'out-of-order U1 finishing after U2 must clear the clobbered session')
+  assert.equal(sessionSecret, null)
+  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined)
+
   // (b) U1 times out -> U2 starts -> U1 resolves late while U2 is in flight -> U2 fails:
   //     the abandoned session created by U1 must be cleared and cache invalidated once U2 fails.
   await rt.resolveExternalForBot('m1')
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'locked:fv://item/token')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   try {
     const u1 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
@@ -1242,20 +1264,19 @@ test('concurrent and abandoned unlocks never leave silent unlocked sessions or a
     t.mock.timers.reset()
   }
   const u2 = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'bad' }, { trusted: true })
-  assert.equal(gates.length, 2)
-  gates[0].resolve()
+  gates[2].resolve()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(clearCalls, 0, 'deferred cleanup must not disturb in-flight U2')
-  gates[1].resolve()
+  assert.equal(clearCalls, 1, 'deferred cleanup must not disturb in-flight U2')
+  gates[3].resolve()
   await assert.rejects(() => u2, error => error.code === 'FAKE_UNLOCK_FAILED')
-  assert.equal(session, false, 'failed U2 must sweep the dirty session opened by late-resolving U1')
-  assert.equal(clearCalls, 1)
+  assert.equal(sessionSecret, null, 'failed U2 must sweep the dirty session opened by late-resolving U1')
+  assert.equal(clearCalls, 2)
   assert.equal(rt.secretValue('FAKE_TOKEN'), undefined, 'dirty cleanup must invalidate cached provider values')
 
   // (c) U1 times out -> U2 starts and fails -> U1 resolves late:
-  //     U1 sees no confirmed newer unlock and immediately cleans up.
+  //     U1 sees no in-flight unlock and immediately cleans up.
   await rt.resolveExternalForBot('m1')
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'locked:fv://item/token')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   try {
     const u1c = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
@@ -1265,53 +1286,62 @@ test('concurrent and abandoned unlocks never leave silent unlocked sessions or a
     t.mock.timers.reset()
   }
   const u2c = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'bad' }, { trusted: true })
-  gates[3].resolve()
+  gates[5].resolve()
   await assert.rejects(() => u2c, error => error.code === 'FAKE_UNLOCK_FAILED')
-  gates[2].resolve()
+  gates[4].resolve()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(session, false, 'late U1 after failed U2 must clearSession')
-  assert.equal(clearCalls, 2)
+  assert.equal(sessionSecret, null, 'late U1 after failed U2 must clearSession')
+  assert.equal(clearCalls, 3)
   assert.equal(rt.secretValue('FAKE_TOKEN'), undefined)
 
   // (d) U1 blocks -> U2 starts and fails -> U1 resolves normally:
   //     latestUnlockGen is not cleared on U2 failure, so U1 is rejected as superseded and cleans up.
   await rt.resolveExternalForBot('m1')
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'locked:fv://item/token')
   const u1d = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
   const u2d = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'bad' }, { trusted: true })
-  gates[5].resolve()
-  await assert.rejects(() => u2d, error => error.code === 'FAKE_UNLOCK_FAILED')
-  gates[4].resolve()
-  await assert.rejects(() => u1d, error => error.code === 'bot/refused' && /changed during unlock/.test(error.message))
-  assert.equal(session, false, 'superseded U1 resolving after failed U2 must not leave the driver unlocked')
-  assert.equal(clearCalls, 3)
-  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined)
-
-  // (a') U1 times out -> U2 succeeds -> U3 starts and fails -> U1 resolves late:
-  //      confirmedUnlockGen (U2) survives U3's failure, so late U1 must not wipe U2's live session.
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  try {
-    const u1a = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
-    t.mock.timers.tick(SECRET_PROVIDER_DRIVER_TIMEOUT_MS)
-    await assert.rejects(() => u1a, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
-  } finally {
-    t.mock.timers.reset()
-  }
-  const u2a = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
   gates[7].resolve()
-  const view2a = await u2a
-  assert.equal(view2a.state, 'ready')
-  await rt.resolveExternalForBot('m1')
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
-  const u3a = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'bad' }, { trusted: true })
-  gates[8].resolve()
-  await assert.rejects(() => u3a, error => error.code === 'FAKE_UNLOCK_FAILED')
-  const clearsBeforeLate = clearCalls
+  await assert.rejects(() => u2d, error => error.code === 'FAKE_UNLOCK_FAILED')
   gates[6].resolve()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(clearCalls, clearsBeforeLate, 'late U1 must not wipe confirmed U2 even after a failed U3')
-  assert.equal(session, true)
-  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  await assert.rejects(() => u1d, error => error.code === 'bot/refused' && /changed during unlock/.test(error.message))
+  assert.equal(sessionSecret, null, 'superseded U1 resolving after failed U2 must not leave the driver unlocked')
+  assert.equal(clearCalls, 4)
+  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined)
+})
+
+test('invalidating one secret provider preserves unaffected direct and sibling-provider shell files', async (t) => {
+  const { rt, call } = makeRuntime(t, {
+    secrets: [
+      { name: 'DIRECT_KEY', value: 'direct-secret-value', scope: 'all', createdAt: 1, updatedAt: 1 },
+      { name: 'ALPHA_KEY', kind: 'external', providerId: 'alpha', reference: 'alpha://item/token', scope: 'all', createdAt: 2, updatedAt: 2 },
+      { name: 'BETA_KEY', kind: 'external', providerId: 'beta', reference: 'beta://item/token', scope: 'all', createdAt: 3, updatedAt: 3 },
+    ],
+  })
+  await rt.load()
+  const alpha = makeDriver('alpha')
+  const beta = makeDriver('beta')
+  const disposeAlpha = rt.secrets.registerProvider(alpha.driver)
+  const disposeBeta = rt.secrets.registerProvider(beta.driver)
+  t.after(() => { disposeAlpha(); disposeBeta() })
+
+  const mode = await call('set-prefs', { secretShellMode: 'file' })
+  assert.equal(mode.ok, true)
+  const resolved = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(resolved, { resolved: 2, failed: 0, errors: {} })
+
+  const env = rt.secretEnvForSession('m1')
+  const directFile = env.DSH_SECRET_FILE_DIRECT_KEY
+  const alphaFile = env.DSH_SECRET_FILE_ALPHA_KEY
+  const betaFile = env.DSH_SECRET_FILE_BETA_KEY
+  assert.equal(existsSync(directFile), true)
+  assert.equal(existsSync(alphaFile), true)
+  assert.equal(existsSync(betaFile), true)
+
+  // Locking alpha invalidates alpha's shell file without unlinking direct or beta files.
+  await rt.secrets.secretProviderLock({ providerId: 'alpha' }, { trusted: true })
+  assert.equal(existsSync(alphaFile), false, 'invalidated provider shell file must be removed')
+  assert.equal(existsSync(directFile), true, 'direct secret shell file must stay intact')
+  assert.equal(existsSync(betaFile), true, 'unaffected sibling provider shell file must stay intact')
 })
 
 test('cleanReference enforces declared referencePrefix even when providerId is explicitly passed', async (t) => {

@@ -1797,7 +1797,7 @@ export function install(rt) {
   let unlockSequence = 0
   const externalProviderRefresh = new Map()
   const providerSessionEpochs = new Map()
-  /** @type {Map<string, { driver: any, latestGen: number, confirmedGen: number, inFlight: number, dirtyGen: number }>} */
+  /** @type {Map<string, { driver: any, latestGen: number, inFlight: number, dirty: boolean }>} */
   const providerUnlockState = new Map()
   const externalRefreshVersion = (providerId) => [
     externalGlobalRefresh,
@@ -1811,7 +1811,7 @@ export function install(rt) {
   const unlockStateFor = (providerId, driver) => {
     let entry = providerUnlockState.get(providerId)
     if (entry === undefined || entry.driver !== driver) {
-      entry = { driver, latestGen: 0, confirmedGen: 0, inFlight: 0, dirtyGen: 0 }
+      entry = { driver, latestGen: 0, inFlight: 0, dirty: false }
       providerUnlockState.set(providerId, entry)
     }
     return entry
@@ -1832,7 +1832,7 @@ export function install(rt) {
     } else {
       externalGlobalRefresh += 1
     }
-    if (shellMode() === 'file') secretRefs.cleanupShellFiles()
+    if (shellMode() === 'file') pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
   }
@@ -1893,7 +1893,7 @@ export function install(rt) {
       if (kinds === null) invalidateExternal()
     }
     if (shellModeChanged || providersChanged) {
-      secretRefs.cleanupShellFiles()
+      if (shellModeChanged) secretRefs.cleanupShellFiles()
       changed()
     }
   }
@@ -1969,21 +1969,19 @@ export function install(rt) {
     unlockState.latestGen = unlockGen
     unlockState.inFlight += 1
 
-    // When an abandoned or superseded unlock finishes without a newer confirmed unlock
-    // on this driver, defer cleanup while another unlock is in flight (recording dirtyGen)
-    // and sweep immediately once no unlock remains in flight.
+    // Any abandoned or superseded unlock that finishes is a potentially stale writer to the
+    // driver's in-memory session. If another unlock is currently in flight, defer cleanup so
+    // the newer attempt can finish and overwrite cleanly (or sweep on failure); otherwise
+    // clear immediately so a stale write can never survive as an active session.
     const settleUnconfirmedSession = () => {
       if (providerRegistry.get(providerId) !== driver) {
         try { driver.clearSession?.() } catch { /* ignore */ }
         return
       }
       const current = providerUnlockState.get(providerId)
-      if (current !== undefined && current.driver === driver) {
-        if (current.confirmedGen > unlockGen) return
-        if (current.inFlight > 0) {
-          if (unlockGen > current.dirtyGen) current.dirtyGen = unlockGen
-          return
-        }
+      if (current !== undefined && current.driver === driver && current.inFlight > 0) {
+        current.dirty = true
+        return
       }
       clearProviderSessionAndCache(providerId, driver)
     }
@@ -1991,8 +1989,7 @@ export function install(rt) {
     const flushDirtyIfIdle = () => {
       if (providerRegistry.get(providerId) !== driver) return
       const current = providerUnlockState.get(providerId)
-      if (current === undefined || current.driver !== driver) return
-      if (current.inFlight === 0 && current.dirtyGen > current.confirmedGen) {
+      if (current !== undefined && current.driver === driver && current.inFlight === 0 && current.dirty) {
         clearProviderSessionAndCache(providerId, driver)
       }
     }
@@ -2012,7 +2009,7 @@ export function install(rt) {
     if (unlockState.inFlight > 0) unlockState.inFlight -= 1
 
     // A lock, config switch, uninstall or newer unlock while the CLI call was in flight
-    // wins: a superseded unlock must neither claim readiness nor leave an unconfirmed session.
+    // wins: a superseded unlock must neither claim readiness nor leave a clobbered session.
     const current = providerUnlockState.get(providerId)
     const isLatestOnSameDriver = providerRegistry.get(providerId) === driver
       && sessionEpochOf(providerId) === epoch
@@ -2023,8 +2020,7 @@ export function install(rt) {
       throw refusedProviderError('Secret provider session changed during unlock.')
     }
 
-    unlockState.confirmedGen = unlockGen
-    if (unlockState.dirtyGen <= unlockGen) unlockState.dirtyGen = 0
+    unlockState.dirty = false
     invalidateExternal(providerId)
     return view
   }

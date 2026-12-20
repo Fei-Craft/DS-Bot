@@ -69650,17 +69650,18 @@ function AddSecret({ roster, actions, run: run2, onDone }) {
   const [value, setValue] = (0, import_react43.useState)("");
   const [reference, setReference] = (0, import_react43.useState)("");
   const providers = providersOf(roster);
-  const activeProvider = source === "value" ? null : providers.find((provider) => provider?.kind === source);
-  const sourceLabel = providerNameOf(activeProvider) || source;
+  const activeProvider = source === "value" ? null : providers.find((provider) => provider?.kind === source) ?? null;
+  const effectiveSource = activeProvider ? activeProvider.kind : "value";
+  const sourceLabel = providerNameOf(activeProvider) || effectiveSource;
   const root = (0, import_react43.useRef)(null);
   (0, import_react43.useEffect)(() => {
     root.current?.scrollIntoView?.({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
   }, []);
   const nameReady = /^[A-Za-z][\w-]{0,63}$/.test(name.trim());
-  const ready = nameReady && (source === "value" ? value.trim().length >= MIN_VALUE : validProviderReference(activeProvider, reference));
+  const ready = nameReady && (effectiveSource === "value" ? value.trim().length >= MIN_VALUE : validProviderReference(activeProvider, reference));
   const save = () => {
     if (!ready) return;
-    const payload = source === "value" ? { name, purpose, value, scope: "all" } : { name, purpose, reference: reference.trim(), providerId: activeProvider?.kind, scope: "all" };
+    const payload = effectiveSource === "value" ? { name, purpose, value, scope: "all" } : { name, purpose, reference: reference.trim(), providerId: activeProvider?.kind, scope: "all" };
     void run2(actions.secretSet(payload)).then((ok) => {
       if (ok) {
         setValue("");
@@ -69672,10 +69673,10 @@ function AddSecret({ roster, actions, run: run2, onDone }) {
   return (0, import_react43.createElement)(
     "div",
     { ref: root, className: "bt-set-row bt-set-paste bt-secret-add" },
-    (0, import_react43.createElement)(SourceSwitch, { value: source, onChange: setSource, providers }),
+    (0, import_react43.createElement)(SourceSwitch, { value: effectiveSource, onChange: setSource, providers }),
     (0, import_react43.createElement)("input", { className: "bt-input", "aria-label": t("Key name"), placeholder: t("NAME, e.g. GITHUB_TOKEN"), value: name, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (event) => setName(event.target.value.toUpperCase()) }),
     (0, import_react43.createElement)("input", { className: "bt-input", "aria-label": t("What it is for"), placeholder: t("What it is for"), value: purpose, autoComplete: "off", onChange: (event) => setPurpose(event.target.value) }),
-    source !== "value" ? (0, import_react43.createElement)("input", {
+    effectiveSource !== "value" ? (0, import_react43.createElement)("input", {
       className: "bt-input bt-secret-ref-input",
       "aria-label": t("{provider} reference", { provider: sourceLabel }),
       placeholder: activeProvider?.referenceHint || activeProvider?.referencePrefix || "",
@@ -69892,7 +69893,8 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === "function";
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === "function";
   const hasSession = local && (canCheck || canUnlock || canLock);
-  const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true);
+  const statusAllowsUnlock = status !== null && (status.canUnlock === true || status.canUnlock !== false && status.state !== "ready" && status.state !== "unlocked" && status.state !== "unavailable");
+  const showUnlock = canUnlock && (provider.supportsStatus !== true || statusAllowsUnlock);
   const stateName2 = status && typeof status.state === "string" ? status.state : "";
   const stateMeta = stateName2 ? providerStateMeta(stateName2) : null;
   const labelOf2 = (value) => provider.builtin === true ? t(value) : value;

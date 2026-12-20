@@ -658,3 +658,68 @@ test('SecretCard Replace falls back to Direct value when the saved external prov
   await tick()
   assert.deepEqual(plain(calls.set), [{ requestId: 'r-unavail', value: 'fresh-direct-secret', scope: 'all' }])
 })
+
+test('AddSecret falls back to Direct value when the selected provider unregisters while the form is open', async () => {
+  const { SecretsPage, render, findAll, textOf, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const initialRoster = {
+    bots: [],
+    byId: {},
+    secrets: [],
+    prefs: {},
+    secretStore: { mode: 'plaintext', locked: false, providers: [builtinProvider, provider('fakevault', { label: 'FakeVault' })] },
+  }
+  const actions = makeActions(calls)
+  const props = { roster: initialRoster, actions, run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  buttonWithText(tree, 'Add a key').props.onClick()
+  tree = render(SecretsPage, props)
+  buttonWithText(tree, 'FakeVault').props.onClick()
+  tree = render(SecretsPage, props)
+  assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'FakeVault reference').length, 1)
+
+  // Plugin unmounts while AddSecret is still open.
+  const nextRoster = {
+    ...initialRoster,
+    secretStore: { ...initialRoster.secretStore, providers: [builtinProvider] },
+  }
+  tree = render(SecretsPage, { ...props, roster: nextRoster })
+  assert.equal(buttonWithText(tree, 'Direct value').props['aria-pressed'], true)
+  assert.equal(findAll(tree, n => n.type === 'textarea').length, 1)
+  findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Key name')[0].props.onChange({ target: { value: 'FALLBACK_KEY' } })
+  tree = render(SecretsPage, { ...props, roster: nextRoster })
+  findAll(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'direct-fallback-value' } })
+  tree = render(SecretsPage, { ...props, roster: nextRoster })
+  const saveKey = findAll(tree, n => n.type === 'button' && textOf(n).trim() === 'Save key')[0]
+  assert.equal(saveKey.props.disabled, false)
+  saveKey.props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.set), [{ name: 'FALLBACK_KEY', purpose: '', value: 'direct-fallback-value', scope: 'all' }])
+})
+
+test('unlock input appears when status returns locked without canUnlock and hides when ready without canUnlock', async () => {
+  const { SecretsPage, render, findAll, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const actions = makeActions(calls)
+  actions.secretProviderStatus = () => Promise.resolve({ state: 'locked' })
+  actions.secretProviderUnlock = (providerId, secret) => {
+    calls.unlock = [...(calls.unlock ?? []), [providerId, secret]]
+    return Promise.resolve({ state: 'ready' })
+  }
+  const minimal = provider('minimal', { label: 'Minimal', supportsStatus: true, supportsUnlock: true, supportsLock: true })
+  const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [minimal] } }
+  const props = { roster, actions, run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  buttonWithText(tree, 'Check status').props.onClick()
+  await tick()
+  tree = render(SecretsPage, props)
+  const keyInput = () => findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Unlock key')[0]
+  assert.ok(keyInput(), 'locked status omitting canUnlock must still show Unlock key input')
+  keyInput().props.onChange({ target: { value: 'my-pass' } })
+  tree = render(SecretsPage, props)
+  buttonWithText(tree, 'Unlock').props.onClick()
+  await tick()
+  tree = render(SecretsPage, props)
+  assert.deepEqual(calls.unlock, [['minimal', 'my-pass']])
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Unlock key').length, 0, 'ready status omitting canUnlock must hide Unlock key input')
+})
