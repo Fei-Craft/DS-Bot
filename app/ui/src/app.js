@@ -1,9 +1,11 @@
-import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/shared/characters.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/header.js'
+import { createSessionControlsStore, NO_CONTROLS_SUBSCRIBE } from './session-controls-store.js'
+export { createSessionControlsStore } from './session-controls-store.js'
 import { hasActiveTodos, TodoIslandPod } from '../../../ds-bot/src/client/todo-island.js'
 import { DynamicIsland } from '../../../ds-bot/src/client/ui/island.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -309,9 +311,47 @@ function ClassicTitleToggle({ hidden, onToggle }) {
 
 const noConn = () => null
 
+function AppHeaderPill({ sessionControlsStore, controlSessionId, viewingSubagent, ...props }) {
+  const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
+  const getTodos = useCallback(() => {
+    if (!sessionControlsStore || viewingSubagent || !controlSessionId) return null
+    const snap = sessionControlsStore.getSnapshot()
+    return snap.sessionId === controlSessionId ? (snap.value?.todos ?? null) : null
+  }, [sessionControlsStore, controlSessionId, viewingSubagent])
+  const todos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
+  return h(HeaderPill, { ...props, todos })
+}
+
 // Top DynamicIsland used when HeaderPill is not mounted (Classic mode or empty state).
 // Hosts connection notices, active session todos, and Classic `/goal` status.
-export function StandaloneIsland({ useConnection, onReconnect, sessionId = null, todos = null, goal = null, disabled = false, actions = null, onControlsUpdated = null, classic = false }) {
+export function StandaloneIsland({
+  useConnection,
+  onReconnect,
+  sessionId = null,
+  sessionControlsStore = null,
+  showControls = true,
+  todos: propTodos = null,
+  goal: propGoal = null,
+  disabled = false,
+  actions = null,
+  onControlsUpdated = null,
+  classic = false,
+}) {
+  const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
+  const getTodos = useCallback(() => {
+    if (!sessionControlsStore || !showControls || !sessionId) return null
+    const snap = sessionControlsStore.getSnapshot()
+    return snap.sessionId === sessionId ? (snap.value?.todos ?? null) : null
+  }, [sessionControlsStore, showControls, sessionId])
+  const getGoal = useCallback(() => {
+    if (!sessionControlsStore || !showControls || !sessionId) return null
+    const snap = sessionControlsStore.getSnapshot()
+    return snap.sessionId === sessionId ? (snap.value?.goal ?? null) : null
+  }, [sessionControlsStore, showControls, sessionId])
+  const storeTodos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
+  const storeGoal = useSyncExternalStore(subscribeControls, getGoal, getGoal)
+  const todos = sessionControlsStore ? storeTodos : propTodos
+  const goal = sessionControlsStore ? storeGoal : propGoal
   const useReadConn = useConnection ?? noConn
   const conn = useReadConn(state => state)
   const status = conn && conn.status !== 'connected' ? conn.status : null
@@ -1064,58 +1104,55 @@ export function App({ initialTeam } = {}) {
   const shownBot = hooks.useRoster(value => (shown ? value.byId?.[shown] : undefined))
   const shownRoom = hooks.useRoster(value => (shown ? value.roomsById?.[shown] : undefined))
   const activeControlSessionId = shown && !shownRoom ? (shownBot ? currentPart(shownBot) : shown) : null
-  const [sessionControlsState, setSessionControlsState] = useState({ sessionId: null, value: null })
+  const sessionControlsStore = useMemo(() => createSessionControlsStore(), [])
   const activeControlSessionRef = useRef(activeControlSessionId)
   activeControlSessionRef.current = activeControlSessionId
-  const sessionControls = sessionControlsState.sessionId === activeControlSessionId ? sessionControlsState.value : null
   const updateSessionControls = useCallback((next) => {
     const targetId = activeControlSessionId
     if (!targetId || activeControlSessionRef.current !== targetId) return
-    setSessionControlsState(prev => ({
-      sessionId: targetId,
-      value: typeof next === 'function'
-        ? next(prev.sessionId === targetId ? prev.value : null)
-        : next,
-    }))
-  }, [activeControlSessionId])
+    sessionControlsStore.update(targetId, next)
+  }, [activeControlSessionId, sessionControlsStore])
   const fetchSessionControls = useCallback(() => {
     if (!activeControlSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeControlSessionId
+    const seq = sessionControlsStore.nextFetchSeq()
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
         if (activeControlSessionRef.current === targetId && value) {
-          setSessionControlsState({ sessionId: targetId, value })
+          sessionControlsStore.commitFetch(seq, targetId, value)
         }
       })
       .catch(() => {})
-  }, [activeControlSessionId, actions])
+  }, [activeControlSessionId, actions, sessionControlsStore])
   const fetchSessionControlsRef = useRef(fetchSessionControls)
   fetchSessionControlsRef.current = fetchSessionControls
   useEffect(() => {
-    setSessionControlsState({ sessionId: activeControlSessionId, value: null })
+    sessionControlsStore.reset(activeControlSessionId)
     if (!activeControlSessionId) return undefined
     fetchSessionControlsRef.current()
-    let debounceTimer = 0
+    let throttleTimer = 0
     const scheduleRefresh = () => {
-      if (debounceTimer) return
-      debounceTimer = setTimeout(() => {
-        debounceTimer = 0
+      if (throttleTimer) return
+      throttleTimer = setTimeout(() => {
+        throttleTimer = 0
         fetchSessionControlsRef.current()
       }, 250)
     }
     const offFeed = team.chat?.on?.((event, data) => {
       if (event === 'hello' && data?.resumed !== true) {
-        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
         fetchSessionControlsRef.current()
       } else if (event === 'live' || event === 'revision') {
+        // Host live/revision events carry {} / { revision } without a sessionId;
+        // throttle refreshes and let sessionControlsEqual suppress no-op updates.
         scheduleRefresh()
       }
     })
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer)
+      if (throttleTimer) clearTimeout(throttleTimer)
       offFeed?.()
     }
-  }, [activeControlSessionId, team.chat])
+  }, [activeControlSessionId, team.chat, sessionControlsStore])
   return h('div', {
     className: 'dsb-frame',
     style: { '--dsb-side-w': sideWidthCss },
@@ -1159,8 +1196,8 @@ export function App({ initialTeam } = {}) {
       useConnection: hooks.useConnection,
       onReconnect: actions.reconnectFeed,
       sessionId: activeControlSessionId,
-      todos: !sidebarPanelOpen && shownAgent && !viewingSubagent ? sessionControls?.todos : null,
-      goal: !sidebarPanelOpen && shownAgent && !viewingSubagent ? sessionControls?.goal : null,
+      sessionControlsStore,
+      showControls: !sidebarPanelOpen && Boolean(shownAgent) && !viewingSubagent,
       disabled: readOnly,
       actions,
       onControlsUpdated: updateSessionControls,
@@ -1192,14 +1229,25 @@ export function App({ initialTeam } = {}) {
               onOpenSubagent: handleOpenClassicSubagent,
               feed: team.chat,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent }))),
+            : h(AppHeaderPill, {
+              ...views,
+              sessionId: shown,
+              useSession: team.sessionHook(shown),
+              useConnection: hooks.useConnection,
+              onReconnect: actions.reconnectFeed,
+              PendingLearning,
+              sessionControlsStore,
+              controlSessionId: activeControlSessionId,
+              viewingSubagent,
+              dockOwnsForegroundApprovals: !viewingSubagent,
+            }))),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, {
           key: chatKey,
           sessionId: shown,
           team,
           classic: Boolean(shownAgent),
-          sessionControls,
+          sessionControlsStore,
           onSessionControlsChange: updateSessionControls,
           onViewingSubagentChange: setViewingSubagent,
           onSubagentCatalogChange: shownAgent ? setClassicSubagents : undefined,
