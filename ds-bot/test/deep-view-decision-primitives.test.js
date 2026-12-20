@@ -466,10 +466,14 @@ test('solid danger confirm button uses dedicated --bt-danger-ink token with >= 4
   assert.match(h.DEEP_VIEW_CSS, /\.bt-q-submit\.bt-card-btn-danger-solid\{background:var\(--bt-danger\);color:var\(--bt-danger-ink\)\}/)
   assert.doesNotMatch(h.DEEP_VIEW_CSS, /\.bt-q-submit\.bt-card-btn-danger-solid\{[^}]*--bt-accent-ink/)
 
-  const lightMatch = /body\{[^}]*--bt-danger:(#[0-9a-f]{6});--bt-danger-ink:(#[0-9a-f]{6})/i.exec(h.SHELL_CSS)
-  const darkMatch = /body\[data-ds-dark-theme\]\{[^}]*--bt-danger:(#[0-9a-f]{6});--bt-danger-ink:(#[0-9a-f]{6})/i.exec(h.SHELL_CSS)
-  assert.ok(lightMatch, 'light theme must define --bt-danger and --bt-danger-ink')
-  assert.ok(darkMatch, 'dark theme must define --bt-danger and --bt-danger-ink')
+  const lightBlock = /body\{([^}]+)\}/.exec(h.SHELL_CSS)?.[1] || ''
+  const darkBlock = /body\[data-ds-dark-theme\]\{([^}]+)\}/.exec(h.SHELL_CSS)?.[1] || ''
+  const lightDanger = /--bt-danger:(#[0-9a-f]{6})/i.exec(lightBlock)?.[1]
+  const lightDangerInk = /--bt-danger-ink:(#[0-9a-f]{6})/i.exec(lightBlock)?.[1]
+  const darkDanger = /--bt-danger:(#[0-9a-f]{6})/i.exec(darkBlock)?.[1]
+  const darkDangerInk = /--bt-danger-ink:(#[0-9a-f]{6})/i.exec(darkBlock)?.[1]
+  assert.ok(lightDanger && lightDangerInk, 'light theme must define --bt-danger and --bt-danger-ink')
+  assert.ok(darkDanger && darkDangerInk, 'dark theme must define --bt-danger and --bt-danger-ink')
 
   const relLum = (hex) => {
     const ch = [1, 3, 5].map((i) => {
@@ -482,8 +486,8 @@ test('solid danger confirm button uses dedicated --bt-danger-ink token with >= 4
     const [hi, lo] = [relLum(a), relLum(b)].sort((x, y) => y - x)
     return (hi + 0.05) / (lo + 0.05)
   }
-  assert.ok(contrast(lightMatch[1], lightMatch[2]) >= 4.5, 'light --bt-danger-ink on --bt-danger must meet WCAG AA')
-  assert.ok(contrast(darkMatch[1], darkMatch[2]) >= 4.5, 'dark --bt-danger-ink on --bt-danger must meet WCAG AA')
+  assert.ok(contrast(lightDanger, lightDangerInk) >= 4.5, 'light --bt-danger-ink on --bt-danger must meet WCAG AA')
+  assert.ok(contrast(darkDanger, darkDangerInk) >= 4.5, 'dark --bt-danger-ink on --bt-danger must meet WCAG AA')
 })
 
 test('useStepDrafts calls loadInitial only once on mount and once per resetKey change', () => {
