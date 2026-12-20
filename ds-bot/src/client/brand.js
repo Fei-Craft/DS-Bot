@@ -20,41 +20,8 @@ export function isStandaloneDesktop(scope) {
   return Boolean(win?.dsBotApp ?? globalThis.dsBotApp)
 }
 
-/**
- * Returns true when running inside the DSH Desktop host (`window.dshDesktop`) without `dsBotApp`.
- */
-export function isDshPluginDesktop(scope) {
-  if (scope !== undefined) {
-    if (!scope || typeof scope !== 'object') return false
-    return !scope.dsBotApp && Boolean(scope.dshDesktop)
-  }
-  if (STANDALONE_BUILD) return false
-  const win = defaultScope()
-  return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop)
-}
-
-export function hostName(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? 'DS Bot' : 'DeepSeek Harness'
-}
-
-export function shortHostName(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? 'DS Bot' : 'DSH'
-}
-
 export function agentDisplayName(scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Classic Agent') : 'DSH Agent'
-}
-
-export function addAgentLabel(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Add Classic Agent') : t('Add DSH Agent')
-}
-
-export function removeAgentLabel(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Remove Classic Agent') : t('Remove DSH Agent')
-}
-
-export function plainAgentSessionSubtitle(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Plain chat session') : t('Plain dsh session')
 }
 
 export function botUpdateInstalledLabel(version, scope) {

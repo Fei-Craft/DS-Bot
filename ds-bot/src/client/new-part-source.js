@@ -2,7 +2,7 @@
 // Kept separate from `command-actions.js` so Desktop App's eager menu code does not statically
 // import the full group mention/formatting runtime into the initial bundle.
 import { RefreshIcon } from './icons.js'
-import { freshConversationDescription, freshConversationLabel } from './copy.js'
+import { freshConversationDescription, freshConversationLabel } from './new-part-copy.js'
 import {
   NEW_PART_SOURCE,
   matchNewPartClaim,

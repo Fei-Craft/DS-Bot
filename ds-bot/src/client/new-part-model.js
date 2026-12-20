@@ -4,8 +4,7 @@
 // host invocation, and localized outcome formatting.
 import { currentPart } from './text.js'
 import { language, t } from './i18n.js'
-import { freshConversationLabel } from './copy.js'
-import { freshConversationOutcomes, freshConversationRefusals } from './new-part-copy.js'
+import { freshConversationLabel, freshConversationOutcomes, freshConversationRefusals } from './new-part-copy.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { NEW_PART_ALIASES, parseNewPartLine } from '../shared/new-part-syntax.js'
 

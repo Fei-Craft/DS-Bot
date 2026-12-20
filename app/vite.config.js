@@ -152,6 +152,7 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/markdown-image.js',
   'app/ui/src/primitives.js',
   'app/ui/src/team.js',
+  'app/ui/src/text-selection-overlay.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
@@ -205,6 +206,7 @@ const UI_LAZY_ALIASES = new Map([
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
   ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
+  ['text-selection-overlay.js', lazyTarget('text-selection-overlay-lazy.js')],
   ['tool-card.js', lazyTarget('tool-card-lazy.js')],
   ['deepseek-account-modal.js', lazyTarget('deepseek-account-modal-lazy.js')],
   ['upload.js', lazyTarget('upload-lazy.js')],

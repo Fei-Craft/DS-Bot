@@ -1,7 +1,15 @@
-// Plain-language refusal and group outcome copy for `/new-part`.
+// Plain-language label, description, refusal, and group outcome copy for `/new-part`.
 // Kept separate from `copy.js` so the desktop app's cold-start eager chunk does not
-// hoist lazy `/new-part` execution strings into `index.js`.
+// hoist lazy `/new-part` strings into `index.js`.
 import { t } from './i18n.js'
+
+export const freshConversationLabel = () => t('Start a clean section')
+
+export const freshConversationDescription = (isGroup = false) => (
+  isGroup
+    ? t('Start a clean section for idle Bots here, or add @Bot')
+    : t('Begin with a clean context; earlier messages stay searchable')
+)
 
 export const freshConversationRefusals = {
   loading: () => t('DS Bot is still loading this chat.'),

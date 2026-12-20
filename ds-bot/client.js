@@ -29948,27 +29948,13 @@ var init_read_page = __esm({
   }
 });
 
-// src/client/copy.js
-var freshConversationLabel, freshConversationDescription, composerSendQueuedPlaceholder;
-var init_copy = __esm({
-  "src/client/copy.js"() {
-    init_i18n();
-    freshConversationLabel = () => t("Start a clean section");
-    freshConversationDescription = (isGroup2 = false) => isGroup2 ? t("Start a clean section for idle Bots here, or add @Bot") : t("Begin with a clean context; earlier messages stay searchable");
-    composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
-      if (running) {
-        return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
-      }
-      return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
-    };
-  }
-});
-
 // src/client/new-part-copy.js
-var freshConversationRefusals, freshConversationOutcomes;
+var freshConversationLabel, freshConversationDescription, freshConversationRefusals, freshConversationOutcomes;
 var init_new_part_copy = __esm({
   "src/client/new-part-copy.js"() {
     init_i18n();
+    freshConversationLabel = () => t("Start a clean section");
+    freshConversationDescription = (isGroup2 = false) => isGroup2 ? t("Start a clean section for idle Bots here, or add @Bot") : t("Begin with a clean context; earlier messages stay searchable");
     freshConversationRefusals = {
       loading: () => t("DS Bot is still loading this chat."),
       attachments: () => t("Starting a clean section does not take attachments."),
@@ -30363,7 +30349,6 @@ var init_new_part_model = __esm({
   "src/client/new-part-model.js"() {
     init_text();
     init_i18n();
-    init_copy();
     init_new_part_copy();
     init_mentions();
     init_new_part_syntax();
@@ -70863,32 +70848,8 @@ function isStandaloneDesktop(scope) {
   const win = defaultScope();
   return Boolean(win?.dsBotApp ?? globalThis.dsBotApp);
 }
-function isDshPluginDesktop(scope) {
-  if (scope !== void 0) {
-    if (!scope || typeof scope !== "object") return false;
-    return !scope.dsBotApp && Boolean(scope.dshDesktop);
-  }
-  if (STANDALONE_BUILD) return false;
-  const win = defaultScope();
-  return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop);
-}
-function hostName(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? "DS Bot" : "DeepSeek Harness";
-}
-function shortHostName(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? "DS Bot" : "DSH";
-}
 function agentDisplayName(scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Classic Agent") : "DSH Agent";
-}
-function addAgentLabel(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Add Classic Agent") : t("Add DSH Agent");
-}
-function removeAgentLabel(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Remove Classic Agent") : t("Remove DSH Agent");
-}
-function plainAgentSessionSubtitle(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Plain chat session") : t("Plain dsh session");
 }
 function botUpdateInstalledLabel(version2, scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("DS Bot {version} is installed. Restart DS Bot to use it.", { version: version2 }) : t("DS Bot {version} is installed. Restart DSH to use it.", { version: version2 });
@@ -70914,6 +70875,32 @@ function engineVersionHeading(version2, scope) {
 
 // src/client/brand-copy.js
 init_i18n();
+var STANDALONE_BUILD2 = typeof __DS_BOT_STANDALONE__ === "boolean";
+var defaultScope2 = () => typeof window === "undefined" ? globalThis : window;
+function isDshPluginDesktop(scope) {
+  if (scope !== void 0) {
+    if (!scope || typeof scope !== "object") return false;
+    return !scope.dsBotApp && Boolean(scope.dshDesktop);
+  }
+  if (STANDALONE_BUILD2) return false;
+  const win = defaultScope2();
+  return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop);
+}
+function hostName(scope) {
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? "DS Bot" : "DeepSeek Harness";
+}
+function shortHostName(scope) {
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? "DS Bot" : "DSH";
+}
+function addAgentLabel(scope) {
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("Add Classic Agent") : t("Add DSH Agent");
+}
+function removeAgentLabel(scope) {
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("Remove Classic Agent") : t("Remove DSH Agent");
+}
+function plainAgentSessionSubtitle(scope) {
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("Plain chat session") : t("Plain dsh session");
+}
 function emptyModelsHint(scope) {
   return isStandaloneDesktop(scope) ? t("Add a provider and a model in Settings first, or pick one in the Bot's chat later.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.");
 }
@@ -116149,6 +116136,15 @@ function watchAgentTerminals(slots, sessionId, onError) {
   };
 }
 
+// src/client/copy.js
+init_i18n();
+var composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
+  if (running) {
+    return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
+  }
+  return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
+};
+
 // src/client/enter-steer.js
 var emptyPlainDraft = (input) => input !== void 0 && input.phase === "plain" && input.draft.trim() === "" && input.attachmentIds.length === 0;
 var steerable = (input) => emptyPlainDraft(input) && input.queue.some((message) => message.source?.kind === "user");
@@ -116377,7 +116373,6 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
 var import_react125 = require("react");
 var import_react_dom23 = require("react-dom");
 init_i18n();
-init_copy();
 var speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var desktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
@@ -127710,7 +127705,7 @@ registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE });
 
 // src/client/command-actions.js
 init_i18n();
-init_copy();
+init_new_part_copy();
 init_new_part_syntax();
 init_text();
 var SCHEDULED_TASK = "scheduled-task";
@@ -127829,7 +127824,7 @@ function installCommandActions(ctx, { roster, actions }) {
 }
 
 // src/client/new-part-source.js
-init_copy();
+init_new_part_copy();
 init_new_part_model();
 init_text();
 var NEW_PART2 = "new-part";

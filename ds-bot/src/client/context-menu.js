@@ -8,7 +8,8 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
-import { agentDisplayName, removeAgentLabel } from './brand.js'
+import { agentDisplayName } from './brand.js'
+import { removeAgentLabel } from './brand-copy.js'
 
 const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 const SUBMENU_CLOSE_MS = 150

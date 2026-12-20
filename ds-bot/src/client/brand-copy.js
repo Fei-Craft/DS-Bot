@@ -1,8 +1,44 @@
-// Brand-adapted copy for lazy setup, model, preset, and About surfaces.
+// Brand-adapted copy for lazy setup, menu, palette, model, preset, and About surfaces.
 // Kept separate from `brand.js` so eager desktop startup chunks do not hoist
-// lazy setup/preset/model strings into `index.js`.
+// lazy strings into `index.js`.
 import { isStandaloneDesktop } from './brand.js'
 import { t } from './i18n.js'
+
+const STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === 'boolean'
+const defaultScope = () => (typeof window === 'undefined' ? globalThis : window)
+
+/**
+ * Returns true when running inside the DSH Desktop host (`window.dshDesktop`) without `dsBotApp`.
+ */
+export function isDshPluginDesktop(scope) {
+  if (scope !== undefined) {
+    if (!scope || typeof scope !== 'object') return false
+    return !scope.dsBotApp && Boolean(scope.dshDesktop)
+  }
+  if (STANDALONE_BUILD) return false
+  const win = defaultScope()
+  return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop)
+}
+
+export function hostName(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? 'DS Bot' : 'DeepSeek Harness'
+}
+
+export function shortHostName(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? 'DS Bot' : 'DSH'
+}
+
+export function addAgentLabel(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Add Classic Agent') : t('Add DSH Agent')
+}
+
+export function removeAgentLabel(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Remove Classic Agent') : t('Remove DSH Agent')
+}
+
+export function plainAgentSessionSubtitle(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Plain chat session') : t('Plain dsh session')
+}
 
 export function emptyModelsHint(scope) {
   return isStandaloneDesktop(scope)
