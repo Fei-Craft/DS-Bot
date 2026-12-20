@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { buildModel } from '../src/host/repo-analysis/analyze.js'
+import { buildModel, buildReport, personDetail } from '../src/host/repo-analysis/analyze.js'
+import { MAX_MONTH_BUCKETS, mapView, maxTs, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
 import { createFlights } from '../src/host/repo-analysis/flights.js'
 import { GitError, abortedError, childEnv, createGitRunner, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
@@ -263,4 +264,208 @@ test('a packageManager field adds to the count its lock file started', () => {
   ]
   const bunBlobs = new Map([[bunOid, JSON.stringify({ name: 'demo', packageManager: 'bun@1.1.0' })]])
   assert.deepEqual(buildTechStack(bunTree, bunBlobs, [{ path: 'package.json', oid: bunOid }]).packageManagers, [{ name: 'Bun', n: 2 }])
+})
+
+test('git() uses ignore stdin without input and handles stdin EPIPE without crashing', async () => {
+  const stdios = []
+  const spawnImpl = (_cmd, _args, options) => {
+    stdios.push(options.stdio)
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.kill = () => {}
+    if (options.stdio[0] === 'pipe') {
+      const stdin = new EventEmitter()
+      stdin.end = () => {
+        // Simulate git exiting before draining stdin, emitting EPIPE on child.stdin.
+        stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+        queueMicrotask(() => {
+          child.stderr.emit('data', Buffer.from('fatal: not a git repository\n'))
+          child.emit('close', 128)
+        })
+      }
+      child.stdin = stdin
+    } else {
+      child.stdin = null
+    }
+    if (options.stdio[0] === 'ignore') {
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from('ok\n'))
+        child.emit('close', 0)
+      })
+    }
+    return child
+  }
+
+  const runner = createGitRunner({ spawn: spawnImpl })
+  const out = await runner.git(['-C', '/repo', 'rev-parse', 'HEAD'])
+  assert.equal(out.trim(), 'ok')
+  assert.deepEqual(stdios[0], ['ignore', 'pipe', 'pipe'])
+
+  await assert.rejects(
+    () => runner.git(['-C', '/repo', 'cat-file', '--batch-check'], { input: `${'a'.repeat(40)}\n`.repeat(1000) }),
+    error => error instanceof GitError && error.code === 'not_repo',
+  )
+  assert.deepEqual(stdios[1], ['pipe', 'pipe', 'pipe'])
+})
+
+test('git() survives real EPIPE when git exits early on large stdin input', { skip }, async (t) => {
+  const notRepo = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-epipe-')))
+  t.after(() => rmSync(notRepo, { recursive: true, force: true, maxRetries: 5 }))
+  const runner = createGitRunner()
+  // > 800 KiB exceeds OS pipe buffers so a dying git triggers a real kernel EPIPE.
+  const largeInput = `${'a'.repeat(40)}\n`.repeat(20_000)
+  await assert.rejects(
+    () => runner.git(['-C', notRepo, 'cat-file', '--batch-check'], { input: largeInput }),
+    error => error instanceof GitError && error.code === 'not_repo',
+  )
+  assert.equal(runner.running, 0)
+})
+
+test('mapView and buildReport bound month buckets for extreme commit timestamps', { skip }, async (t) => {
+  const skewed = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-skewed-')))
+  t.after(() => rmSync(skewed, { recursive: true, force: true, maxRetries: 5 }))
+  git(skewed, ['init', '-q', '-b', 'main'])
+
+  const commitAt = (file, content, msg, epochSec) => {
+    writeFileSync(join(skewed, file), content)
+    const env = { ...process.env, GIT_AUTHOR_DATE: `@${epochSec} +0000`, GIT_COMMITTER_DATE: `@${epochSec} +0000` }
+    execFileSync('git', ['-C', skewed, 'add', '-A'], { stdio: 'pipe', env })
+    execFileSync('git', [
+      '-C', skewed,
+      '-c', `user.name=${ADA.name}`,
+      '-c', `user.email=${ADA.email}`,
+      '-c', 'commit.gpgsign=false',
+      'commit', '-q', '--no-gpg-sign', '-m', msg,
+    ], { stdio: 'pipe', env })
+  }
+
+  // Mix Unix epoch 0, a normal recent date, year 9999, and year ~275000.
+  commitAt('a.js', 'export const a = 1\n', 'epoch', 0)
+  commitAt('a.js', 'export const a = 2\n', 'recent', 1_750_000_000)
+  commitAt('a.js', 'export const a = 3\n', 'year 9999', 253_402_214_400)
+  commitAt('b.js', 'export const b = 1\n', 'year 275000', 8_615_000_000_000)
+
+  const runner = createGitRunner()
+  const model = await buildModel(skewed, { run: runner.git })
+  const now = 1_797_724_800 // 2026-12-20T00:00:00Z
+  const expectedMaxMonth = ymLabel(ym(maxTs(now)))
+
+  const t0 = performance.now()
+  const view = mapView(model, { now })
+  const report = buildReport(model, { now })
+  const elapsedMs = performance.now() - t0
+
+  assert.equal(elapsedMs < 2000, true, `expected fast bounded run, took ${elapsedMs.toFixed(1)}ms`)
+  assert.equal(view.months.length > 0 && view.months.length <= MAX_MONTH_BUCKETS, true, `mapView months=${view.months.length}`)
+  assert.equal(view.months[view.months.length - 1], expectedMaxMonth)
+  assert.equal(view.focusInfo.m.length, view.months.length)
+  assert.equal(view.focusInfo.mo.length, view.months.length)
+  // Out-of-window commits must not write a `-1` key onto the `mo` array.
+  assert.equal(Object.hasOwn(view.focusInfo.mo, '-1'), false)
+
+  assert.equal(report.momentum.months.length > 0 && report.momentum.months.length <= MAX_MONTH_BUCKETS, true, `report months=${report.momentum.months.length}`)
+  assert.equal(report.momentum.months[report.momentum.months.length - 1].m, expectedMaxMonth)
+  assert.equal(report.vitals.first, '1970-01-01')
+  assert.equal(report.vitals.latest, '274968-06-25')
+  // Far-future commits must not sneak into the 365-day daily activity map.
+  assert.equal(Object.keys(report.activity.daily).some(d => d.startsWith('9999') || d.startsWith('274968')), false)
+})
+
+test('buildReport and personDetail handle out-of-order author dates without empty momentum', () => {
+  const path = 'src/app.js'
+  const oid = 'a'.repeat(40)
+  // commits[0].ad ('2025-02-10') < commits[commits.length - 1].ad ('2025-05-20'), as happens after rebase/cherry-pick.
+  const commits = [
+    { sha: '1'.repeat(40), a: 0, ad: '2025-02-10', at: 1_739_145_600, ct: 1_748_000_000, merge: false, subj: 'rebased feb', files: Int32Array.from([0, 77]), fix: false, fire: false },
+    { sha: '2'.repeat(40), a: 0, ad: '2025-01-15', at: 1_736_899_200, ct: 1_747_900_000, merge: false, subj: 'earliest jan', files: Int32Array.from([0, 65]), fix: false, fire: false },
+    { sha: '3'.repeat(40), a: 0, ad: '2025-03-05', at: 1_741_132_800, ct: 1_747_800_000, merge: false, subj: 'mar work', files: Int32Array.from([0, 77]), fix: false, fire: false },
+    { sha: '4'.repeat(40), a: 0, ad: '2025-05-20', at: 1_747_699_200, ct: 1_747_700_000, merge: false, subj: 'latest may', files: Int32Array.from([0, 77]), fix: false, fire: false },
+  ]
+  const authors = [{ name: 'Ada', email: 'ada@example.test' }]
+  const model = {
+    head: '1'.repeat(40),
+    branch: 'main',
+    branches: 1,
+    authors,
+    paths: [path],
+    pathCount: Int32Array.from([4]),
+    pathIdx: new Map([[path, 0]]),
+    commits,
+    tree: [{ path, oid, mode: '100644' }],
+    treeSet: new Set([path]),
+    builtAt: Date.now(),
+    ids: {
+      raw: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], mode: 'raw' },
+      merged: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], aliases: [[]], mode: 'merged' },
+    },
+  }
+  const now = 1_750_000_000 // 2025-06-15
+  const report = buildReport(model, { now })
+  assert.equal(report.vitals.first, '2025-01-15')
+  assert.equal(report.vitals.latest, '2025-05-20')
+  assert.deepEqual(report.momentum.months, [
+    { m: '2025-01', n: 1 },
+    { m: '2025-02', n: 1 },
+    { m: '2025-03', n: 1 },
+    { m: '2025-04', n: 0 },
+    { m: '2025-05', n: 1 },
+  ])
+  assert.equal(report.contributors[0].first, '2025-01-15')
+  assert.equal(report.contributors[0].last, '2025-05-20')
+
+  const person = personDetail(model, 'Ada')
+  assert.equal(person.first, '2025-01-15')
+  assert.equal(person.last, '2025-05-20')
+})
+
+test('buildModel decodes multi-byte UTF-8 characters split across streaming stdout chunks', async () => {
+  const head = 'a'.repeat(40)
+  const sep = '\x1f'
+  const authorName = '张伟'
+  const subject = '修复中文编码边界'
+  const cjkPath = 'src/目录/中文模块.js'
+  const emojiPath = 'src/🚀.js'
+  // Intentionally omit trailing newline on the last line to also test decoder.end() flushing.
+  const payload = Buffer.from(
+    `\x1e${head}${sep}${authorName}${sep}wei@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}${subject}\n`
+    + `A\t${cjkPath}\n`
+    + `A\t${emojiPath}`,
+    'utf8',
+  )
+  // Cut directly inside multi-byte UTF-8 sequences: byte 1 of '张', byte 2 of '编', byte 1 of '目', byte 2 of '🚀'.
+  const cut1 = payload.indexOf(Buffer.from('张', 'utf8')) + 1
+  const cut2 = payload.indexOf(Buffer.from('编', 'utf8')) + 2
+  const cut3 = payload.indexOf(Buffer.from('目', 'utf8')) + 1
+  const cut4 = payload.indexOf(Buffer.from('🚀', 'utf8')) + 2
+  const chunks = [
+    payload.subarray(0, cut1),
+    payload.subarray(cut1, cut2),
+    payload.subarray(cut2, cut3),
+    payload.subarray(cut3, cut4),
+    payload.subarray(cut4),
+  ]
+
+  const run = async (args, opts = {}) => {
+    const cmd = args.find(a => ['rev-parse', 'rev-list', 'symbolic-ref', 'for-each-ref', 'log', 'ls-tree'].includes(a))
+    if (cmd === 'rev-parse') return `${head}\n`
+    if (cmd === 'rev-list') return '1\n'
+    if (cmd === 'symbolic-ref') return 'main\n'
+    if (cmd === 'for-each-ref') return 'refs/heads/main\n'
+    if (cmd === 'log' && opts.onStdout) {
+      for (const chunk of chunks) opts.onStdout(chunk)
+      return ''
+    }
+    if (cmd === 'log') return ''
+    if (cmd === 'ls-tree') return `100644 blob ${'b'.repeat(40)}\t${cjkPath}\n100644 blob ${'c'.repeat(40)}\t${emojiPath}\n`
+    throw new Error(`unexpected git args: ${args.join(' ')}`)
+  }
+
+  const model = await buildModel('/virtual-repo', { run, head })
+  assert.equal(model.authors[0].name, authorName)
+  assert.equal(model.commits[0].subj, subject)
+  assert.deepEqual(model.paths, [cjkPath, emojiPath])
+  assert.equal(model.treeSet.has(cjkPath), true)
+  assert.equal(model.treeSet.has(emojiPath), true)
+  assert.equal(JSON.stringify({ authors: model.authors, paths: model.paths, subj: model.commits[0].subj }).includes('\uFFFD'), false)
 })

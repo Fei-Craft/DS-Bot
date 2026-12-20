@@ -12,16 +12,39 @@
 export const COUPLE = Object.freeze({ maxChangeset: 30, minRevs: 5, minShared: 5, minDegree: 0.3 });
 const RANGE_MONTHS = { 3: 3, 6: 6, 12: 12 };
 
+/** Hard cap on monthly buckets (50 years) so skewed commit timestamps cannot OOM the host. */
+export const MAX_MONTH_BUCKETS = 600;
+/** Lower timestamp bound (Unix epoch 1970-01-01T00:00:00Z). */
+export const MIN_TS = 0;
+const MAX_FUTURE_SEC = 366 * 86_400;
+
+/** Upper timestamp bound (now + 1 year). */
+export function maxTs(now = Math.floor(Date.now() / 1000)) {
+  const ref = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
+  return Math.max(MIN_TS, ref + MAX_FUTURE_SEC);
+}
+
+/** Clamp a commit timestamp (Unix seconds) to [MIN_TS, now + 1 year]. */
+export function clampTs(sec, now = Math.floor(Date.now() / 1000)) {
+  const hi = maxTs(now);
+  if (!Number.isFinite(sec)) return MIN_TS;
+  return Math.max(MIN_TS, Math.min(hi, sec));
+}
+
 export function minusMonths(sec, months) {
   const d = new Date(sec * 1000);
   d.setMonth(d.getMonth() - months);
   return Math.floor(d.getTime() / 1000);
 }
-const ym = (sec) => {
+export const ym = (sec) => {
   const d = new Date(sec * 1000);
   return d.getFullYear() * 12 + d.getMonth();
 };
-const ymLabel = (n) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+export const ymLabel = (n) => {
+  const y = Math.floor(n / 12);
+  const m = ((n % 12) + 12) % 12;
+  return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}`;
+};
 
 // ---------------------------------------------------------------------------
 // Path classification
@@ -244,14 +267,16 @@ export function mapView(model, o = {}) {
   if (!fnode) return null;
   const lite = Boolean(o.lite);
   const size = o.size === 'churn' ? 'churn' : 'files';
-  const now = o.now ?? Math.floor(Date.now() / 1000);
+  const now = Number.isFinite(o.now) ? o.now : Math.floor(Date.now() / 1000);
   const commits = model.commits;
   let minCt = Infinity;
   let maxCt = -Infinity;
   for (const c of commits) {
-    if (c.ct < minCt) minCt = c.ct;
-    if (c.ct > maxCt) maxCt = c.ct;
+    const ct = clampTs(c.ct, now);
+    if (ct < minCt) minCt = ct;
+    if (ct > maxCt) maxCt = ct;
   }
+  const hasCommits = Number.isFinite(minCt) && Number.isFinite(maxCt);
 
   // Range: same anchoring as the report window (now, or the last commit for dormant repositories).
   let since = -Infinity;
@@ -262,17 +287,20 @@ export function mapView(model, o = {}) {
   } else if (RANGE_MONTHS[o.range]) {
     range = String(o.range);
     since = minusMonths(now, RANGE_MONTHS[o.range]);
-    if (maxCt < since) since = minusMonths(maxCt, RANGE_MONTHS[o.range]);
+    if (hasCommits && maxCt < since) since = minusMonths(maxCt, RANGE_MONTHS[o.range]);
   }
-  const m0 = ym(Number.isFinite(since) ? Math.max(since, minCt) : minCt);
-  const M = Math.max(1, ym(maxCt) - m0 + 1);
+  const endYm = hasCommits ? ym(maxCt) : ym(clampTs(now, now));
+  const rawM0 = hasCommits ? ym(Number.isFinite(since) ? Math.max(clampTs(since, now), minCt) : minCt) : endYm;
+  // Cap monthly buckets to MAX_MONTH_BUCKETS, anchored to the most recent bounded window.
+  const m0 = Math.max(rawM0, endYm - MAX_MONTH_BUCKETS + 1);
+  const M = Math.max(1, Math.min(MAX_MONTH_BUCKETS, endYm - m0 + 1));
 
   // Modifications per historical path inside the range.
   const P = model.paths.length;
   const pc = new Int32Array(P);
   const pb = new Int32Array(P);
   for (const c of commits) {
-    if (c.ct < since) continue;
+    if (clampTs(c.ct, now) < since) continue;
     const f = c.files;
     for (let i = 0; i < f.length; i += 2) {
       pc[f[i]]++;
@@ -373,8 +401,10 @@ export function mapView(model, o = {}) {
   for (const c of commits) {
     const f = c.files;
     if (!f.length) continue;
-    const inRange = c.ct >= since;
-    const mi = inRange && !lite ? ym(c.ct) - m0 : -1;
+    const ct = clampTs(c.ct, now);
+    const inRange = ct >= since;
+    const rawMi = inRange && !lite ? ym(ct) - m0 : -1;
+    const mi = rawMi >= 0 && rawMi < M ? rawMi : -1;
     const who = ident.idOf[c.a];
     const human = !c.merge && !ident.bot[who];
     const touched = new Set();
@@ -411,14 +441,16 @@ export function mapView(model, o = {}) {
     }
     for (const r of touched) {
       if (r > F) continue;
-      if (c.ct > last[r]) last[r] = c.ct;
+      if (ct > last[r]) last[r] = ct;
       if (lite || !human) continue;
       all[r].set(who, (all[r].get(who) || 0) + 1);
       if (!inRange) continue;
       own[r].set(who, (own[r].get(who) || 0) + 1);
-      let mm = mO[r].get(mi);
-      if (!mm) mO[r].set(mi, (mm = new Map()));
-      mm.set(who, (mm.get(who) || 0) + 1);
+      if (mi >= 0) {
+        let mm = mO[r].get(mi);
+        if (!mm) mO[r].set(mi, (mm = new Map()));
+        mm.set(who, (mm.get(who) || 0) + 1);
+      }
     }
     if (lite || !inRange || c.merge || f.length / 2 > COUPLE.maxChangeset || !touched.size) continue;
     const arr = [...touched];
@@ -665,8 +697,8 @@ export function mapView(model, o = {}) {
     range,
     since: Number.isFinite(since) ? since : null,
     // Where the first frame really starts: the range start, or the first commit when that is later.
-    start: Number.isFinite(minCt) ? (Number.isFinite(since) ? Math.max(since, minCt) : minCt) : null,
-    latest: maxCt,
+    start: hasCommits ? (Number.isFinite(since) ? Math.max(clampTs(since, now), minCt) : minCt) : null,
+    latest: hasCommits ? maxCt : null,
     cutoff,
     months: Array.from({ length: M }, (_, i) => ymLabel(m0 + i)),
     totals: { files: fnode.files, churn: churn[F], bug: bug[F], delChurn, delBug, commits: focusCommits },

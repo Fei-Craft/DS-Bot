@@ -220,7 +220,11 @@ export function createGitRunner({ spawn: spawnImpl = spawn } = {}) {
         reject(abortedError());
         return;
       }
-      const child = spawnImpl('git', gitArgv(args), { cwd: opts.cwd, env: childEnv(opts.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      const hasInput = opts.input != null;
+      const child = spawnImpl('git', gitArgv(args), { cwd: opts.cwd, env: childEnv(opts.env), stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      // Ignore stdin stream errors (EPIPE/ECONNRESET) when git exits early, fails to spawn,
+      // or is killed before draining opts.input; process error/close settles the promise.
+      child.stdin?.on?.('error', () => {});
       children.add(child);
       const out = [];
       let outLen = 0;
@@ -278,8 +282,7 @@ export function createGitRunner({ spawn: spawnImpl = spawn } = {}) {
         if (code !== 0) return reject(new GitError(classify(err), friendly(err)));
         resolvePromise(Buffer.concat(out).toString('utf8'));
       });
-      if (opts.input != null) child.stdin.end(opts.input);
-      else child.stdin.end();
+      if (hasInput) child.stdin?.end(opts.input);
     });
   }
 

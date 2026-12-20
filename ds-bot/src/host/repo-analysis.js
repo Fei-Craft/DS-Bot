@@ -3,7 +3,7 @@
 // conversation is already allowed to work in and answers with the aggregated views.
 // The analysis code under ./repo-analysis/ is adapted from repo-xray (MIT, see NOTICE).
 import { createHash } from 'node:crypto'
-import { readdir, realpath } from 'node:fs/promises'
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { within } from './folders.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
@@ -24,6 +24,73 @@ const SKIP_DIR = /^(node_modules|vendor|third_party|3rdparty|dist|build|out|targ
 // Manifest and README blobs read for directory descriptions and the tech stack.
 const BLOB_FILES_MAX = 400
 const SEARCH_LIMIT_MAX = 50
+// Bounds for inspecting internal `.git` metadata and transitive `objects/info/alternates`.
+const GIT_META_ENTRIES = ['HEAD', 'refs', 'packed-refs', 'reftable', 'objects', 'config', 'config.worktree', 'commondir', 'shallow', 'info']
+const GIT_WALK_DEPTH_MAX = 16
+const GIT_WALK_ENTRIES_MAX = 16_384
+const GIT_OBJECTS_TOP_MAX = 2048
+const GIT_OBJECTS_SUB_ENTRIES_MAX = 4096
+const GIT_ALTERNATES_BYTES_MAX = 256 * 1024
+const GIT_ALTERNATES_DEPTH_MAX = 8
+const GIT_ALTERNATES_COUNT_MAX = 64
+const GIT_C_ESCAPES = Object.freeze({
+  a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, '\\': 0x5c, '"': 0x22,
+})
+
+// Unquote a Git C-quoted path line (used in `objects/info/alternates` when a line starts with `"`).
+// Returns undefined if the quoting is malformed or contains a NUL byte.
+function unquoteGitPath(line) {
+  if (!line.startsWith('"')) return line
+  if (line.length < 2 || !line.endsWith('"')) return undefined
+  const parts = []
+  let start = 1
+  const end = line.length - 1
+  for (let i = 1; i < end; i++) {
+    if (line[i] !== '\\') continue
+    if (i > start) parts.push(Buffer.from(line.slice(start, i), 'utf8'))
+    i++
+    if (i >= end) return undefined
+    const next = line[i]
+    if (Object.hasOwn(GIT_C_ESCAPES, next)) {
+      parts.push(Buffer.from([GIT_C_ESCAPES[next]]))
+    } else if (next >= '0' && next <= '7') {
+      const oct = line.slice(i, i + 3)
+      if (!/^[0-7]{3}$/.test(oct)) return undefined
+      const val = Number.parseInt(oct, 8)
+      if (val > 255) return undefined
+      parts.push(Buffer.from([val]))
+      i += 2
+    } else {
+      return undefined
+    }
+    start = i + 1
+  }
+  if (end > start) parts.push(Buffer.from(line.slice(start, end), 'utf8'))
+  const decoded = Buffer.concat(parts).toString('utf8')
+  if (decoded === '' || decoded.includes('\0')) return undefined
+  return decoded
+}
+
+function parseAlternates(text) {
+  const paths = []
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    if (line === '' || line.startsWith('#')) continue
+    const unquoted = unquoteGitPath(line)
+    if (unquoted === undefined || unquoted.includes('\0')) return null
+    paths.push(unquoted)
+  }
+  return paths
+}
+
+async function lstatIfPresent(path) {
+  try {
+    return { present: true, info: await lstat(path) }
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return { present: false, info: undefined }
+    return { present: true, info: undefined }
+  }
+}
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
@@ -131,12 +198,190 @@ export function repoAnalysisRoutes(rt) {
     return true
   }
 
-  // The directories git would really read: the `.git` entry itself, then the git dir and the
-  // common dir git resolves from it. All three must stay inside the authorized roots, so a
-  // symlinked entry, a `gitdir:` pointer or a `commondir` cannot lead outside them.
+  async function entryReadable(path, scope) {
+    const real = await realpath(path).catch(() => undefined)
+    if (real === undefined) return undefined
+    return (await readable(real, scope)) ? real : undefined
+  }
+
+  // Recursively verify every symlink (and subdirectory) inside a `.git` metadata tree
+  // (`refs/`, `reftable/`, `info/`, `objects/info/`, `objects/pack/`) stays inside `scope`.
+  async function walkGitMetaDir(dirReal, scope, signal, { maxDepth = GIT_WALK_DEPTH_MAX, maxEntries = GIT_WALK_ENTRIES_MAX } = {}) {
+    const visited = new Set([foldKey(dirReal)])
+    const stack = [{ dir: dirReal, depth: 0 }]
+    let seen = 0
+    while (stack.length > 0) {
+      if (signal?.aborted) throw abortedError()
+      const { dir, depth } = stack.pop()
+      let entries
+      try {
+        entries = await readdir(dir, { withFileTypes: true })
+      } catch (error) {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue
+        return false
+      }
+      for (const entry of entries) {
+        if (signal?.aborted) throw abortedError()
+        seen++
+        if (seen > maxEntries) return false
+        const full = join(dir, entry.name)
+        let isSymlink = entry.isSymbolicLink()
+        let isDir = entry.isDirectory()
+        if (!isSymlink && !isDir && !entry.isFile()) {
+          const info = await lstat(full).catch(() => undefined)
+          if (info === undefined) return false
+          isSymlink = info.isSymbolicLink()
+          isDir = info.isDirectory()
+        }
+        if (isSymlink) {
+          const targetReal = await entryReadable(full, scope)
+          if (targetReal === undefined) return false
+          const targetStat = await stat(targetReal).catch(() => undefined)
+          if (targetStat === undefined) return false
+          if (targetStat.isDirectory()) {
+            const key = foldKey(targetReal)
+            if (!visited.has(key)) {
+              if (depth + 1 > maxDepth) return false
+              visited.add(key)
+              stack.push({ dir: targetReal, depth: depth + 1 })
+            }
+          }
+        } else if (isDir) {
+          const key = foldKey(full)
+          if (!visited.has(key)) {
+            if (depth + 1 > maxDepth) return false
+            visited.add(key)
+            stack.push({ dir: full, depth: depth + 1 })
+          }
+        }
+      }
+    }
+    return true
+  }
+
+  // Verify an object directory (the repo's own `objects/` or a transitive alternate):
+  // - the directory itself is readable inside `scope`
+  // - top-level entries (`pack`, `info`, fan-out `00`-`ff`, etc.) have no escaping symlinks
+  // - `info/` and `pack/` subtrees have no escaping symlinks
+  // - `info/alternates` (if present) only names existing directories inside `scope`, followed transitively
+  async function objectsDirInside(objectsReal, scope, signal, altState) {
+    if (signal?.aborted) throw abortedError()
+    const key = foldKey(objectsReal)
+    if (altState.visited.has(key)) return true
+    if (altState.depth > GIT_ALTERNATES_DEPTH_MAX || altState.count >= GIT_ALTERNATES_COUNT_MAX) return false
+    const info = await stat(objectsReal).catch(() => undefined)
+    if (info === undefined || !info.isDirectory()) return false
+    if (!(await readable(objectsReal, scope))) return false
+    altState.visited.add(key)
+    altState.count++
+
+    let topEntries
+    try {
+      topEntries = await readdir(objectsReal, { withFileTypes: true })
+    } catch {
+      return false
+    }
+    if (topEntries.length > GIT_OBJECTS_TOP_MAX) return false
+    for (const entry of topEntries) {
+      if (signal?.aborted) throw abortedError()
+      const full = join(objectsReal, entry.name)
+      let isSymlink = entry.isSymbolicLink()
+      if (!isSymlink && !entry.isDirectory() && !entry.isFile()) {
+        const st = await lstat(full).catch(() => undefined)
+        if (st === undefined) return false
+        isSymlink = st.isSymbolicLink()
+      }
+      if (isSymlink && (await entryReadable(full, scope)) === undefined) return false
+    }
+
+    for (const sub of ['info', 'pack']) {
+      const subPath = join(objectsReal, sub)
+      const subCheck = await lstatIfPresent(subPath)
+      if (!subCheck.present) continue
+      if (subCheck.info === undefined) return false
+      const subReal = await entryReadable(subPath, scope)
+      if (subReal === undefined) return false
+      const subStat = await stat(subReal).catch(() => undefined)
+      if (subStat === undefined) return false
+      if (subStat.isDirectory() && !(await walkGitMetaDir(subReal, scope, signal, { maxDepth: 8, maxEntries: GIT_OBJECTS_SUB_ENTRIES_MAX }))) {
+        return false
+      }
+    }
+
+    const altPath = join(objectsReal, 'info', 'alternates')
+    const altCheck = await lstatIfPresent(altPath)
+    if (!altCheck.present) return true
+    if (altCheck.info === undefined) return false
+    const altFileReal = await entryReadable(altPath, scope)
+    if (altFileReal === undefined) return false
+    const altFileStat = await stat(altFileReal).catch(() => undefined)
+    if (altFileStat === undefined || !altFileStat.isFile() || altFileStat.size > GIT_ALTERNATES_BYTES_MAX) return false
+    let altText
+    try {
+      altText = await readFile(altFileReal, 'utf8')
+    } catch {
+      return false
+    }
+    const altEntries = parseAlternates(altText)
+    if (altEntries === null) return false
+    for (const rawAlt of altEntries) {
+      if (signal?.aborted) throw abortedError()
+      const resolvedAlt = isAbsolute(rawAlt) ? rawAlt : resolve(objectsReal, rawAlt)
+      const altDirReal = await entryReadable(resolvedAlt, scope)
+      if (altDirReal === undefined) return false
+      const nextState = { visited: altState.visited, depth: altState.depth + 1, count: altState.count }
+      if (!(await objectsDirInside(altDirReal, scope, signal, nextState))) return false
+      altState.count = nextState.count
+    }
+    return true
+  }
+
+  async function gitDirInside(dirReal, scope, signal, checkedDirs) {
+    const key = foldKey(dirReal)
+    if (checkedDirs.has(key)) return true
+    if (!(await readable(dirReal, scope))) return false
+    checkedDirs.add(key)
+
+    const resolved = new Map()
+    for (const name of GIT_META_ENTRIES) {
+      if (signal?.aborted) throw abortedError()
+      const entryPath = join(dirReal, name)
+      const check = await lstatIfPresent(entryPath)
+      if (!check.present) continue
+      if (check.info === undefined) return false
+      const targetReal = await entryReadable(entryPath, scope)
+      if (targetReal === undefined) return false
+      resolved.set(name, targetReal)
+    }
+
+    for (const dirName of ['refs', 'reftable', 'info']) {
+      const subReal = resolved.get(dirName)
+      if (subReal === undefined) continue
+      const subStat = await stat(subReal).catch(() => undefined)
+      if (subStat === undefined) return false
+      if (subStat.isDirectory() && !(await walkGitMetaDir(subReal, scope, signal))) return false
+    }
+
+    const objectsReal = resolved.get('objects')
+    if (objectsReal !== undefined) {
+      const altState = { visited: new Set(), depth: 0, count: 0 }
+      if (!(await objectsDirInside(objectsReal, scope, signal, altState))) return false
+    }
+    return true
+  }
+
+  // The directories git would really read: the `.git` entry itself, the git dir and common
+  // dir git resolves from it, all internal git entries/symlinks (`HEAD`, `refs`, `packed-refs`,
+  // `objects`, `config`, `info/grafts`, etc.), and any transitive `objects/info/alternates`.
+  // Everything must stay inside the authorized scope, so neither a symlinked entry nor an
+  // internal `.git` symlink or alternates file can lead outside it.
   async function repoDirsInside(real, scope, signal) {
     const entryReal = await realpath(join(real, '.git')).catch(() => undefined)
     if (entryReal === undefined || !(await readable(entryReal, scope))) return false
+    const checkedDirs = new Set()
+    const entryStat = await stat(entryReal).catch(() => undefined)
+    if (entryStat === undefined) return false
+    if (entryStat.isDirectory() && !(await gitDirInside(entryReal, scope, signal, checkedDirs))) return false
     let out
     try {
       out = await runner.git(['-C', real, 'rev-parse', '--git-dir', '--git-common-dir'], { signal, timeout: 20_000 })
@@ -148,7 +393,7 @@ export function repoAnalysisRoutes(rt) {
     if (dirs.length < 2) return false
     for (const dir of dirs) {
       const dirReal = await realpath(isAbsolute(dir) ? dir : resolve(real, dir)).catch(() => undefined)
-      if (dirReal === undefined || !(await readable(dirReal, scope))) return false
+      if (dirReal === undefined || !(await gitDirInside(dirReal, scope, signal, checkedDirs))) return false
     }
     return true
   }

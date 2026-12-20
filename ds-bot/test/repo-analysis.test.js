@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { after, before, test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { repoAnalysisInternalsOf } from '../src/host/repo-analysis.js'
@@ -109,7 +109,7 @@ after(() => {
   rmSync(shared.outside, { recursive: true, force: true, maxRetries: 5 })
 })
 
-function start(t) {
+function start(t, root = shared.root) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   writeFileSync(join(home, 'state.json'), JSON.stringify({
@@ -134,7 +134,6 @@ function start(t) {
     return register(options)
   }
   const rt = createRuntime(ctx, { home })
-  const { root } = shared
   rt.resolveAgent = async id => ({ id, session: { id, header: { cwd: id === 's1' ? root : undefined } } })
   rt.sessionFolder = session => (session?.id === 's1' ? root : undefined)
   const call = async (endpoint, payload, signal) => {
@@ -413,4 +412,194 @@ test('views that open a cold repository share one build', { skip }, async (t) =>
   // A warm cache answers without building again.
   await value(call, 'repo-analysis-report', { sessionId: 's1', tag })
   assert.equal(internals.builds() - before, 1)
+})
+
+test('internal .git symlinks pointing outside the authorized root are rejected', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-symwork-')))
+  const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-symext-')))
+  t.after(() => {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(external, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  // External secret repository outside the session's root (packed so objects/pack has real files too).
+  git(external, ['init', '-q', '-b', 'main'])
+  commit(external, ADA, 'secret work', { 'secret.js': 'export const secret = 1\n' })
+  git(external, ['repack', '-ad', '-q'])
+  const extGraft = join(external, 'ext-grafts')
+  writeFileSync(extGraft, '')
+
+  // Control: one clean repo inside the workspace that MUST still be listed.
+  const ok = join(work, 'ok')
+  mkdirSync(ok, { recursive: true })
+  git(ok, ['init', '-q', '-b', 'main'])
+  commit(ok, ADA, 'ok work', { 'ok.js': 'export const ok = 1\n' })
+
+  const trySymlink = (target, linkPath, type) => {
+    try {
+      symlinkSync(target, linkPath, type)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // 1. Regular `.git/` directory whose `objects` is a symlink to external `.git/objects`.
+  const symObjects = join(work, 'sym-objects')
+  mkdirSync(symObjects, { recursive: true })
+  git(symObjects, ['init', '-q', '-b', 'main'])
+  rmSync(join(symObjects, '.git', 'objects'), { recursive: true, force: true })
+  const canDirLink = trySymlink(join(external, '.git', 'objects'), join(symObjects, '.git', 'objects'), 'junction')
+  copyFileSync(join(external, '.git', 'refs', 'heads', 'main'), join(symObjects, '.git', 'refs', 'heads', 'main'))
+
+  // 2. Regular `.git/` directory whose `refs` is a symlink to external `.git/refs`.
+  const symRefs = join(work, 'sym-refs')
+  mkdirSync(symRefs, { recursive: true })
+  git(symRefs, ['init', '-q', '-b', 'main'])
+  rmSync(join(symRefs, '.git', 'refs'), { recursive: true, force: true })
+  if (canDirLink) trySymlink(join(external, '.git', 'refs'), join(symRefs, '.git', 'refs'), 'junction')
+
+  // 3. Regular `.git/` directory whose nested `refs/heads` is a symlink to external `.git/refs/heads`.
+  const symRefsHeads = join(work, 'sym-refs-heads')
+  mkdirSync(symRefsHeads, { recursive: true })
+  git(symRefsHeads, ['init', '-q', '-b', 'main'])
+  rmSync(join(symRefsHeads, '.git', 'refs', 'heads'), { recursive: true, force: true })
+  if (canDirLink) trySymlink(join(external, '.git', 'refs', 'heads'), join(symRefsHeads, '.git', 'refs', 'heads'), 'junction')
+
+  // 4. Regular `.git/` directory whose `objects/pack` is a symlink to external `.git/objects/pack`.
+  const symPack = join(work, 'sym-pack')
+  mkdirSync(symPack, { recursive: true })
+  git(symPack, ['init', '-q', '-b', 'main'])
+  rmSync(join(symPack, '.git', 'objects', 'pack'), { recursive: true, force: true })
+  if (canDirLink) trySymlink(join(external, '.git', 'objects', 'pack'), join(symPack, '.git', 'objects', 'pack'), 'junction')
+  copyFileSync(join(external, '.git', 'refs', 'heads', 'main'), join(symPack, '.git', 'refs', 'heads', 'main'))
+
+  // 5. Regular `.git/` directory whose `HEAD` is a file symlink to external `.git/HEAD`.
+  const symHead = join(work, 'sym-head')
+  mkdirSync(symHead, { recursive: true })
+  git(symHead, ['init', '-q', '-b', 'main'])
+  commit(symHead, ADA, 'local head', { 'h.js': 'export const h = 1\n' })
+  rmSync(join(symHead, '.git', 'HEAD'), { force: true })
+  const canFileLink = trySymlink(join(external, '.git', 'HEAD'), join(symHead, '.git', 'HEAD'), 'file')
+
+  // 6. Regular `.git/` directory whose `info/grafts` is a file symlink to an external file.
+  const symGrafts = join(work, 'sym-grafts')
+  mkdirSync(symGrafts, { recursive: true })
+  git(symGrafts, ['init', '-q', '-b', 'main'])
+  commit(symGrafts, ADA, 'local grafts', { 'g.js': 'export const g = 1\n' })
+  if (canFileLink) trySymlink(extGraft, join(symGrafts, '.git', 'info', 'grafts'), 'file')
+
+  const { call } = start(t, work)
+  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  const names = listed.repos.map(repo => repo.name)
+  assert.equal(names.includes('ok'), true)
+  if (canDirLink) {
+    for (const escaped of ['sym-objects', 'sym-refs', 'sym-refs-heads', 'sym-pack']) {
+      assert.equal(names.includes(escaped), false, `${escaped} must be rejected`)
+    }
+  }
+  if (canFileLink) {
+    for (const escaped of ['sym-head', 'sym-grafts']) {
+      assert.equal(names.includes(escaped), false, `${escaped} must be rejected`)
+    }
+  }
+})
+
+test('objects/info/alternates pointing outside scope or to a private bot is rejected while in-scope alternates work', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-altwork-')))
+  const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-altext-')))
+  t.after(() => {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(external, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  // External repo outside authorized root.
+  git(external, ['init', '-q', '-b', 'main'])
+  commit(external, ADA, 'external secret', { 'secret.js': 'export const secret = 1\n' })
+  const extObjects = join(external, '.git', 'objects')
+
+  // Legitimate in-scope base repo.
+  const base = join(work, 'base')
+  mkdirSync(base, { recursive: true })
+  git(base, ['init', '-q', '-b', 'main'])
+  commit(base, ADA, 'base commit', { 'base.js': 'export const base = 1\n' })
+  const baseObjects = join(base, '.git', 'objects')
+
+  // Private repo inside the same root (belongs to another Bot).
+  const priv = join(work, 'priv')
+  mkdirSync(priv, { recursive: true })
+  git(priv, ['init', '-q', '-b', 'main'])
+  commit(priv, ADA, 'private commit', { 'priv.js': 'export const priv = 1\n' })
+  const privObjects = join(priv, '.git', 'objects')
+
+  const makeAltRepo = (name, altContent, sourceRepo) => {
+    const dir = join(work, name)
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    const infoDir = join(dir, '.git', 'objects', 'info')
+    mkdirSync(infoDir, { recursive: true })
+    writeFileSync(join(infoDir, 'alternates'), altContent)
+    if (sourceRepo) copyFileSync(join(sourceRepo, '.git', 'refs', 'heads', 'main'), join(dir, '.git', 'refs', 'heads', 'main'))
+    return dir
+  }
+
+  // 1. Absolute external alternate -> rejected.
+  makeAltRepo('alt-abs', `${extObjects}\n`, external)
+
+  // 2. Relative external alternate (resolved against `<gitdir>/objects`) -> rejected.
+  const relDir = join(work, 'alt-rel')
+  mkdirSync(relDir, { recursive: true })
+  git(relDir, ['init', '-q', '-b', 'main'])
+  const relAlt = relative(join(relDir, '.git', 'objects'), extObjects).split(sep).join('/')
+  mkdirSync(join(relDir, '.git', 'objects', 'info'), { recursive: true })
+  writeFileSync(join(relDir, '.git', 'objects', 'info', 'alternates'), `# comment line\n\n${relAlt}\n`)
+  copyFileSync(join(external, '.git', 'refs', 'heads', 'main'), join(relDir, '.git', 'refs', 'heads', 'main'))
+
+  // 3. C-quoted external alternate (including octal escape) -> rejected.
+  const octFirst = `\\${extObjects.charCodeAt(0).toString(8).padStart(3, '0')}`
+  const quotedExt = `"${octFirst}${extObjects.slice(1).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
+  makeAltRepo('alt-quoted', quotedExt, external)
+
+  // 3b. Malformed C-quoted alternate -> fails closed and is rejected.
+  makeAltRepo('alt-malformed', `"${baseObjects}\n`, base)
+
+  // 4. Chained alternate: alt-chain -> alt-mid (inside root) -> external -> rejected!
+  const mid = makeAltRepo('alt-mid', `${extObjects}\n`, external)
+  makeAltRepo('alt-chain', `${join(mid, '.git', 'objects')}\n`, external)
+
+  // 5. Nonexistent alternate path -> rejected.
+  makeAltRepo('alt-missing', `${join(work, 'does-not-exist', 'objects')}\n`, base)
+
+  // 6. Alternate pointing to another Bot's private folder inside the same workspace -> rejected.
+  makeAltRepo('alt-private', `${privObjects}\n`, priv)
+
+  // 7. Cyclic in-scope alternates: terminates cleanly without infinite recursion.
+  const cycA = join(work, 'alt-cycle-a')
+  const cycB = join(work, 'alt-cycle-b')
+  mkdirSync(join(cycA, '.git', 'objects', 'info'), { recursive: true })
+  mkdirSync(join(cycB, '.git', 'objects', 'info'), { recursive: true })
+  git(cycA, ['init', '-q', '-b', 'main'])
+  git(cycB, ['init', '-q', '-b', 'main'])
+  writeFileSync(join(cycA, '.git', 'objects', 'info', 'alternates'), `${join(cycB, '.git', 'objects')}\n`)
+  writeFileSync(join(cycB, '.git', 'objects', 'info', 'alternates'), `${join(cycA, '.git', 'objects')}\n`)
+
+  // 8. Positive control: valid in-scope alternate (with comments & blank lines) -> allowed!
+  makeAltRepo('alt-in-scope', `# shared sibling objects\n\n${baseObjects}\n`, base)
+
+  const { rt, call } = start(t, work)
+  rt.privateOwnerOf = async (real) => (real === priv || real.startsWith(`${priv}${sep}`) ? 'other-bot' : undefined)
+
+  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  const names = listed.repos.map(repo => repo.name).sort()
+  for (const rejected of ['alt-abs', 'alt-rel', 'alt-quoted', 'alt-malformed', 'alt-mid', 'alt-chain', 'alt-missing', 'alt-private', 'priv']) {
+    assert.equal(names.includes(rejected), false, `${rejected} must be rejected`)
+  }
+  assert.equal(names.includes('base'), true)
+  assert.equal(names.includes('alt-in-scope'), true)
+
+  // Verify the in-scope shared repo can actually be analyzed end-to-end.
+  const sharedTag = listed.repos.find(repo => repo.name === 'alt-in-scope').tag
+  const report = await value(call, 'repo-analysis-report', { sessionId: 's1', tag: sharedTag })
+  assert.equal(report.vitals.commits, 1)
+  assert.equal(report.hotspots[0].path, 'base.js')
 })

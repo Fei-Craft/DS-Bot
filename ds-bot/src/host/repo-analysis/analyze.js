@@ -1,5 +1,6 @@
 // Repository history model and its read views. Adapted from repo-xray (MIT, see NOTICE).
-import { COUPLE, coKind, mapView } from './codemap.js';
+import { StringDecoder } from 'node:string_decoder';
+import { COUPLE, MAX_MONTH_BUCKETS, MIN_TS, clampTs, coKind, mapView, maxTs, minusMonths, ym, ymLabel } from './codemap.js';
 
 export const ALGO_VERSION = 8;
 // A repository larger than these is refused with a clear error instead of read without bound.
@@ -47,6 +48,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
   const commits = [];
   let cur = null;
   let rest = '';
+  const decoder = new StringDecoder('utf8');
   const internAuthor = (name, email) => {
     const key = `${name}\x00${email}`;
     let i = authorIdx.get(key);
@@ -96,7 +98,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
         signal: pass.signal,
         timeout: 180_000,
         onStdout: (chunk) => {
-          const text = rest + chunk.toString('utf8');
+          const text = rest + (typeof chunk === 'string' ? chunk : decoder.write(chunk));
           const lines = text.split('\n');
           rest = lines.pop() || '';
           for (const l of lines) handleLine(l);
@@ -109,7 +111,11 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned } 
     signal?.removeEventListener('abort', onOuterAbort);
   }
   if (overflow) throw tooLarge(`This repository is larger than the analysis reads (at most ${MAX_COMMITS} commits and ${MAX_PATHS} paths).`);
-  if (rest) handleLine(rest);
+  const tail = rest + decoder.end();
+  if (tail) {
+    for (const l of tail.split('\n')) if (l) handleLine(l);
+  }
+  if (overflow) throw tooLarge(`This repository is larger than the analysis reads (at most ${MAX_COMMITS} commits and ${MAX_PATHS} paths).`);
   if (!commits.length) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
 
   const fixOut = await run(['-C', dir, 'log', '--no-show-signature', '--no-color', '-i', '-E', `--grep=${FIX_RE}`, '--format=%H', head], { signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
@@ -221,13 +227,23 @@ function mergedIdentities(authors, commits) {
 // ---------------------------------------------------------------------------
 
 const DAY = 86_400;
+const YMD_RE = /^(-?\d+)-(\d{1,2})-(\d{1,2})$/;
 
-function minusMonths(sec, months) {
-  const d = new Date(sec * 1000);
-  d.setMonth(d.getMonth() - months);
-  return Math.floor(d.getTime() / 1000);
+function parseYmd(ad) {
+  if (typeof ad !== 'string') return null;
+  const m = YMD_RE.exec(ad);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!Number.isSafeInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day, ym: year * 12 + (month - 1) };
 }
-const monthOf = (ad) => ad.slice(0, 7);
+const compareYmd = (a, b) => a.year - b.year || a.month - b.month || a.day - b.day;
+const monthOf = (ad) => {
+  const p = parseYmd(ad);
+  return p ? `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}` : String(ad || '').slice(0, 7);
+};
 function topDir(p) {
   const parts = p.split('/');
   if (parts.length <= 1) return '(root)';
@@ -243,9 +259,16 @@ const ymdOf = (sec) => {
 function buildActivity(commits, anchor) {
   const end = ymdOf(anchor);
   const start = ymdOf(anchor - 364 * DAY);
+  const startP = parseYmd(start);
+  const endP = parseYmd(end);
   /** @type {Record<string, number>} */
   const daily = {};
-  for (const c of commits) if (c.ad >= start && c.ad <= end) daily[c.ad] = (daily[c.ad] || 0) + 1;
+  for (const c of commits) {
+    const p = parseYmd(c.ad);
+    if (p && startP && endP && compareYmd(p, startP) >= 0 && compareYmd(p, endP) <= 0) {
+      daily[c.ad] = (daily[c.ad] || 0) + 1;
+    }
+  }
   return { start, end, daily };
 }
 
@@ -256,23 +279,42 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   const who = (c) => ident.idOf[c.a];
   const human = (id) => !ident.bot[id];
   const total = commits.length;
+  const refNow = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
 
-  // Phase 1: Probe
-  const latest = commits[0].ad;
-  const first = commits[commits.length - 1].ad;
+  // Phase 1: Probe — compute actual min/max valid author dates across commits rather than
+  // assuming commits[0].ad >= commits[commits.length - 1].ad.
+  let latest = commits[0]?.ad ?? '';
+  let first = commits[commits.length - 1]?.ad ?? '';
+  let firstParsed = null;
+  let latestParsed = null;
+  let maxCt = -Infinity;
+  for (const c of commits) {
+    const ct = clampTs(c.ct, refNow);
+    if (ct > maxCt) maxCt = ct;
+    const p = parseYmd(c.ad);
+    if (!p) continue;
+    if (firstParsed === null || compareYmd(p, firstParsed) < 0) {
+      firstParsed = p;
+      first = c.ad;
+    }
+    if (latestParsed === null || compareYmd(p, latestParsed) > 0) {
+      latestParsed = p;
+      latest = c.ad;
+    }
+  }
   const tier = total < 500 ? 'small' : total <= 10_000 ? 'medium' : 'large';
   const N = { small: 10, medium: 20, large: 30 }[tier];
   const windowMonths = { small: null, medium: 12, large: 6 }[tier];
-  let anchor = now;
+  let anchor = clampTs(refNow, refNow);
   let anchorFallback = false;
-  let since = windowMonths ? minusMonths(now, windowMonths) : -Infinity;
-  if (windowMonths && !commits.some((c) => c.ct >= since)) {
-    anchor = commits[0].ct;
+  let since = windowMonths ? minusMonths(anchor, windowMonths) : -Infinity;
+  if (windowMonths && !commits.some((c) => clampTs(c.ct, refNow) >= since)) {
+    anchor = Number.isFinite(maxCt) ? maxCt : anchor;
     since = minusMonths(anchor, windowMonths);
     anchorFallback = true;
   }
   const windowLabel = windowMonths ? (windowMonths === 12 ? '1 year ago' : '6 months ago') : 'all time';
-  const inWin = (c) => c.ct >= since;
+  const inWin = (c) => clampTs(c.ct, refNow) >= since;
 
   // 2a hotspots / 2c bug magnets / 2f recently added
   const hot = new Map();
@@ -326,7 +368,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
 
   // 2b bus factor + 2g active contributors (3B: ranked by person)
   const per = new Map();
-  const cutoff3m = minusMonths(now, 3);
+  const cutoff3m = minusMonths(refNow, 3);
   const months12 = [];
   {
     const d = new Date(anchor * 1000);
@@ -343,16 +385,26 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
       botCommits.set(who(c), (botCommits.get(who(c)) || 0) + 1);
       continue;
     }
+    const ct = clampTs(c.ct, refNow);
+    const adP = parseYmd(c.ad);
     let p = per.get(who(c));
     if (!p) {
-      p = { a: who(c), commits: 0, first: c.ad, last: c.ad, lastCt: c.ct, active: false, window: 0, fixes: 0, dirs: new Map(), monthly: new Array(12).fill(0) };
+      p = { a: who(c), commits: 0, first: c.ad, last: c.ad, firstP: adP, lastP: adP, lastCt: ct, active: false, window: 0, fixes: 0, dirs: new Map(), monthly: new Array(12).fill(0) };
       per.set(who(c), p);
     }
     p.commits++;
-    if (c.ad < p.first) p.first = c.ad;
-    if (c.ad > p.last) p.last = c.ad;
-    if (c.ct > p.lastCt) p.lastCt = c.ct;
-    if (c.ct >= cutoff3m) p.active = true;
+    if (adP) {
+      if (!p.firstP || compareYmd(adP, p.firstP) < 0) {
+        p.firstP = adP;
+        p.first = c.ad;
+      }
+      if (!p.lastP || compareYmd(adP, p.lastP) > 0) {
+        p.lastP = adP;
+        p.last = c.ad;
+      }
+    }
+    if (ct > p.lastCt) p.lastCt = ct;
+    if (ct >= cutoff3m) p.active = true;
     if (inWin(c)) p.window++;
     if (c.fix) p.fixes++;
     const mi = m12Index.get(monthOf(c.ad));
@@ -401,21 +453,31 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   };
 
   // 2d momentum (all commits, author month) + cross-ref 4
+  // Clamp monthly buckets to [MIN_TS, refNow + 1 year] and cap at MAX_MONTH_BUCKETS anchored
+  // to the most recent bounded month, so skewed dates never cause unbounded iteration or OOM.
+  const minYm = ym(MIN_TS);
+  const maxYm = ym(maxTs(refNow));
   const monthCounts = new Map();
-  for (const c of commits) monthCounts.set(monthOf(c.ad), (monthCounts.get(monthOf(c.ad)) || 0) + 1);
+  let minBucketYm = Infinity;
+  let maxBucketYm = -Infinity;
+  for (const c of commits) {
+    const p = parseYmd(c.ad);
+    const rawYm = p ? p.ym : ym(clampTs(Number.isFinite(c.at) ? c.at : c.ct, refNow));
+    const bucketYm = Math.max(minYm, Math.min(maxYm, rawYm));
+    if (bucketYm < minBucketYm) minBucketYm = bucketYm;
+    if (bucketYm > maxBucketYm) maxBucketYm = bucketYm;
+    const key = ymLabel(bucketYm);
+    monthCounts.set(key, (monthCounts.get(key) || 0) + 1);
+  }
   const allMonths = [];
-  {
-    const [fy, fm] = first.slice(0, 7).split('-').map(Number);
-    const [ly, lm] = latest.slice(0, 7).split('-').map(Number);
-    for (let y = fy, m = fm; y < ly || (y === ly && m <= lm); m === 12 ? ((m = 1), y++) : m++) {
-      const key = `${y}-${String(m).padStart(2, '0')}`;
+  if (Number.isFinite(minBucketYm) && Number.isFinite(maxBucketYm)) {
+    const startYm = Math.max(minBucketYm, maxBucketYm - MAX_MONTH_BUCKETS + 1);
+    for (let n = startYm; n <= maxBucketYm; n++) {
+      const key = ymLabel(n);
       allMonths.push({ m: key, n: monthCounts.get(key) || 0 });
     }
   }
-  const nowMonth = (() => {
-    const d = new Date(anchor * 1000);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  })();
+  const nowMonth = ymLabel(ym(anchor));
   const complete = allMonths.filter((x) => !(x.m === nowMonth && !anchorFallback));
   const partialMonth = complete.length !== allMonths.length ? nowMonth : null;
   const last3 = complete.slice(-3);
@@ -494,7 +556,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
     recommendations,
     activity: buildActivity(commits, anchor),
     // Overview thumbnail of the code map: HEAD structure (files), window activity, small budget.
-    codemap: mapView(model, { since: Number.isFinite(since) ? since : null, lite: true, maxBlocks: 20, risk: new Set(highRisk.map((h) => h.path)), now }),
+    codemap: mapView(model, { since: Number.isFinite(since) ? since : null, lite: true, maxBlocks: 20, risk: new Set(highRisk.map((h) => h.path)), now: refNow }),
     generatedAt: Date.now(),
   };
 }
@@ -571,6 +633,8 @@ export function personDetail(model, name, { identity = 'merged' } = {}) {
   let fixes = 0;
   let first = null;
   let last = null;
+  let firstP = null;
+  let lastP = null;
   for (const c of model.commits) {
     if (ident.idOf[c.a] !== id) continue;
     if (c.merge) {
@@ -579,8 +643,20 @@ export function personDetail(model, name, { identity = 'merged' } = {}) {
     }
     commits++;
     if (c.fix) fixes++;
-    if (!last) last = c.ad;
-    first = c.ad;
+    const adP = parseYmd(c.ad);
+    if (adP) {
+      if (!firstP || compareYmd(adP, firstP) < 0) {
+        firstP = adP;
+        first = c.ad;
+      }
+      if (!lastP || compareYmd(adP, lastP) > 0) {
+        lastP = adP;
+        last = c.ad;
+      }
+    } else {
+      if (!last) last = c.ad;
+      first = c.ad;
+    }
     months.set(monthOf(c.ad), (months.get(monthOf(c.ad)) || 0) + 1);
     const seen = new Set();
     for (let i = 0; i < c.files.length; i += 2) {
