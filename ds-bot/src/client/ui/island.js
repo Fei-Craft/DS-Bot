@@ -291,10 +291,8 @@ export const ISLAND_CSS = `
 :where(.bt-island-page-btn:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-island-page-btn:active){scale:.92}
 :where(.bt-island-page-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
-:where(.bt-island-page-dots){display:inline-flex;align-items:center;gap:20px;padding:0 9px}
-:where(.bt-island-page-dot){position:relative;width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, 'width')}}
-:where(.bt-island-page-dot)::after{content:"";position:absolute;top:50%;left:50%;width:max(100%,var(--bt-hit-min,24px));height:max(100%,var(--bt-hit-min,24px));transform:translate(-50%,-50%)}
-:where(.bt-island-page-dot:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+:where(.bt-island-page-dots){display:inline-flex;align-items:center;gap:4px;padding:0 2px}
+:where(.bt-island-page-dot){width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, 'width')}}
 :where(.bt-island-page-dot[data-active]){width:14px;border-radius:999px;background:var(--bt-accent)}
 :where(.bt-island-page-num){font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;padding:0 2px}
 :where(.bt-island-conn-btn){flex:none;margin-left:auto}

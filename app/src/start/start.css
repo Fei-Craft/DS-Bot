@@ -213,9 +213,8 @@ html[data-sheet=none] .sheet{pointer-events:none}
 .models .btn{width:100%;justify-content:flex-start;border-radius:8px;background:none;height:30px;font-size:13px}
 .models .btn:hover{background:var(--bt-hover)}
 .opts{display:flex;gap:20px;font-size:13px;line-height:18px}
-.more>.opts{margin-top:7px}
-.opts label{position:relative;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
-.opts label::after{content:"";position:absolute;top:50%;left:50%;width:max(100%,24px);height:max(100%,24px);transform:translate(-50%,-50%)}
+.more>.opts{margin-top:11px}
+.opts label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 .opts input{margin:0;width:14px;height:14px;accent-color:var(--bt-accent)}
 .opts input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bar{height:4px;border-radius:2px;background:var(--bt-hover);overflow:hidden}
@@ -240,8 +239,9 @@ html[data-sheet=none] .sheet{pointer-events:none}
 .btn[data-look=primary]{height:40px;background:var(--bt-accent);color:var(--bt-accent-ink)}
 .btn[data-look=primary]:hover{background:color-mix(in srgb,var(--bt-accent),var(--bt-ink) 10%)}
 .btn[data-look=small]{height:28px;padding:0 12px;font-size:13px;line-height:18px}
-.btn[data-look=link]{position:relative;height:auto;padding:0 2px;border-radius:4px;background:none;color:var(--bt-ink);font-size:13px;line-height:18px;text-decoration:underline;text-decoration-color:var(--bt-line-2);text-underline-offset:3px}
-.btn[data-look=link]::after{content:"";position:absolute;top:50%;left:50%;width:max(100%,24px);height:max(100%,24px);transform:translate(-50%,-50%)}
+.btn[data-look=link]{height:auto;padding:0 2px;border-radius:4px;background:none;color:var(--bt-ink);font-size:13px;line-height:18px;text-decoration:underline;text-decoration-color:var(--bt-line-2);text-underline-offset:3px}
+:is(.opts label,.btn[data-look=link]){position:relative}
+:is(.opts label,.btn[data-look=link])::after{content:"";position:absolute;top:50%;left:50%;width:max(100%,28px);height:max(100%,28px);transform:translate(-50%,-50%)}
 .btn[data-look=link]:hover{background:var(--bt-hover)}
 .btn.danger{color:var(--bt-danger)}
 .btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
