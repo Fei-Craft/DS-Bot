@@ -1725,7 +1725,7 @@ export const Transcript = memo(function Transcript({
     if (!shouldAutoFillEarlier({
       messageJump: Boolean(messageJump),
       canAutoLoadEarlier,
-      deferringHead: deferHeadRef.current,
+      deferringHead: deferHeadRef.current || (!isRoom && dmVisibleRef.current.preparing),
       following: follow.current,
       isEmpty,
       scroller: scrollerRef.current,

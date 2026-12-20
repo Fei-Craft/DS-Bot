@@ -1436,3 +1436,51 @@ test('PR #3859 R8: Classic, Room, and non-virtualized DM preserve scroll positio
     await page.close()
   }
 })
+
+test('PR #3859 R13: preparing guards prevent premature EarlierParts latch and hidden deferHead auto-fill RPC', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longHistory = historyOf(60, 'text')
+  const earlierPage = {
+    items: Array.from({ length: 6 }, (_, idx) => ({
+      kind: 'user',
+      sessionId: 'part-0',
+      seq: idx + 1,
+      turn: idx + 1,
+      time: 1699990000000 + idx * 1000,
+      text: `Earlier part message ${idx + 1}`,
+    })),
+    btw: [],
+    cursor: null,
+    startedAt: 1699990000000,
+  }
+  // 1) Multi-part >48-row virtualized DM opened at tail must not latch earlierPartsMountedRef during preparing.
+  await page.evaluate((payload) => {
+    window.openChat('A', false, { parts: ['part-0'], earlier: payload })
+  }, earlierPage)
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, longHistory)
+  await page.waitForSelector('[data-bt-vspacer="top"]', { timeout: 10000 })
+  await page.waitForTimeout(250)
+  const part1 = await page.evaluate(() => ({
+    hasTopSpacer: Boolean(document.querySelector('[data-bt-vspacer="top"]')),
+    hasEarlier: Boolean(document.querySelector('.bt-earlier')),
+  }))
+  assert.equal(part1.hasTopSpacer, true, JSON.stringify(part1))
+  assert.equal(part1.hasEarlier, false, `virtualized DM must not mount EarlierParts while start > 0: ${JSON.stringify(part1)}`)
+
+  // 2) Hidden >48-row paginated DM kept hidden past 180ms must not advance deferHead and trigger loadEarlier on reveal.
+  const pagedHistory = historyOf(90, 'text')
+  const page2 = await fixture(t)
+  if (!page2) return
+  await page2.evaluate(() => window.openChat('B', false, { hidden: true }))
+  await page2.waitForFunction(() => typeof window.deliverPaged === 'function')
+  await page2.evaluate(([data, opts]) => window.deliverPaged(data, opts), [pagedHistory, { tail: 220, pageSize: 40 }])
+  await page2.waitForTimeout(350)
+  assert.equal(await page2.evaluate(() => window.pageCalls.length), 0, 'hidden seat must not page while hidden')
+  await page2.evaluate(() => window.setHidden(false))
+  await page2.waitForSelector('[data-bt-vspacer="top"]', { timeout: 10000 })
+  await page2.waitForTimeout(250)
+  assert.equal(await page2.evaluate(() => window.pageCalls.length), 0, 'reveal during preparing must not trigger spurious auto-fill loadEarlier')
+  await page2.close()
+})

@@ -2642,7 +2642,7 @@ export function SessionTranscript({
       setTailWindow({ sessionId, count: Infinity })
       return undefined
     }
-    if (!deferHead) return undefined
+    if (!deferHead || preparing) return undefined
     let cancelled = false
     let idleId = null
     let timerId = null
@@ -2672,7 +2672,7 @@ export function SessionTranscript({
       if (timerId !== null) clearTimeout(timerId)
       if (idleId !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
     }
-  }, [deferHead, hydrated, rawMountedCount, sessionId, mountedCount, totalCommitted])
+  }, [deferHead, preparing, hydrated, rawMountedCount, sessionId, mountedCount, totalCommitted])
   const { visibleCommitted, sliceSpeakers, slicePrevTime, slicePrevWasUser } = useMemo(() => {
     const start = virtualActive
       ? virtualLayout.start
@@ -2873,10 +2873,10 @@ export function SessionTranscript({
   // Wait until the opening snapshot lands (`log.header !== null`) before mounting EarlierParts
   // so we never issue wasted RPCs while loading or duplicate a snapshot's `part-start`.
   // Once mounted for this session, keep EarlierParts mounted so scrolling back down does not discard it.
-  if ((!virtualActive || virtualLayout.start === 0 || forceEarlierParts) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0) {
+  if (!preparing && !deferHead && (!virtualActive || virtualLayout.start === 0 || forceEarlierParts) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0) {
     earlierPartsMountedRef.current = sessionId
   }
-  const showTopEarlierParts = !deferHead && (!virtualActive || virtualLayout.start === 0 || forceEarlierParts || earlierPartsMountedRef.current === sessionId) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0
+  const showTopEarlierParts = !preparing && !deferHead && (!virtualActive || virtualLayout.start === 0 || forceEarlierParts || earlierPartsMountedRef.current === sessionId) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0
   const visibleRowCount = useMemo(() => {
     let count = 0
     for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
