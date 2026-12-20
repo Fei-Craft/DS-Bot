@@ -147,6 +147,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const [tour, setTour] = useState(() => (!leaving && !arrival?.page && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
+  const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
   tourRef.current = tour
@@ -169,9 +170,14 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
       return hostActions.openSettings(...route)
     }
     const same = asked => asked?.page === nextPage && (asked.id ?? null) === nextId
+    if (nextPage !== 'connectors' || !nextId) connectorStateRef.current.nav = null
+    if (nextPage !== 'connectors' || counted) connectorStateRef.current.scrollTop = null
     if (tourRef.current || same(routeRef.current)) {
       // Back to where the page already is: a change on its way elsewhere is dropped.
-      if (transition.busy() && !same(askedRef.current)) transition.cancel()
+      if (transition.busy() && !same(askedRef.current)) {
+        connectorStateRef.current.nav = null
+        transition.cancel()
+      }
       return apply()
     }
     // A second click on the way to the same page: the change under way brings it.
@@ -197,7 +203,12 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     setTour(null)
   }, [])
   // Closing Settings under a first walkthrough counts as having seen it.
-  const close = useCallback(() => { dismissTour(); closeWindow() }, [dismissTour, closeWindow])
+  const close = useCallback(() => {
+    connectorStateRef.current.nav = null
+    connectorStateRef.current.scrollTop = null
+    dismissTour()
+    closeWindow()
+  }, [dismissTour, closeWindow])
   useLayoutEffect(() => {
     if (!handleRef) return undefined
     handleRef.current = { dismissTour }
@@ -236,15 +247,23 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
 
   const extra = dshPages(dsh)
   const opened = settingsRoute({ page, id, roster, actions, dsh })
-  const { shown, section, bot, room, creatingBot, provider: providerRoute, engine: enginePlugins, depth } = opened
+  const { shown, section, bot, room, creatingBot, provider: providerRoute, connector: connectorRoute, connectorEntry, engine: enginePlugins, depth } = opened
+  const connectorAppId = connectorRoute?.startsWith('app:') ? connectorRoute.slice(4) : null
   const isDiagRoute = opened.diagnostics !== null
   const diagSubTarget = opened.diagnostics
   const activeGroup = section ? null : groups.find(group => group.pages.some(([key]) => key === shown)) ?? groups[0]
   const usageFocus = shown === 'usage' && id ? id : null
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const connectorLabel = connectorRoute === 'connected'
+    ? t('Connected')
+    : connectorRoute === 'custom'
+      ? t('Other MCP server')
+      : connectorAppId === 'mail'
+        ? t('Mailbox')
+        : connectorEntry?.name ?? null
+  const label = section ? section.label : creatingBot ? t('New Bot') : connectorLabel ?? (enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label))
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
-  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
+  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : connectorRoute ? t('Back to Connectors') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => {
     pendingSettingRef.current = null
     clearSearchHighlight()
@@ -309,7 +328,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   // its own entrance and its data across its own levels, so they share one page.
   const pageKey = parts
     ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
   // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
   const anchored = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
@@ -334,6 +353,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   useEffect(() => {
     if (leaving) {
       pendingSettingRef.current = null
+      connectorStateRef.current.nav = null
+      connectorStateRef.current.scrollTop = null
       clearSearchHighlight()
     }
   }, [leaving, clearSearchHighlight])
@@ -453,7 +474,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     const box = scrollRef.current
     const target = box?.querySelector?.(`[data-part="${key}"]`)
     if (!box || !target) return
-    const top = key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+    const saved = key === 'connectors' && !smooth ? connectorStateRef.current.scrollTop : null
+    const top = typeof saved === 'number'
+      ? saved
+      : key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
     box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' })
   }
   const diagOpenToken = isDiagRoute ? jump + 1 : 0
@@ -592,7 +616,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
       scrollToPart(shown, false)
     }
     const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(settle) : 0
-    const later = setTimeout(settle, 420)
+    const later = setTimeout(() => {
+      settle()
+      if (typeof ResizeObserver !== 'function' && shown === 'connectors') connectorStateRef.current.scrollTop = null
+    }, 420)
     // Lazy sibling sections above the target part may resolve after 420 ms and grow;
     // keep re-anchoring until the user takes over scrolling or the settle window ends.
     let observer = null
@@ -608,6 +635,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
         observer?.disconnect()
         observer = null
         pendingAdvancedScroll.current = false
+        connectorStateRef.current.scrollTop = null
       }, 3000)
     }
     return () => {
@@ -629,11 +657,13 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     userScrolled.current = true
     pendingAdvancedScroll.current = false
     pendingSettingRef.current = null
+    if (!connectorRoute) connectorStateRef.current.scrollTop = null
     heading.current = null
   }
   const goPart = (key) => {
     if (tourRef.current) dismissTour()
     pendingSettingRef.current = null
+    connectorStateRef.current.scrollTop = null
     clearSearchHighlight()
     if (tabbed) {
       userScrolled.current = false
@@ -750,7 +780,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, startTour: () => startTour('full'),
+    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }
@@ -828,7 +858,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
       h('div', { ref: mainRef, className: 'bt-settings-main', inert: covered },
         h('div', { className: 'bt-settings-head', 'data-parts': domainPages ? '' : undefined },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
-          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
+          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
             dsh && shown === 'general' ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {

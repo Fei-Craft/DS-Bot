@@ -1188,6 +1188,8 @@ export const KO = {
   'Settings pages': '설정 페이지',
   'Advanced settings': '고급 설정',
   'Back to models': '모델로 돌아가기',
+  'Back to Connectors': '커넥터로 돌아가기',
+  'Not connected': '연결되지 않음',
   'Open Plugins': '플러그인 열기',
   'Open settings': '설정 열기',
   'Open settings file': '설정 파일 열기',
@@ -1772,6 +1774,7 @@ export const KO = {
   'New browser tab': '새 브라우저 탭',
   Terminal: '터미널',
   Files: '파일 트리',
+  'Start page': '시작 페이지',
   'Close side chat': '사이드 채팅 닫기',
   'Delete side chat': '사이드 채팅 삭제',
   'Ask without interrupting': '현재 작업을 방해하지 않고 질문하기',
@@ -3945,6 +3948,12 @@ export const KO = {
   "Title": "제목",
   "Owner": "담당자",
   "Plugin": "플러그인",
+  "Items": "항목",
+  "Previous": "이전",
+  "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+  "Preparing card…": "카드 준비 중…",
+  "Loading card…": "카드 불러오는 중…",
+  "Search plugins": "플러그인 검색",
 }
 
 export const HOST_ERRORS_KO = [
