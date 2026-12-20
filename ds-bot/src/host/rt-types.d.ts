@@ -216,7 +216,7 @@ export interface HostRuntime {
   canBackgroundView: any
   /** @owner src/host/approvals.js */
   cancelApprovalReviews: any
-  /** @owner src/host/approvals.js */
+  /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
   cancelApprovals: any
   /** @owner src/host/models.js */
   cancelEffortReplay: any
@@ -1154,8 +1154,6 @@ export interface HostRuntime {
   onBotDelete: any
   /** @owner src/host/roster.js */
   onBotUpdate: any
-  /** @owner src/host/approvals.js */
-  onCancelApprovals: any
   /** @owner src/host/store.js */
   onCardClosed: any
   /** @owner src/host/store.js */

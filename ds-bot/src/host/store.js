@@ -1849,6 +1849,10 @@ export function install(rt) {
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
+    // Subscribers (secret-request & approval cancellation) receive explicit
+    // `room`, `botId`, `sessionId`, and `allSessionIds` after `groupOwners`
+    // removal, so they do not depend on live `groupOwners` lookup (unlike
+    // `dropGroupSession`'s `phase: 'before'` waiters).
     emitListeners(groupSessionRetiredListeners, 'group-session-retired', { room, botId, sessionId, segIds, allSessionIds })
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
   }

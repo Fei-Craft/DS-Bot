@@ -17,9 +17,11 @@ export const UPLOAD_BODY_LIMIT = 32 * 1024 * 1024 // 32 MiB
 // Base64 expands raw bytes by 4/3; allow enough JSON headroom for 32 MiB of
 // decoded attachments plus message metadata while still bounding raw requests.
 export const MULTIMODAL_JSON_BODY_LIMIT = Math.ceil((UPLOAD_BODY_LIMIT * 4) / 3) + JSON_BODY_LIMIT
-// Aggregate in-flight request body memory cap per runtime instance so many
-// parallel multimodal requests cannot amplify heap usage unboundedly without
-// leaking budget state across concurrent runtimes.
+// Aggregate in-flight request body memory cap enforced per runtime instance by
+// default so concurrent runtimes and parallel tests cannot exhaust each other's
+// 128 MiB quota. Note: hosting N runtimes in a single process scales the
+// aggregate in-flight body ceiling to N * INFLIGHT_BODY_BYTES_LIMIT unless
+// callers pass a shared `createBodyBudget()` instance via `createApiRoutes(rt, { bodyBudget })`.
 export const INFLIGHT_BODY_BYTES_LIMIT = 128 * 1024 * 1024 // 128 MiB
 // Tracks budgets that currently hold >0 in-flight bytes; entries are removed as
 // soon as they settle back to 0 so disposed/idle runtimes retain no references.

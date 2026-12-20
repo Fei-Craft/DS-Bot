@@ -265,35 +265,38 @@ test('store.js lifecycle registries enforce deterministic order, error isolation
   assert.deepEqual(events, [])
 })
 
-test('approvals.js onCancelApprovals dispatches in order, isolates errors, and unsubscribes on teardown', () => {
+test('approvals.js delegates group session drop/retire through rt.cancelApprovals and unsubscribes on teardown', () => {
   const ctx = fakeContext()
-  const warnings = []
+  const dropListeners = new Set()
+  const retireListeners = new Set()
   const rt = {
     ctx,
-    warn(...args) { warnings.push(args) },
+    warn() {},
     botOf: () => undefined,
     selfOf: id => id,
     notifyCardClosed() {},
-    onGroupSessionDropped: () => () => {},
-    onGroupSessionRetired: () => () => {},
+    onGroupSessionDropped: (fn) => { dropListeners.add(fn); return () => dropListeners.delete(fn) },
+    onGroupSessionRetired: (fn) => { retireListeners.add(fn); return () => retireListeners.delete(fn) },
   }
   approvals.install(rt)
 
+  // Wrap rt.cancelApprovals (mirrors computer/index.js or #4298 registerApprovalSource)
+  const baseCancel = rt.cancelApprovals
   const seen = []
-  const off1 = rt.onCancelApprovals((sid, reason) => { seen.push(`a:${sid}:${reason}`) })
-  rt.onCancelApprovals(() => { throw new Error('boom') })
-  rt.onCancelApprovals((sid, reason) => { seen.push(`b:${sid}:${reason}`) })
+  rt.cancelApprovals = (sid, turnOrOptions) => {
+    const base = baseCancel(sid, turnOrOptions)
+    seen.push(`wrapped:${sid}`)
+    return base
+  }
 
-  rt.cancelApprovals('s1', 'stopped')
-  assert.deepEqual(seen, ['a:s1:stopped', 'b:s1:stopped'])
-  assert.equal(warnings.length, 1)
+  for (const fn of dropListeners) fn({ phase: 'before', sessionId: 's-before' })
+  for (const fn of dropListeners) fn({ phase: 'after', sessionId: 's-drop' })
+  for (const fn of retireListeners) fn({ sessionId: 's-retire' })
+  assert.deepEqual(seen, ['wrapped:s-drop', 'wrapped:s-retire'])
 
-  off1()
-  seen.length = 0
-  rt.cancelApprovals('s2', 'deleted')
-  assert.deepEqual(seen, ['b:s2:deleted'])
-
-  return ctx.dispose()
+  ctx.dispose()
+  assert.equal(dropListeners.size, 0)
+  assert.equal(retireListeners.size, 0)
 })
 
 test('cache-prefix createPrefixTracker isolates concurrent runtimes and clears state on dispose', () => {

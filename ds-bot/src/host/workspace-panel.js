@@ -55,6 +55,10 @@ const MAX_ARCHIVE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_SQLITE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_OUTPUT_BYTES = 24 * 1024 * 1024
+// Concurrent headless LibreOffice conversion cap enforced per runtime instance
+// (via `officeConversionState` in `install(rt)`) for multi-runtime and parallel
+// test isolation. Note: hosting N runtimes in one process allows up to
+// `N * MAX_OFFICE_CONVERSIONS` concurrent LibreOffice conversions.
 const MAX_OFFICE_CONVERSIONS = 2
 const MAX_MEDIA_TOKENS = 64
 const MEDIA_TOKEN_TTL_MS = 30 * 60_000
@@ -1681,6 +1685,7 @@ export function install(rt, hooks = {}) {
   let reservedSlots = 0
   let disposed = false
   let orphanWatchTimer = null
+  // Per-runtime LibreOffice concurrency counter (see `MAX_OFFICE_CONVERSIONS`).
   const officeConversionState = { active: 0 }
 
   const rootKeyOf = (root) => {

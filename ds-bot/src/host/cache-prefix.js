@@ -2,6 +2,9 @@
 // and tail calibration, and session-scoped system-prompt pinning.
 import { createHash } from 'node:crypto'
 
+// Intentionally module-level: weakly keyed by transient compaction `options`
+// object references, so entries are garbage-collected automatically with no
+// cross-runtime state leakage or retention risk.
 const prefixReusableCompactions = new WeakSet()
 
 // A prefix used within the last 5 minutes counts as warm on every route. Past
