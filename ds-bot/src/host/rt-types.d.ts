@@ -372,6 +372,8 @@ export interface HostRuntime {
   closeLocalAgentSession: any
   /** @owner src/host/handoffs.js */
   closeWork: any
+  /** @owner src/host/handoffs.js */
+  closeWorkAsync: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthEndpoint: any
   /** @owner src/host/cloud-auth.js */
@@ -384,6 +386,8 @@ export interface HostRuntime {
   codeModeFor: any
   /** @owner src/host/bot-tasks.js */
   collectReissuedSourceIds: any
+  /** @owner src/host/handoffs.js */
+  commitStagedResultFile: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -486,6 +490,8 @@ export interface HostRuntime {
   diagnostics: any
   /** @owner src/host/schedules.js */
   discardGroupSchedule: any
+  /** @owner src/host/handoffs.js */
+  discardStagedResultFile: any
   /** @owner src/host/providers.js */
   discoverModels: any
   /** @owner src/host/turns.js */
@@ -940,6 +946,8 @@ export interface HostRuntime {
   jobEndpoint: any
   /** @owner src/host/groups.js */
   keepGroupLine: any
+  /** @owner src/host/handoffs.js */
+  keepResultAsync: any
   /** @owner src/host/handoffs.js */
   keepResultFile: any
   /** @owner src/host/roster.js */

@@ -1349,6 +1349,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases, bodyBud
         }
       }
 
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+
       if (dedupeKey !== '') {
         const prior = rt.ledger.records(book).find(r => r?.recordKind === 'event' && r.dedupeKey === dedupeKey)
         if (prior !== undefined) {
