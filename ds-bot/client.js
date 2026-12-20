@@ -65121,12 +65121,14 @@ function createStreamingHtmlDocument(options) {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "<\/script>",
     capture,
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
     '"></div><script>',
     streamRuntime(options.nonce, hostNonce),
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "<\/script>"
   ].join("");
 }
@@ -65141,6 +65143,7 @@ function createStaticStreamingHtmlDocument() {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "<\/script>",
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
@@ -65152,6 +65155,7 @@ function createStaticStreamingHtmlDocument() {
     "if(!__dvNonce||!__dvHostNonce)return;",
     captureCode,
     streamRuntime("__dvNonce", "__dvHostNonce", true),
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "})();<\/script>"
   ].join("");
 }

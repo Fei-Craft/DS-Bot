@@ -349,13 +349,14 @@ export function createMcpHandler({ auth, service }) {
       if (!principal.hasScope('read')) throw httpError(403, 'api/scope-required', 'Waiting requires read access')
       const timeout = Math.min(50, Math.max(0, Number(args.timeout ?? 50) || 0)) * 1000
       const deadline = Date.now() + timeout
+      const isTerminalStatus = (status) => ['completed', 'failed', 'stopped', 'waiting_human'].includes(status)
       let run
       do {
         if (signal?.aborted) throw httpError(499, 'api/client-closed', 'Client closed request')
         await auth?.reloadTokensAsync?.()
         assertPrincipalCurrent(principal)
         run = service.getRun(principal, runId)
-        if (['completed', 'failed', 'stopped', 'waiting_human'].includes(run.status) || Date.now() >= deadline) break
+        if (isTerminalStatus(run.status) || Date.now() >= deadline) break
         await new Promise((resolve) => {
           let settled = false
           const wake = () => {
@@ -374,7 +375,7 @@ export function createMcpHandler({ auth, service }) {
           timer.unref?.()
           if (principal.isCurrent?.() === false) wake()
         })
-      } while (run && ['queued', 'running'].includes(run.status))
+      } while (!isTerminalStatus(run.status))
       audit.runId = runId
       return toolOk({
         done: ['completed', 'failed', 'stopped'].includes(run.status),

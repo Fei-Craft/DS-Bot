@@ -14,13 +14,15 @@ function createStreamingHtmlDocument(options) {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
-    "</script>",
+    // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
+    "<\/script>",
     capture,
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
     '"></div><script>',
     streamRuntime(options.nonce, hostNonce),
-    "</script>"
+    // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
+    "<\/script>"
   ].join("");
 }
 function createStaticStreamingHtmlDocument() {
@@ -34,7 +36,8 @@ function createStaticStreamingHtmlDocument() {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
-    "</script>",
+    // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
+    "<\/script>",
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
     '"></div><script>(function(){',
@@ -45,7 +48,8 @@ function createStaticStreamingHtmlDocument() {
     'if(!__dvNonce||!__dvHostNonce)return;',
     captureCode,
     streamRuntime("__dvNonce", "__dvHostNonce", true),
-    "})();</script>"
+    // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
+    "})();<\/script>"
   ].join("");
 }
 function streamRuntime(nonce, hostNonce, rawNonceExpr = false) {

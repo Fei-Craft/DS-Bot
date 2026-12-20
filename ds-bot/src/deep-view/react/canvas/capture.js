@@ -262,8 +262,10 @@ function createCaptureScript(nonce, options) {
   const hostNonce = options?.hostNonce ?? nonce;
   const code = createCaptureCode(nonce, { sizing, themeDeclarations, hostNonce });
   const splitAt = code.indexOf("(function(nonce,requestEvent,responseEvent,themeEvent,initTheme,hostNonce){");
-  if (splitAt === -1) return `<script>${code}</script>`;
-  return `<script>${code.slice(0, splitAt)}</script><script>${code.slice(splitAt)}</script>`;
+  // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
+  if (splitAt === -1) return `<script>${code}<\/script>`;
+  // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
+  return `<script>${code.slice(0, splitAt)}<\/script><script>${code.slice(splitAt)}<\/script>`;
 }
 function canvasErrorReportOf(data, nonce) {
   if (!isRecord(data) || data.type !== CANVAS_ERROR_EVENT || data.nonce !== nonce) return void 0;
