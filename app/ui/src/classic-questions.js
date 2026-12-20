@@ -133,7 +133,7 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
   const questions = (Array.isArray(entry?.questions) ? entry.questions : [])
     .filter(item => item !== null && typeof item === 'object')
   const stableKey = questionProgressKey(entry)
-  const [minimized, setMinimized] = useState(false)
+  const [minimized, setMinimized] = useState(() => Boolean(readStoredProgress(stableKey, questions).minimized))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const isTimed = entry.mode === 'blocking' && (entry.timed === true || Number.isFinite(entry.deadlineAt))
@@ -164,13 +164,6 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
       lastHostHeldRef.current = entry.held === true
     },
   })
-
-  // Sync initial minimized state from stored progress on first mount.
-  const initMinimizedRef = useRef(false)
-  if (!initMinimizedRef.current) {
-    initMinimizedRef.current = true
-    if (stepper.initial?.minimized && !minimized) setMinimized(true)
-  }
 
   const { stateKey: progressKey, index: safeIndex, total, step: question, draft, drafts, visited, setIndex } = stepper
 

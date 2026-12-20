@@ -567,7 +567,8 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-accent-ink)}
 .bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
-.bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger);font-size:13px;line-height:18px;font-weight:500}
+.bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
+.bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}
 .bt-q-confirm-ico{flex:none;display:inline-flex;align-items:center;justify-content:center}
 .bt-q-confirm-ico svg{width:16px;height:16px}
 .bt-q-confirm-text{min-width:0;overflow-wrap:anywhere}
