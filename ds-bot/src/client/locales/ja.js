@@ -1748,6 +1748,7 @@ export const JA = {
   "New browser tab": "新しいブラウザタブ",
   "Terminal": "ターミナル",
   "Files": "ファイル",
+  "Start page": "スタートページ",
   "Close side chat": "サイドチャットを閉じる",
   "Delete side chat": "サイドチャットを削除",
   "Ask without interrupting": "現在の作業を止めずに質問する",
@@ -3914,6 +3915,13 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
+  "Items": "項目",
+  "Previous": "前へ",
+  "The interface could not be shown": "インターフェースを表示できませんでした",
+  "Preparing card…": "カードを準備中…",
+  "Loading card…": "カードを読み込み中…",
+  "Search plugins": "プラグインを検索",
 }
 
 export const HOST_ERRORS_JA = [

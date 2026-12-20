@@ -168,6 +168,8 @@ export interface HostRuntime {
   blockTasks: any
   /** @owner src/host/roster.js */
   bootstrap: any
+  /** @owner src/host/memory.js */
+  botMemoryEntryCount: any
   /** @owner src/host/store.js */
   botOf: any
   /** @owner src/host/roster.js */
@@ -1148,6 +1150,8 @@ export interface HostRuntime {
   onApproval: any
   /** @owner src/host/roster.js */
   onBotDelete: any
+  /** @owner src/host/roster.js */
+  onBotUpdate: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
@@ -1366,6 +1370,8 @@ export interface HostRuntime {
   reconcileWedgedRoomWorks: any
   /** @owner src/host/handoffs.js */
   recordPairExchange: any
+  /** @owner src/host/bot-tasks.js */
+  recordSendAttempt: any
   /** @owner src/host/usage.js */
   recordUsage: any
   /** @owner src/host/handoffs.js */
