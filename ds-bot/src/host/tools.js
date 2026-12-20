@@ -22,7 +22,7 @@ import {
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
-import { splitProfileRoute } from './local-agents/engines.js'
+import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -34,6 +34,7 @@ import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
+import { mergeCapabilityLibrary } from './catalog-skills.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -348,13 +349,48 @@ export function install(rt) {
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
       const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
-      return [
+      const lines = [
         'Bots:',
         ...bots.map(bot => botLine(bot, self, byName)),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
-      ].join('\n')
+      ]
+      if (rt.isMain(self) && !args.bot && !args.group && (state.sections ?? []).length > 0) {
+        const counts = rt.sectionEntryCounts?.() ?? new Map()
+        lines.push('', 'Sidebar sections:')
+        for (const section of state.sections ?? []) {
+          const count = counts.get(section.id) ?? 0
+          lines.push(`- "${section.name}" [${section.id}] — ${count} ${count === 1 ? 'entry' : 'entries'}${count === 0 ? ' (empty)' : ''}`)
+        }
+      }
+      return lines.join('\n')
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_section',
+    description: 'Main Bot only. Delete one empty sidebar section by its exact id from the Sidebar sections list in list_bots. It never moves or deletes entries; use the sidebar menu to ungroup a section that still has entries.',
+    parameters: {
+      section_id: { type: 'string', required: true, description: 'Exact section id in brackets after its name in the Sidebar sections list' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete sidebar sections.'
+      try {
+        const deleted = await rt.deleteEmptySection(args.section_id, { actorId: self })
+        return `Deleted empty sidebar section "${deleted.name}" [${deleted.id}].`
+      } catch (error) {
+        if (error?.code === 'SECTION_UNKNOWN') return error.message
+        if (error?.code === 'SECTION_FORBIDDEN') return error.message
+        if (error?.code === 'SECTION_NOT_EMPTY') {
+          const count = error.count ?? rt.sectionEntryCounts?.().get(args.section_id) ?? 0
+          return `Not deleted: section [${args.section_id}] still has ${count} ${count === 1 ? 'entry' : 'entries'}. Move its entries out first, or use the sidebar menu's Ungroup section to dissolve it.`
+        }
+        throw error
+      }
     },
   }))
 
@@ -1443,7 +1479,7 @@ export function install(rt) {
     parameters: {
       name: { type: 'string', required: true, description: 'Short display name, e.g. "Researcher" or "Editor"' },
       role: { type: 'string', required: true, description: `Short role label shown under the name; at most ${ROLE_MAX} characters` },
-      instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and how it should work' },
+      instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and its unique boundaries; keep concise and do not repeat project rules already in AGENTS.md' },
       brief: { type: 'string', description: 'Why the user wants it, passed to the new Bot as its first context' },
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
@@ -1479,7 +1515,7 @@ export function install(rt) {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
       role: { type: 'string', description: `New role label; at most ${ROLE_MAX} characters` },
-      instructions: { type: 'string', description: 'Replacement instructions' },
+      instructions: { type: 'string', description: 'Replacement instructions; keep concise and focused on role boundaries instead of duplicating project rules in AGENTS.md' },
       color: { type: 'string', description: `One of ${[...COLORS, ...EXTRA_COLORS].join(', ')}` },
       avatar: { ...AVATAR_PARAM, description: `${AVATAR_PARAM.description} An empty string removes the photo and shows the Bot's character again.` },
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between DS Bot models and a local agent CLI, or between two CLIs, in its settings.' },
@@ -1511,12 +1547,42 @@ export function install(rt) {
         if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, botId: bot.id, who: { en: bot.name, zh: ` ${bot.name} ` } })
         const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
         if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
+        const roleBefore = bot.role
+        const instructionsBefore = bot.instructions
+        const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
         const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
-        if (!moving) return `Updated ${next.name}.${extras}`
+        let hygieneNote = ''
+        if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {
+          const canSeeMem = next.id === caller.id || next.private !== true
+          const memCount = canSeeMem && typeof rt.botMemoryEntryCount === 'function'
+            ? await rt.botMemoryEntryCount(next.id).catch(() => 0)
+            : 0
+          const library = mergeCapabilityLibrary(state.capabilities?.items)
+          const skillNames = new Set()
+          for (const capName of [...(next.capabilities ?? []), ...(next.packs ?? [])]) {
+            const item = Object.hasOwn(library, capName) ? library[capName] : undefined
+            if (!item) continue
+            if (item.kind === 'skill') skillNames.add(capName)
+            else if (item.kind === 'pack') {
+              for (const childName of item.items ?? []) {
+                const child = Object.hasOwn(library, childName) ? library[childName] : undefined
+                if (child?.kind === 'skill') skillNames.add(childName)
+              }
+            }
+          }
+          const skillCount = skillNames.size
+          const hints = []
+          if (memCount > 0) hints.push(`${memCount} saved memory ${memCount === 1 ? 'entry' : 'entries'}`)
+          if (skillCount > 0) hints.push(`${skillCount} attached ${skillCount === 1 ? 'skill' : 'skills'}`)
+          if (hints.length > 0) {
+            hygieneNote = ` Note: ${next.name} still has ${hints.join(' and ')} from before this change; review or detach any that no longer fit.`
+          }
+        }
+        if (!moving) return `Updated ${next.name}.${extras}${hygieneNote}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}` : `Updated ${next.name}. It now works in ${folder}.${extras}`
+        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${extras}${hygieneNote}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }
@@ -4482,9 +4548,10 @@ export function install(rt) {
         if (!rt.botOf(self)) return `Only Bots on the team can use ${name}.`
         try {
           const result = await rt.changeCapabilityAttachment(endpoint, args, self)
-          const attached = rt.own(state.capabilities.items, args.name)
+          const library = mergeCapabilityLibrary(state.capabilities?.items)
+          const attached = Object.hasOwn(library, args.name) ? library[args.name] : undefined
           const members = attached?.kind === 'pack'
-            ? (attached.items ?? []).map(child => rt.own(state.capabilities.items, child)).filter(Boolean)
+            ? (attached.items ?? []).map(child => (Object.hasOwn(library, child) ? library[child] : undefined)).filter(Boolean)
             : attached ? [attached] : []
           const approvals = members
             .filter(item => item.kind === 'mcp' && item.transport === 'stdio' && item.approved !== true)
@@ -4514,7 +4581,17 @@ export function install(rt) {
               : ''
             return `Detached ${args.name} ${whom}. Changes apply from ${result.bot}'s next message.${inheritedMounted}${inheritedCatalog}`
           }
-          return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${approvals}`
+          const targetBot = args.bot ? rt.findBot(args.bot) : rt.botOf(self)
+          const hasSkillMember = members.some(item => item.kind === 'skill')
+          const localProvider = splitRef(targetBot?.model || targetBot?.appliedModel)?.provider
+          const isLocalTarget = targetBot !== undefined && (
+            rt.localAgentOf?.(targetBot) !== undefined
+            || (localProvider !== undefined && (rt.isLocalAgentRoute?.(localProvider) === true || isLocalAgentRoute(localProvider)))
+          )
+          const localSkillNote = hasSkillMember && isLocalTarget
+            ? ` Note: ${result.bot} runs on a local agent CLI, which does not load DS Bot runtime skills; keep project rules in AGENTS.md or the CLI's native skills instead.`
+            : ''
+          return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${approvals}${localSkillNote}`
         } catch (error) { return error.message }
       },
     }))

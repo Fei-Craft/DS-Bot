@@ -168,6 +168,8 @@ export interface HostRuntime {
   blockTasks: any
   /** @owner src/host/roster.js */
   bootstrap: any
+  /** @owner src/host/memory.js */
+  botMemoryEntryCount: any
   /** @owner src/host/store.js */
   botOf: any
   /** @owner src/host/roster.js */
@@ -450,6 +452,8 @@ export interface HostRuntime {
   defaultTeamFolder: any
   /** @owner src/host/roster.js */
   deleteBot: any
+  /** @owner src/host/roster.js */
+  deleteEmptySection: any
   /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
@@ -1042,6 +1046,8 @@ export interface HostRuntime {
   markWorkDeliveredPairs: any
   /** @owner src/host/handoffs.js */
   markWorkWorked: any
+  /** @owner src/host/mcp-calls.js */
+  mcpCalls: any
   /** @owner src/host/memory.js */
   memoryAdd: any
   /** @owner src/host/memory.js */
@@ -1144,6 +1150,8 @@ export interface HostRuntime {
   onApproval: any
   /** @owner src/host/roster.js */
   onBotDelete: any
+  /** @owner src/host/roster.js */
+  onBotUpdate: any
   /** @owner src/host/capabilities.js */
   onCapabilityDelete: any
   /** @owner src/host/inbox.js */
@@ -1632,6 +1640,8 @@ export interface HostRuntime {
   secretsView: any
   /** @owner src/host/secrets.js */
   secretValue: any
+  /** @owner src/host/roster.js */
+  sectionEntryCounts: any
   /** @owner src/host/dsh-adapter.js */
   seedAdoptedLiveTurnEvidence: any
   /** @owner src/host/models.js */

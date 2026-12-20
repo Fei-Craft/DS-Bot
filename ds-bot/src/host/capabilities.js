@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
+import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
+export { mergeCapabilityLibrary }
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
@@ -70,18 +71,6 @@ export function expandCapabilityNames(capabilities, library) {
     }
   }
   return expanded
-}
-
-// Saved items shadow a built-in of the same name, so an older saved capability keeps working;
-// a built-in pack then leaves that name out instead of loading the saved item in its place.
-export function mergeCapabilityLibrary(savedItems) {
-  const saved = savedItems ?? {}
-  const merged = { ...BUILTIN_CAPABILITIES, ...saved }
-  for (const item of Object.values(BUILTIN_CAPABILITIES)) {
-    if (item.kind !== 'pack' || Object.hasOwn(saved, item.name) || !item.items.some(child => Object.hasOwn(saved, child))) continue
-    merged[item.name] = { ...item, items: item.items.filter(child => !Object.hasOwn(saved, child)) }
-  }
-  return merged
 }
 
 // The edit-permission rules as pure functions so `editCheck` inside `install` and the
