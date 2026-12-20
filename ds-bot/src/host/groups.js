@@ -9358,13 +9358,23 @@ export function install(rt) {
           const agent = await rt.resolveAgent(sessionId)
           if (isSameTargetTurn()) {
             const info = rt.live.get(sessionId)?.info
+            // An early write that fails (a busy database, a refused write lease) must not keep the
+            // turn running: `agent.cancel` below and the late sweep after it still have to run, and
+            // a work left unwritten here is picked up by that sweep. Each write warns on its own.
+            const recordEarlyStop = (workId) => {
+              try {
+                writableDb()?.stopWork(workId, { reason: stoppedBy(by), by })
+              } catch (error) {
+                rt.warn('ds-bot: recording the stop of work %s in %s failed: %s', workId, room.name, error)
+              }
+            }
             if (
               !wake
               && info?.role === 'ask_back'
               && info.coordWorkId !== undefined
               && (scope === undefined || targetWorkIds.has(info.coordWorkId))
             ) {
-              writableDb()?.stopWork(info.coordWorkId, { reason: stoppedBy(by), by })
+              recordEarlyStop(info.coordWorkId)
             }
             // Record the stop before the cancel: `agent.cancel` dispatches `turn/end` (aborted) and
             // the adapter settles the work across the awaits below, so a work still running when we
@@ -9372,12 +9382,13 @@ export function install(rt) {
             // before the cancel; a waking stop runs `exitMemberRoomCalls` below, which settles these
             // works itself and wakes the caller with the sibling results.
             if (!wake) {
-              const early = writableDb()
-              if (early !== null) {
+              try {
                 for (const work of listActiveRoomWorks(room.id, { botId })) {
                   if (scope !== undefined && !targetWorkIds.has(work.workId)) continue
-                  early.stopWork(work.workId, { reason: stoppedBy(by), by })
+                  recordEarlyStop(work.workId)
                 }
+              } catch (error) {
+                rt.warn('ds-bot: listing the work to stop in %s failed: %s', room.name, error)
               }
             }
             const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)

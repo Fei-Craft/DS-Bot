@@ -163,6 +163,112 @@ test('a call work stopped by a Bot keeps the attribution and still wakes the cal
   assert.match(carried, /WRITER-PART/, 'the sibling result still reaches the caller')
 })
 
+// #2988 review: the early writes run before `agent.cancel`; a busy database must not swallow the
+// cancel. The turn is still cancelled, the failed write is reported, and the late sweep stops the
+// work the early write missed.
+test('a failed early stop write still cancels the turn and the late sweep stops the work (#2987)', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', goalStart, 'ga')
+  const work = unrelatedWork(host)
+  host.rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: '整理发布说明', wake: true })
+  host.emit('gb', 'turn/start', { turn: 1 })
+  assert.notEqual(host.rt.live.get('gb')?.turn, undefined, 'the turn is live')
+  const warnings = []
+  const warn = host.rt.warn
+  host.rt.warn = (...args) => { warnings.push(args.join(' ')); warn?.(...args) }
+
+  // The first write fails like a locked coordination database; the next one goes through.
+  const db = host.rt.coordDb
+  const stopWork = db.stopWork
+  let failed = 0
+  db.stopWork = function (...args) {
+    if (failed === 0) {
+      failed += 1
+      throw new Error('database is locked')
+    }
+    return stopWork.apply(this, args)
+  }
+  t.after(() => { db.stopWork = stopWork })
+
+  const stopped = await host.rt.stopMemberWork('r1', 'b', { wake: false, by: 'a' })
+
+  assert.equal(stopped, true, 'the member stop still completes')
+  assert.deepEqual(host.agentOf('gb').cancelled, [{ kind: 'user' }], 'the running turn is cancelled despite the failed write')
+  const after = host.rt.coordDb.getWork(work.workId)
+  assert.equal(after.status, 'stopped', 'the late sweep stops the work the early write missed')
+  assert.equal(after.error?.message, 'Stopped by Chief')
+  assert.equal(after.error?.by, 'a')
+  assert.ok(warnings.some(line => /recording the stop of work/.test(line) && /database is locked/.test(line)), 'the failed write is reported')
+})
+
+// The same for the ask_back write that runs ahead of the loop.
+test('a failed ask_back stop write still cancels the turn and the late sweep stops the work (#2987)', async (t) => {
+  const host = await start(t)
+  const work = unrelatedWork(host)
+  host.rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: '整理发布说明', wake: true })
+  host.rt.live.set('gb', { turn: 1, info: { role: 'ask_back', coordWorkId: work.workId } })
+  const warnings = []
+  const warn = host.rt.warn
+  host.rt.warn = (...args) => { warnings.push(args.join(' ')); warn?.(...args) }
+
+  const db = host.rt.coordDb
+  const stopWork = db.stopWork
+  let failed = 0
+  db.stopWork = function (...args) {
+    if (failed === 0) {
+      failed += 1
+      throw new Error('write fence refused')
+    }
+    return stopWork.apply(this, args)
+  }
+  t.after(() => { db.stopWork = stopWork })
+
+  const stopped = await host.rt.stopMemberWork('r1', 'b', { wake: false, by: 'a' })
+
+  assert.equal(stopped, true, 'the member stop still completes')
+  assert.deepEqual(host.agentOf('gb').cancelled, [{ kind: 'user' }], 'the ask_back turn is cancelled despite the failed write')
+  const after = host.rt.coordDb.getWork(work.workId)
+  assert.equal(after.status, 'stopped', 'the work is stopped by the sweep that follows')
+  assert.equal(after.error?.message, 'Stopped by Chief')
+  assert.equal(after.error?.by, 'a')
+  assert.ok(warnings.some(line => /recording the stop of work/.test(line) && /write fence refused/.test(line)), 'the failed write is reported')
+})
+
+// The review's own scenario: a Bot stops the group goal while Writer is running and the database
+// refuses the early write. The turn is still cancelled and the work still ends with the Bot named.
+test('a goal stop still cancels a running turn when the early write fails (#2987)', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', goalStart, 'ga')
+  const work = unrelatedWork(host)
+  host.rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: '整理发布说明', wake: true })
+  host.emit('gb', 'turn/start', { turn: 1 })
+  const warnings = []
+  const warn = host.rt.warn
+  host.rt.warn = (...args) => { warnings.push(args.join(' ')); warn?.(...args) }
+
+  const db = host.rt.coordDb
+  const stopWork = db.stopWork
+  let failed = 0
+  db.stopWork = function (...args) {
+    if (failed === 0) {
+      failed += 1
+      throw new Error('database is locked')
+    }
+    return stopWork.apply(this, args)
+  }
+  t.after(() => { db.stopWork = stopWork })
+
+  await host.tool('group_goal', { group: 'Ops', action: 'stop', reason: '方向变了' }, 'a')
+
+  assert.equal(host.rt.state.rooms.r1.goal.status, 'stopped')
+  assert.deepEqual(host.agentOf('gb').cancelled, [{ kind: 'user' }], 'Writer\'s running turn is cancelled')
+  const after = host.rt.coordDb.getWork(work.workId)
+  assert.equal(after.status, 'stopped', 'the work is stopped')
+  assert.equal(after.error?.message, 'Stopped by Chief', 'and still names the Bot that stopped it')
+  assert.equal(after.error?.by, 'a')
+  assert.ok(warnings.some(line => /recording the stop of work/.test(line) && /database is locked/.test(line)), 'the failed write is reported')
+})
+
 // The same attribution reaches the task board: the block carries the Bot id, so the member reads
 // "stopped by Chief" instead of "stopped by the user".
 test('a task blocked by a Bot stop records the Bot, not the user (#2987)', async (t) => {
@@ -202,21 +308,22 @@ test('the task board names the Bot that blocked the work (#2987)', async () => {
   assert.equal(blockedLine({ cause: 'failed', code: 'x' }, nameOf), 'its model call failed (x)')
 })
 
-test('the tool says what stop does and offers the way out (#2987)', async () => {
-  const { rt } = await (async () => {
-    const home = mkdtempSync(join(tmpdir(), 'ds-bot-2987-desc-'))
-    const ctx = fakeContext({ services: undefined })
-    Object.assign(ctx, {
-      llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
-      workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
-      sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async () => ({ agent: {} }), selectModel: async () => {} },
-      sessionTitle: { rename: async () => {} },
-      sessions: { flush: async () => {} },
-    })
-    const runtime = createRuntime(ctx, { home })
-    await runtime.load()
-    return { rt: runtime, ctx, home }
-  })()
+test('the tool says what stop does and offers the way out (#2987)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-2987-desc-'))
+  const ctx = fakeContext({ services: undefined })
+  Object.assign(ctx, {
+    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
+    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async () => ({ agent: {} }), selectModel: async () => {} },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  await rt.load()
   const spec = rt.teamTools.find(entry => entry.name === 'group_goal')
   assert.match(spec.description, /also stops the room's active work/, 'the description says what stop touches')
   assert.match(spec.parameters.properties.action.description, /stops the whole room/, 'the action says what stop touches')
