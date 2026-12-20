@@ -311,6 +311,19 @@ const loadComposerUpload = createChunkLoader(
   () => import('./composer-upload.js'),
   /\/composer-upload(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
+let composerUploadPromise = null
+let composerUploadAttempt = 0
+function ensureComposerUpload() {
+  if (!composerUploadPromise) {
+    const attempt = composerUploadAttempt
+    composerUploadPromise = loadComposerUpload(attempt).catch((error) => {
+      composerUploadPromise = null
+      composerUploadAttempt += 1
+      throw markPreSendFailure(error)
+    })
+  }
+  return composerUploadPromise
+}
 const uploadHelpers = () => ({
   bytesToBase64,
   makeUploadAbortError,
@@ -320,13 +333,37 @@ const uploadHelpers = () => ({
 })
 
 export async function stageSingleAttachment(item, actions, opts = {}) {
-  const mod = await loadComposerUpload()
+  if (opts?.signal?.aborted) throw makeUploadAbortError()
+  const mod = await ensureComposerUpload().catch((error) => {
+    if (opts?.signal?.aborted) throw makeUploadAbortError()
+    throw error
+  })
+  if (opts?.signal?.aborted) throw makeUploadAbortError()
   return mod.stageSingleAttachment(item, actions, opts, uploadHelpers())
 }
 
 export async function stageAttachmentItems(items, actions, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  const mod = await loadComposerUpload()
+  if (!opts.forceReupload && items.every(item => typeof item?.stagedId === 'string' && item.stagedId !== '')) {
+    const maxBatch = opts.limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
+    const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
+    const imageItems = items.filter(item => item.isImage)
+    const tooManyImages = Number.isFinite(opts.limits?.maxImagesPerMessage) && imageItems.length > opts.limits.maxImagesPerMessage
+    const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
+    const imagesTooLarge = Number.isFinite(opts.limits?.maxMessageImageBytes) && totalImgBytes > opts.limits.maxMessageImageBytes
+    if (batchCost <= maxBatch && !tooManyImages && !imagesTooLarge) {
+      const images = []
+      const files = []
+      const stagedById = new Map()
+      for (const item of items) {
+        if (item?.id) stagedById.set(item.id, item.stagedId)
+        if (item.isImage) images.push(item.stagedId)
+        else files.push(item.stagedId)
+      }
+      return { images, files, hadPreStaged: true, stagedById }
+    }
+  }
+  const mod = await ensureComposerUpload()
   return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
 }
 
