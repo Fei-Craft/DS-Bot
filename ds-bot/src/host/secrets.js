@@ -618,6 +618,28 @@ export function install(rt) {
     secretRefs.cleanupShellFiles({ keepKeys, keepHashes })
   }
 
+  const secretsChangedListeners = new Set()
+  if (typeof rt.secretsChanged === 'function') secretsChangedListeners.add(rt.secretsChanged)
+  const onSecretsChanged = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    secretsChangedListeners.add(listener)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      secretsChangedListeners.delete(listener)
+    }
+  }
+  const secretsChanged = () => {
+    for (const listener of [...secretsChangedListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        rt.warn?.('ds-bot: secretsChanged listener failed: %s', error?.message ?? error)
+      }
+    }
+  }
+
   const notify = ({ declare = true } = {}) => {
     rebuildRedactor()
     pruneShellFiles()
@@ -1579,6 +1601,7 @@ export function install(rt) {
     let resolved = 0
     let failed = 0
     let changedAny = false
+    let valueChanged = false
     const errors = {}
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
@@ -1586,17 +1609,26 @@ export function install(rt) {
       if (res?.ok) {
         resolved += 1
         retireExternalValue(item.name, res.value)
-        if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) changedAny = true
+        if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) {
+          changedAny = true
+          valueChanged = true
+        }
       } else {
         failed += 1
         errors[item.name] = res?.error?.message ?? 'Failed to resolve external secret'
-        if (hadBefore[i] === undefined) changedAny = true
+        if (hadBefore[i]?.ok) {
+          changedAny = true
+          valueChanged = true
+        } else if (hadBefore[i] === undefined) {
+          changedAny = true
+        }
       }
     }
     if (changedAny) {
       rebuildRedactor()
       scheduleRefreshEnv()
     }
+    if (valueChanged) rt.secretsChanged?.()
     return { resolved, failed, errors }
   }
   function resolveUncachedExternalForBot(botId, signal, names) {
@@ -1637,6 +1669,15 @@ export function install(rt) {
     typeof providerId === 'string' && providerId !== '' ? (externalProviderRefresh.get(providerId) ?? 0) : 0,
   ]
   const invalidateExternal = (providerId) => {
+    let hadCachedValues = false
+    for (const secret of secrets.values()) {
+      if (secret.kind !== 'external') continue
+      if (typeof providerId === 'string' && providerId !== '' && secret.providerId !== providerId) continue
+      if (resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)?.ok === true) {
+        hadCachedValues = true
+        break
+      }
+    }
     retireCachedExternals(providerId)
     resolver.invalidate(providerId)
     if (typeof providerId === 'string' && providerId !== '') {
@@ -1647,6 +1688,7 @@ export function install(rt) {
     if (shellMode() === 'file') secretRefs.cleanupShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
+    if (hadCachedValues) rt.secretsChanged?.()
   }
   const onPrefsChanged = ({ shellModeChanged = false, providersChanged = false } = {}) => {
     if (providersChanged) {
@@ -2654,6 +2696,7 @@ export function install(rt) {
     })
     return () => {
       if (usedTimer !== null) clearTimeout(usedTimer)
+      secretsChangedListeners.clear()
       retiredExternalRedactions.clear()
       ephemeralRedactions.clear()
       secretRefs.dispose()
@@ -2697,6 +2740,8 @@ export function install(rt) {
     cancelGroupSecretRequests,
     forgetBotSecrets,
     loadSecrets,
+    secretsChanged,
+    onSecretsChanged,
     resolveExternalForBot,
     onSecretPrefsChanged: onPrefsChanged,
     redactSecrets: text => redact(text),

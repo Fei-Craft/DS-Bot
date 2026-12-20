@@ -8,6 +8,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, posix, win32 } from 'node:path'
 import { replaceFile } from '../files.js'
+import { readBoundedText } from '../../shared/http-bounded-text.js'
 import { childPathEntry, transportPathEnv, userPathDirs } from './user-path.js'
 import { BUNDLED_PLUGIN_CATALOG, defaultRegistryUrl } from './registry-url.js'
 import { PLUGIN_CATEGORIES } from './sdk.js'
@@ -656,38 +657,6 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
   }
 }
 
-async function readBoundedText(response, maxBytes) {
-  const lengthHeader = Number(response.headers?.get?.('content-length'))
-  if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
-    await response.body?.cancel?.().catch(() => {})
-    throw new Error('Plugin registry response exceeds 1 MB limit.')
-  }
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader()
-    const chunks = []
-    let total = 0
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        const bytes = value instanceof Uint8Array ? value : Buffer.from(value)
-        total += bytes.byteLength
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {})
-          throw new Error('Plugin registry response exceeds 1 MB limit.')
-        }
-        chunks.push(bytes)
-      }
-    } finally {
-      reader.releaseLock?.()
-    }
-    return Buffer.concat(chunks, total).toString('utf8')
-  }
-  const buffer = Buffer.from(await response.arrayBuffer())
-  if (buffer.byteLength > maxBytes) throw new Error('Plugin registry response exceeds 1 MB limit.')
-  return buffer.toString('utf8')
-}
-
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
 // (eliminating the DNS rebinding TOCTOU window between validation and connection).
 function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
@@ -826,7 +795,9 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
       await response.body?.cancel?.().catch(() => {})
       throw new Error(`Registry responded with HTTP ${response.status}.`)
     }
-    const text = await readBoundedText(response, MAX_REGISTRY_BYTES)
+    const text = await readBoundedText(response, MAX_REGISTRY_BYTES, {
+      overflowError: () => new Error('Plugin registry response exceeds 1 MB limit.'),
+    })
     return JSON.parse(text)
   }
   throw new Error('Could not fetch plugin registry.')
