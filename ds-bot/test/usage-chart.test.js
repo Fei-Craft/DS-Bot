@@ -140,11 +140,12 @@ test('Usage page uses inline-size container queries, minmax stat tracks, 2x2 div
   // Picker footer wraps in narrow containers.
   assert.match(USAGE_CSS, /@container \(max-width:680px\)\{[\s\S]*\.bt-us-pick-foot\{[^}]*flex-wrap:wrap[^}]*white-space:normal/)
 
-  // Heatmap scroll wrapper edge fades and narrow scroll rules.
+  // Heatmap scroll wrapper edge fades, outline clearance padding, and card positioning context.
+  assert.match(USAGE_CSS, /\.bt-us-heat\{position:relative;gap:8px\}/)
   assert.match(USAGE_CSS, /\.bt-us-heat-wrap\[data-fade-x=start\]/)
   assert.match(USAGE_CSS, /\.bt-us-heat-wrap\[data-fade-x=end\]/)
   assert.match(USAGE_CSS, /\.bt-us-heat-wrap\[data-fade-x=both\]/)
-  assert.match(USAGE_CSS, /@container \(max-width:680px\)\{[\s\S]*\.bt-us-heat-wrap\{[^}]*overflow-x:auto/)
+  assert.match(USAGE_CSS, /@container \(max-width:680px\)\{[\s\S]*\.bt-us-heat-wrap\{[^}]*overflow-x:auto[^}]*padding:3px 3px 6px;margin:-3px -3px -6px/)
 
   // Heat renders .bt-us-heat-months and .bt-us-heat-plot inside .bt-us-heat-wrap, leaving head and scale stationary.
   const view = {
@@ -153,13 +154,60 @@ test('Usage page uses inline-size container queries, minmax stat tracks, 2x2 div
     models: [{ id: 'deepseek/v4', name: 'DeepSeek-V4' }],
     rows: [['2026-12-19 09', 0, 0, 'chat', 1000, 500, 400, 2]],
   }
-  const tree = harness.render(harness.React.createElement(Heat, { view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 }))
-  const heatCard = findAll(tree, n => n.props?.className === 'bt-us-card bt-us-heat')[0]
-  assert.ok(heatCard, 'expected Heat card to render')
-  const directClasses = (heatCard.children ?? []).map(c => c?.props?.className)
-  assert.deepEqual(directClasses, ['bt-us-card-head', 'bt-us-heat-wrap', 'bt-us-heat-scale'])
-  const wrap = heatCard.children[1]
-  const wrapClasses = (wrap.children ?? []).map(c => c?.props?.className)
-  assert.deepEqual(wrapClasses, ['bt-us-heat-months', 'bt-us-heat-plot'])
+  const draw = () => harness.render(harness.React.createElement(Heat, { view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 }))
+  let tree = draw()
+  const heatCard = () => findAll(tree, n => n.props?.className === 'bt-us-card bt-us-heat')[0]
+  assert.ok(heatCard(), 'expected Heat card to render')
+  assert.deepEqual((heatCard().children ?? []).map(c => c?.props?.className), ['bt-us-card-head', 'bt-us-heat-wrap', 'bt-us-heat-scale'])
+  const wrapNode = heatCard().children[1]
+  assert.deepEqual((wrapNode.children ?? []).map(c => c?.props?.className), ['bt-us-heat-months', 'bt-us-heat-plot'])
+
+  // Hovering a cell renders .bt-us-heat-tip outside .bt-us-heat-wrap, positioned relative to .bt-us-heat,
+  // and flips sides live when .bt-us-heat-wrap scrolls horizontally.
+  const scrollListeners = new Set()
+  let cellRect = { left: 410, right: 420, top: 150, bottom: 160, width: 10, height: 10 }
+  heatCard().props.ref.current = {
+    clientLeft: 1,
+    clientTop: 1,
+    clientWidth: 482,
+    clientHeight: 178,
+    getBoundingClientRect: () => ({ left: 100, top: 100, right: 584, bottom: 280, width: 484, height: 180 }),
+  }
+  wrapNode.props.ref.current = {
+    getBoundingClientRect: () => ({ left: 119, top: 130, right: 565, bottom: 250, width: 446, height: 120 }),
+    addEventListener: (type, fn) => { if (type === 'scroll') scrollListeners.add(fn) },
+    removeEventListener: (type, fn) => { if (type === 'scroll') scrollListeners.delete(fn) },
+  }
+  const grid = findAll(tree, n => n.props?.className === 'bt-us-heat-grid')[0]
+  const fakeCell = {
+    closest: () => fakeCell,
+    getAttribute: attr => (attr === 'data-heat-i' ? '7' : null), // week 1, day 0
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    getBoundingClientRect: () => cellRect,
+  }
+  grid.props.onMouseOver({ target: fakeCell })
+  tree = draw() // commits hover + runs useLayoutEffect -> syncTip()
+  tree = draw() // renders with computed tipSide
+  assert.equal(findAll(heatCard().children[1], n => n.props?.className?.includes('bt-us-heat-tip')).length, 0, 'tooltip must stay outside .bt-us-heat-wrap')
+  let tip = findAll(heatCard(), n => n.props?.className === 'bt-us-tip bt-us-heat-tip')[0]
+  assert.ok(tip, 'expected tooltip as direct child of .bt-us-heat')
+  assert.equal(tip.props.style.right, '181px')
+  assert.equal(tip.props.style.left, undefined)
+
+  // Scroll the hovered cell into the left half of .bt-us-heat-wrap: tooltip flips to left without re-hovering.
+  cellRect = { left: 160, right: 170, top: 150, bottom: 160, width: 10, height: 10 }
+  for (const fn of scrollListeners) fn()
+  tree = draw()
+  tip = findAll(heatCard(), n => n.props?.className === 'bt-us-tip bt-us-heat-tip')[0]
+  assert.ok(tip)
+  assert.equal(tip.props.style.left, '77px')
+  assert.equal(tip.props.style.right, undefined)
+
+  // Scroll the hovered cell completely past the left edge: tooltip hides cleanly.
+  cellRect = { left: 105, right: 115, top: 150, bottom: 160, width: 10, height: 10 }
+  for (const fn of scrollListeners) fn()
+  tree = draw()
+  assert.equal(findAll(heatCard(), n => n.props?.className === 'bt-us-tip bt-us-heat-tip').length, 0)
   harness.unmount()
 })

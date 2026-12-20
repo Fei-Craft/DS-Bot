@@ -105322,9 +105322,28 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
   );
 }
 var HEAT_LEVELS = [0.3, 0.52, 0.76, 1];
+function heatTipStyle(card, wrap3, cell, item) {
+  if (!item || !card || !wrap3 || !cell) return null;
+  const cardRect = card.getBoundingClientRect?.();
+  const wrapRect = wrap3.getBoundingClientRect?.();
+  const cellRect = cell.getBoundingClientRect?.();
+  if (!cardRect || !wrapRect || !cellRect || cardRect.width <= 0 || cellRect.width <= 0) return null;
+  if (cellRect.right <= wrapRect.left || cellRect.left >= wrapRect.right) return null;
+  const boxLeft = cardRect.left + (card.clientLeft || 0);
+  const boxTop = cardRect.top + (card.clientTop || 0);
+  const boxRight = boxLeft + (card.clientWidth || cardRect.width);
+  const boxBottom = boxTop + (card.clientHeight || cardRect.height);
+  const placeLeft = (cellRect.left + cellRect.right) / 2 >= (wrapRect.left + wrapRect.right) / 2;
+  const horizontal = placeLeft ? { right: `${Math.round(boxRight - cellRect.left + 8)}px` } : { left: `${Math.round(cellRect.right - boxLeft + 8)}px` };
+  const vertical = item.day < 3 ? { top: `${Math.round(cellRect.top - boxTop - 2)}px` } : item.day === 3 ? { top: `${Math.round((cellRect.top + cellRect.bottom) / 2 - boxTop)}px`, transform: "translateY(-50%)" } : { top: "auto", bottom: `${Math.round(boxBottom - cellRect.bottom - 2)}px` };
+  return { ...horizontal, ...vertical };
+}
+var sameTipStyle = (a, b2) => a === b2 || Boolean(a && b2) && a.left === b2.left && a.right === b2.right && a.top === b2.top && a.bottom === b2.bottom && a.transform === b2.transform;
 var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
   const [hover, setHover] = (0, import_react105.useState)(null);
+  const [tipSide, setTipSide] = (0, import_react105.useState)(null);
   const activeCell = (0, import_react105.useRef)(null);
+  const cardRef = (0, import_react105.useRef)(null);
   const wrapRef = (0, import_react105.useRef)(null);
   useScrollFade(wrapRef, { axis: "x", syncKey: view.now });
   const { today, daily, months, gridData, active } = (0, import_react105.useMemo)(() => {
@@ -105362,6 +105381,24 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     }
     setHover(null);
   }, [gridData]);
+  (0, import_react105.useLayoutEffect)(() => {
+    if (!hover) {
+      setTipSide(null);
+      return void 0;
+    }
+    const wrap3 = wrapRef.current;
+    const syncTip = () => {
+      const next = heatTipStyle(cardRef.current, wrapRef.current, activeCell.current, hover);
+      setTipSide((prev) => sameTipStyle(prev, next) ? prev : next);
+    };
+    syncTip();
+    wrap3?.addEventListener?.("scroll", syncTip, { passive: true });
+    if (typeof window !== "undefined") window.addEventListener("resize", syncTip, { passive: true });
+    return () => {
+      wrap3?.removeEventListener?.("scroll", syncTip);
+      if (typeof window !== "undefined") window.removeEventListener("resize", syncTip);
+    };
+  }, [hover]);
   const cells = (0, import_react105.useMemo)(() => gridData.map(({ ms, week, level }, cellIndex) => (0, import_react105.createElement)("span", {
     key: ms,
     className: "bt-us-cell",
@@ -105382,16 +105419,10 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     const item = gridData[Number(cell.getAttribute("data-heat-i"))];
     if (item) setHoverCell(cell, item);
   };
-  const wrap3 = wrapRef.current;
-  const placeLeft = hover ? wrap3 && wrap3.clientWidth > 0 && wrap3.scrollWidth > wrap3.clientWidth ? (hover.week + 0.5) / HEAT_WEEKS * wrap3.scrollWidth - wrap3.scrollLeft >= wrap3.clientWidth / 2 : hover.week >= HEAT_WEEKS / 2 : false;
-  const tipSide = hover ? {
-    ...placeLeft ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
-    ...hover.day < 3 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : hover.day === 3 ? { top: "50%", transform: "translateY(-50%)" } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
-  } : null;
   const summary = active === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active });
   return (0, import_react105.createElement)(
     "section",
-    { className: "bt-us-card bt-us-heat", style: { "--i": index } },
+    { ref: cardRef, className: "bt-us-card bt-us-heat", style: { "--i": index } },
     (0, import_react105.createElement)("div", { className: "bt-us-card-head" }, (0, import_react105.createElement)("h3", null, t("Activity")), (0, import_react105.createElement)("span", { className: "bt-us-head-note" }, summary)),
     (0, import_react105.createElement)(
       "div",
@@ -105400,13 +105431,7 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
       (0, import_react105.createElement)(
         "div",
         { className: "bt-us-heat-plot", onMouseLeave: () => setHoverCell(null, null) },
-        (0, import_react105.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary, onMouseOver: onGridOver }, cells),
-        hover ? (0, import_react105.createElement)(
-          "div",
-          { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
-          (0, import_react105.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
-          (0, import_react105.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))
-        ) : null
+        (0, import_react105.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary, onMouseOver: onGridOver }, cells)
       )
     ),
     (0, import_react105.createElement)(
@@ -105415,7 +105440,13 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
       t("Light"),
       HEAT_LEVELS.map((level) => (0, import_react105.createElement)("span", { key: level, className: "bt-us-cell" }, (0, import_react105.createElement)("i", { style: { background: soften(paint, level) } }))),
       t("Heavy")
-    )
+    ),
+    hover && tipSide ? (0, import_react105.createElement)(
+      "div",
+      { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
+      (0, import_react105.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
+      (0, import_react105.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))
+    ) : null
   );
 }, void 0, "Heat");
 function Skeleton3() {
@@ -105949,7 +105980,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-profile-copy h3{margin:0;overflow:hidden;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em;text-overflow:ellipsis;white-space:nowrap}
 .bt-us-profile-sub{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-us-profile-share{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-.bt-us-heat{gap:8px}
+.bt-us-heat{position:relative;gap:8px}
 .bt-us-heat-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-us-heat-wrap[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
 .bt-us-heat-wrap[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
@@ -105999,7 +106030,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
   .bt-us-weekdays,.bt-us-days{grid-template-columns:repeat(7,minmax(0,1fr))}
   .bt-us-pick-foot{flex-wrap:wrap;gap:4px 16px;white-space:normal}
   .bt-us-pair{grid-template-columns:1fr}
-  .bt-us-heat-wrap{overflow-x:auto;overscroll-behavior-x:contain;padding:2px 2px 6px;margin:-2px -2px -6px;scrollbar-width:thin}
+  .bt-us-heat-wrap{overflow-x:auto;overscroll-behavior-x:contain;padding:3px 3px 6px;margin:-3px -3px -6px;scrollbar-width:thin}
   .bt-us-heat-months,.bt-us-heat-plot{min-width:${HEAT_WEEKS * 10 + (HEAT_WEEKS - 1) * 3}px}
   .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(10px,1fr))}
 }
