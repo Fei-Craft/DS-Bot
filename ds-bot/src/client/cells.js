@@ -958,7 +958,7 @@ function earlierCursorKey(cursor) {
 // The earlier parts of a Bot's own chat, above its current part as one conversation.
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
-export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null }) {
+export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
   const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
   const partIndexFor = (cursor) => {
@@ -1109,10 +1109,17 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     // the "further back" hint immediately instead of waiting for maxDurationMs.
     return undefined
   }, [jumpState, view, sessionId])
+  const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
+  onProgrammaticScrollRef.current = onProgrammaticScroll
   useLayoutEffect(() => {
     const pending = restore.current
     restore.current = null
-    if (pending) pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+    if (pending) {
+      const beforeTop = pending.scroller.scrollTop
+      pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+      const applied = pending.scroller.scrollTop - beforeTop
+      if (applied !== 0) onProgrammaticScrollRef.current?.(applied)
+    }
   }, [view.pages])
   useEffect(() => {
     const node = top.current

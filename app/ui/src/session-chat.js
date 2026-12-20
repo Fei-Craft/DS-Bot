@@ -2924,7 +2924,8 @@ export function SessionTranscript({
     wrapBotReply: wrapEarlierBotReply,
     restoreRef: earlierRestoreRef,
     onRestoreState: onEarlierState,
-  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, onEarlierState])
+    onProgrammaticScroll,
+  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, onEarlierState, onProgrammaticScroll])
   const baseRowProps = useMemo(() => ({
     canLoadEarlierParts, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,

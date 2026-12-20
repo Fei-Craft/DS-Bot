@@ -946,9 +946,11 @@ export const Transcript = memo(function Transcript({
     const cached = scrollPositionCache.get(activeSessionId)
     const cachedAnchor = normalizeScrollAnchor(cached?.anchor)
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
+      const liveNode = scrollerRef.current
       follow.current = false
       userBrokeFollowRef.current = true
-      lastScrollTopRef.current = cached.scrollTop
+      lastScrollTopRef.current = liveNode?.scrollTop ?? 0
+      lastScrollEndRef.current = liveNode ? scrollEnd(liveNode) : 0
       pendingRestoreRef.current = {
         sessionId: activeSessionId,
         scrollTop: cached.scrollTop,
@@ -962,7 +964,7 @@ export const Transcript = memo(function Transcript({
       }
       setFollowing(false)
     }
-  }, [viewingSubagent, activeSessionId])
+  }, [viewingSubagent, activeSessionId, scrollerRef])
   useLayoutEffect(() => {
     restoreInitSessionRef.current = activeSessionId
     keep.current = null
@@ -977,7 +979,8 @@ export const Transcript = memo(function Transcript({
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
       follow.current = false
       userBrokeFollowRef.current = true
-      lastScrollTopRef.current = cached.scrollTop
+      lastScrollTopRef.current = initNode?.scrollTop ?? 0
+      lastScrollEndRef.current = initNode ? scrollEnd(initNode) : 0
       pendingRestoreRef.current = {
         sessionId: activeSessionId,
         scrollTop: cached.scrollTop,
@@ -993,7 +996,8 @@ export const Transcript = memo(function Transcript({
     } else {
       follow.current = true
       userBrokeFollowRef.current = false
-      lastScrollTopRef.current = 0
+      lastScrollTopRef.current = initNode?.scrollTop ?? 0
+      lastScrollEndRef.current = initNode ? scrollEnd(initNode) : 0
       pendingRestoreRef.current = null
       lastVisibleSnapshotRef.current = activeSessionId ? { sessionId: activeSessionId, atBottom: true, scrollTop: 0 } : null
       setFollowing(true)
@@ -1921,7 +1925,7 @@ export const Transcript = memo(function Transcript({
   const onProgrammaticScroll = useCallback((delta) => {
     const node = scrollerRef.current
     if (!node || !Number.isFinite(delta) || delta === 0) return
-    lastScrollTopRef.current += delta
+    lastScrollTopRef.current = node.scrollTop ?? (lastScrollTopRef.current + delta)
     lastScrollEndRef.current = scrollEnd(node)
   }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, preparing = false) => {

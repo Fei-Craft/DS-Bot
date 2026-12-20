@@ -1237,9 +1237,12 @@ test('PR #3859 R9: EarlierParts multi-page cross-part anchor pages past page 1 i
       following: node.dataset.btFollowingTail === 'true',
       y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
       calls: window.earlierCalls.length,
+      cached: window.cached('A'),
     }
   })
   assert.ok(after.calls >= 2, `expected EarlierParts restore to load page 2 automatically, calls=${after.calls}`)
+  assert.equal(after.cached?.anchor?.key, 'event:5', `page 1 prepend must not overwrite saved anchor: ${JSON.stringify(after)}`)
+  assert.equal(after.cached?.anchor?.session, 'part-0', `page 1 prepend must preserve anchor session: ${JSON.stringify(after)}`)
   assert.ok(!after.following && after.y !== null && Math.abs(after.y - before.y) <= 4,
     `multi-page EarlierParts restore must match exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })
