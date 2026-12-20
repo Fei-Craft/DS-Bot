@@ -92,31 +92,38 @@ test('--write only lowers the list', () => {
   assert.deepEqual(lowered(listed, now), { colors: { 'a.js': { '#111': 1 } }, radii: {}, springs: {} })
 })
 
-test('guardrail catches new hardcoded colors in app/ui/src, deep-view, and app/src/start with repo-relative paths', () => {
+test('guardrail catches new hardcoded colors in app/ui/src, deep-view, app/src/start, and app/src/*.css with repo-relative paths', () => {
   const root = mkdtempSync(join(tmpdir(), 'ds-bot-style-debt-'))
   try {
     const appUi = mkdtempSync(join(root, 'app-ui-'))
     const deepView = mkdtempSync(join(root, 'deep-view-'))
     const appStart = mkdtempSync(join(root, 'app-start-'))
+    const appSrc = mkdtempSync(join(root, 'app-src-'))
     writeFileSync(join(appUi, 'sample.js'), 'const css = ".x { color: #123456; }"\n')
     writeFileSync(join(deepView, 'card.js'), 'const css = ".y { background: #654321; }"\n')
     writeFileSync(join(deepView, 'vendor.generated.js'), 'const css = ".z { color: #abcdef; }"\n')
-    writeFileSync(join(appStart, 'boot.html'), '<style>.s { color: #fedcba; }</style>\n')
+    writeFileSync(join(appStart, 'boot.html'), '<!-- whale --><svg fill="#ffffff"></svg><!-- /whale -->\n<style>.s { color: #fedcba; }</style>\n')
+    writeFileSync(
+      join(appSrc, 'page-card.css'),
+      '/* tokens */\n.a{--bt-accent:#4d6bfe}\n/* /tokens */\n/* springs */\n.a{--s:linear(0,1)}\n/* /springs */\n.b{color:#13579b}\n',
+    )
 
     const scanned = findStyles({
       client: null,
       appUi,
       deepView,
       appStart,
-      appSrc: null,
+      appSrc,
     })
     const emptyDebt = { colors: {}, radii: {}, springs: {}, curves: {}, importants: {}, layerSpecks: {} }
-    const lines = drift('colors', scanned, emptyDebt).sort()
-    assert.deepEqual(lines, [
+    const colorLines = drift('colors', scanned, emptyDebt).sort()
+    assert.deepEqual(colorLines, [
+      'app/src/page-card.css: #13579b, 1 new',
       'app/src/start/boot.html: #fedcba, 1 new',
       'app/ui/src/sample.js: #123456, 1 new',
       'ds-bot/src/deep-view/card.js: #654321, 1 new',
     ])
+    assert.deepEqual(drift('springs', scanned, emptyDebt), [])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

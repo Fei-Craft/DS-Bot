@@ -132,8 +132,17 @@ export const checks = {
   },
 }
 
+// Generated blocks synced by app/scripts/start-assets.mjs from themes.js, motion.js,
+// and characters.js are guarded at their source files rather than frozen as debt.
+const GENERATED_BLOCKS = [
+  /\/\*\s*tokens\s*\*\/[\s\S]*?\/\*\s*\/tokens\s*\*\//g,
+  /\/\*\s*springs\s*\*\/[\s\S]*?\/\*\s*\/springs\s*\*\//g,
+  /<!--\s*whale\s*-->[\s\S]*?<!--\s*\/whale\s*-->/g,
+]
+const stripGeneratedBlocks = text => GENERATED_BLOCKS.reduce((out, re) => out.replace(re, ''), text)
+
 // Comments are not styles. A trailing comment follows a space, which a URL's `://` lacks.
-const code = text => text.split(/\r?\n/)
+const code = text => stripGeneratedBlocks(text).split(/\r?\n/)
   .map(line => (/^\s*(\/\/|\/\*|\*\/|\*\s|\*$)/.test(line) ? '' : line.replace(/\s\/\/\s.*$/, '')))
   .join('\n')
 
