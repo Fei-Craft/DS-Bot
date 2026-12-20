@@ -930,3 +930,381 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
   podBars[1].props.onClick()
   assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
 })
+
+test('useTranscriptView skips pinned streaming layout reads, caches --bt-composer-inset, and refreshes on resize, pin change, scroller swap, and unread dividers', async (t) => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <div id="head" class="bt-head"></div>
+    <div id="scroll-1" data-bt-scroll data-bt-following-tail="true">
+      <div data-bt-flow id="flow-1"><div class="msg">Hello</div></div>
+      <div id="composer-1" data-bt-composer></div>
+    </div>
+  </body></html>`, { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.innerHeight = 800
+  const head = document.getElementById('head')
+  const scroll1 = document.getElementById('scroll-1')
+  const flow1 = document.getElementById('flow-1')
+  head.getBoundingClientRect = () => ({ top: 0, bottom: 48, left: 100, right: 900, width: 800, height: 48 })
+  let scroll1RectReads = 0
+  scroll1.getBoundingClientRect = () => {
+    scroll1RectReads += 1
+    return { top: 0, bottom: 800, left: 100, right: 900, width: 800, height: 800 }
+  }
+  scroll1.style.setProperty('--bt-composer-inset', '140px')
+
+  let roCallback = null
+  const roObserved = new Set()
+  win.ResizeObserver = class {
+    constructor(cb) { roCallback = cb }
+    observe(target) { roObserved.add(target) }
+    unobserve(target) { roObserved.delete(target) }
+    disconnect() { roObserved.clear() }
+  }
+  const rafQueue = new Map()
+  let rafSeq = 0
+  let rafScheduled = 0
+  win.requestAnimationFrame = (cb) => {
+    rafScheduled += 1
+    const id = ++rafSeq
+    rafQueue.set(id, cb)
+    return id
+  }
+  win.cancelAnimationFrame = (id) => { rafQueue.delete(id) }
+  const flushRafs = async () => {
+    await act(async () => {
+      const pending = [...rafQueue.values()]
+      rafQueue.clear()
+      for (const cb of pending) cb(performance.now())
+    })
+  }
+  let computedStyleCalls = 0
+  const origGetComputedStyle = win.getComputedStyle.bind(win)
+  const trackedGetComputedStyle = (node) => {
+    computedStyleCalls += 1
+    return origGetComputedStyle(node)
+  }
+
+  const globalKeys = [
+    'window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node',
+    'MutationObserver', 'ResizeObserver', 'Event', 'getComputedStyle', 'requestAnimationFrame',
+    'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT',
+  ]
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const installed = {
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, MutationObserver: win.MutationObserver,
+    ResizeObserver: win.ResizeObserver, Event: win.Event, getComputedStyle: trackedGetComputedStyle,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [k, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+
+  const combinedBundle = await build({
+    stdin: {
+      contents: [
+        "export { useTranscriptView } from './src/client/header.js'",
+        "export { NewDivider } from './src/client/cells.js'",
+      ].join('\n'),
+      resolveDir: PLUGIN,
+    },
+    bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const localMod = { exports: {} }
+  runInNewContext(combinedBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: trackedGetComputedStyle, requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame, URL, URLSearchParams, setTimeout, clearTimeout,
+    queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { useTranscriptView: RealUseTranscriptView, NewDivider } = localMod.exports
+
+  let latestView = null
+  const headRef = { current: head }
+  function Harness({ showDivider = false }) {
+    latestView = RealUseTranscriptView(headRef)
+    return showDivider ? ReactDOM.createPortal(h(NewDivider), flow1) : null
+  }
+  const mountNode = document.createElement('div')
+  document.body.appendChild(mountNode)
+  root = createRoot(mountNode)
+
+  await act(async () => { root.render(h(Harness, { showDivider: false })) })
+  await flushRafs()
+  assert.equal(latestView?.unpinned, false)
+  assert.equal(latestView?.divider, null)
+  assert.equal(latestView?.bottom, 148)
+  assert.equal(scroll1RectReads, 1)
+  assert.equal(computedStyleCalls, 1)
+
+  // 1. Streaming childList mutations while pinned with no unread divider must skip layout & style reads.
+  scroll1RectReads = 0
+  computedStyleCalls = 0
+  rafScheduled = 0
+  for (let i = 0; i < 6; i += 1) {
+    const p = document.createElement('p')
+    p.textContent = `chunk ${i}`
+    flow1.appendChild(p)
+  }
+  await delay(5)
+  assert.equal(rafScheduled, 0, 'pinned streaming mutations must not schedule measure()')
+  assert.equal(scroll1RectReads, 0, 'pinned streaming mutations must not call getBoundingClientRect()')
+  assert.equal(computedStyleCalls, 0, 'pinned streaming mutations must not call getComputedStyle()')
+
+  // 2. While pinned with an unread divider mounted, mutations DO measure divider position without re-reading composer inset.
+  await act(async () => { root.render(h(Harness, { showDivider: true })) })
+  const sep = flow1.querySelector('.bt-new-sep')
+  assert.ok(sep)
+  sep.getBoundingClientRect = () => ({ top: 10, bottom: 20 })
+  const chunkWithDivider = document.createElement('p')
+  chunkWithDivider.textContent = 'chunk while unread divider exists'
+  flow1.appendChild(chunkWithDivider)
+  await delay(5)
+  assert.ok(rafScheduled > 0, 'mutations with an unread divider must schedule measure()')
+  await flushRafs()
+  assert.equal(latestView?.divider, 'above')
+  assert.equal(computedStyleCalls, 0, 'cached --bt-composer-inset must not be re-read on divider mutation')
+
+  // Removing the unread divider clears view.divider back to null.
+  await act(async () => { root.render(h(Harness, { showDivider: false })) })
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.divider, null)
+
+  // 3. Changing data-bt-following-tail to "false" triggers measure() without re-reading composer inset.
+  scroll1RectReads = 0
+  computedStyleCalls = 0
+  scroll1.setAttribute('data-bt-following-tail', 'false')
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.unpinned, true)
+  assert.equal(scroll1RectReads, 1)
+  assert.equal(computedStyleCalls, 0, 'pin toggle must reuse cached --bt-composer-inset')
+
+  // Scroll events also reuse cached --bt-composer-inset.
+  scroll1.dispatchEvent(new win.Event('scroll'))
+  await flushRafs()
+  assert.equal(scroll1RectReads, 2)
+  assert.equal(computedStyleCalls, 0, 'scroll must reuse cached --bt-composer-inset')
+
+  // 4. Resize events, floating composer resizes, and inline style changes refresh cached --bt-composer-inset.
+  const composer1 = document.getElementById('composer-1')
+  assert.equal(roObserved.has(scroll1), true, 'ResizeObserver must observe the scroller')
+  assert.equal(roObserved.has(composer1), true, 'ResizeObserver must observe the floating composer')
+
+  scroll1.style.setProperty('--bt-composer-inset', '220px')
+  win.dispatchEvent(new win.Event('resize'))
+  await flushRafs()
+  assert.equal(computedStyleCalls, 1, 'window resize must refresh cached --bt-composer-inset')
+  assert.equal(latestView?.bottom, 228)
+
+  scroll1.style.setProperty('--bt-composer-inset', '180px')
+  roCallback([{ target: composer1 }])
+  await flushRafs()
+  assert.equal(computedStyleCalls, 2, 'ResizeObserver on composer must refresh cached --bt-composer-inset')
+  assert.equal(latestView?.bottom, 188)
+
+  scroll1.style.setProperty('--bt-composer-inset', '200px')
+  await delay(5)
+  await flushRafs()
+  assert.equal(computedStyleCalls, 3, 'inline style mutation on scroller must refresh cached --bt-composer-inset')
+  assert.equal(latestView?.bottom, 208)
+
+  // 5. Scroller swap refreshes cached --bt-composer-inset for the new scroller.
+  const scroll2 = document.createElement('div')
+  scroll2.setAttribute('data-bt-scroll', '')
+  scroll2.setAttribute('data-bt-following-tail', 'true')
+  scroll2.style.setProperty('--bt-composer-inset', '96px')
+  scroll2.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 100, right: 900, width: 800, height: 800 })
+  document.body.appendChild(scroll2)
+  scroll1.remove()
+  scroll2.dispatchEvent(new win.Event('scroll'))
+  await flushRafs()
+  assert.equal(computedStyleCalls, 4, 'scroller swap must refresh cached --bt-composer-inset')
+  assert.equal(latestView?.bottom, 104)
+  assert.equal(latestView?.unpinned, false)
+})
+
+test('InlineCleanHistory observes [data-bt-center] when connected, ignores deep streaming mutations, falls back when host disconnects, and re-syncs on foreign .bt-earlier', async (t) => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <div id="sidebar"><div id="sidebar-item">Nav</div></div>
+    <div id="center" data-bt-center>
+      <div id="head-mount"><div class="bt-head"></div></div>
+      <div id="scroll" data-bt-scroll style="overflow-y: auto">
+        <div id="col" data-bt-column>
+          <div id="flow" data-bt-flow>
+            <div class="msg"><div class="bt-bubble" id="bubble"><p>Initial</p></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body></html>`, { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  win.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} }
+
+  const observeCalls = []
+  const OrigMO = win.MutationObserver
+  class TrackedMutationObserver extends OrigMO {
+    observe(target, options) {
+      observeCalls.push({ target, options })
+      return super.observe(target, options)
+    }
+  }
+  const rafQueue = new Map()
+  let rafSeq = 0
+  let rafScheduled = 0
+  win.requestAnimationFrame = (cb) => {
+    rafScheduled += 1
+    const id = ++rafSeq
+    rafQueue.set(id, cb)
+    return id
+  }
+  win.cancelAnimationFrame = (id) => { rafQueue.delete(id) }
+  const flushRafs = async () => {
+    await act(async () => {
+      const pending = [...rafQueue.values()]
+      rafQueue.clear()
+      for (const cb of pending) cb(performance.now())
+    })
+  }
+
+  const globalKeys = [
+    'window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node',
+    'MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'Event', 'getComputedStyle',
+    'requestAnimationFrame', 'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT',
+  ]
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const installed = {
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, MutationObserver: TrackedMutationObserver,
+    ResizeObserver: win.ResizeObserver, IntersectionObserver: win.IntersectionObserver, Event: win.Event,
+    getComputedStyle: win.getComputedStyle.bind(win), requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame, IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [k, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: TrackedMutationObserver, ResizeObserver: win.ResizeObserver,
+    IntersectionObserver: win.IntersectionObserver, getComputedStyle: win.getComputedStyle.bind(win),
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    URL, URLSearchParams, setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { InlineCleanHistory } = localMod.exports
+
+  const center = document.getElementById('center')
+  const flow = document.getElementById('flow')
+  const bubble = document.getElementById('bubble')
+  const sidebarItem = document.getElementById('sidebar-item')
+  const headRef = { current: document.querySelector('.bt-head') }
+  const mountNode = document.createElement('div')
+  document.body.appendChild(mountNode)
+  root = createRoot(mountNode)
+
+  await act(async () => {
+    root.render(h(InlineCleanHistory, {
+      sessionId: 'p2',
+      headRef,
+      roster: { byId: {}, roomsById: {}, bots: [], exchangeTurns: {}, questions: {} },
+      actions: { earlier: () => new Promise(() => {}) },
+      useUi: hook({}),
+    }))
+  })
+
+  // 1. When [data-bt-center] is connected, InlineCleanHistory observes [data-bt-center] instead of document.body subtree.
+  assert.ok(center.querySelector('[data-bt-clean-earlier]'), 'clean-history host mounts inside [data-bt-center]')
+  assert.ok(observeCalls.some(call => call.target === center && call.options?.subtree === true), 'observes [data-bt-center] subtree')
+  assert.equal(observeCalls.some(call => call.target === document.body && call.options?.subtree === true), false, 'does not observe document.body subtree while mounted in [data-bt-center]')
+
+  // 2. Deep streaming mutations inside message bodies and unrelated sidebar mutations must NOT call schedule().
+  rafScheduled = 0
+  for (let i = 0; i < 8; i += 1) {
+    const span = document.createElement('span')
+    span.textContent = `token-${i}`
+    bubble.appendChild(span)
+  }
+  const newMsg = document.createElement('div')
+  newMsg.className = 'msg'
+  newMsg.textContent = 'New streamed paragraph'
+  flow.appendChild(newMsg)
+  sidebarItem.appendChild(document.createElement('span'))
+  await delay(5)
+  assert.equal(rafScheduled, 0, 'deep streaming mutations must not schedule InlineCleanHistory sync')
+
+  // 3. Adding a foreign .bt-earlier node triggers sync, unmounts host, and falls back to observing document.body.
+  observeCalls.length = 0
+  const foreign = document.createElement('div')
+  foreign.className = 'bt-earlier'
+  flow.appendChild(foreign)
+  await delay(5)
+  assert.equal(rafScheduled, 1, 'foreign .bt-earlier insertion must schedule sync')
+  await flushRafs()
+  assert.equal(center.querySelector('[data-bt-clean-earlier]'), null, 'host unmounts when foreign .bt-earlier appears')
+  assert.ok(observeCalls.some(call => call.target === document.body && call.options?.subtree === true), 'falls back to observing document.body when host disconnects')
+
+  // 4. Removing the foreign .bt-earlier re-mounts host and narrows observation back to [data-bt-center].
+  observeCalls.length = 0
+  rafScheduled = 0
+  foreign.remove()
+  await delay(5)
+  assert.equal(rafScheduled, 1, 'foreign .bt-earlier removal must schedule sync')
+  await flushRafs()
+  assert.ok(center.querySelector('[data-bt-clean-earlier]'), 'host re-mounts once foreign .bt-earlier is removed')
+  assert.ok(observeCalls.some(call => call.target === center && call.options?.subtree === true), 'narrows observation back to [data-bt-center]')
+
+  // 5. Removing scope.parentNode (or higher ancestor) triggers fallback to observing document.body.
+  const parentWrapper = document.createElement('div')
+  center.parentNode.insertBefore(parentWrapper, center)
+  parentWrapper.appendChild(center)
+  await delay(5)
+  await flushRafs()
+  observeCalls.length = 0
+  rafScheduled = 0
+  parentWrapper.remove()
+  await delay(5)
+  assert.ok(rafScheduled >= 1, 'removing scope.parentNode must schedule sync')
+  await flushRafs()
+  assert.ok(observeCalls.some(call => call.target === document.body && call.options?.subtree === true), 'falls back to observing document.body when scope.parentNode is removed')
+})

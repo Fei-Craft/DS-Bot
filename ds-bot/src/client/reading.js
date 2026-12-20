@@ -360,7 +360,11 @@ export function ReplyGuide({ box, active }) {
   useEffect(() => {
     const node = box.current
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') return undefined
+    let alive = true
+    let outlineFrame = 0
     const syncOutline = () => {
+      outlineFrame = 0
+      if (!alive) return
       const headings = headingsIn(node)
       headingsRef.current = headings
       const nextOutline = outlineOf(headings)
@@ -370,9 +374,25 @@ export function ReplyGuide({ box, active }) {
         ? { current: nextCurrent, outline: nextOutline }
         : prev))
     }
-    const observer = new MutationObserver(syncOutline)
+    const scheduleOutline = () => {
+      if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline)
+    }
+    const observer = new MutationObserver((records) => {
+      if (records.some(r => r.type === 'childList' || r.target?.parentElement?.closest?.(HEADINGS))) {
+        scheduleOutline()
+      }
+    })
+    // Observe characterData so in-place streaming updates to an existing heading textNode
+    // update the outline immediately, while body text chunks are ignored in O(1).
     observer.observe(node, { childList: true, subtree: true, characterData: true })
-    return () => observer.disconnect()
+    return () => {
+      alive = false
+      if (outlineFrame) {
+        cancelAnimationFrame(outlineFrame)
+        outlineFrame = 0
+      }
+      observer.disconnect()
+    }
   }, [long, scroller, activePill])
   useEffect(() => { if (view === null) setMenu(false) }, [view === null])
   useEffect(() => {
@@ -395,10 +415,14 @@ export function ReplyGuide({ box, active }) {
   const [shown, leaving] = useLinger(view, 120)
   useLayoutEffect(() => {
     if (shown) applyPlace(pill.current, placeRef.current)
-  })
+  }, [shown, leaving])
   if (!shown || !scroller) return null
-  const liveHeadings = box.current ? headingsIn(box.current) : headingsRef.current
-  const outline = box.current ? outlineOf(liveHeadings) : (shown.outline ?? [])
+  let outline = shown.outline ?? []
+  if (box.current && headingsRef.current.some(heading => !heading.isConnected)) {
+    const liveHeadings = headingsIn(box.current)
+    headingsRef.current = liveHeadings
+    outline = outlineOf(liveHeadings)
+  }
   const toStart = () => {
     setMenu(false)
     if (box.current) glide(scroller, box.current.getBoundingClientRect().top - readingBand(scroller).top + GAP)
