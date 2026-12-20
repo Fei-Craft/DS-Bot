@@ -1,0 +1,640 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
+import { INBOX_SECTIONS, inboxTag } from '../../../ds-bot/src/shared/inbox-text.js'
+import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
+import type { Bot, TeamState } from '../connection.ts'
+import * as pendingNav from '../nav/pending.ts'
+import { clearDrafts, keepDrafts } from './chat/draft-state.ts'
+
+type Node = { type: unknown; props: Record<string, any> }
+
+const needsYouSource = ts.transpileModule(readFileSync(new URL('./NeedsYou.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText
+
+const pendingCardsSource = ts.transpileModule(readFileSync(new URL('./chat/pending-cards.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText
+
+const palette = {
+  main: '#fff',
+  card: '#fff',
+  line: '#ddd',
+  line2: '#ccc',
+  hover: '#eee',
+  active: '#e0e0e0',
+  ink: '#111',
+  ink2: '#555',
+  ink3: '#888',
+  accent: '#0066ff',
+  accentInk: '#fff',
+  danger: '#cc2222',
+  star: '#cc8800',
+  green: '#228822',
+}
+
+function createRenderer() {
+  const states: unknown[] = []
+  const effects: { deps?: unknown[]; cleanup?: () => void }[] = []
+  let cursor = 0
+  let effectCursor = 0
+  const jsx = (type: unknown, props: Node['props']) => ({ type, props })
+  const react = {
+    Fragment: 'Fragment',
+    useState: (initial: unknown) => {
+      const index = cursor++
+      if (!(index in states)) states[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+      return [
+        states[index],
+        (next: unknown) => {
+          states[index] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[index]) : next
+        },
+      ]
+    },
+    useRef: (initial: unknown) => {
+      const index = cursor++
+      if (!(index in states)) states[index] = { current: initial }
+      return states[index]
+    },
+    useMemo: (fn: () => unknown) => fn(),
+    useCallback: (fn: unknown) => fn,
+    useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+      const index = effectCursor++
+      const prev = effects[index]
+      const changed = !prev || !deps || !prev.deps
+        || deps.length !== prev.deps.length
+        || deps.some((value, i) => !Object.is(value, prev.deps![i]))
+      if (changed) {
+        prev?.cleanup?.()
+        const nextCleanup = effect()
+        effects[index] = { deps, cleanup: typeof nextCleanup === 'function' ? nextCleanup : undefined }
+      }
+    },
+    useSyncExternalStore: (_sub: unknown, snap: () => unknown) => snap(),
+  }
+  const resetCursor = () => { cursor = 0; effectCursor = 0 }
+  const cleanup = () => {
+    for (const entry of effects.splice(0)) entry.cleanup?.()
+  }
+  return { jsx, react, resetCursor, cleanup }
+}
+
+function textOf(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (!node || typeof node !== 'object' || !('props' in node)) return ''
+  const el = node as Node
+  if (typeof el.props.label === 'string') return el.props.label
+  return textOf(el.props.children)
+}
+
+function flatten(node: unknown): Node[] {
+  if (Array.isArray(node)) return node.flatMap(flatten)
+  if (!node || typeof node !== 'object' || !('props' in node)) return []
+  const el = node as Node
+  if (typeof el.type === 'function') {
+    const out = (el.type as (props: Record<string, unknown>) => unknown)(el.props)
+    return [el, ...flatten(out)]
+  }
+  const children: unknown[] = []
+  if (el.props.children !== undefined) children.push(el.props.children)
+  if (Array.isArray(el.props.sections)) {
+    for (const section of el.props.sections) {
+      if (typeof el.props.renderSectionHeader === 'function') {
+        children.push(el.props.renderSectionHeader({ section }))
+      }
+      if (typeof el.props.renderItem === 'function') {
+        for (const item of section.data ?? []) {
+          children.push(el.props.renderItem({ item, section }))
+        }
+      }
+    }
+  }
+  return [el, ...flatten(children)]
+}
+
+function findButton(nodes: Node[], label: string): Node | undefined {
+  return nodes.find(node => (
+    (node.props?.accessibilityRole === 'button' && textOf(node).trim() === label)
+    || (node.type === 'DeepViewButton' && node.props?.label === label)
+  ))
+}
+
+function findAlerts(nodes: Node[]): string[] {
+  return nodes
+    .filter(node => node.props?.accessibilityRole === 'alert')
+    .map(node => textOf(node).trim())
+    .filter(Boolean)
+}
+
+function mountNeedsYou(options: {
+  team: TeamState
+  platform?: 'ios' | 'android' | 'web'
+  call?: (endpoint: string, payload?: unknown) => Promise<unknown>
+  refresh?: () => void
+}) {
+  const { jsx, react, resetCursor, cleanup } = createRenderer()
+  const platform = options.platform ?? 'ios'
+  const call = options.call ?? (async () => ({}))
+  const refresh = options.refresh ?? (() => {})
+  const handoffViews: { botId: string; onView?: () => void }[] = []
+
+  const modules: Record<string, unknown> = {
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+    react,
+    'react-native': {
+      AppState: { addEventListener: () => ({ remove() {} }) },
+      KeyboardAvoidingView: 'KeyboardAvoidingView',
+      Platform: { OS: platform },
+      Pressable: 'Pressable',
+      ScrollView: 'ScrollView',
+      SectionList: 'SectionList',
+      StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
+      Text: 'Text',
+      View: 'View',
+    },
+    'expo-haptics': {
+      NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
+      notificationAsync: async () => {},
+      selectionAsync: async () => {},
+    },
+    'react-native-safe-area-context': {
+      useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    },
+    '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint },
+    '../../../ds-bot/src/shared/inbox-text.js': { INBOX_SECTIONS, inboxTag },
+    '../../../ds-bot/src/shared/mark-states.js': { isComputerHandoff },
+    '../nav/pending.ts': pendingNav,
+    '../team/context.tsx': {
+      useTeam: () => ({
+        team: options.team,
+        call,
+        refresh,
+        computer: { hostDeviceId: 'h1' },
+        online: true,
+      }),
+    },
+    '../team/seen.ts': {
+      isUnread: () => false,
+      seenVersion: () => 0,
+      subscribeSeen: () => () => {},
+    },
+    '../ui/i18n.ts': {
+      t: (key: string, params?: Record<string, string | number>) => {
+        if (!params) return key
+        return key.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? `{${name}}`))
+      },
+    },
+    '../ui/icons.tsx': { CheckIcon: 'CheckIcon', ChevronRightIcon: 'ChevronRightIcon', InboxIcon: 'InboxIcon' },
+    '../ui/marks.tsx': { Avatar: 'Avatar', RoomAvatar: 'RoomAvatar' },
+    '../ui/phrases.ts': { roomTitle: (room: { name: string }) => room.name },
+    '../ui/tokens.ts': {
+      radius: { pill: 99, card: 12, item: 8, row: 10 },
+      type: { small: {}, caption: {}, rowPreview: {} },
+      useTheme: () => ({ p: palette, dark: false }),
+    },
+    './chat/pending-cards.tsx': {
+      ApprovalBody: 'ApprovalBody',
+      ComputerAskBody: 'ComputerAskBody',
+      ConnectorBody: 'ConnectorBody',
+      HandoffBody: (props: { botId: string; onView?: () => void }) => {
+        handoffViews.push({ botId: props.botId, onView: props.onView })
+        return {
+          type: 'HandoffBodyMock',
+          props: {
+            children: props.onView
+              ? { type: 'DeepViewButton', props: { label: 'Card', onPress: props.onView } }
+              : null,
+          },
+        }
+      },
+      LearningBody: 'LearningBody',
+      MailBody: 'MailBody',
+      QuestionBody: 'QuestionBody',
+      SecretBody: 'SecretBody',
+      learningTitle: () => 'Learning',
+      secretTitle: () => 'Secret',
+    },
+    './chat/draft-state.ts': {
+      DraftProvider: ({ children }: { children: unknown }) => children,
+      keepDrafts,
+    },
+    './chat/sensitive-wipe.ts': {
+      createSensitiveWipeRegistry: () => ({ wipeAll() {} }),
+      SensitiveWipeProvider: ({ children }: { children: unknown }) => children,
+    },
+    './chat/settled.ts': { cleanPreview: (s: string) => s },
+    './chat/view.tsx': { ViewBlueprintBody: 'ViewBlueprintBody' },
+  }
+
+  const exports: Record<string, any> = {}
+  runInNewContext(needsYouSource, {
+    exports,
+    require: (name: string) => modules[name] ?? {},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  })
+
+  const render = (props: Record<string, unknown> = {}) => {
+    handoffViews.length = 0
+    resetCursor()
+    const tree = flatten(exports.NeedsYou({ onOpen: () => {}, ...props }))
+    return { tree, handoffViews: [...handoffViews] }
+  }
+
+  return {
+    render,
+    hasOwnAction: exports.hasOwnAction as (item: pendingNav.PendingItem, bot: Bot | undefined, team: TeamState | null, hasOpenBotDetails?: boolean) => boolean,
+    cleanup,
+  }
+}
+
+function mountPendingCards(options: {
+  platform?: 'ios' | 'android' | 'web'
+  canCall?: (endpoint: string, platformOs?: string) => boolean
+  drafts?: Map<string, unknown>
+}) {
+  const { jsx, react, resetCursor, cleanup } = createRenderer()
+  const platform = options.platform ?? 'ios'
+  const drafts = options.drafts ?? new Map<string, unknown>()
+  const modules: Record<string, unknown> = {
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+    react,
+    'expo-haptics': {
+      NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
+      notificationAsync: async () => {},
+      selectionAsync: async () => {},
+    },
+    'react-native': {
+      Platform: { OS: platform },
+      Pressable: 'Pressable',
+      StyleSheet: { create: (s: unknown) => s },
+      Text: 'Text',
+      TextInput: 'TextInput',
+      View: 'View',
+    },
+    '../../team/connectors.ts': { connectorCanConnectOnMobile: () => true },
+    '../../../../ds-bot/src/shared/browser-endpoints.js': {
+      canCallEndpoint: options.canCall ?? canCallEndpoint,
+    },
+    '../../../../ds-bot/src/shared/learning-card-model.js': {
+      agentEditRows: () => [],
+      answerKeepsCard: () => true,
+      lineDiff: () => [],
+    },
+    '../../ui/i18n.ts': {
+      cardFailureReasonText: () => '',
+      t: (key: string) => key,
+    },
+    '../../ui/DeepViewCard.tsx': {
+      DeepViewBadge: 'DeepViewBadge',
+      DeepViewButton: 'DeepViewButton',
+      DeepViewCard: 'DeepViewCard',
+      DeepViewMetaChip: 'DeepViewMetaChip',
+    },
+    '../../ui/tokens.ts': {
+      MONO: 'monospace',
+      radius: { option: 8, input: 8, pill: 99 },
+      type: { small: {}, caption: {}, settingsRow: {} },
+    },
+    './draft-state.ts': {
+      clearDrafts,
+      useDrafts: () => drafts,
+      usePersistentState: (_key: string, initial: unknown) => react.useState(initial),
+    },
+    './sensitive-wipe.ts': { useSensitiveWipe: () => {} },
+    './view.tsx': { ViewCard: 'ViewCard' },
+    './failure-copy.ts': {
+      blockedActions: () => ({}),
+      blockedFailureMessage: () => '',
+      failureCardActions: () => ({}),
+      failureText: () => '',
+      offersModelFix: () => false,
+    },
+  }
+
+  const exports: Record<string, any> = {}
+  runInNewContext(pendingCardsSource, {
+    exports,
+    require: (name: string) => modules[name] ?? {},
+    setTimeout,
+    clearTimeout,
+  })
+
+  return {
+    drafts,
+    renderQuestion: (props: Record<string, unknown>) => {
+      resetCursor()
+      return flatten(exports.QuestionBody({ p: palette, ...props }))
+    },
+    renderApproval: (props: Record<string, unknown>) => {
+      resetCursor()
+      return flatten(exports.ApprovalBody({ p: palette, ...props }))
+    },
+    cleanup,
+  }
+}
+
+test('blocked card offers Retry + Dismiss on native, guards duplicate dismisses, and surfaces errors', async (t) => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let resolveCall!: () => void
+  let failNext = false
+  let refreshed = 0
+  const team: TeamState = {
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+    inbox: {
+      count: 1,
+      counts: { decide: 0, fix: 1, suggest: 0 },
+      items: [{ id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 1234, botId: 'b1', sessionId: 's1', text: 'auth' }],
+    },
+  }
+  const app = mountNeedsYou({
+    team,
+    platform: 'ios',
+    refresh: () => { refreshed += 1 },
+    call: (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      if (failNext) return Promise.reject(new Error('Host offline'))
+      return new Promise<void>(resolve => { resolveCall = resolve })
+    },
+  })
+  t.after(app.cleanup)
+
+  const { tree } = app.render()
+  assert.ok(findButton(tree, 'Retry'), 'native blocked card shows Retry')
+  const dismiss = findButton(tree, 'Dismiss')
+  assert.ok(dismiss, 'native blocked card shows Dismiss')
+  assert.equal(findButton(tree, 'Dismiss all'), undefined, 'Dismiss all stays hidden with only one blocked card')
+
+  // First tap fires dismiss-blocked; second tap while in flight is ignored by busyRef.
+  dismiss.props.onPress()
+  dismiss.props.onPress()
+  await Promise.resolve()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ endpoint: 'dismiss-blocked', payload: { botId: 'b1', at: 1234 } }])
+
+  const beforeRefresh = refreshed
+  resolveCall()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(refreshed, beforeRefresh + 1, 'successful dismiss triggers refresh')
+
+  // Failure surfaces inline error.
+  failNext = true
+  dismiss.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const afterError = app.render().tree
+  assert.ok(findAlerts(afterError).some(msg => msg.includes('Host offline')))
+})
+
+test('blocked card on web hides Retry but keeps Dismiss and hasOwnAction stays true', (t) => {
+  const team: TeamState = {
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+    inbox: {
+      count: 1,
+      counts: { decide: 0, fix: 1, suggest: 0 },
+      items: [{ id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 55, botId: 'b1', sessionId: 's1', text: 'auth' }],
+    },
+  }
+  const app = mountNeedsYou({ team, platform: 'web' })
+  t.after(app.cleanup)
+
+  const { tree } = app.render()
+  assert.equal(findButton(tree, 'Retry'), undefined, 'web hides Retry because resume is not browser-allowed')
+  assert.ok(findButton(tree, 'Dismiss'), 'web keeps Dismiss because dismiss-blocked is browser-allowed')
+  const [item] = pendingNav.pendingItemsOf(team)
+  assert.equal(app.hasOwnAction(item, team.bots[0], team), true)
+})
+
+test('fix section header shows Dismiss all for 2+ active blocked cards and sends items payload', async (t) => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let resolveCall!: () => void
+  const team: TeamState = {
+    revision: 1,
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 's1' },
+      { id: 'b2', name: 'Coder', sessionId: 's2' },
+    ],
+    inbox: {
+      count: 2,
+      counts: { decide: 0, fix: 2, suggest: 0 },
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 100, botId: 'b1', text: 'auth' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 200, botId: 'b2', text: 'rate_limit' },
+      ],
+    },
+  }
+  const app = mountNeedsYou({
+    team,
+    platform: 'ios',
+    call: (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      return new Promise<void>(resolve => { resolveCall = resolve })
+    },
+  })
+  t.after(app.cleanup)
+
+  const { tree } = app.render()
+  const dismissAll = findButton(tree, 'Dismiss all')
+  assert.ok(dismissAll, 'Dismiss all button appears when 2+ active blocked cards are visible')
+
+  dismissAll.props.onPress()
+  dismissAll.props.onPress()
+  await Promise.resolve()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
+    endpoint: 'dismiss-blocked',
+    payload: { items: [{ botId: 'b1', at: 100 }, { botId: 'b2', at: 200 }] },
+  }])
+  resolveCall()
+  await new Promise(resolve => setTimeout(resolve, 10))
+})
+
+test('browser handoff card wires onViewBrowser to HandoffBody onView', (t) => {
+  const viewed: Bot[] = []
+  const bot: Bot = { id: 'b1', name: 'Chief', sessionId: 's1' }
+  const team: TeamState = {
+    revision: 1,
+    bots: [bot],
+    browserHolds: { b1: { callId: 'call-1', reason: 'verification', note: 'Solve captcha' } },
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'handoff:call-1', kind: 'handoff', group: 'decide', ref: 'call-1', at: 10, botId: 'b1', surface: 'browser', text: 'Solve captcha' }],
+    },
+  }
+  const app = mountNeedsYou({ team, platform: 'ios' })
+  t.after(app.cleanup)
+
+  const { tree } = app.render({ onViewBrowser: (target: Bot) => viewed.push(target) })
+  const viewBtn = findButton(tree, 'Card')
+  assert.ok(viewBtn, 'HandoffBody receives onView callback')
+  viewBtn.props.onPress()
+  assert.deepEqual(viewed, [bot])
+})
+
+test('goal card renders pause, resume, and two-tap stop on native and falls back to Open in chat on web', async (t) => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  const activeTeam: TeamState = {
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{
+      id: 'r1',
+      name: 'Release team',
+      members: ['b1'],
+      admin: 'b1',
+      goal: { id: 'g1', title: 'Ship v2', status: 'active', idle: true, current: 0, stages: [{ title: 'QA pass' }] },
+    }],
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'goal:g1', kind: 'goal', group: 'decide', ref: 'g1', at: 50, roomId: 'r1', botId: 'b1', text: 'QA pass' }],
+    },
+  }
+
+  const nativeApp = mountNeedsYou({
+    team: activeTeam,
+    platform: 'ios',
+    call: async (endpoint, payload) => { calls.push({ endpoint, payload }) },
+  })
+  t.after(nativeApp.cleanup)
+
+  const [goalItem] = pendingNav.pendingItemsOf(activeTeam)
+  assert.equal(nativeApp.hasOwnAction(goalItem, activeTeam.bots[0], activeTeam), true)
+
+  const activeTree = nativeApp.render().tree
+  const pauseBtn = findButton(activeTree, 'Pause')
+  const stopBtn = findButton(activeTree, 'Stop')
+  assert.ok(pauseBtn, 'active goal renders Pause')
+  assert.ok(stopBtn, 'active goal renders Stop')
+  assert.equal(findButton(activeTree, 'Resume'), undefined)
+
+  pauseBtn.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'pause' } })
+
+  // First tap arms Stop without calling goal-control yet; second tap confirms stop.
+  stopBtn.props.onPress()
+  assert.equal(calls.length, 1, 'first Stop tap only arms confirmation')
+  const armedTree = nativeApp.render().tree
+  const confirmStop = findButton(armedTree, 'Stop the goal?')
+  assert.ok(confirmStop, 'armed Stop changes label to Stop the goal?')
+  confirmStop.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'stop' } })
+
+  // Paused goal renders Resume.
+  const pausedTeam: TeamState = {
+    ...activeTeam,
+    rooms: [{
+      ...activeTeam.rooms![0],
+      goal: { id: 'g1', title: 'Ship v2', status: 'paused', current: 0, stages: [{ title: 'QA pass' }] },
+    }],
+  }
+  const pausedApp = mountNeedsYou({
+    team: pausedTeam,
+    platform: 'android',
+    call: async (endpoint, payload) => { calls.push({ endpoint, payload }) },
+  })
+  t.after(pausedApp.cleanup)
+  const resumeBtn = findButton(pausedApp.render().tree, 'Resume')
+  assert.ok(resumeBtn, 'paused goal renders Resume')
+  resumeBtn.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'resume' } })
+
+  // Web falls back cleanly to Open in chat without dead goal-control buttons.
+  const webApp = mountNeedsYou({ team: activeTeam, platform: 'web' })
+  t.after(webApp.cleanup)
+  assert.equal(webApp.hasOwnAction(goalItem, activeTeam.bots[0], activeTeam), false)
+  const webTree = webApp.render().tree
+  assert.equal(findButton(webTree, 'Pause'), undefined)
+  assert.equal(findButton(webTree, 'Stop'), undefined)
+  assert.ok(findButton(webTree, 'Open in chat'))
+})
+
+test('model card opens BotDetails for the target botId and updates hasOwnAction', (t) => {
+  const opened: string[] = []
+  const team: TeamState = {
+    revision: 1,
+    bots: [{ id: 'b2', name: 'Researcher' }],
+    inbox: {
+      count: 1,
+      counts: { decide: 0, fix: 1, suggest: 0 },
+      items: [{ id: 'model:b2', kind: 'model', group: 'fix', ref: 'b2', at: 20, botId: 'b2' }],
+    },
+  }
+  const app = mountNeedsYou({ team, platform: 'ios' })
+  t.after(app.cleanup)
+
+  const [modelItem] = pendingNav.pendingItemsOf(team)
+  assert.equal(app.hasOwnAction(modelItem, team.bots[0], team, true), true)
+  assert.equal(app.hasOwnAction(modelItem, team.bots[0], team, false), false)
+
+  const { tree } = app.render({ onOpenBotDetails: (botId: string) => opened.push(botId) })
+  const pickBtn = findButton(tree, 'Choose a model')
+  assert.ok(pickBtn, 'model card renders Choose a model button')
+  pickBtn.props.onPress()
+  assert.deepEqual(opened, ['b2'])
+})
+
+test('QuestionBody Dismiss calls dismiss-question, clears drafts, guards busyRef, and respects canCallEndpoint', async (t) => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let resolveCall!: () => void
+  const drafts = new Map<string, unknown>([
+    ['question:s1:q1/custom', 'draft answer'],
+    ['question:s1:q1/picked', new Set(['A'])],
+    ['question:s2:q2/custom', 'other draft'],
+  ])
+  const cards = mountPendingCards({ platform: 'ios', drafts })
+  t.after(cards.cleanup)
+
+  const tree = cards.renderQuestion({
+    sessionId: 's1',
+    question: { id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] },
+    call: (endpoint: string, payload: unknown) => {
+      calls.push({ endpoint, payload })
+      return new Promise<void>(resolve => { resolveCall = resolve })
+    },
+  })
+  const dismiss = findButton(tree, 'Dismiss')
+  assert.ok(dismiss, 'QuestionBody renders Dismiss button')
+  dismiss.props.onPress()
+  dismiss.props.onPress()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ endpoint: 'dismiss-question', payload: { sessionId: 's1' } }])
+
+  resolveCall()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...drafts.keys()], ['question:s2:q2/custom'], 'dismissing clears only this question drafts')
+
+  // Hidden when canCallEndpoint('dismiss-question', Platform.OS) is false.
+  const restricted = mountPendingCards({
+    platform: 'web',
+    canCall: endpoint => endpoint !== 'dismiss-question',
+  })
+  t.after(restricted.cleanup)
+  const hiddenTree = restricted.renderQuestion({
+    sessionId: 's1',
+    question: { id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }] },
+    call: async () => {},
+  })
+  assert.equal(findButton(hiddenTree, 'Dismiss'), undefined, 'Dismiss button hides when dismiss-question is not allowed')
+})
+
+test('ApprovalBody remains limited to Reject and Allow once (no Always allow)', (t) => {
+  const cards = mountPendingCards({ platform: 'ios' })
+  t.after(cards.cleanup)
+  const tree = cards.renderApproval({
+    approval: { id: 'a1', sessionId: 's1', botId: 'b1', tool: 'bash', reason: 'Run tests', answerable: true },
+    call: async () => {},
+  })
+  assert.ok(findButton(tree, 'Reject'))
+  assert.ok(findButton(tree, 'Allow once'))
+  assert.equal(findButton(tree, 'Always allow'), undefined)
+})
