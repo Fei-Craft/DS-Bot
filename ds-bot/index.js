@@ -136,6 +136,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
       mainRole: config.mainRole ?? 'Chief of Staff',
     },
   }
+  ctx.effect?.(() => () => rt.prefixTracker.dispose(), 'ds-bot: prefix tracker')
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
   rt.installed = true

@@ -1076,7 +1076,7 @@ export function install(rt) {
       entry.cancel()
       cancelled = true
     }
-    for (const hook of cancelApprovalHooks) {
+    for (const hook of Array.from(cancelApprovalHooks)) {
       try {
         if (hook(sessionId, turnOrOptions) === true) cancelled = true
       } catch (error) {

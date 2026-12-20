@@ -56,6 +56,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
   const { ctx, stop } = start()
   t.after(stop)
   assert.deepEqual(ctx.calls, [
+    'effect ds-bot: prefix tracker',
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
     'effect ds-bot: session recovery',

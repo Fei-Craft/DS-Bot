@@ -613,7 +613,6 @@ export function install(rt) {
       unreadable.clear()
       corruptRevisions.clear()
       prefixTracker.clearPendingSentRequestsByOwner(sendOwner)
-      if (rt.prefixTracker !== undefined) rt.prefixTracker.dispose()
       idleUnloadedSessions.clear()
       return pending?.then(() => {
         ledger?.close()

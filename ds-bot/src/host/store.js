@@ -418,7 +418,7 @@ export function install(rt) {
   let lockLeaseSerial = 0
   let lockOwned = false
   const emitListeners = (listeners, label, ...args) => {
-    for (const listener of listeners) {
+    for (const listener of Array.from(listeners)) {
       try { listener(...args) } catch (error) { warn(`ds-bot: ${label} listener failed: %s`, error) }
     }
   }
@@ -1591,7 +1591,7 @@ export function install(rt) {
     stopped = true
     clearTimeout(waitingForSchedules)
     const stopTasks = []
-    for (const listener of stopListeners) {
+    for (const listener of Array.from(stopListeners)) {
       try { stopTasks.push(listener()) } catch (error) { warn('ds-bot: stop listener failed: %s', error) }
     }
     return Promise.allSettled([writing, retiring, sweeping, ...stopTasks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {

@@ -127,13 +127,34 @@ test('store.js has zero upward rt.* references into higher-level host modules', 
   walk(ast, (node) => {
     if (
       node.type === 'MemberExpression'
-      && !node.computed
       && node.object?.type === 'Identifier'
       && node.object.name === 'rt'
-      && node.property?.type === 'Identifier'
     ) {
-      if (!allowedOwnOrBase.has(node.property.name)) {
-        upwardReads.push(node.property.name)
+      if (!node.computed && node.property?.type === 'Identifier') {
+        if (!allowedOwnOrBase.has(node.property.name)) {
+          upwardReads.push(node.property.name)
+        }
+      } else if (node.computed) {
+        const key = node.property?.type === 'Literal' ? String(node.property.value) : '<computed>'
+        if (node.property?.type !== 'Literal' || !allowedOwnOrBase.has(key)) {
+          upwardReads.push(`[${key}]`)
+        }
+      }
+    } else if (
+      node.type === 'VariableDeclarator'
+      && node.id?.type === 'ObjectPattern'
+      && node.init?.type === 'Identifier'
+      && node.init.name === 'rt'
+    ) {
+      for (const prop of node.id.properties) {
+        if (prop.type === 'RestElement') {
+          upwardReads.push('{...rt}')
+        } else if (prop.type === 'Property') {
+          const key = !prop.computed && prop.key?.type === 'Identifier'
+            ? prop.key.name
+            : (prop.key?.type === 'Literal' ? String(prop.key.value) : '<computed>')
+          if (!allowedOwnOrBase.has(key)) upwardReads.push(`{${key}}`)
+        }
       }
     }
   })
@@ -181,6 +202,20 @@ test('store.js lifecycle registries enforce deterministic order, error isolation
   events.length = 0
   rt.closeCard('sess-2', { callId: 'card-2' }, 'dismissed')
   assert.deepEqual(events, ['card2:sess-2'])
+
+  // Re-subscribing inside a listener callback must not fire twice in the same round.
+  events.length = 0
+  let resubCalls = 0
+  let offResub = () => {}
+  const resubListener = () => {
+    resubCalls += 1
+    offResub()
+    offResub = rt.onCardClosed(resubListener)
+  }
+  offResub = rt.onCardClosed(resubListener)
+  rt.closeCard('sess-resub', { callId: 'card-resub' }, 'dismissed')
+  assert.equal(resubCalls, 1)
+  offResub()
 
   // Trigger onSessionCleanup + onGroupSessionDropped + onGroupSessionRetired
   events.length = 0
