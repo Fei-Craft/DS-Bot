@@ -20,7 +20,7 @@ const claudeSpecOf = (engine) => (engine?.engine ?? engine ?? {})
 export function claudeConfigDir(engine) {
   const spec = claudeSpecOf(engine)
   const env = spec.env ?? engine?.env ?? {}
-  const fromEnv = env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR
+  const fromEnv = findEnvValue(env, 'CLAUDE_CONFIG_DIR') ?? findEnvValue(process.env, 'CLAUDE_CONFIG_DIR')
   if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
   return join(homedir(), '.claude')
 }
@@ -30,8 +30,8 @@ function readClaudeSettings(engine) {
     return parsed !== null && typeof parsed === 'object' ? parsed : {}
   } catch { return {} }
 }
-export function readClaudeModelPicker(engine) {
-  const options = readClaudeSettings(engine)?.modelPicker?.options
+export function readClaudeModelPicker(engine, settings = readClaudeSettings(engine)) {
+  const options = settings?.modelPicker?.options
   if (!Array.isArray(options)) return []
   const rows = []
   const seen = new Set()
@@ -91,9 +91,8 @@ function findEnvValue(env, name) {
   }
   return undefined
 }
-function capabilitiesForEngine(engine) {
+function capabilitiesForEngine(engine, settings = readClaudeSettings(engine)) {
   const spec = claudeSpecOf(engine)
-  const settings = readClaudeSettings(engine)
   const candidates = [
     findEnvValue(spec.env, 'CLAUDE_CODE_MODEL_CAPABILITIES'),
     findEnvValue(engine?.env, 'CLAUDE_CODE_MODEL_CAPABILITIES'),
@@ -277,12 +276,19 @@ export class ClaudeEngine {
   }
 
   async listModels() {
-    const capabilities = capabilitiesForEngine(this.engine)
+    // Read settings once and share it between both helpers (they each used to call
+    // readClaudeSettings, doing two synchronous readFileSync + JSON.parse per probe).
+    const settings = readClaudeSettings(this.engine)
+    const capabilities = capabilitiesForEngine(this.engine, settings)
     const withEfforts = (row) => {
+      // The adapter's recordDiscoveredModels drops the id==='default' row and rebuilds
+      // it without reasoning, so attaching efforts to the default row would be dead
+      // data — keep the engine contract consistent by skipping it here.
+      if (row.id === 'default') return { ...row }
       const reasoning = reasoningForModel(capabilities, row.id)
       return reasoning === undefined ? { ...row } : { ...row, reasoning }
     }
-    const picked = readClaudeModelPicker(this.engine)
+    const picked = readClaudeModelPicker(this.engine, settings)
     if (picked.length > 0) {
       return [{ id: 'default', name: 'CLI default' }, ...picked].map(withEfforts)
     }
@@ -498,7 +504,9 @@ class ClaudeSession {
         this.engine.noDisallowedTools = true
         this.cliFlagUnsupported = true
       }
-      if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort/i.test(stderr)) {
+      // Also covers a CLI that knows --effort but rejects a specific level value
+      // (commander: "option '--effort <level>' argument 'x' is invalid. Allowed choices are …").
+      if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort|--effort[^\n]*(?:invalid|must be one of|not (?:a )?valid)|(?:invalid|unrecognized)[^\n]*--effort/i.test(stderr)) {
         this.engine.noEffort = true
         this.effortUnsupported = true
         // The adapter's retry gate keys off cliFlagUnsupported: without it the

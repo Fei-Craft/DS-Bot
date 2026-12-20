@@ -202,7 +202,9 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
   const filtering = trimmed.length > 0
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed) : []
   const manual = state.opening === opening ? state.manual : NO_MANUAL
-  const autoExpandedRoute = !filtering && !currentEngine && groups.length === 1 && manual[groups[0].agent.route] === undefined
+  const autoExpandedRoute = !filtering && !currentEngine && groups.length === 1
+    && (groups[0].models?.length ?? 0) <= 50
+    && manual[groups[0].agent.route] === undefined
     ? groups[0].agent.route
     : undefined
   useEffect(() => {
@@ -233,14 +235,18 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
     }))
     if (next) onExpand?.(route)
   }
-  const openOf = (route) => {
+  // A CLI that exposes hundreds of models (e.g. Claude Code modelPicker rows) would
+  // render its whole list on the first frame; keep an oversized group collapsed until
+  // searched or opened, matching ModelGroupList's 50-row gate.
+  const openOf = (route, size) => {
     if (filtering) return true
     if (manual[route] !== undefined) return manual[route]
-    if (currentEngine) return route === currentEngine
-    return groups.length === 1
+    if (currentEngine) return route === currentEngine && size <= 50
+    return groups.length === 1 && size <= 50
   }
   return groups.map(({ agent, models }) => {
-    const open = openOf(agent.route)
+    const open = openOf(agent.route, models.length)
+    const active = !open && models.some(model => model.ref === current) ? models.find(model => model.ref === current) : undefined
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : ''
     return h(Fragment, { key: `cli:${agent.route}` },
       h('div', { className: 'bt-cli-group-row' },
@@ -258,6 +264,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
             h(MenuCaret),
             h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
             h('span', { className: 'bt-menu-label' }, agent.name),
+            active ? h('span', { className: 'bt-menu-hint' }, localModelLabel(active)) : null,
             statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null),
         agent.signedIn === false && agent.signIn ? h(CliGroupSignIn, { command: agent.signIn }) : null),
       open ? h(Fragment, null,
