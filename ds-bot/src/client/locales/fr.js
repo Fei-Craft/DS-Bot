@@ -1174,7 +1174,6 @@ export const FR = {
   "Text width": "Largeur du texte",
   "Show thinking": "Afficher la réflexion",
   "Launch at login": "Lancer à la connexion",
-  "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Démarre automatiquement DS Bot à la connexion afin que les Bots restent en ligne après un redémarrage.",
   "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
   "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
   "Enter sends message": "Entrée envoie le message",

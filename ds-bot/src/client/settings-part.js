@@ -193,12 +193,18 @@ function LaunchAtLoginRow({ readOnly = false }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const epochRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     if (!loginItemApi) return
     let active = true
     void Promise.resolve(loginItemApi.get()).then((info) => {
-      if (!active || epochRef.current !== 0) return
+      if (!active || !mountedRef.current || epochRef.current !== 0) return
       if (info && typeof info === 'object') {
         setEnabled(info.enabled === true)
         setSupported(info.supported !== false)
@@ -206,7 +212,7 @@ function LaunchAtLoginRow({ readOnly = false }) {
       }
       setLoaded(true)
     }, () => {
-      if (!active || epochRef.current !== 0) return
+      if (!active || !mountedRef.current || epochRef.current !== 0) return
       setLoaded(true)
     })
     return () => { active = false }
@@ -222,16 +228,16 @@ function LaunchAtLoginRow({ readOnly = false }) {
     setBusy(true)
     setError('')
     void Promise.resolve(loginItemApi.set(next)).then((result) => {
-      if (seq !== epochRef.current) return
+      if (!mountedRef.current || seq !== epochRef.current) return
       setEnabled(result?.enabled === true)
       setSupported(result?.supported !== false)
       setReason(typeof result?.reason === 'string' ? result.reason : null)
     }, () => {
-      if (seq !== epochRef.current) return
+      if (!mountedRef.current || seq !== epochRef.current) return
       setEnabled(prev)
       setError(t('Could not update launch at login. Try again.'))
     }).finally(() => {
-      if (seq === epochRef.current) setBusy(false)
+      if (mountedRef.current && seq === epochRef.current) setBusy(false)
     })
   }
 
@@ -239,7 +245,7 @@ function LaunchAtLoginRow({ readOnly = false }) {
     ? (reason === 'unpackaged'
       ? t('Available in the installed desktop app.')
       : t('Not supported on this platform.'))
-    : t('Start DS Bot automatically when you sign in so Bots stay online after a reboot.')
+    : undefined
 
   return [
     h(SetRow, {
@@ -254,7 +260,10 @@ function LaunchAtLoginRow({ readOnly = false }) {
       disabled: readOnly || busy || !loaded || !supported,
       onChange: toggle,
     })),
-    error ? h('div', { key: 'launch-at-login-error', className: 'bt-set-note bt-danger', role: 'alert' }, error) : null,
+    error
+      ? h('div', { key: 'launch-at-login-error', className: 'bt-set-row', role: 'alert' },
+        h('span', { className: 'bt-set-hint bt-danger' }, error))
+      : null,
   ]
 }
 

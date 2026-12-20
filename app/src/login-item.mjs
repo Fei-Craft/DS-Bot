@@ -30,15 +30,23 @@ export function readLoginItemPrefs(file) {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return { openAtLogin: parsed.openAtLogin === true }
+      const lastExecPath = typeof parsed.lastExecPath === 'string' && parsed.lastExecPath.trim() !== ''
+        ? parsed.lastExecPath
+        : null
+      return lastExecPath !== null
+        ? { openAtLogin: parsed.openAtLogin === true, lastExecPath }
+        : { openAtLogin: parsed.openAtLogin === true }
     }
   } catch { /* missing or unreadable file defaults to false */ }
   return { openAtLogin: false }
 }
 
-/** Atomically persist `{ openAtLogin }` under userData. */
-export function writeLoginItemPrefs(file, openAtLogin) {
+/** Atomically persist `{ openAtLogin, lastExecPath? }` under userData. */
+export function writeLoginItemPrefs(file, openAtLogin, lastExecPath = null) {
   const payload = { openAtLogin: openAtLogin === true }
+  if (typeof lastExecPath === 'string' && lastExecPath.trim() !== '') {
+    payload.lastExecPath = lastExecPath
+  }
   writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`)
   return payload
 }
@@ -180,23 +188,50 @@ export function createLoginItemManager({
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
     applyOs(enabled)
-    writeLoginItemPrefs(resolvePrefsFile(), enabled)
+    const targetPath = enabled ? resolveExecutablePath({ platform, execPath, env }) : null
+    writeLoginItemPrefs(resolvePrefsFile(), enabled, targetPath)
     return { enabled, supported: true, reason: null }
   }
 
   const reconcile = () => {
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
-    const saved = readLoginItemPrefs(resolvePrefsFile())
-    if (saved.openAtLogin) {
+    const prefsPath = resolvePrefsFile()
+    const saved = readLoginItemPrefs(prefsPath)
+    if (!saved.openAtLogin) return get()
+
+    const currentExecPath = resolveExecutablePath({ platform, execPath, env })
+    const hasRecordedPath = typeof saved.lastExecPath === 'string'
+    const pathChanged = hasRecordedPath && saved.lastExecPath !== currentExecPath
+
+    if (platform === 'linux') {
+      const desktopFile = linuxAutostartFile({ env, homeDir })
       // Respect explicit external disable markers in the Linux .desktop entry.
-      if (platform === 'linux' && isLinuxDesktopEntryDisabled(linuxAutostartFile({ env, homeDir }))) {
+      if (isLinuxDesktopEntryDisabled(desktopFile)) {
+        writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
       applyOs(true)
+      if (!hasRecordedPath || pathChanged) {
+        writeLoginItemPrefs(prefsPath, true, currentExecPath)
+      }
       return { enabled: true, supported: true, reason: null }
     }
-    return get()
+
+    // On Windows and macOS, respect external OS-level disabling when the executable path
+    // has not changed; only re-register on first write or after an upgrade/relocation.
+    const current = get()
+    if (!current.enabled && hasRecordedPath && !pathChanged) {
+      writeLoginItemPrefs(prefsPath, false)
+      return { enabled: false, supported: true, reason: null }
+    }
+    if (!current.enabled || pathChanged) {
+      applyOs(true)
+    }
+    if (!hasRecordedPath || pathChanged) {
+      writeLoginItemPrefs(prefsPath, true, currentExecPath)
+    }
+    return { enabled: true, supported: true, reason: null }
   }
 
   return { get, set, reconcile }

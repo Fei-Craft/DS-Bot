@@ -56,10 +56,13 @@ test('saved login-item preference reconciles on startup, updates live over IPC, 
     assert.equal(state.loginItemSettings.openAtLogin, false)
   }
 
-  // IPC set(true) re-enables OS autostart and persists true.
+  // IPC set(true) re-enables OS autostart and persists true with lastExecPath.
   const enabled = await state.ipc.get('ds-bot:login-item-set')(winEvent(win), true)
   assert.deepEqual(enabled, { enabled: true, supported: true, reason: null })
-  assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'login-item-prefs.json'), 'utf8')), { openAtLogin: true })
+  const savedAfterEnable = JSON.parse(readFileSync(join(paths.userData, 'login-item-prefs.json'), 'utf8'))
+  assert.equal(savedAfterEnable.openAtLogin, true)
+  assert.equal(typeof savedAfterEnable.lastExecPath, 'string')
+  assert.ok(savedAfterEnable.lastExecPath.length > 0)
   if (process.platform === 'linux') {
     assert.equal(existsSync(desktopFile), true, 'Linux XDG autostart entry re-created on enable')
   } else {

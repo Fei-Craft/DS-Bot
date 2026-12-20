@@ -1130,7 +1130,6 @@ var init_zh = __esm({
       "Text width": "正文宽度",
       "Show thinking": "显示思考过程",
       "Launch at login": "开机自启动",
-      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "登录系统时自动启动 DS Bot，重启后 Bot 也能保持在线。",
       "Available in the installed desktop app.": "仅在已安装的桌面应用中可用。",
       "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
       "Enter sends message": "回车发送消息",
@@ -5499,7 +5498,6 @@ var init_ja = __esm({
       "Text width": "本文の幅",
       "Show thinking": "思考プロセスを表示",
       "Launch at login": "ログイン時に起動",
-      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "サインイン時に DS Bot を自動起動し、再起動後も Bot をオンラインに保ちます。",
       "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
       "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
       "Enter sends message": "Enter キーでメッセージを送信",
@@ -10194,7 +10192,6 @@ var init_ko = __esm({
       "Text width": "본문 너비",
       "Show thinking": "사고 과정 표시",
       "Launch at login": "로그인 시 자동 실행",
-      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "로그인할 때 DS Bot을 자동으로 시작하여 재부팅 후에도 Bot이 온라인 상태를 유지합니다.",
       "Available in the installed desktop app.": "설치된 데스크톱 앱에서 사용할 수 있습니다.",
       "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
       "Enter sends message": "Enter 키로 메시지 전송",
@@ -14915,7 +14912,6 @@ var init_es = __esm({
       "Text width": "Ancho de texto",
       "Show thinking": "Mostrar razonamiento",
       "Launch at login": "Iniciar al iniciar sesión",
-      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Inicia DS Bot automáticamente al iniciar sesión para que los Bots sigan en línea tras reiniciar.",
       "Available in the installed desktop app.": "Disponible en la aplicación de escritorio instalada.",
       "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
       "Enter sends message": "Enter envía el mensaje",
@@ -19617,7 +19613,6 @@ var init_fr = __esm({
       "Text width": "Largeur du texte",
       "Show thinking": "Afficher la réflexion",
       "Launch at login": "Lancer à la connexion",
-      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Démarre automatiquement DS Bot à la connexion afin que les Bots restent en ligne après un redémarrage.",
       "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
       "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
       "Enter sends message": "Entrée envoie le message",
@@ -24312,7 +24307,6 @@ var init_de = __esm({
       "Text width": "Textbreite",
       "Show thinking": "Denkprozess anzeigen",
       "Launch at login": "Bei Anmeldung starten",
-      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Startet DS Bot automatisch bei der Anmeldung, damit Bots nach einem Neustart online bleiben.",
       "Available in the installed desktop app.": "In der installierten Desktop-App verfügbar.",
       "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
       "Enter sends message": "Enter sendet Nachricht",
@@ -106487,11 +106481,18 @@ function LaunchAtLoginRow({ readOnly = false }) {
   const [busy, setBusy] = (0, import_react107.useState)(false);
   const [error, setError] = (0, import_react107.useState)("");
   const epochRef = (0, import_react107.useRef)(0);
+  const mountedRef = (0, import_react107.useRef)(true);
+  (0, import_react107.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   (0, import_react107.useEffect)(() => {
     if (!loginItemApi) return;
     let active = true;
     void Promise.resolve(loginItemApi.get()).then((info) => {
-      if (!active || epochRef.current !== 0) return;
+      if (!active || !mountedRef.current || epochRef.current !== 0) return;
       if (info && typeof info === "object") {
         setEnabled(info.enabled === true);
         setSupported(info.supported !== false);
@@ -106499,7 +106500,7 @@ function LaunchAtLoginRow({ readOnly = false }) {
       }
       setLoaded(true);
     }, () => {
-      if (!active || epochRef.current !== 0) return;
+      if (!active || !mountedRef.current || epochRef.current !== 0) return;
       setLoaded(true);
     });
     return () => {
@@ -106515,19 +106516,19 @@ function LaunchAtLoginRow({ readOnly = false }) {
     setBusy(true);
     setError("");
     void Promise.resolve(loginItemApi.set(next)).then((result) => {
-      if (seq !== epochRef.current) return;
+      if (!mountedRef.current || seq !== epochRef.current) return;
       setEnabled(result?.enabled === true);
       setSupported(result?.supported !== false);
       setReason(typeof result?.reason === "string" ? result.reason : null);
     }, () => {
-      if (seq !== epochRef.current) return;
+      if (!mountedRef.current || seq !== epochRef.current) return;
       setEnabled(prev);
       setError(t("Could not update launch at login. Try again."));
     }).finally(() => {
-      if (seq === epochRef.current) setBusy(false);
+      if (mountedRef.current && seq === epochRef.current) setBusy(false);
     });
   };
-  const hint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Not supported on this platform.") : t("Start DS Bot automatically when you sign in so Bots stay online after a reboot.");
+  const hint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Not supported on this platform.") : void 0;
   return [
     (0, import_react107.createElement)(
       SettingRow,
@@ -106544,7 +106545,11 @@ function LaunchAtLoginRow({ readOnly = false }) {
         onChange: toggle
       })
     ),
-    error ? (0, import_react107.createElement)("div", { key: "launch-at-login-error", className: "bt-set-note bt-danger", role: "alert" }, error) : null
+    error ? (0, import_react107.createElement)(
+      "div",
+      { key: "launch-at-login-error", className: "bt-set-row", role: "alert" },
+      (0, import_react107.createElement)("span", { className: "bt-set-hint bt-danger" }, error)
+    ) : null
   ];
 }
 function LocationsSection({ actions, run: run2, readOnly = false }) {

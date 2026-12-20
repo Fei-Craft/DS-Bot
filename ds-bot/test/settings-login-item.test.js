@@ -31,6 +31,8 @@ function makeStatefulReact() {
     if (!a || !b || a.length !== b.length) return true
     return a.some((v, i) => !Object.is(v, b[i]))
   }
+  let unmounted = false
+  let setStateAfterUnmount = 0
   const React = {
     Fragment: Symbol('Fragment'),
     Component: class {
@@ -47,7 +49,10 @@ function makeStatefulReact() {
     useState(init) {
       const key = nextSlot()
       if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init)
-      return [states.get(key), (next) => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next) }]
+      return [states.get(key), (next) => {
+        if (unmounted) setStateAfterUnmount++
+        states.set(key, typeof next === 'function' ? next(states.get(key)) : next)
+      }]
     },
     useRef(init) {
       const key = nextSlot()
@@ -97,7 +102,12 @@ function makeStatefulReact() {
     }
     effects.clear()
   }
-  return { React, expand, flushEffects }
+  const unmount = () => {
+    unmounted = true
+    for (const cleanup of cleanups.values()) cleanup()
+    cleanups.clear()
+  }
+  return { React, expand, flushEffects, unmount, getSetStateAfterUnmount: () => setStateAfterUnmount }
 }
 
 function collectNodes(node, pred, out = []) {
@@ -230,7 +240,7 @@ test('Launch at login renders in General Basics, toggles via bridge, reverts wit
 
     const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
     assert.ok(launchRow, 'Launch at login row rendered')
-    assert.match(textOf(launchRow), /Start DS Bot automatically when you sign in/)
+    assert.equal(collectNodes(launchRow, n => String(n.props?.className ?? '').includes('bt-set-hint')).length, 0, 'no permanent hint when supported')
 
     // Positioned before "Enter sends message" inside Basics.
     const settingIds = collectNodes(tree, n => typeof n.props?.['data-setting'] === 'string').map(n => n.props['data-setting'])
@@ -249,7 +259,7 @@ test('Launch at login renders in General Basics, toggles via bridge, reverts wit
     assert.equal(onSwitch.props['aria-checked'], true)
     assert.deepEqual(setCalls, [true])
 
-    // Toggle off fails -> reverts back to true and shows inline role="alert" error.
+    // Toggle off fails -> reverts back to true and shows inline role="alert" error using bt-set-hint bt-danger.
     failNextSet = true
     onSwitch.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
@@ -259,6 +269,8 @@ test('Launch at login renders in General Basics, toggles via bridge, reverts wit
     assert.equal(revertedSwitch.props['aria-checked'], true)
     const alert = collectNodes(tree, n => n.props?.role === 'alert')[0]
     assert.ok(alert, 'inline alert rendered on failure')
+    assert.equal(String(alert.props?.className ?? '').includes('bt-set-note'), false)
+    assert.ok(collectNodes(alert, n => String(n.props?.className ?? '').includes('bt-set-hint') && String(n.props?.className ?? '').includes('bt-danger')).length > 0)
     assert.match(textOf(alert), /Could not update launch at login/)
 
     // Search palette finds launch-at-login in English and Chinese.
@@ -330,6 +342,43 @@ test('Launch at login finishes loading when loginItem.get() resolves to a non-ob
     const toggleSwitch = collectNodes(launchRow, n => n.props?.role === 'switch')[0]
     assert.equal(toggleSwitch.props.disabled, false)
     assert.equal(toggleSwitch.props['aria-checked'], false)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('Launch at login skips state updates if unmounted before loginItem.set() resolves', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let resolveSet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: true, reason: null }),
+      set: () => new Promise((resolve) => { resolveSet = resolve }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects, unmount, getSetStateAfterUnmount } = makeStatefulReact()
+    const { GeneralPage } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = render()
+    const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const toggleSwitch = collectNodes(launchRow, n => n.props?.role === 'switch')[0]
+
+    toggleSwitch.props.onClick()
+    unmount()
+    resolveSet({ enabled: true, supported: true, reason: null })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(getSetStateAfterUnmount(), 0)
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

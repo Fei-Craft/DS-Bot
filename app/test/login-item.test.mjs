@@ -50,6 +50,12 @@ test('readLoginItemPrefs and writeLoginItemPrefs persist atomically and default 
     assert.deepEqual(readLoginItemPrefs(file), { openAtLogin: true })
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { openAtLogin: true })
 
+    writeLoginItemPrefs(file, true, '/Applications/DS Bot.app/Contents/MacOS/DS Bot')
+    assert.deepEqual(readLoginItemPrefs(file), {
+      openAtLogin: true,
+      lastExecPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+    })
+
     writeLoginItemPrefs(file, false)
     assert.deepEqual(readLoginItemPrefs(file), { openAtLogin: false })
 
@@ -80,13 +86,28 @@ test('Windows packaged app uses process.execPath and PORTABLE_EXECUTABLE_FILE wh
       method: 'set',
       settings: { openAtLogin: true, path: 'C:\\Program Files\\DS Bot\\DS Bot.exe' },
     })
-    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: true,
+      lastExecPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+    })
 
-    // External OS change (e.g. Windows Startup apps) is reflected live on get().
+    // Reconcile when still enabled at the same path does not make a redundant set call.
+    const callsBeforeNoop = fakeApp.calls.length
+    assert.deepEqual(standard.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(fakeApp.calls.slice(callsBeforeNoop).some(c => c.method === 'set'), false)
+
+    // External OS change (e.g. Windows Startup apps) is reflected live on get() and respected by reconcile().
     fakeApp.setExternalState(false)
     assert.deepEqual(standard.get(), { enabled: false, supported: true, reason: null })
+    const callsBeforeDisabledReconcile = fakeApp.calls.length
+    assert.deepEqual(standard.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(fakeApp.calls.slice(callsBeforeDisabledReconcile).some(c => c.method === 'set'), false)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
 
-    // Portable executable path takes precedence on Windows.
+    // Re-enable before testing upgrade/relocation to a portable executable path.
+    assert.deepEqual(standard.set(true), { enabled: true, supported: true, reason: null })
+
+    // Portable executable path takes precedence on Windows and re-registers when path changes.
     const portableApp = makeFakeApp({ packaged: true })
     const portable = createLoginItemManager({
       app: portableApp,
@@ -99,6 +120,10 @@ test('Windows packaged app uses process.execPath and PORTABLE_EXECUTABLE_FILE wh
     assert.deepEqual(portableApp.calls.at(-1), {
       method: 'set',
       settings: { openAtLogin: true, path: 'D:\\Portable\\DS Bot.exe' },
+    })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: true,
+      lastExecPath: 'D:\\Portable\\DS Bot.exe',
     })
     assert.equal(
       resolveExecutablePath({
@@ -132,10 +157,38 @@ test('macOS packaged app calls setLoginItemSettings/getLoginItemSettings and ref
       method: 'set',
       settings: { openAtLogin: true },
     })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: true,
+      lastExecPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+    })
 
-    // External toggle off in macOS System Settings is read live.
+    // External toggle off in macOS System Settings is read live and respected by reconcile().
     fakeApp.setExternalState(false)
     assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    const callsBeforeReconcile = fakeApp.calls.length
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(fakeApp.calls.slice(callsBeforeReconcile).some(c => c.method === 'set'), false)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+
+    // Re-enable, then simulate app relocation -> reconcile() re-registers and updates lastExecPath.
+    assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
+    const movedApp = makeFakeApp({ packaged: true, initialOpenAtLogin: false })
+    const moved = createLoginItemManager({
+      app: movedApp,
+      prefsFile,
+      platform: 'darwin',
+      execPath: '/Users/test/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      env: {},
+    })
+    assert.deepEqual(moved.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(movedApp.calls.at(-1), {
+      method: 'set',
+      settings: { openAtLogin: true },
+    })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: true,
+      lastExecPath: '/Users/test/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+    })
 
     assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
@@ -180,12 +233,15 @@ test('Linux writes and removes XDG autostart dsbot.desktop with APPIMAGE, quotin
     assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
     assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
     assert.match(readFileSync(desktopPath, 'utf8'), /^Hidden=true$/mu)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
 
     // External X-GNOME-Autostart-enabled=false is also respected by reconcile().
+    writeLoginItemPrefs(prefsFile, true, '/home/user/My Apps/DS Bot.AppImage')
     writeFileSync(desktopPath, content.replace('X-GNOME-Autostart-enabled=true', 'X-GNOME-Autostart-enabled=false'))
     assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
     assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
     assert.match(readFileSync(desktopPath, 'utf8'), /^X-GNOME-Autostart-enabled=false$/mu)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
 
     // Explicit set(true) re-enables and overwrites an externally disabled entry.
     assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
