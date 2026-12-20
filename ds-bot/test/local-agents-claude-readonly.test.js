@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeApproval, fakeContext } from './fake-ctx.js'
 
 const CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
 const DENIED = 'The user denied this action.'
@@ -215,4 +215,110 @@ test('the three refusals carry three different messages (#3700)', async (t) => {
 
   assert.equal(new Set([presetRefusal, channel, denial]).size, 3, 'each refusal must say what actually happened')
   assert.equal(denial, DENIED)
+})
+
+// #3735 review: a cancelled, aborted or stopped approval is not the user pressing Deny, and not
+// the "no approval channel" case either. The adapter gets the reason from approve_agent_action
+// (structured in the result, and recorded in-process because under PTC the text is a rendering).
+test('an approval cancelled, aborted or unavailable is not reported as a user denial (#3700)', async (t) => {
+  const adapter = makeAdapter({ preset: 'workspace-write' })
+  t.after(() => adapter.dispose())
+  const replyOf = async (sessionId, result) => {
+    const first = await oneTurn(adapter, sessionId, 'Write')
+    assert.equal(first.calls[0]?.name, 'approve_agent_action')
+    return replyTo((await collect(adapter.stream(options(sessionId, [
+      user('m1', ask('Write')),
+      toolResult('m2', first.calls[0].id, result),
+    ])))).text)
+  }
+
+  const cancelled = await replyOf('ww-reason-c', JSON.stringify({ decision: 'deny', reason: 'cancelled' }))
+  assert.equal(cancelled.behavior, 'deny')
+  assert.match(cancelled.message, /cancelled before the user answered/)
+  assert.ok(!cancelled.message.includes(DENIED), 'a cancelled approval is not a user denial')
+  assert.ok(!/No approval channel/.test(cancelled.message), 'nor is it a missing channel')
+
+  const aborted = await replyOf('ww-reason-a', JSON.stringify({ decision: 'deny', reason: 'aborted' }))
+  assert.match(aborted.message, /cancelled before the user answered/, 'an aborted request is cancelled too')
+
+  const unavailable = await replyOf('ww-reason-u', JSON.stringify({ decision: 'deny', reason: 'unavailable' }))
+  assert.match(unavailable.message, /No approval channel/, 'unavailable is the no-channel case')
+  assert.ok(!unavailable.message.includes(DENIED))
+
+  // Under PTC the tool text is a rendering, so the recorded decision and reason decide.
+  const recordedAdapter = makeAdapter({ preset: 'workspace-write' })
+  t.after(() => recordedAdapter.dispose())
+  const askedRecorded = await oneTurn(recordedAdapter, 'ww-ptc', 'Write')
+  recordedAdapter.recordApprovalDecision('ww-ptc', askedRecorded.calls[0].id, 'deny', 'cancelled')
+  const ptc = replyTo((await collect(recordedAdapter.stream(options('ww-ptc', [
+    user('m1', ask('Write')),
+    toolResult('m2', askedRecorded.calls[0].id, 'rendered output of approve_agent_action'),
+  ])))).text)
+  assert.match(ptc.message, /cancelled before the user answered/, 'the in-process record carries the reason')
+  assert.ok(!ptc.message.includes(DENIED))
+})
+
+// #3735 review: stopping the turn while an approval card waits is not "no approval channel".
+test('stopping the turn resolves a waiting approval with the stopped reason (#3700)', async (t) => {
+  const adapter = makeAdapter({ preset: 'workspace-write' })
+  t.after(() => adapter.dispose())
+  const first = await oneTurn(adapter, 'ww-stop', 'Write')
+  assert.equal(first.calls[0]?.name, 'approve_agent_action')
+  const live = adapter.live.get('ww-stop')
+  const session = live.engineSession
+  const written = []
+  const write = session.write.bind(session)
+  session.write = (message) => { written.push(message); return write(message) }
+  // A permission prompt still queued in the live event list is answered too, not left to the
+  // engine's default user-denial wording.
+  const queued = []
+  live.events.push({ type: 'permission', reply: (option, refusal) => queued.push({ option, refusal }) })
+  adapter.stopTurn(live, 'the turn was stopped')
+  assert.equal(queued.length, 1, 'the queued permission event is answered')
+  assert.equal(queued[0].option, null)
+  assert.match(queued[0].refusal?.message ?? '', /turn was stopped before the user answered/)
+  const control = written.find(message => message?.type === 'control_response')?.response?.response
+  assert.equal(control?.behavior, 'deny')
+  assert.match(control.message, /turn was stopped before the user answered/)
+  assert.ok(!control.message.includes(DENIED), 'stopping the turn is not a user denial')
+  assert.ok(!/No approval channel/.test(control.message), 'nor is it a missing channel')
+})
+
+// #3735 review: the read-only refusal may come from a room's or a Session's preset, not only a
+// Bot's own, so the wording must not assume a Bot or point the user at Bot settings.
+test('the read-only refusal does not assume the preset belongs to a Bot (#3700)', async (t) => {
+  const adapter = makeAdapter({ preset: 'read-only' })
+  t.after(() => adapter.dispose())
+  const reply = replyTo((await oneTurn(adapter, 'ro-neutral', 'Write')).text)
+  assert.equal(reply.behavior, 'deny')
+  assert.match(reply.message, /read-only permission preset/)
+  assert.match(reply.message, /Session|room/)
+  assert.doesNotMatch(reply.message, /\bBot\b/, 'a room or Session preset has no Bot to point at')
+})
+
+// #3735 review: approve_agent_action must tell the adapter which outcome it got instead of
+// returning a bare deny for a cancelled, unavailable or aborted approval.
+test('approve_agent_action reports why it denied (#3700)', async (t) => {
+  const run = async (outcome, exec = {}) => {
+    const ctx = fakeContext({ services: { approval: fakeApproval(outcome) } })
+    t.after(() => ctx.dispose())
+    const rt = {
+      ctx,
+      state: { bots: {}, localAgents: { custom: [], sessions: {} } },
+      teamTools: [],
+      warn() {},
+      save: async () => {},
+    }
+    installLocalAgents(rt)
+    const approve = rt.localAgentTools.find(entry => entry.name === 'approve_agent_action')
+    const execArgs = { name: 'approve_agent_action', agent: { session: { id: 's1' } }, callId: 'c1', ...exec }
+    return JSON.parse(await approve.execute({ action: 'Run Bash' }, execArgs))
+  }
+  assert.deepEqual(await run('cancelled'), { decision: 'deny', reason: 'cancelled' })
+  assert.deepEqual(await run('unavailable'), { decision: 'deny', reason: 'unavailable' })
+  assert.deepEqual(await run('rejected'), { decision: 'deny', reason: 'denied' })
+  assert.deepEqual(await run('allowed-once'), { decision: 'allow' })
+  const aborted = new AbortController()
+  aborted.abort()
+  assert.deepEqual(await run('allowed-once', { signal: aborted.signal }), { decision: 'deny', reason: 'aborted' })
 })

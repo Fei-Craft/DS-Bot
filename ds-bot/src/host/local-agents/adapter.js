@@ -1371,12 +1371,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   // The approval tool reports its outcome through this in-process channel too:
   // under PTC the model-facing run_code text is a rendering (and may carry
   // sandbox hints), never the structured value the decision belongs to.
-  recordApprovalDecision(sessionId, callId, decision) {
-    if (sessionId === undefined || callId === undefined || decision !== 'allow') return
+  recordApprovalDecision(sessionId, callId, decision, reason) {
+    if (sessionId === undefined || callId === undefined || (decision !== 'allow' && decision !== 'deny')) return
     const sid = String(sessionId)
     let byCall = this.approvalDecisions.get(sid)
     if (byCall === undefined) this.approvalDecisions.set(sid, byCall = new Map())
-    byCall.set(String(callId), decision)
+    byCall.set(String(callId), { decision, ...(typeof reason === 'string' && reason !== '' ? { reason } : {}) })
   }
 
   consumeApprovalDecision(sessionId, callId) {
@@ -1387,9 +1387,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     return decision
   }
 
-  clearCancelledEvents(live) {
+  clearCancelledEvents(live, refusal) {
     for (const event of live.events.splice(0)) {
-      if (event?.type === 'permission') event.reply?.(null)
+      if (event?.type === 'permission') event.reply?.(null, refusal === undefined ? undefined : { message: refusal })
     }
   }
 
@@ -1400,10 +1400,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     // A stopped turn may hold the longer running-tool deadline; idle again starts the idle one.
     live.scheduleIdle?.()
     live.queue.length = 0
-    this.clearCancelledEvents(live)
+    this.clearCancelledEvents(live, STOPPED_REFUSAL)
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
     live.mcp?.failAll(new Error(reason))
-    for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true })
+    // An approval card waiting here was stopped, not denied: only approvals carry the reason,
+    // the other bridged calls keep the result shape their callers read.
+    for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true, ...(pending.name === APPROVE_TOOL ? { refusal: 'stopped' } : {}) })
     live.pending.clear()
     // Approval decisions of the stopped turn have no resolve left to consume
     // them; keeping them would only ever leak memory.
@@ -2520,11 +2522,11 @@ export class LocalAgentAdapter extends LlmAdapter {
           const combinedContext = [...priorContext, ...(flushedContext ?? [])]
           live.mcp?.failAll(new Error('interrupted by user'))
           if (live.pending.size > 0) {
-            for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true })
+            for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true, ...(pending.name === APPROVE_TOOL ? { refusal: 'interrupted' } : {}) })
             live.pending.clear()
           }
           if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
-          this.clearCancelledEvents(live)
+          this.clearCancelledEvents(live, INTERRUPTED_REFUSAL)
           live.engine.cancel?.(live.engineSession)
           if (combinedContext.length > 0) live.flushedContext = combinedContext
           return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch })
@@ -3147,14 +3149,15 @@ export class LocalAgentAdapter extends LlmAdapter {
             // A refusal is null when the CLI lists no reject option; only undefined defers to the answer.
             resolve: (result) => {
               const refusal = presetAnswer(this.deps.presetFor(live.sessionId) === 'read-only' ? 'read-only' : undefined, event)
-              const decision = this.consumeApprovalDecision(live.sessionId, event.id)
-              const option = refusal !== undefined ? refusal : pickAllowOption(event.options, result, decision)
-              // An error means the approval tool never got an answer, which is not
-              // the user saying no: the agent would otherwise retry or give up on a
-              // decision nobody made (#3700).
+              const recorded = this.consumeApprovalDecision(live.sessionId, event.id)
+              const outcome = approvalOutcome(event.options, result, recorded)
+              const option = refusal !== undefined ? refusal : outcome.option
+              // Only the adapter knows why a deny happened: the preset, the user, no channel that
+              // could answer, or a turn stopped or interrupted first. The CLI would otherwise call
+              // every deny a user denial, so the agent retried what nobody had decided (#3700).
               const message = refusal !== undefined
                 ? PRESET_REFUSAL
-                : option === null && result.isError === true ? NO_CHANNEL_REFUSAL : undefined
+                : option === null ? outcome.message : undefined
               event.reply(option, message === undefined ? undefined : { message })
             },
           })
@@ -3892,7 +3895,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             pending?.resolve({ text: NO_TOOLS, isError: true })
             break
           }
-          case 'permission': event.reply(null); break
+          case 'permission': event.reply(null, { message: NO_CHANNEL_REFUSAL }); break
           case 'compaction':
             if (event.status === 'started') started = true
             else if (event.status === 'completed') condensed = true
@@ -4082,23 +4085,48 @@ export class LocalAgentAdapter extends LlmAdapter {
 }
 
 // A refusal reaches the agent as words it can act on. Only the adapter knows
-// which of the three it is — the preset decided, the approval channel never
-// answered, or the user refused — and the engine's one deny path would otherwise
-// call all three a user denial, so the agent retried what nobody had decided (#3700).
-const PRESET_REFUSAL = 'The Bot runs with the read-only permission preset, which refuses this action; the user did not decide it. Do not retry it. The user can switch the Bot\'s permission preset to workspace-write if this is needed.'
+// which of them it is — the preset decided, the user refused, the approval
+// channel never answered, or the turn was stopped, interrupted or the request
+// cancelled before an answer — and the engine's one deny path would otherwise
+// call all of them a user denial, so the agent retried what nobody had decided (#3700).
+// The preset may be the Session's, a Bot's or a room's: the wording names the Session and the
+// room, not a Bot, because a room's permission overrides the Bot's own and a plain Session has
+// no Bot at all.
+const PRESET_REFUSAL = 'This Session runs with the read-only permission preset, which refuses this action; the user did not decide it. Do not retry it. Switch the Session\'s or room\'s permission preset to workspace-write if this is needed.'
 const NO_CHANNEL_REFUSAL = 'No approval channel answered this request, so it was not granted; the user did not deny it. The request expired or no approver is connected.'
+// The turn ended before anyone answered the approval card: stopping the turn, steering the
+// conversation or a changed secret env is not the user pressing Deny.
+const STOPPED_REFUSAL = 'The turn was stopped before the user answered this request, so it was not granted; the user did not deny it.'
+const INTERRUPTED_REFUSAL = 'The turn was interrupted before the user answered this request, so it was not granted; the user did not deny it.'
+const CANCELLED_REFUSAL = 'The approval request was cancelled before the user answered it, so it was not granted; the user did not deny it.'
+// Why approve_agent_action denied: a reason the tool returns (and records in-process, because
+// under PTC the text DSH hands back is a rendering, not the structured value).
+const REFUSAL_BY_REASON = {
+  cancelled: CANCELLED_REFUSAL,
+  aborted: CANCELLED_REFUSAL,
+  unavailable: NO_CHANNEL_REFUSAL,
+  stopped: STOPPED_REFUSAL,
+  interrupted: INTERRUPTED_REFUSAL,
+}
 
-// The result DSH gives approve_agent_action decides the agent's option: only
-// the structured {"decision":"allow"} the tool returns on approval counts;
-// free text, a parse failure, an error or a denial rejects the action.
-function pickAllowOption(options, result, structuredDecision) {
-  if (result.isError === true) return null
-  let decision = structuredDecision
-  if (decision === undefined) {
-    try { decision = JSON.parse(result.text ?? '')?.decision } catch { decision = undefined }
+// The result DSH gives approve_agent_action decides the agent's option and, for a deny, why.
+// Only the structured {"decision":"allow"} the tool returns on approval counts; free text, a
+// parse failure, an error or a denial rejects the action. A failed result without a structured
+// answer is the approval tool never answering (no approval channel), unless the adapter itself
+// stopped or interrupted the turn, which marks the pending resolution with its own reason.
+function approvalOutcome(options, result, recorded) {
+  const allow = () => (options ?? []).find(entry => entry.kind === 'allow_once')?.optionId ?? null
+  if (recorded !== undefined) {
+    return recorded.decision === 'allow'
+      ? { option: allow(), message: undefined }
+      : { option: null, message: REFUSAL_BY_REASON[recorded.reason] }
   }
-  if (decision !== 'allow') return null
-  return (options ?? []).find(entry => entry.kind === 'allow_once')?.optionId ?? null
+  let parsed
+  try { parsed = JSON.parse(result.text ?? '') } catch { parsed = undefined }
+  if (parsed?.decision === 'allow') return { option: allow(), message: undefined }
+  if (parsed?.decision === 'deny') return { option: null, message: REFUSAL_BY_REASON[parsed.reason] }
+  if (result.isError === true) return { option: null, message: REFUSAL_BY_REASON[result.refusal] ?? NO_CHANNEL_REFUSAL }
+  return { option: null, message: undefined }
 }
 
 // The agent's one-time option of a kind ('allow' or 'reject'), else any of it.

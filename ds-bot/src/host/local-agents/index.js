@@ -758,12 +758,13 @@ export function install(rt, {
     output,
     localAgentOnly: true,
     async execute(args, exec) {
+      const record = (decision, reason) => adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, decision, reason)
       if (exec.signal?.aborted) {
-        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
-        return JSON.stringify({ decision: 'deny' })
+        record('deny', 'aborted')
+        return JSON.stringify({ decision: 'deny', reason: 'aborted' })
       }
       if (rt.isFullAccessSession?.(exec.agent)) {
-        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'allow')
+        record('allow')
         return JSON.stringify({ decision: 'allow' })
       }
       const approval = ctx.get?.('approval')
@@ -785,13 +786,16 @@ export function install(rt, {
       const outcome = await (rt.requestActionApproval
         ? rt.requestActionApproval(request, evidence, { allowFullAccess: true })
         : approval.request(request))
-      // The adapter decides the CLI's option from this structured result;
-      // only an explicit {"decision":"allow"} counts. Report it in-process too:
-      // under PTC the text DSH hands back is run_code's rendered output, not
-      // this value, so parsing display text would turn an allow into a denial.
-      const decision = outcome === 'allowed-once' ? 'allow' : 'deny'
-      adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, decision)
-      return JSON.stringify({ decision })
+      // The adapter decides the CLI's option from this structured result; only an explicit
+      // {"decision":"allow"} counts. A deny keeps why it was denied — the user, a cancelled card,
+      // a stopped request, or no channel that could answer — so a turn stopped or cancelled while
+      // the card waited is not reported to the agent as a user refusal (#3700). Report it
+      // in-process too: under PTC the text DSH hands back is run_code's rendered output, not this
+      // value, so parsing display text would turn an allow into a denial.
+      const allowed = outcome === 'allowed-once'
+      const reason = allowed ? undefined : outcome === 'rejected' ? 'denied' : outcome === 'cancelled' ? 'cancelled' : 'unavailable'
+      record(allowed ? 'allow' : 'deny', reason)
+      return JSON.stringify(reason === undefined ? { decision: 'allow' } : { decision: 'deny', reason })
     },
   })]
 

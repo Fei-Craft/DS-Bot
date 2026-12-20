@@ -20,9 +20,12 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch
 // a prefix test would also accept a server called `dsbot_` or `dsbot__evil`,
 // whose tools are not DS Bot's to approve (#3700 review).
 const TEAM_SERVER = 'dsbot'
-// What a refusal says when the user really pressed Deny. The other two refusals
+// What a refusal says when the user really pressed Deny. The other refusals
 // carry their own words from the adapter (#3700).
 const DENIED_BY_USER = 'The user denied this action.'
+// A permission prompt whose turn is cancelled before anyone answers it: the user did not
+// press Deny, so it must not read as one.
+const TURN_CANCELLED = 'The turn was stopped before the user answered this request, so it was not granted; the user did not deny it.'
 // Stop reasons that end an assistant message without expecting a tool result
 // or automatic continuation (note: `max_tokens` triggers Claude Code's
 // `max_output_tokens_recovery` continuation in the same turn).
@@ -1082,7 +1085,7 @@ class ClaudeSession {
     this.cancelledPrompts = this.pendingPrompts
     this.pendingCancel ??= Promise.withResolvers()
     for (const event of this.events.splice(0)) {
-      if (event?.type === 'permission') event.reply?.(null)
+      if (event?.type === 'permission') event.reply?.(null, { message: TURN_CANCELLED })
     }
     // The documented interrupt asks the turn to stop cleanly.
     this.write({ type: 'control_request', request: { subtype: 'interrupt' } })
