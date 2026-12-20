@@ -70182,7 +70182,7 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
     void Promise.resolve().then(() => actions.secretProviderStatus(provider.kind)).then((value) => setStatus(value ?? null), fail2).then(() => setBusy(false));
   };
   const unlock = () => {
-    if (busy || readOnly || secret === "" || !canUnlock) return;
+    if (busy || secret === "" || !canUnlock) return;
     const value = secret;
     setSecret("");
     setBusy(true);
@@ -70194,7 +70194,7 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
     }, fail2).then(() => setBusy(false));
   };
   const lock = () => {
-    if (busy || readOnly || !canLock) return;
+    if (busy || !canLock) return;
     setBusy(true);
     setMessage("");
     setFailure("");
@@ -70271,7 +70271,7 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
           disabled: busy,
           onClick: check
         }, busy ? t("Checking…") : t("Check status")) : null,
-        canLock ? (0, import_react43.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: lock }, t("Lock")) : null
+        canLock ? (0, import_react43.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: lock }, t("Lock")) : null
       ) : null
     ),
     hasBody ? (0, import_react43.createElement)(
@@ -70293,9 +70293,9 @@ function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
           (0, import_react43.createElement)(
             "label",
             { className: "bt-q-field bt-secret-field bt-secret-unlock-field" },
-            (0, import_react43.createElement)(MaskedInput, { value: secret, onChange: setSecret, onEnter: unlock, label: t("Unlock key"), disabled: busy || readOnly })
+            (0, import_react43.createElement)(MaskedInput, { value: secret, onChange: setSecret, onEnter: unlock, label: t("Unlock key"), disabled: busy })
           ),
-          (0, import_react43.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly || secret === "", onClick: unlock }, t("Unlock"))
+          (0, import_react43.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || secret === "", onClick: unlock }, t("Unlock"))
         )
       ) : null,
       fields.map((field) => (0, import_react43.createElement)(

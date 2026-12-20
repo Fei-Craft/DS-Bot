@@ -318,6 +318,36 @@ test('unlock input appears only with supportsUnlock, canUnlock and a local windo
   assert.ok(buttonWithText(tree, 'Lock'))
 })
 
+test('read-only local Settings allows provider session controls but not configuration edits', async () => {
+  const { SecretsPage, render, findAll, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const actions = makeActions(calls)
+  actions.secretProviderUnlock = async (...args) => { calls.unlock = args; return { state: 'ready' } }
+  actions.secretProviderLock = async (...args) => { calls.lock = args; return { state: 'locked' } }
+  const fakevault = provider('fakevault', {
+    supportsUnlock: true,
+    supportsLock: true,
+    configFields: [{ key: 'endpoint', label: 'Endpoint', type: 'https-url' }],
+  })
+  const roster = { readOnly: 'Another window owns the team', secrets: [], secretStore: { mode: 'plaintext', providers: [fakevault] } }
+  const props = { roster, actions, run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  const input = label => findAll(tree, n => n.type === 'input' && n.props['aria-label'] === label)[0]
+  assert.equal(input('Endpoint').props.disabled, true)
+  assert.equal(input('Unlock key').props.disabled, false)
+  input('Unlock key').props.onChange({ target: { value: 'good-secret' } })
+  tree = render(SecretsPage, props)
+  assert.equal(buttonWithText(tree, 'Unlock').props.disabled, false)
+  buttonWithText(tree, 'Unlock').props.onClick()
+  await tick()
+  tree = render(SecretsPage, props)
+  assert.deepEqual(calls.unlock, ['fakevault', 'good-secret'])
+  assert.equal(buttonWithText(tree, 'Lock').props.disabled, false)
+  buttonWithText(tree, 'Lock').props.onClick()
+  await tick()
+  assert.deepEqual(calls.lock, ['fakevault'])
+})
+
 test('canUnlock false or a non-local window keeps the unlock key field hidden', async () => {
   const local = await loadSecretCard()
   const calls = {}

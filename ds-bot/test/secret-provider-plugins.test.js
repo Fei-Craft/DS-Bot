@@ -701,9 +701,9 @@ test('secret-provider endpoints are computer-only, loopback-only, and cannot be 
       .map(entry => [entry.endpoint, entry.readOnly])
       .sort((a, b) => a[0].localeCompare(b[0])),
     [
-      ['secret-provider-lock', false],
+      ['secret-provider-lock', true],
       ['secret-provider-status', true],
-      ['secret-provider-unlock', false],
+      ['secret-provider-unlock', true],
     ],
   )
 
@@ -740,6 +740,33 @@ test('secret-provider endpoints are computer-only, loopback-only, and cannot be 
   const locked = await call('secret-provider-lock', { providerId: 'fakevault' })
   assert.equal(locked.ok, true, JSON.stringify(locked.error))
   assert.equal(locked.value.state, 'locked')
+})
+
+test('a trusted read-only window can manage its provider session without saving team state', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  const { driver, sessionOf } = makeDriver('fakevault')
+  t.after(rt.secrets.registerProvider(driver))
+
+  const args = { providerId: 'fakevault', secret: 'good-secret' }
+  assert.equal((await call('secret-provider-unlock', args)).ok, true)
+  assert.equal(sessionOf(), true)
+  t.mock.method(rt, 'readOnly', () => 'Another window owns the team')
+  const save = t.mock.method(rt, 'save')
+
+  const locked = await call('secret-provider-lock', args)
+  assert.equal(locked.ok, true, JSON.stringify(locked.error))
+  assert.equal(sessionOf(), false)
+  const unlocked = await call('secret-provider-unlock', args)
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
+  assert.equal(sessionOf(), true)
+
+  const remote = await rt.channelCall('secret-provider-lock', args, undefined, true)
+  assert.equal(remote.error.code, 'bot/refused')
+  assert.equal(sessionOf(), true)
+  const prefs = await call('set-prefs', { secretProviders: { fakevault: { mode: 'local' } } })
+  assert.equal(prefs.error.code, 'bot/read-only')
+  assert.equal(save.mock.callCount(), 0)
 })
 
 test('secret provider config lookup ignores inherited properties', async (t) => {

@@ -64,14 +64,14 @@ export function secretProviderRoutes(rt) {
       },
     },
     'secret-provider-unlock': {
-      readOnly: false,
+      readOnly: true,
       handler: async ({ body, signal, remote, meta }) => {
         assertWindow(remote, meta)
         return rt.secrets.secretProviderUnlock(body, { signal, trusted: true })
       },
     },
     'secret-provider-lock': {
-      readOnly: false,
+      readOnly: true,
       handler: async ({ body, signal, remote, meta }) => {
         assertWindow(remote, meta)
         return rt.secrets.secretProviderLock(body, { signal, trusted: true })

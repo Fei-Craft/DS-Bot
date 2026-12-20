@@ -708,13 +708,13 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
     void Promise.resolve().then(() => actions.secretProviderStatus(provider.kind)).then(value => setStatus(value ?? null), fail).then(() => setBusy(false))
   }
   const unlock = () => {
-    if (busy || readOnly || secret === '' || !canUnlock) return
+    if (busy || secret === '' || !canUnlock) return
     const value = secret
     setSecret(''); setBusy(true); setMessage(''); setFailure('')
     void Promise.resolve().then(() => actions.secretProviderUnlock(provider.kind, value)).then(view => { setStatus(view ?? null); setMessage(t('Unlocked.')) }, fail).then(() => setBusy(false))
   }
   const lock = () => {
-    if (busy || readOnly || !canLock) return
+    if (busy || !canLock) return
     setBusy(true); setMessage(''); setFailure('')
     void Promise.resolve().then(() => actions.secretProviderLock(provider.kind)).then(view => { setStatus(view ?? null); setMessage(t('Locked.')) }, fail).then(() => setBusy(false))
   }
@@ -762,7 +762,7 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
           disabled: busy,
           onClick: check,
         }, busy ? t('Checking…') : t('Check status')) : null,
-        canLock ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: lock }, t('Lock')) : null) : null),
+        canLock ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: lock }, t('Lock')) : null) : null),
     hasBody ? h('div', { className: 'bt-secret-provider-body' },
       message ? h('div', { className: 'bt-secret-provider-feedback bt-secret-ok', role: 'status' }, h(CheckIcon), h('span', null, message)) : null,
       failure ? h('div', { className: 'bt-secret-provider-feedback bt-secret-error', role: 'alert' }, failure) : null,
@@ -771,8 +771,8 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
           h('span', { className: 'bt-secret-field-name' }, t('Unlock key'))),
         h('span', { className: 'bt-set-control bt-secret-provider-unlock-ctrl' },
           h('label', { className: 'bt-q-field bt-secret-field bt-secret-unlock-field' },
-            h(MaskedInput, { value: secret, onChange: setSecret, onEnter: unlock, label: t('Unlock key'), disabled: busy || readOnly })),
-          h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly || secret === '', onClick: unlock }, t('Unlock')))) : null,
+            h(MaskedInput, { value: secret, onChange: setSecret, onEnter: unlock, label: t('Unlock key'), disabled: busy })),
+          h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || secret === '', onClick: unlock }, t('Unlock')))) : null,
       fields.map(field => h('div', { key: field.key, className: 'bt-set-row bt-secret-provider-subrow' },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-secret-field-name' }, labelOf(field.label)),
