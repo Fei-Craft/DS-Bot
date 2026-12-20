@@ -201,6 +201,7 @@ export function install(rt, {
       if (splitProfileRoute(route)?.baseRoute === baseRoute) clearProfileProbe(route)
     }
   }
+  const teardownAbort = new AbortController()
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
@@ -211,7 +212,8 @@ export function install(rt, {
       // runtime, the external official package and the product overlay all
       // resolve. The pseudo-path marks the entry as found without pretending
       // to be a file a version or sign-in probe could spawn.
-      const harnessResult = spec.harness === true ? await harnessProbe(spec.productId, { managedDir }) : undefined
+      const harnessResult = spec.harness === true ? await harnessProbe(spec.productId, { managedDir, signal: teardownAbort.signal }) : undefined
+      if (disposed) return []
       const path = spec.harness === true
         ? (harnessResult !== undefined ? `harness://${spec.productId}` : undefined)
         : findEngineExecutable(spec, locateExecutable)
@@ -629,7 +631,7 @@ export function install(rt, {
   const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute))
   const servedRoutes = () => [...new Set([...found.keys(), ...activeProfileRoutes(), ...customRouteId(), ...usedRefs().map(ref => splitRef(ref)?.provider).filter(isLocalAgentRoute)])]
   function applyRoutes() {
-    if (!supported()) return
+    if (disposed || !supported()) return
     const candidates = servedRoutes()
     if (registration === undefined && candidates.length === 0) return
     const taken = new Set(llm().listProviders().map(provider => provider.id).filter(route => !registeredRoutes.has(route)))
@@ -663,6 +665,7 @@ export function install(rt, {
   // setup would leave the adapter disposed from the moment it installs.
   ctx.effect(() => async () => {
     disposed = true
+    teardownAbort.abort()
     offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {

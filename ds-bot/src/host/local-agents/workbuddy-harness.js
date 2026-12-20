@@ -18,7 +18,8 @@
 //   instead of silently running wider.
 // - elicitation/create has no user UI in this adapter surface yet, so it is
 //   answered with action cancel — explicit, never silently accepted.
-import { writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanEnv, spawnAgent, terminateChild, PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
@@ -34,9 +35,57 @@ const CLOSE_TIMEOUT_MS = 15_000
 const OPEN_TIMEOUT_MS = 60_000
 const RESUME_TIMEOUT_MS = 30_000
 const CANCEL_ACK_TIMEOUT_MS = 10_000
+const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
+const POST_KILL_CLOSE_MS = 250
 const AUTH_ERROR = /auth|login|signin|401|403/i
 const TIMEOUT_ERROR = /timed out|timeout/i
 const CHANGE_KINDS = new Set(['edit', 'execute', 'delete', 'move', 'create'])
+const extractedHosts = new Map()
+
+// Standalone Node (e.g. DSH_WORKBUDDY_NODE) cannot read scripts inside
+// Electron's app.asar archive: extract the single-file child host once per
+// process into a private 0700 temp directory, matching stdioBridgePath().
+function extractChildHostPath(source) {
+  if (!/\.asar[\\/]/u.test(source)) return source
+  const cached = extractedHosts.get(source)
+  if (cached !== undefined && existsSync(cached)) return cached
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-wb-host-'))
+  try { chmodSync(dir, 0o700) } catch {}
+  const target = join(dir, 'workbuddy-child-host.mjs')
+  writeFileSync(target, readFileSync(source), { flag: 'wx', mode: 0o600 })
+  extractedHosts.set(source, target)
+  process.once('exit', () => { try { rmSync(dir, { recursive: true, force: true }) } catch {} })
+  return target
+}
+
+function closeChild(child, { forceKillAfterMs } = {}) {
+  if (child === undefined || child === null) return undefined
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  terminateChild(child, forceKillAfterMs === undefined ? undefined : { forceKillAfterMs })
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return undefined
+  const killAfterMs = forceKillAfterMs === undefined ? DEFAULT_FORCE_KILL_AFTER_MS : Math.max(0, forceKillAfterMs)
+  const maxWaitMs = killAfterMs + POST_KILL_CLOSE_MS
+  return new Promise((resolveExit) => {
+    let settled = false
+    let timer
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.off?.('exit', finish)
+      child.off?.('close', finish)
+      child.off?.('error', finish)
+      resolveExit()
+    }
+    child.once('exit', finish)
+    child.once('close', finish)
+    child.once('error', finish)
+    timer = setTimeout(finish, maxWaitMs)
+    timer.unref?.()
+    if (child.exitCode != null || child.signalCode != null) finish()
+  })
+}
 
 function positiveInt(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined
@@ -75,16 +124,15 @@ const inputOf = call => {
 }
 
 // v2 tool calls carry a programmatic `name`; v1 CLIs often only titled them.
-// A team tool call through DS Bot's loopback server is detected the same way
-// either transport marks it.
+// Never trust arbitrary rawInput keys on non-MCP-dispatcher tools (or any
+// state-changing kind) so model-controlled inputs cannot auto-approve non-dsbot
+// tool calls.
 const ownToolCall = (call) => {
+  if (CHANGE_KINDS.has(call?.kind)) return false
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
   const name = String(call?.name ?? call?.toolName ?? '')
-  return input.providerIdentifier === MCP_SERVER
-    || input.serverName === MCP_SERVER
-    || input.mcpServer === MCP_SERVER
-    || call?._meta?.mcpServer === MCP_SERVER
+  return call?._meta?.mcpServer === MCP_SERVER
     || call?._meta?.serverName === MCP_SERVER
     || name.startsWith(`mcp__${MCP_SERVER}__`)
     || name.startsWith(`mcp_${MCP_SERVER}_`)
@@ -92,7 +140,8 @@ const ownToolCall = (call) => {
     || name.startsWith(`${MCP_SERVER}:`)
     || name.startsWith(`${MCP_SERVER}/`)
     || name.startsWith(`${MCP_SERVER} `)
-    || (name === 'call_mcp_tool' && (input.ServerName === MCP_SERVER || args.ServerName === MCP_SERVER))
+    || ((name === 'call_mcp_tool' || name === 'use_mcp_tool')
+      && (input.ServerName === MCP_SERVER || input.serverName === MCP_SERVER || input.mcpServer === MCP_SERVER || args.ServerName === MCP_SERVER))
 }
 
 function describeCall(call) {
@@ -198,8 +247,9 @@ export class WorkbuddyHarnessEngine {
     this.child = undefined
     this.peer = undefined
     this.starting = undefined
+    this.epoch = 0
     this.sessions = new Map()
-    this.catalog = { listed: { modes: [], configOptions: [], models: [] }, writeEpoch: 0, invalidateEpoch: 0 }
+    this.catalog = deps.catalog ?? { listed: { modes: [], configOptions: [], models: [] }, writeEpoch: 0, invalidateEpoch: 0 }
     this.listed = this.catalog.listed
     this.commands = new Map()
     this.caps = {}
@@ -214,6 +264,39 @@ export class WorkbuddyHarnessEngine {
     this.spawnChild = deps.spawnChild ?? spawnAgent
     this.resolveSetup = deps.resolveSetup ?? resolveHarnessSetup
     this.childHostPath = deps.childHostPath ?? fileURLToPath(new URL('./workbuddy-child-host.mjs', import.meta.url))
+  }
+
+  knownCommands() {
+    if (this.commands.size > 0) return [...this.commands.values()].at(-1)
+    return this.catalog.commands
+  }
+
+  spawnIsolatedWorker() {
+    const catalogClone = {
+      ...this.catalog,
+      listed: {
+        modes: [...(this.catalog.listed?.modes ?? [])],
+        configOptions: [...(this.catalog.listed?.configOptions ?? [])],
+        models: [...(this.catalog.listed?.models ?? [])],
+      },
+      commands: this.catalog.commands ? [...this.catalog.commands] : undefined,
+    }
+    const worker = new WorkbuddyHarnessEngine(this.route, this.engine, {
+      ...this.deps,
+      idleCloseMs: 0,
+      catalog: catalogClone,
+    })
+    const known = this.knownCommands()
+    if (known !== undefined) worker.commands.set('__inherited__', [...known])
+    return worker
+  }
+
+  toolRunning(session) {
+    return (session?.toolCalls?.size ?? 0) > 0
+  }
+
+  hasPendingCancel(session) {
+    return session?.promptTurn?.cancelled === true
   }
 
   // -------------------------------------------------------------------------
@@ -241,17 +324,21 @@ export class WorkbuddyHarnessEngine {
   async ensure() {
     if (this.starting !== undefined) return this.starting
     if (this.peer !== undefined && this.peer.closeError === undefined) return this.peer
-    this.starting = this.startPeer()
+    const starting = this.startPeer(this.epoch)
+    this.starting = starting
     try {
-      return await this.starting
+      return await starting
     } finally {
-      this.starting = undefined
+      if (this.starting === starting) this.starting = undefined
     }
   }
 
-  async startPeer() {
+  async startPeer(epoch = this.epoch) {
     const setup = await this.ensureSetup()
-    const childHost = resolve(this.childHostPath)
+    if (epoch !== this.epoch) {
+      throw Object.assign(new Error(`${this.name} closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    const childHost = extractChildHostPath(resolve(this.childHostPath))
     const args = [
       childHost,
       setup.install.packageRoot,
@@ -318,14 +405,18 @@ export class WorkbuddyHarnessEngine {
     this.peer = peer
 
     try {
-      return await this.initializePeer(peer, setup)
+      const readyPeer = await this.initializePeer(peer, setup)
+      if (epoch !== this.epoch) {
+        throw Object.assign(new Error(`${this.name} closed`), { code: 'LOCAL_AGENT_EXIT' })
+      }
+      return readyPeer
     } catch (error) {
       if (this.peer === peer) {
         this.peer = undefined
         this.child = undefined
-        terminateChild(child, { forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS })
       }
       peer.close(error)
+      terminateChild(child, { forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS })
       throw error
     }
   }
@@ -349,6 +440,7 @@ export class WorkbuddyHarnessEngine {
       throw Object.assign(new Error(`${this.name} answered initialize with protocolVersion ${JSON.stringify(initialize?.protocolVersion)}; the WorkBuddy harness must speak Harness Protocol v1`), { code: 'LOCAL_AGENT_PROTOCOL' })
     }
     this.caps.image = initialize?.capabilities?.agent?.session?.prompt?.image !== undefined
+    this.caps.deleteSession = initialize?.capabilities?.agent?.session?.delete != null
     this.caps.mcp = initialize?.capabilities?.agent?.session?.mcp ?? {}
     this.caps.mcpMode = this.caps.mcp.http !== undefined ? 'http' : this.caps.mcp.stdio !== undefined ? 'stdio' : 'none'
     this.authMethods = Array.isArray(initialize?.authMethods) ? initialize.authMethods : []
@@ -467,11 +559,11 @@ export class WorkbuddyHarnessEngine {
         if (Array.isArray(update.configOptions)) {
           session.configOptions = update.configOptions
           this.rememberConfig(update.configOptions)
-          // A session that leaves a required mode mid-turn has the turn
-          // stopped, not run on wider than the Session allows.
+          // A session that leaves its configured permission preset mid-turn
+          // has the turn stopped, not run on wider than the Session allows.
           if (session.running && session.promptTurn?.cancelled !== true && !this.modeHeld(session)) {
             this.cancel(session)
-            session.push({ type: 'error', error: modeRefused(this.name, session.requiredPreset?.()) })
+            session.push({ type: 'error', error: modeRefused(this.name, session.requiredPreset?.() ?? session.preset) })
           }
         }
         break
@@ -492,7 +584,8 @@ export class WorkbuddyHarnessEngine {
     if (update.state === 'idle') {
       if (turn !== undefined) {
         if (!turn.cancelled) {
-          const usage = usageOf(update.usage)
+          const snapshot = usageOf(update.usage)
+          const usage = snapshot === undefined ? undefined : this.usageDelta(session, snapshot)
           const stopReason = update.stopReason ?? 'end_turn'
           const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
           if (attachment?.state === 'detached') {
@@ -612,13 +705,45 @@ export class WorkbuddyHarnessEngine {
     return undefined
   }
 
-  async setConfigOption(session, configId, value, { signal } = {}) {
+  // Terminal usage frames are cumulative session snapshots, while the adapter
+  // aggregates each turn's `done.usage` additively. Subtract the session's
+  // previous cumulative baseline so later turns report only their own delta;
+  // if a snapshot resets below baseline (e.g. after compaction), treat the
+  // fresh snapshot as the new baseline.
+  usageDelta(session, snapshot) {
+    const prev = session.usageBaseline
+    session.usageBaseline = snapshot
+    if (prev === undefined) return snapshot
+    const deltaField = (key) => {
+      const cur = snapshot[key] ?? 0
+      const old = prev[key] ?? 0
+      return cur >= old ? cur - old : cur
+    }
+    const inputTokens = deltaField('inputTokens')
+    const outputTokens = deltaField('outputTokens')
+    const cacheReadTokens = deltaField('cacheReadTokens')
+    const cacheWriteTokens = deltaField('cacheWriteTokens')
+    const reasoningTokens = deltaField('reasoningTokens')
+    const calls = snapshot.calls !== undefined
+      ? (prev.calls !== undefined && snapshot.calls >= prev.calls ? snapshot.calls - prev.calls : snapshot.calls)
+      : undefined
+    return {
+      inputTokens,
+      outputTokens,
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+      ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+      ...(calls !== undefined && calls > 1 ? { calls } : {}),
+    }
+  }
+
+  async setConfigOption(session, configId, value, { signal, type } = {}) {
     const peer = await this.ensure()
     signal?.throwIfAborted()
     const reply = await peer.request('session/set_config_option', {
       sessionId: session.acpSessionId,
       configId,
-      type: 'id',
+      type: type ?? (typeof value === 'boolean' ? 'boolean' : 'id'),
       value,
     }, { timeout: 30_000, signal })
     if (Array.isArray(reply?.configOptions)) {
@@ -628,38 +753,45 @@ export class WorkbuddyHarnessEngine {
     return reply
   }
 
-  // Applies the preset before a turn goes out, with v1's strictness contract:
-  // the ordinary preset is best-effort (a CLI that lists no usable mode still
-  // runs, and its own permission prompts bridge to approvals); only a required
-  // read-only preset fails the turn when the agent does not take the mode —
-  // its own mode may allow more than the Session does.
+  sandboxTarget(session, preset) {
+    const entry = configEntryOf(session.configOptions ?? [], 'sandbox')
+    if (entry?.type !== 'boolean') return undefined
+    const wanted = preset !== 'danger-full-access'
+    return { category: 'sandbox', configId: String(entry.configId ?? entry.id ?? 'sandbox'), value: wanted, entry }
+  }
+
+  // Applies the explicit permission preset before a turn goes out, failing
+  // closed whenever the agent cannot confirm the requested mode or boolean
+  // sandbox boundary so a turn never silently runs in a wider mode (e.g. bypass).
   async holdMode(session, signal) {
-    const required = session.requiredPreset?.()
-    const preset = required ?? session.preset
+    const preset = session.requiredPreset?.() ?? session.preset
     if (preset === undefined) return
     const target = this.modeTarget(session, preset)
-    if (target === undefined) {
-      if (required !== undefined) throw modeRefused(this.name, required)
-      return
-    }
+    if (target === undefined) throw modeRefused(this.name, preset)
     const current = this.currentModeValue(session)
-    if (current?.configId === target.configId && current?.value === target.value) return
-    await this.setConfigOption(session, target.configId, target.value, { signal }).catch((error) => {
-      if (required !== undefined) throw error
-    })
-    const applied = configEntryOf(session.configOptions ?? [], target.category)
-    const nowValue = typeof applied?.currentValue === 'string' ? applied.currentValue : undefined
-    if (nowValue !== target.value) {
-      if (required !== undefined) throw modeRefused(this.name, required)
+    if (current?.configId !== target.configId || current?.value !== target.value) {
+      await this.setConfigOption(session, target.configId, target.value, { signal })
+      const applied = configEntryOf(session.configOptions ?? [], target.category)
+      const nowValue = typeof applied?.currentValue === 'string' ? applied.currentValue : undefined
+      if (nowValue !== target.value) throw modeRefused(this.name, preset)
+    }
+    const sandbox = this.sandboxTarget(session, preset)
+    if (sandbox !== undefined && sandbox.entry.currentValue !== sandbox.value) {
+      await this.setConfigOption(session, sandbox.configId, sandbox.value, { signal, type: 'boolean' })
+      const afterSandbox = configEntryOf(session.configOptions ?? [], 'sandbox')
+      if (afterSandbox?.currentValue !== sandbox.value) throw modeRefused(this.name, preset)
     }
   }
 
   modeHeld(session) {
-    const required = session.requiredPreset?.()
-    if (required === undefined) return true
-    const target = this.modeTarget(session, required)
+    const preset = session.requiredPreset?.() ?? session.preset
+    if (preset === undefined) return true
+    const target = this.modeTarget(session, preset)
     const current = this.currentModeValue(session)
-    return target !== undefined && current?.configId === target.configId && current?.value === target.value
+    if (target === undefined || current?.configId !== target.configId || current?.value !== target.value) return false
+    const sandbox = this.sandboxTarget(session, preset)
+    if (sandbox !== undefined && sandbox.entry.currentValue !== sandbox.value) return false
+    return true
   }
 
   supportsImages(session) {
@@ -888,9 +1020,10 @@ export class WorkbuddyHarnessEngine {
   // state_update idle (or a fatal error) before resolving, which keeps the
   // turn semantics the adapter expects of kind 'acp': prompt resolves when the
   // whole turn ends, and events arrive in between through session.push().
-  async prompt(session, blocks, { signal, effort, onProgress, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     const checkActive = () => {
       signal?.throwIfAborted()
+      beforeDispatch?.()
       if (session?.dead === true) throw Object.assign(new Error(`${this.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
     }
     await this.waitForPrompt(session, signal)
@@ -921,9 +1054,10 @@ export class WorkbuddyHarnessEngine {
     checkActive()
     // Only the throw: the adapter turns a rejected prompt into the turn's one
     // error event, and a second copy in the queue would surface on the next turn.
-    if (!this.modeHeld(session)) throw modeRefused(this.name, session.requiredPreset?.())
+    if (!this.modeHeld(session)) throw modeRefused(this.name, session.requiredPreset?.() ?? session.preset)
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
+    beforeDispatch?.(true)
 
     let settle
     const turn = session.promptTurn = {
@@ -944,7 +1078,7 @@ export class WorkbuddyHarnessEngine {
       ack = await peer.request('session/prompt', {
         sessionId: session.acpSessionId,
         prompt: acpPrompt(blocks),
-      }, { signal: turn.controller.signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
+      }, { signal: turn.controller.signal, timeout: 0, onBeforeSend, onReply: () => { turn.replied = true }, onSent: onDispatch })
     } catch (error) {
       // Rejected before insertion (invalid input, hook drop) or the wire died.
       // Either way no terminal idle will follow for this prompt.
@@ -1033,8 +1167,20 @@ export class WorkbuddyHarnessEngine {
     const session = this.sessions.get(key)
     if (session !== undefined && (expectedSession === undefined || expectedSession === session)) {
       this.sessions.delete(key)
+      session.dead = true
+      this.endTurn(session)
       this.rearmIdleClose()
+      // Idle teardown on a shared child closes the adapter's MCP bridge
+      // without calling closeSession(); close the remote attachment here so
+      // the child does not hold a stale attachment whose MCP endpoint is gone,
+      // while preserving the durable conversation for resume.
+      const peer = session._peer ?? this.peer
+      if (!session.remoteClosed && session.acpSessionId !== undefined && peer !== undefined && peer.closeError === undefined) {
+        session.remoteClosed = true
+        return peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
+      }
     }
+    return undefined
   }
 
   // Closes the session on the agent side; the agent's durable record stays.
@@ -1048,11 +1194,14 @@ export class WorkbuddyHarnessEngine {
       this.rearmIdleClose()
       return true
     }
-    try {
-      await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
-    } catch {
-      // A wedged close still ends this attachment locally; the agent keeps its
-      // durable session and a later resume decides what became of it.
+    if (!session.remoteClosed) {
+      session.remoteClosed = true
+      try {
+        await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
+      } catch {
+        // A wedged close still ends this attachment locally; the agent keeps its
+        // durable session and a later resume decides what became of it.
+      }
     }
     if (forget) this.forget(session.dshSessionId, { expectedSession: session })
     this.rearmIdleClose()
@@ -1073,51 +1222,72 @@ export class WorkbuddyHarnessEngine {
     else this.sessionEfforts.set(acpSessionId, effort)
   }
 
-  compact(session, { signal } = {}) {
+  compact(session, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     const listed = this.commands.get(session.acpSessionId) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal }).catch(() => {})
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, onBeforeSend, onDispatch, beforeDispatch }).catch(() => {})
     return true
   }
 
   // -------------------------------------------------------------------------
   // Models: the catalog surface as far as the offline contract knows it — the
-  // config option of category model, enriched per session. A fresh probe
-  // creates a throwaway session on the live peer, reads its config, closes it.
-  discoveredModels(session) {
-    const entry = configEntryOf(session?.configOptions ?? [], 'model')
+  // config option of category model, enriched with thought_level reasoning
+  // metadata for the active model. A fresh probe creates a throwaway session
+  // on the live peer, reads its config, and deletes it when supported.
+  modelsFromConfig(configOptions) {
+    const entry = configEntryOf(configOptions ?? [], 'model')
     if (entry?.type !== 'select') return []
+    const thoughtEntry = configEntryOf(configOptions ?? [], 'thought_level')
+    const efforts = thoughtEntry?.type === 'select' ? selectValuesFlattened(thoughtEntry) : []
+    const defaultEffort = thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string'
+      ? thoughtEntry.currentValue
+      : undefined
+    const activeModel = typeof entry.currentValue === 'string' ? entry.currentValue : undefined
+    const reasoning = efforts.length > 0
+      ? { efforts, ...(defaultEffort !== undefined ? { defaultEffort } : {}) }
+      : undefined
     const out = []
     for (const option of selectValuesOf(entry)) {
-      out.push({ id: option.value, name: option.name })
+      out.push({
+        id: option.value,
+        name: option.name,
+        ...(reasoning !== undefined && option.value === activeModel ? { reasoning } : {}),
+      })
     }
     return out
+  }
+
+  discoveredModels(session) {
+    return this.modelsFromConfig(session?.configOptions)
   }
 
   async listModels({ cwd }) {
     const peer = await this.ensure()
     // A throwaway session lists the model catalog without touching any real
-    // conversation: new, read config, close. When the agent refuses session
-    // creation unauthenticated, the error is the honest answer.
+    // conversation: new, read config, delete (or close if delete is absent).
+    // When the agent refuses session creation unauthenticated, the error is
+    // the honest answer.
     const probeReply = await peer.request('session/new', { cwd: cwd ?? resolve('.'), mcpServers: [] }, { timeout: OPEN_TIMEOUT_MS })
     const probeSession = probeReply?.sessionId
-    const configOptions = Array.isArray(probeReply?.configOptions) ? probeReply.configOptions : []
-    this.rememberConfig(configOptions)
-    const modelEntry = configEntryOf(configOptions, 'model')
-    const models = []
-    if (modelEntry?.type === 'select') {
-      for (const option of selectValuesOf(modelEntry)) {
-        models.push({ id: option.value, name: option.name })
+    try {
+      const configOptions = Array.isArray(probeReply?.configOptions) ? probeReply.configOptions : []
+      this.rememberConfig(configOptions)
+      const models = this.modelsFromConfig(configOptions)
+      const thoughtEntry = configEntryOf(configOptions, 'thought_level')
+      if (thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string' && !this.defaultEfforts.has('')) {
+        this.defaultEfforts.set('', thoughtEntry.currentValue)
+      }
+      return models
+    } finally {
+      if (probeSession !== undefined && peer.closeError === undefined) {
+        if (this.caps.deleteSession) {
+          await peer.request('session/delete', { sessionId: probeSession }, { timeout: 10_000 })
+            .catch(() => peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {}))
+        } else {
+          await peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {})
+        }
       }
     }
-    if (probeSession !== undefined) {
-      await peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {})
-    }
-    const thoughtEntry = configEntryOf(configOptions, 'thought_level')
-    if (thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string' && !this.defaultEfforts.has('')) {
-      this.defaultEfforts.set('', thoughtEntry.currentValue)
-    }
-    return models
   }
 
   // -------------------------------------------------------------------------
@@ -1159,6 +1329,7 @@ export class WorkbuddyHarnessEngine {
   // fresh child. A route that is really gone leaves the adapter's engine cache
   // through closeRoute/dispose, which is where reuse stops.
   async close({ forceKillAfterMs } = {}) {
+    this.epoch++
     clearTimeout(this.idleTimer)
     this.idleTimer = undefined
     const child = this.child
@@ -1176,7 +1347,7 @@ export class WorkbuddyHarnessEngine {
     }
     if (child !== undefined) {
       try { child.stdin?.end() } catch {}
-      terminateChild(child, { forceKillAfterMs: forceKillAfterMs ?? 5_000 })
+      await closeChild(child, { forceKillAfterMs: forceKillAfterMs ?? DEFAULT_FORCE_KILL_AFTER_MS })
     }
   }
 }

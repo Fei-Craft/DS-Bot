@@ -558,3 +558,178 @@ test('a turn that loses its required preset mid-turn is cancelled and reports th
     await closeEngine(engine)
   }
 })
+
+test('prompt forwards onBeforeSend and beforeDispatch in order before wire send', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const order = []
+    await engine.prompt(session, [{ type: 'text', text: 'hello' }], {
+      beforeDispatch: (sending) => { if (sending) order.push('beforeDispatch') },
+      onBeforeSend: () => { order.push('onBeforeSend') },
+      onDispatch: () => { order.push('onDispatch') },
+    })
+    assert.deepEqual(order, ['beforeDispatch', 'onBeforeSend', 'onDispatch'])
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('ownToolCall never auto-approves non-MCP or execute tool calls with spoofed dsbot rawInput', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    let sawPermission = false
+    const events = []
+    const reader = (async () => {
+      for (;;) {
+        const event = await session.next()
+        events.push(event)
+        if (event.type === 'permission') {
+          sawPermission = true
+          event.reply('reject-once')
+        }
+        if (event.type === 'done' || event.type === 'error') return
+      }
+    })()
+    await engine.prompt(session, [{ type: 'text', text: 'spoof-dsbot-permission' }], {})
+    await reader
+    assert.equal(sawPermission, true, 'spoofed rawInput must still bridge to a permission event')
+    const text = events.filter(e => e.type === 'text').map(e => e.text).join('')
+    assert.equal(text, 'spoof-denied')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('ordinary presets fail closed when mode cannot be switched and toggle boolean sandbox', async () => {
+  const engineUnknown = makeEngine({ fixtureArgs: ['--unknown-modes'] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    await assert.rejects(
+      engineUnknown.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined }),
+      error => error?.code === 'LOCAL_AGENT_MODE',
+    )
+  } finally {
+    await closeEngine(engineUnknown)
+  }
+
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s2', { cwd, preset: 'danger-full-access', requiredPreset: () => undefined })
+    await engine.prompt(session, [{ type: 'text', text: 'hello' }], {})
+    const sandbox = session.configOptions.find(opt => opt.category === 'sandbox')
+    assert.equal(sandbox?.currentValue, false, 'danger-full-access disables boolean sandbox')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('cumulative terminal usage snapshots are converted to per-turn deltas across turns', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const readDone = async () => {
+      for (;;) {
+        const event = await session.next()
+        if (event.type === 'done') return event
+      }
+    }
+    const p1 = readDone()
+    await engine.prompt(session, [{ type: 'text', text: 'turn 1' }], {})
+    const done1 = await p1
+    const p2 = readDone()
+    await engine.prompt(session, [{ type: 'text', text: 'turn 2' }], {})
+    const done2 = await p2
+    assert.equal(done1.usage.inputTokens, 14_050)
+    assert.equal(done1.usage.outputTokens, 30)
+    assert.equal(done2.usage.inputTokens, 80, 'second turn reports only its incremental input delta')
+    assert.equal(done2.usage.outputTokens, 0, 'unchanged cumulative output reports 0 delta')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('listModels deletes throwaway probe sessions and attaches reasoning efforts to active model', async () => {
+  const dir = tempDir('dsb-wb-log-')
+  const logFile = join(dir, 'wire.jsonl')
+  const loggedEngine = makeEngine({ fixtureArgs: [`--record=${logFile}`] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const models = await loggedEngine.listModels({ cwd })
+    const active = models.find(m => m.id === 'fake/model-large')
+    assert.ok(active?.reasoning?.efforts?.length > 0, 'active model carries thought_level reasoning efforts')
+    assert.equal(active.reasoning.defaultEffort, 'medium')
+    const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.equal(lines.some(m => m.method === 'session/delete'), true, 'probe session is deleted via session/delete')
+  } finally {
+    await closeEngine(loggedEngine)
+  }
+})
+
+test('forget closes remote session attachment, spawnIsolatedWorker isolates catalog, and close awaits child exit', async () => {
+  const dir = tempDir('dsb-wb-log-')
+  const logFile = join(dir, 'wire.jsonl')
+  const engine = makeEngine({ fixtureArgs: [`--record=${logFile}`] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(engine.toolRunning(session), false)
+    assert.equal(engine.hasPendingCancel(session), false)
+    const worker = engine.spawnIsolatedWorker(cwd)
+    assert.notEqual(worker, engine)
+    assert.ok(Array.isArray(worker.listed.models))
+    await engine.forget('s1', { expectedSession: session })
+    const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.equal(lines.some(m => m.method === 'session/close'), true, 'forget closes remote attachment on shared child')
+    const child = engine.child
+    await engine.close({ forceKillAfterMs: 200 })
+    assert.ok(child.exitCode !== null || child.signalCode !== null, 'close() awaits child process exit')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('concurrent startPeer and close never orphan a child or leave stale peer attached', async () => {
+  let releaseSetup
+  const setupEntered = new Promise((resolve) => { releaseSetup = resolve })
+  let continueSetup
+  const children = []
+  const engine = new WorkbuddyHarnessEngine('local-workbuddy-desktop', {
+    name: 'WorkBuddy', id: 'workbuddy-desktop', productId: 'workbuddy-desktop', kind: 'acp', harness: true,
+  }, {
+    idleCloseMs: 0,
+    resolveSetup: async () => {
+      releaseSetup()
+      await new Promise((r) => { continueSetup = r })
+      return {
+        runtime: { file: process.execPath, envPrefix: {} },
+        install: { packageRoot: 'unused' },
+        overlay: { path: 'unused', overlay: { applicationName: 'WorkBuddy', productName: 'WorkBuddy' } },
+        configDir: tempDir('dsb-wb-cfg-'),
+        tempDir: tempDir('dsb-wb-tmp-'),
+      }
+    },
+    spawnChild: (file, args, options) => {
+      const child = spawn(process.execPath, [FIXTURE], { ...options, stdio: ['pipe', 'pipe', 'pipe'] })
+      children.push(child)
+      return child
+    },
+  })
+  engine._children = children
+  try {
+    const pending = engine.ensure()
+    await setupEntered
+    await engine.close({ forceKillAfterMs: 200 })
+    continueSetup()
+    await assert.rejects(pending, error => error?.code === 'LOCAL_AGENT_EXIT')
+    assert.equal(engine.child, undefined)
+    assert.equal(children.length, 0, 'closed startup must not spawn an orphan child')
+  } finally {
+    await closeEngine(engine)
+  }
+})

@@ -77,12 +77,13 @@ function hostRuntimeCandidate({ execPath = process.execPath, versions = process.
 // Bot session for the whole timeout. Electron binaries need their plain Node
 // mode to answer, and the probe environment is the same cleaned one the child
 // gets, so no host secret is handed to an arbitrary executable.
-async function defaultVersionOf(file) {
+async function defaultVersionOf(file, { signal } = {}) {
   try {
     const { stdout } = await execFileAsync(file, ['--version'], {
       encoding: 'utf8',
       timeout: 10_000,
       windowsHide: true,
+      signal,
       env: { ...cleanEnv(), ELECTRON_RUN_AS_NODE: '1' },
     })
     return parseNodeVersionLine(stdout)
@@ -99,6 +100,7 @@ export async function resolveNodeRuntime({
   env = process.env,
   probe = () => hostRuntimeCandidate(),
   versionOf = defaultVersionOf,
+  signal,
 } = {}) {
   const configured = typeof override === 'string' && override.trim() !== '' ? override.trim()
     : typeof env?.DSH_WORKBUDDY_NODE === 'string' && env.DSH_WORKBUDDY_NODE.trim() !== '' ? env.DSH_WORKBUDDY_NODE.trim()
@@ -107,7 +109,7 @@ export async function resolveNodeRuntime({
     if (!isAbsolute(configured)) {
       return { error: `WorkBuddy Node runtime must be an absolute path, got ${configured}` }
     }
-    const version = await versionOf?.(configured)
+    const version = await versionOf?.(configured, { signal })
     if (version === undefined) {
       return { error: `WorkBuddy Node runtime at ${configured} did not report a version` }
     }
@@ -324,6 +326,7 @@ export async function resolveHarnessSetup(productId, {
   probeOnly = false,
   roots,
   exists,
+  signal,
 } = {}) {
   const install = findHarnessInstall({
     override: packageOverride,
@@ -342,7 +345,7 @@ export async function resolveHarnessSetup(productId, {
   if (overlay.error !== undefined) return { error: overlay.error, stage: 'overlay' }
   // The runtime probe spawns a process, so it runs only once the package and
   // the overlay resolve: a route nobody configured never pays for it.
-  const runtime = await resolveNodeRuntime({ override: runtimeOverride, env, probe, versionOf })
+  const runtime = await resolveNodeRuntime({ override: runtimeOverride, env, probe, versionOf, signal })
   if (runtime.error !== undefined) return { error: runtime.error, stage: 'runtime' }
   // A probe answers servability without a live profile: the config dir is
   // only required when a child is actually launched.
@@ -360,8 +363,8 @@ export async function resolveHarnessSetup(productId, {
 // checks, without writing the managed overlay or any directory. Returns the
 // harness package version for display, or undefined when the route is not
 // servable here.
-export async function probeHarnessRoute(productId, { env = process.env, managedDir, versionOf, probe, roots, exists } = {}) {
-  const setup = await resolveHarnessSetup(productId, { env, managedDir, versionOf, probe, probeOnly: true, roots, exists })
+export async function probeHarnessRoute(productId, { env = process.env, managedDir, versionOf, probe, roots, exists, signal } = {}) {
+  const setup = await resolveHarnessSetup(productId, { env, managedDir, versionOf, probe, probeOnly: true, roots, exists, signal })
   if (setup.error !== undefined) return undefined
   return {
     version: setup.install.version ?? 'unknown',

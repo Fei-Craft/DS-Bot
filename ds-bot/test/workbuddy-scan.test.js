@@ -82,3 +82,39 @@ test('without a probe result the harness routes are absent entirely', async (t) 
   assert.equal(rt.isLocalAgentAvailable('local-workbuddy-desktop'), false)
   assert.equal(rt.isLocalAgentRoute('local-workbuddy-desktop'), true, 'the route id is still a valid local route')
 })
+
+test('disposing during an in-flight harness probe aborts it and skips route registration', async () => {
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const home = mkdtempSync(join(tmpdir(), 'dsb-wb-home-'))
+  const ctx = fakeContext({ services: { llm } })
+  let probeSignal
+  let releaseProbe
+  const probeEntered = new Promise((resolve) => {
+    const rt = {
+      ctx, home,
+      state: { bots: {}, localAgents: { custom: [], profiles: [], sessions: {} } },
+      warn: () => {}, save: async () => {},
+    }
+    install(rt, {
+      harnessProbe: (_productId, { signal } = {}) => {
+        probeSignal = signal
+        resolve()
+        return new Promise((done) => { releaseProbe = () => done({ version: '0.2.0-beta.16', pinned: true }) })
+      },
+      probeVersion: async () => undefined,
+      probeSignIn: async () => null,
+    })
+  })
+  try {
+    await probeEntered
+    const disposePromise = ctx.dispose()
+    assert.equal(probeSignal?.aborted, true, 'teardown aborts in-flight harnessProbe')
+    releaseProbe()
+    await disposePromise
+    assert.equal(llm.listProviders().some(p => p.id.startsWith('local-workbuddy-')), false, 'disposed scan must not re-register routes')
+  } finally {
+    await owner.fiber.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
