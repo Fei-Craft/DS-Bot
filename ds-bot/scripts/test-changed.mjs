@@ -18,7 +18,10 @@ const CLIENT_GUARD_TESTS = [
   'test/ui-architecture-guard.test.js',
   'test/composer-slot-guard.test.js',
   'test/style-debt.test.js',
+  'test/ui-standard-guards.test.js',
+  'test/i18n.test.js',
 ]
+const BUNDLE_ENTRY_POINTS = new Set(['src/client/index.js', 'src/deep-view/react/rich-bundle.js', 'src/office/cli.js'])
 const WORKFLOW_TEST = 'test/ci-workflows.test.js'
 
 function compareAscii(a, b) {
@@ -198,10 +201,9 @@ function boundaryRoot(pluginRoot) {
 }
 
 /**
- * Resolve a relative module specifier to a path relative to `boundary`, or null when it is
+ * Resolve a relative module specifier to a path relative to `pluginRoot`, or null when it is
  * not a local file (bare package, absolute path), does not exist, or escapes `boundary`.
- * Files inside the plugin root stay plugin-relative. Files between the plugin root and the
- * repository root (for example `../../scripts/foo.mjs`) are repository-relative.
+ * Files outside the plugin root keep their leading `../` to distinguish same-named paths.
  * Handles query suffixes, missing extensions, directory index entries, and bundler strings
  * relative to the plugin root.
  * @param {string} pluginRoot
@@ -225,7 +227,7 @@ export function resolveImportSpecifier(pluginRoot, fromRel, spec, boundary = plu
       if (!insidePlugin.startsWith('..') && !isAbsolute(insidePlugin)) return toPosixPath(insidePlugin)
       const insideBoundary = relative(boundary, candidate)
       if (insideBoundary.startsWith('..') || isAbsolute(insideBoundary) || insideBoundary === '') continue
-      return toPosixPath(insideBoundary)
+      return toPosixPath(insidePlugin)
     }
   }
   return null
@@ -269,14 +271,6 @@ function isTraceableSource(relPath) {
   return TRACE_EXTENSIONS.some((ext) => relPath.endsWith(ext))
 }
 
-function isOutsidePluginFile(pluginRoot, boundary, relKey) {
-  if (boundary === pluginRoot) return false
-  const atBoundary = join(boundary, relKey)
-  if (!isFile(atBoundary) || isFile(join(pluginRoot, relKey))) return false
-  const insidePlugin = relative(pluginRoot, atBoundary)
-  return insidePlugin.startsWith('..') || isAbsolute(insidePlugin)
-}
-
 /**
  * Files the plugin imports that live outside the plugin root (cloud-auth, link,
  * scripts) still import their own siblings. Follow only that reached set, so a
@@ -288,7 +282,7 @@ function isOutsidePluginFile(pluginRoot, boundary, relKey) {
 function traceReachedBoundaryFiles(graph, pluginRoot, boundary) {
   const queue = []
   for (const target of graph.keys()) {
-    if (isTraceableSource(target) && isOutsidePluginFile(pluginRoot, boundary, target)) queue.push(target)
+    if (target.startsWith('../') && isTraceableSource(target)) queue.push(target)
   }
   const visited = new Set()
   while (queue.length > 0) {
@@ -296,12 +290,10 @@ function traceReachedBoundaryFiles(graph, pluginRoot, boundary) {
     if (visited.has(from)) continue
     visited.add(from)
     if (from.split('/').includes('node_modules')) continue
-    const fromAbs = join(boundary, from)
-    const fromRel = toPosixPath(relative(pluginRoot, fromAbs))
-    for (const spec of readImportSpecifiers(fromAbs)) {
-      const target = resolveImportSpecifier(pluginRoot, fromRel, spec, boundary)
+    for (const spec of readImportSpecifiers(join(pluginRoot, from))) {
+      const target = resolveImportSpecifier(pluginRoot, from, spec, boundary)
       addReverseEdge(graph, target, from)
-      if (target && !visited.has(target) && isTraceableSource(target) && isOutsidePluginFile(pluginRoot, boundary, target)) {
+      if (target?.startsWith('../') && !visited.has(target) && isTraceableSource(target)) {
         queue.push(target)
       }
     }
@@ -325,7 +317,7 @@ export function buildReverseDependencyGraph(pluginRoot = PLUGIN_ROOT) {
   return graph
 }
 
-function reachableTestFiles(graph, start) {
+function reachableTestFiles(graph, start, pluginRoot) {
   const found = new Set()
   const queue = [start]
   const visited = new Set()
@@ -333,6 +325,7 @@ function reachableTestFiles(graph, start) {
     const current = queue.pop()
     if (visited.has(current)) continue
     visited.add(current)
+    if (BUNDLE_ENTRY_POINTS.has(current)) addTestIfExists(pluginRoot, found, 'test/client-bundle.test.js')
     for (const dependent of graph.get(current) || []) {
       if (/^test\/[^/]+\.test\.js$/u.test(dependent)) found.add(dependent)
       queue.push(dependent)
@@ -526,7 +519,7 @@ export function selectAffectedTests(changedFiles, { pluginRoot = PLUGIN_ROOT, gr
       return { mode: 'full', tests: [], reason: `non-literal dynamic import in changed source: ${repoPath}` }
     }
 
-    const reachable = reachableTestFiles(reverse, pluginRel ?? repoPath)
+    const reachable = reachableTestFiles(reverse, pluginRel ?? `../${repoPath}`, pluginRoot)
     for (const testFile of reachable) selected.add(testFile)
     if (reachable.size > 0) matched = true
 

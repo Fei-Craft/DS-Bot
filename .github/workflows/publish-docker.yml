@@ -57,7 +57,8 @@ jobs:
           GHCR_SHA: ${{ needs.test.outputs.image_sha }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GHCR_REPOSITORY,,}"
+          repo_lc="$(printf '%s' "$GHCR_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$repo_lc"
           case "$GHCR_BRANCH" in
             main) tag=latest ;;
             dev) tag=dev ;;
@@ -81,7 +82,6 @@ jobs:
               echo "Skipping :$tag because $GHCR_SHA is not an ancestor of dev (compare status: $cmp_dev)"
               exit 0
             fi
-            repo_lc="${GHCR_REPOSITORY,,}"
             reg_token="$(curl -fsSL -u "$GHCR_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo_lc:pull" | jq -er '.token | strings | select(length > 0)')"
             manifest="$(mktemp)"
             trap 'rm -f "$manifest"' EXIT

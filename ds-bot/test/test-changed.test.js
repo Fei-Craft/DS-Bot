@@ -361,9 +361,9 @@ describe('test-changed dependency graph and selection', () => {
       writeRepoFile(repo, 'ds-bot/test/quoted-comment.test.js', "import { a, // don't\nb } from '../src/quoted.js'\n")
 
       const graph = buildReverseDependencyGraph(plugin)
-      assert.ok(graph.get('scripts/alpha-version.mjs')?.has('test/alpha-version.test.js'))
-      assert.ok(graph.get('scripts/check-pure-base-sync.mjs')?.has('test/pure-base-sync.test.js'))
-      assert.ok(graph.get('start.ps1')?.has('test/start-script.test.js'))
+      assert.ok(graph.get('../scripts/alpha-version.mjs')?.has('test/alpha-version.test.js'))
+      assert.ok(graph.get('../scripts/check-pure-base-sync.mjs')?.has('test/pure-base-sync.test.js'))
+      assert.ok(graph.get('../start.ps1')?.has('test/start-script.test.js'))
       assert.ok(graph.get('src/quoted.js')?.has('test/quoted-comment.test.js'))
 
       const alpha = selectAffectedTests([{ path: 'scripts/alpha-version.mjs' }], { pluginRoot: plugin, graph })
@@ -439,12 +439,12 @@ describe('test-changed dependency graph and selection', () => {
       writeRepoFile(repo, 'ds-bot/test/ui-standard-guards.test.js', '')
 
       const graph = buildReverseDependencyGraph(plugin)
-      assert.ok(graph.get('cloud-auth/src/device-auth.js')?.has('cloud-auth/src/index.js'))
-      assert.ok(graph.get('cloud-auth/src/providers.js')?.has('cloud-auth/src/device-auth.js'))
-      assert.ok(graph.get('link/server/auth.ts')?.has('link/server/server.ts'))
-      assert.ok(graph.get('link/server/store.ts')?.has('link/server/server.ts'))
-      assert.ok(graph.get('link/server/panel.tsx')?.has('link/server/web.ts'))
-      assert.equal(graph.has('cloud-auth/src/orphan.js'), false)
+      assert.ok(graph.get('../cloud-auth/src/device-auth.js')?.has('../cloud-auth/src/index.js'))
+      assert.ok(graph.get('../cloud-auth/src/providers.js')?.has('../cloud-auth/src/device-auth.js'))
+      assert.ok(graph.get('../link/server/auth.ts')?.has('../link/server/server.ts'))
+      assert.ok(graph.get('../link/server/store.ts')?.has('../link/server/server.ts'))
+      assert.ok(graph.get('../link/server/panel.tsx')?.has('../link/server/web.ts'))
+      assert.equal(graph.has('../cloud-auth/src/orphan.js'), false)
 
       const device = selectAffectedTests([{ path: 'cloud-auth/src/device-auth.js' }], { pluginRoot: plugin, graph })
       assert.equal(device.mode, 'selected')
@@ -473,6 +473,31 @@ describe('test-changed dependency graph and selection', () => {
         const result = selectAffectedTests([{ path }], { pluginRoot: plugin, graph })
         assert.equal(result.mode, 'selected', path)
         assert.ok(result.tests.includes('test/cloud-auth.test.js'), path)
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps same-named plugin and repo-root dependencies separate', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'dsb-test-changed-collision-'))
+    const plugin = join(repo, 'ds-bot')
+    try {
+      writeRepoFile(repo, 'start.ps1', 'param()\n')
+      writeRepoFile(repo, 'scripts/shared.mjs', "export * from './leaf.mjs'\n")
+      writeRepoFile(repo, 'scripts/leaf.mjs', 'export const leaf = 1\n')
+      writeRepoFile(repo, 'ds-bot/scripts/shared.mjs', 'export const leaf = 2\n')
+      writeRepoFile(repo, 'ds-bot/test/plugin.test.js', "import '../scripts/shared.mjs'\n")
+      writeRepoFile(repo, 'ds-bot/test/root.test.js', "import '../../scripts/shared.mjs'\n")
+      const graph = buildReverseDependencyGraph(plugin)
+      for (const [path, testFile] of [
+        ['scripts/shared.mjs', 'test/root.test.js'],
+        ['scripts/leaf.mjs', 'test/root.test.js'],
+        ['ds-bot/scripts/shared.mjs', 'test/plugin.test.js'],
+      ]) {
+        const result = selectAffectedTests([path], { pluginRoot: plugin, graph })
+        assert.equal(result.mode, 'selected', path)
+        assert.deepEqual(result.tests, [testFile], path)
       }
     } finally {
       rmSync(repo, { recursive: true, force: true })
@@ -508,6 +533,9 @@ describe('test-changed dependency graph and selection', () => {
     }
     for (const [path, testFile] of [
       ['ds-bot/src/deep-view/option-keys.js', 'test/deep-view-sync.test.js'],
+      ['ds-bot/src/deep-view/react/draft-fill.jsx', 'test/client-bundle.test.js'],
+      ['ds-bot/src/client/themes.js', 'test/ui-standard-guards.test.js'],
+      ['ds-bot/src/client/themes.js', 'test/i18n.test.js'],
       ['ds-bot/cordis.patch.yml', 'test/settings-shell.test.js'],
       ['scripts/release-auto-fixes.mjs', 'test/ci-workflows.test.js'],
       ['.agents/skills/issue-triage/scripts/snapshot.mjs', 'test/repo-invariants.test.js'],
