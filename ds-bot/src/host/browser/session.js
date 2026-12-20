@@ -4,8 +4,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative as relativePath } from 'node:path'
+import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from '../browser.js'
 import { replaceFile, writeFileFlushed } from '../files.js'
+import { resolveBrowserLaunch } from './executable.js'
 import { gateScope } from './gate.js'
+import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './proxy.js'
 import { runIsolatedScript } from './script-runner.js'
 
 // Login cookies are the session's only state: writing them in place would leave a
@@ -446,47 +449,251 @@ async function loadChromium(playwrightUrl) {
   return chromium
 }
 
+async function installNavigationGuard(context, dnsLookup) {
+  const inflightDns = new Map()
+  const isDnsMetadata = (hostname, fresh) => {
+    const key = String(hostname ?? '').toLowerCase()
+    if (fresh) return hostResolvesToMetadata(hostname, dnsLookup)
+    let pending = inflightDns.get(key)
+    if (pending === undefined) {
+      pending = hostResolvesToMetadata(hostname, dnsLookup).finally(() => {
+        if (inflightDns.get(key) === pending) inflightDns.delete(key)
+      })
+      inflightDns.set(key, pending)
+    }
+    return pending
+  }
+
+  const isRequestUrlAllowed = async (rawUrl, { navigation = false, freshDns = navigation } = {}) => {
+    if (!safeBrowserRequestUrl(rawUrl, { navigation })) return false
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+        if (await isDnsMetadata(parsed.hostname, freshDns)) return false
+      }
+    } catch {
+      return false
+    }
+    return true
+  }
+
+  // Chromium WebSocket handshakes bypass CDP Fetch.requestPaused; intercept them
+  // via Playwright's WebSocket routing before connectToServer() opens a socket.
+  let wsRouted = false
+  if (typeof context.routeWebSocket === 'function') {
+    await context.routeWebSocket('**/*', async ws => {
+      const allowed = await isRequestUrlAllowed(ws.url(), { navigation: false, freshDns: true })
+      if (!allowed) {
+        try { ws.close({ code: 1008, reason: 'Blocked' }) } catch { /* ignore */ }
+        return
+      }
+      ws.connectToServer()
+    })
+    wsRouted = true
+  }
+
+  const makePauseHandler = sessionCdp => async event => {
+    try {
+      const navigation = event.resourceType === 'Document'
+      const allowed = await isRequestUrlAllowed(event.request?.url, { navigation, freshDns: navigation })
+      if (allowed) {
+        await sessionCdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {})
+      } else {
+        await sessionCdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' }).catch(() => {})
+      }
+    } catch {
+      await sessionCdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' }).catch(() => {})
+    }
+  }
+
+  const hostBrowser = typeof context.browser === 'function' ? context.browser() : null
+  let cdp = null
+  let onPaused = null
+  let browserLevelEnabled = false
+  if (typeof hostBrowser?.newBrowserCDPSession === 'function') {
+    try {
+      cdp = await hostBrowser.newBrowserCDPSession()
+      onPaused = makePauseHandler(cdp)
+      cdp.on('Fetch.requestPaused', onPaused)
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] })
+      browserLevelEnabled = true
+    } catch {
+      // Older Chrome/Edge builds may not expose Fetch on the browser target; clean up and
+      // fall back to per-page CDP Fetch sessions below (alongside the IP-pinned guard proxy).
+      if (cdp && onPaused) cdp.off?.('Fetch.requestPaused', onPaused)
+      await cdp?.detach?.().catch(() => {})
+      cdp = null
+      onPaused = null
+    }
+  }
+
+  const pageSessions = new Map()
+  let guardDisposed = false
+  const attachPageFetch = async target => {
+    if (guardDisposed || browserLevelEnabled || pageSessions.has(target) || typeof context.newCDPSession !== 'function') return
+    try {
+      const pageCdp = await context.newCDPSession(target)
+      if (guardDisposed) {
+        await pageCdp.detach?.().catch(() => {})
+        return
+      }
+      const handler = makePauseHandler(pageCdp)
+      pageCdp.on('Fetch.requestPaused', handler)
+      await pageCdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] })
+      if (guardDisposed) {
+        pageCdp.off?.('Fetch.requestPaused', handler)
+        await pageCdp.send('Fetch.disable').catch(() => {})
+        await pageCdp.detach?.().catch(() => {})
+        return
+      }
+      pageSessions.set(target, { cdp: pageCdp, handler })
+      target.once?.('close', () => { pageSessions.delete(target) })
+    } catch {
+      // Transport-layer IP-pinned guardProxy and routeWebSocket remain active even if a page
+      // closes mid-attach or a custom Chromium build refuses page-level Fetch.enable.
+    }
+  }
+  const onNewPage = target => { void attachPageFetch(target) }
+  if (!browserLevelEnabled && typeof context.newCDPSession === 'function') {
+    await Promise.all((context.pages?.() ?? []).map(target => attachPageFetch(target)))
+    context.on?.('page', onNewPage)
+  }
+
+  return async () => {
+    guardDisposed = true
+    context.off?.('page', onNewPage)
+    if (cdp && onPaused) {
+      cdp.off?.('Fetch.requestPaused', onPaused)
+      await cdp.send('Fetch.disable').catch(() => {})
+      await cdp.detach?.().catch(() => {})
+    }
+    for (const { cdp: pageCdp, handler } of pageSessions.values()) {
+      pageCdp.off?.('Fetch.requestPaused', handler)
+      await pageCdp.send('Fetch.disable').catch(() => {})
+      await pageCdp.detach?.().catch(() => {})
+    }
+    pageSessions.clear()
+    if (wsRouted) {
+      await context.unrouteAll?.({ behavior: 'ignoreErrors' }).catch(() => {})
+    }
+  }
+}
+
 /**
- * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void }} options
+ * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
  */
-export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, uploadRoots }) {
+export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
   const chromium = await loadChromium(playwrightUrl)
+  let launchExecutablePath = executablePath
+  let launchHeadless = headless
+  if (!connect && !playwrightUrl) {
+    const pwPath = typeof chromium.executablePath === 'function' ? chromium.executablePath() : null
+    const resolved = resolveBrowserLaunch({ executablePath, headless, playwrightExecutablePath: pwPath })
+    if (!resolved.ok) throw Object.assign(new Error(resolved.reason), { code: 'browser/unavailable' })
+    launchExecutablePath = resolved.executablePath
+    launchHeadless = resolved.headless
+  }
   let browser
   let context
+  let guardProxy = null
+  let disposeGuard = null
+  let closedDuringInit = false
+  const onEarlyClose = () => { closedDuringInit = true }
+  const detachEarlyClose = () => {
+    context?.off?.('close', onEarlyClose)
+    browser?.off?.('disconnected', onEarlyClose)
+  }
+  const assertAlive = () => {
+    if (closedDuringInit || (browser && typeof browser.isConnected === 'function' && !browser.isConnected())) {
+      throw new Error('The browser closed during initialization.')
+    }
+  }
   try {
     browser = connect
       ? await chromium.connectOverCDP(await connect(botId))
       : undefined
-    if (!connect) await mkdir(userDataDir, { recursive: true })
+    if (!connect) {
+      await mkdir(userDataDir, { recursive: true })
+      const envHasProxy = hasEnvProxy(process.env)
+      const osProxy = (!envHasProxy && !upstreamResolver)
+        ? await detectSystemProxy().catch(() => ({ kind: 'none' }))
+        : null
+      // When an enterprise machine configures ONLY an explicit OS PAC URL (and no env or
+      // static OS proxy), let Chromium evaluate the PAC natively in its own sandboxed V8
+      // resolver rather than forcing `--proxy-server` without a PAC engine; CDP navigation
+      // and WebSocket guards + `hostResolvesToMetadata` + `serverAddr()` remain active.
+      if (osProxy?.kind !== 'pac-only') {
+        guardProxy = await createBrowserGuardProxy({
+          dnsLookup,
+          upstreamResolver,
+          ...(envHasProxy || upstreamResolver ? {} : { detectSystemProxy }),
+        })
+      }
+    }
     context = browser
       ? browser.contexts()[0]
       : await chromium.launchPersistentContext(userDataDir, {
-        headless,
+        headless: launchHeadless,
         viewport: { width: 1280, height: 900 },
         acceptDownloads: true,
-        ...(executablePath ? { executablePath } : {}),
+        ...(launchExecutablePath ? { executablePath: launchExecutablePath } : {}),
+        ...(guardProxy ? { proxy: guardProxy.proxy } : {}),
         args: ['--disable-dev-shm-usage'],
       })
     if (!context) throw new Error('The app browser relay has no browser context.')
+    context.on?.('close', onEarlyClose)
+    browser?.on?.('disconnected', onEarlyClose)
+    assertAlive()
+    if (!browser) {
+      const disposeCdp = await installNavigationGuard(context, dnsLookup)
+      disposeGuard = async () => {
+        await disposeCdp?.().catch(() => {})
+        await guardProxy?.close().catch(() => {})
+      }
+      assertAlive()
+    }
     const page = context.pages()[0] ?? await context.newPage()
+    assertAlive()
     const cookieFile = join(userDataDir, 'cookies.json')
     if (!browser) {
+      let saved = null
       try {
-        const saved = JSON.parse(await readFile(cookieFile, 'utf8'))
-        if (Array.isArray(saved) && saved.length > 0) await context.addCookies(saved)
+        saved = JSON.parse(await readFile(cookieFile, 'utf8'))
       } catch { /* no cookies yet */ }
+      if (Array.isArray(saved)) {
+        if (saved.length > 0) {
+          try {
+            await context.addCookies(saved)
+          } catch (error) {
+            assertAlive()
+            // Ignore malformed cookie entries on a live context, but never swallow browser exit.
+            void error
+          }
+        }
+        assertAlive()
+        // Consume the snapshot once imported into Chromium's persistent profile: if the user
+        // later clears cookies and closes the browser window externally, reopening will not
+        // resurrect stale cookies from an older clean shutdown.
+        await unlink(cookieFile).catch(() => {})
+      }
     }
-    return createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, getHold, onHold, uploadRoots })
+    assertAlive()
+    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, uploadRoots, disposeGuard, dnsLookup })
+    detachEarlyClose()
+    return session
   } catch (error) {
+    detachEarlyClose()
+    await disposeGuard?.().catch(() => {})
+    await guardProxy?.close().catch(() => {})
     if (browser) await browser.close().catch(() => {})
     else if (context) await context.close().catch(() => {})
     throw error
   }
 }
 
-export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, getHold, onHold, uploadRoots }) {
+export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, uploadRoots, disposeGuard, dnsLookup }) {
   const pages = new Set()
   const unknownByOrigin = new Map()
   const unknownPageOrigins = new WeakMap()
@@ -507,6 +714,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   // answer what its cookies are. Its file on disk is the newest state there is, so the
   // teardown must never overwrite it — not even with the [] a dying answer can fake.
   let contextEndedExternally = false
+  let guardDisposed = null
+  const releaseGuard = () => (guardDisposed ??= Promise.resolve().then(() => disposeGuard?.()).catch(() => {}))
   const lifetime = new AbortController()
   const disconnect = () => {
     closed = true
@@ -516,6 +725,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   const noteExternalEnd = () => {
     contextEndedExternally = true
     disconnect()
+    void releaseGuard()
   }
   context.on('close', noteExternalEnd)
   browser?.on('disconnected', noteExternalEnd)
@@ -525,9 +735,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   const ready = () => {
     if (closed) throw new Error('The browser session is closed.')
     const externalHold = getHold?.()
-    if (externalHold?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
     if (hold && getHold && externalHold == null) hold = null
-    if (hold) throw new Error(`The browser is waiting for the user (${hold.reason}). Ask them to ${hold.note || 'take over'}, then call browser_resume.`)
+    const activeHold = getHold ? externalHold : hold
+    if (activeHold?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
+    if (activeHold) throw new Error(`The browser is waiting for the user (${activeHold.reason || 'other'}). Ask them to ${activeHold.note || 'take over'}, then call browser_resume.`)
   }
 
   // Every later action waits for this. A tab that cannot load (it crashed, say) is not made
@@ -544,7 +755,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       pages.add(target)
       target.setDefaultTimeout(actionTimeout)
       target.setDefaultNavigationTimeout(actionTimeout)
-      target.on('dialog', dialog => { dialog.dismiss().catch(() => {}) })
+      target.on('dialog', dialog => {
+        if (getHold?.()?.by === 'user') return
+        dialog.dismiss().catch(() => {})
+      })
       target.on('crash', () => crashedPages.add(target))
       target.on('popup', popup => {
         if (activeDownloads?.pages.has(target)) activeDownloads.pages.add(popup)
@@ -553,6 +767,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         if (!closed && activeDownloads?.pages.has(target)) {
           activeDownloads.items.push({ download, page: target })
           activeDownloads.notify?.()
+        } else if (getHold?.()?.by === 'user') {
+          // User has taken over the standalone window; let their manual download proceed.
         } else {
           const filename = download.suggestedFilename().replace(/\s+/g, ' ').slice(0, 80)
           const notices = downloadNotices.get(target) ?? []
@@ -573,7 +789,14 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     if (activate) activateAfterLoad(target)
   }
 
-  const onPage = target => trackPage(target, true)
+  const onPage = target => {
+    // Only user-opened top-level tabs (no script opener) refresh standalone headed activity;
+    // site-driven popups and background frame refreshes must never defeat idle eviction.
+    if (onActivity && typeof target.opener === 'function') {
+      void Promise.resolve(target.opener()).then(opener => { if (!opener) onActivity() }, () => {})
+    }
+    trackPage(target, true)
+  }
   for (const target of context.pages()) trackPage(target)
   context.on('page', onPage)
 
@@ -917,9 +1140,19 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
 
   async function authorizeWrite(action, gate = gateScope.getStore()) {
     if (action.kind !== 'delete') await clearPendingDelete()
-    const previous = unknownByOrigin.get(action.origin)
-    if (previous && !previous.observed) throw pendingWriteError(previous)
-    if (previous) unknownByOrigin.delete(action.origin)
+    const origins = action.sourceOrigin && action.sourceOrigin !== action.origin
+      ? [action.origin, action.sourceOrigin]
+      : [action.origin]
+    // Check every involved origin before clearing any observed lock so an observed
+    // lock on the page origin can never mask an unresolved write on a cross-origin
+    // download source.
+    for (const origin of origins) {
+      const previous = unknownByOrigin.get(origin)
+      if (previous && !previous.observed) throw pendingWriteError(previous)
+    }
+    for (const origin of origins) {
+      if (unknownByOrigin.has(origin)) unknownByOrigin.delete(origin)
+    }
     await gate?.(action)
     ready()
   }
@@ -1487,6 +1720,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     url: () => activePage()?.url() ?? '',
     async open(url) {
       ready()
+      const safeUrl = safeOpenBrowserUrl(typeof url === 'string' ? url : String(url ?? ''), { maxLength: 32_768 })
+      if (safeUrl === null) throw new Error(OPEN_BROWSER_BAD_URL)
+      if (await hostResolvesToMetadata(new URL(safeUrl).hostname, dnsLookup)) {
+        throw new Error(OPEN_BROWSER_BAD_URL)
+      }
       await clearPendingDelete()
       ready()
       const target = activePage() ?? await context.newPage()
@@ -1497,7 +1735,14 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       // fallback binding; navigating back to the write's origin still unlocks via its
       // live origin, while opening an unrelated site must never unlock it.
       unknownPageOrigins.delete(target)
-      return finishAction(() => target.goto(String(url), { waitUntil: 'domcontentloaded', timeout: 30_000 }), target, false)
+      return finishAction(async () => {
+        const response = await target.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        const server = await response?.serverAddr?.().catch(() => null)
+        if (server?.ipAddress && isMetadataBrowserHost(server.ipAddress)) {
+          await target.goto('about:blank').catch(() => {})
+          throw new Error(OPEN_BROWSER_BAD_URL)
+        }
+      }, target, false)
     },
     tabs,
     async selectTab(index) {
@@ -1920,6 +2165,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       }
       return 'Script finished without done().'
     },
+    headless: Boolean(headless),
     // Teardown runs exactly once, however many callers ask for it or ask again: a
     // repeated read of a closing context cannot tell a wiped cookie jar from a dead
     // one, and a second write would persist that confusion over the real cookies.
@@ -1933,6 +2179,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         try {
           if (browser) {
             await browser.close().catch(() => {})
+            await releaseGuard()
             return
           }
           // The file keeps the cookies unless the context stayed alive through the
@@ -1948,6 +2195,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
               await writeCookiesFile(cookieFile, kept).catch(() => {})
             }
           }
+          await releaseGuard()
           await context.close().catch(() => {})
         } finally {
           context.off?.('close', noteExternalEnd)

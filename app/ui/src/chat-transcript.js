@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
@@ -377,25 +377,41 @@ function writeCachedRoomChat(cache, roomId, entry) {
   }
 }
 
-function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pageCursor, isIncremental, refresh }) {
+const EMPTY_PENDING_INBOX = Object.freeze([])
+
+function samePendingInboxList(a, b) {
+  const listA = Array.isArray(a) ? a : EMPTY_PENDING_INBOX
+  const listB = Array.isArray(b) ? b : EMPTY_PENDING_INBOX
+  if (listA === listB) return true
+  if (listA.length !== listB.length) return false
+  for (let i = 0; i < listA.length; i += 1) {
+    if (!itemsEqual(listA[i], listB[i])) return false
+  }
+  return true
+}
+
+function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pagePendingInbox, pageCursor, isIncremental, refresh }) {
+  const nextPendingInbox = samePendingInboxList(current.pendingInbox, pagePendingInbox)
+    ? (current.pendingInbox ?? EMPTY_PENDING_INBOX)
+    : (pagePendingInbox.length > 0 ? pagePendingInbox : EMPTY_PENDING_INBOX)
   if (isIncremental) {
     if (
       current.sessionId === pageSessionId
       && (pagePartSessionId === null || current.partSessionId === pagePartSessionId)
     ) {
       const nextItems = mergeIncrementalItems(current.items, pageItems)
-      if (nextItems === current.items && !current.loading && !current.failed) return current
-      return { ...current, items: nextItems, loading: false, failed: false, refreshFailed: false }
+      if (nextItems === current.items && nextPendingInbox === (current.pendingInbox ?? EMPTY_PENDING_INBOX) && !current.loading && !current.failed) return current
+      return { ...current, items: nextItems, pendingInbox: nextPendingInbox, loading: false, failed: false, refreshFailed: false }
     }
     return current.loading ? { ...current, loading: false } : current
   }
   if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
     const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor)
     const nextCursor = merged.cursor ?? null
-    if (merged.items === current.items && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
-    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: nextCursor, loading: false, failed: false, refreshFailed: false }
+    if (merged.items === current.items && nextPendingInbox === (current.pendingInbox ?? EMPTY_PENDING_INBOX) && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
+    return { ...current, partSessionId: pagePartSessionId, items: merged.items, pendingInbox: nextPendingInbox, cursor: nextCursor, loading: false, failed: false, refreshFailed: false }
   }
-  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, cursor: pageCursor ?? null, loading: false, failed: false, refreshFailed: false }
+  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, pendingInbox: nextPendingInbox, cursor: pageCursor ?? null, loading: false, failed: false, refreshFailed: false }
 }
 
 function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, pageCursor }) {
@@ -421,7 +437,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   feedRef.current = feed
   const [view, setView] = useState(() => {
     const cached = active ? readCachedRoomChat(getRoomChatCache(feed, localCacheRef), roomId) : null
-    return cached ? cached.view : { sessionId: null, partSessionId: null, items: [], cursor: null, loading: active, failed: false }
+    return cached ? cached.view : { sessionId: null, partSessionId: null, items: [], pendingInbox: EMPTY_PENDING_INBOX, cursor: null, loading: active, failed: false }
   })
   const viewRef = useRef(view)
   viewRef.current = view
@@ -464,6 +480,9 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       })
       if (gen.current !== myGen) return
       const pageItems = adaptRoomItems(page.items)
+      const pagePendingInbox = Array.isArray(page.pendingInbox) && page.pendingInbox.length > 0
+        ? adaptRoomItems(page.pendingInbox)
+        : EMPTY_PENDING_INBOX
       const pageSessionId = roomId ?? part
       const pagePartSessionId = page.tip?.sessionId ?? null
       if (cursor === undefined) {
@@ -485,6 +504,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
           pageSessionId,
           pagePartSessionId,
           pageItems,
+          pagePendingInbox,
           pageCursor: page.cursor,
           isIncremental: page.incremental === true,
           refresh,
@@ -496,7 +516,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         const initial = !hasLoaded.current
         hasLoaded.current = true
         const freshUsers = []
-        for (const item of pageItems) {
+        for (const item of pagePendingInbox.length > 0 ? [...pageItems, ...pagePendingInbox] : pageItems) {
           if (item.kind !== 'user') continue
           const key = userItemKey(item)
           const alreadySeen = knownUserIds.current.has(key)
@@ -582,7 +602,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       setView(cached.view)
       void loadRef.current(undefined, undefined, true, { incremental: false })
     } else {
-      const emptyView = { sessionId: null, partSessionId: null, items: [], cursor: null, loading: active, failed: false }
+      const emptyView = { sessionId: null, partSessionId: null, items: [], pendingInbox: EMPTY_PENDING_INBOX, cursor: null, loading: active, failed: false }
       viewRef.current = emptyView
       cursorRef.current = null
       setView(emptyView)
@@ -590,9 +610,12 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     }
     return () => {
       if (active && viewRef.current.sessionId === roomId && viewRef.current.items.length > 0 && !viewRef.current.failed) {
+        const cachedTip = tipRef.current && tipRef.current.pendingInboxSig !== undefined
+          ? { ...tipRef.current, pendingInboxSig: undefined }
+          : tipRef.current
         writeCachedRoomChat(cache, roomId, {
-          view: { ...viewRef.current, loading: false, failed: false },
-          tip: tipRef.current,
+          view: { ...viewRef.current, pendingInbox: EMPTY_PENDING_INBOX, loading: false, failed: false },
+          tip: cachedTip,
         })
       }
       if (gen.current === myGen) gen.current += 1
@@ -730,6 +753,7 @@ export const Transcript = memo(function Transcript({
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
   const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
+  const hasCorruptRecord = hooks.useRoster(r => Boolean(activeSessionId && r?.corruptSessions?.[activeSessionId]))
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
 
   const earlierTopRef = useRef(null)
@@ -784,6 +808,11 @@ export const Transcript = memo(function Transcript({
   const deferHeadRef = useRef(false)
   const dmVisibleRef = useRef({ count: 0, hasEarlierBridge: false })
   const maybeAutoFillRef = useRef(null)
+  const beforeBreakFollowRef = useRef(null)
+  const reconcileAnchorRef = useRef(null)
+  const notifyBreakFollow = () => {
+    if (typeof beforeBreakFollowRef.current === 'function') beforeBreakFollowRef.current()
+  }
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
@@ -794,7 +823,10 @@ export const Transcript = memo(function Transcript({
     if (deferHeadRef.current && keep.current === null) {
       keep.current = node.scrollHeight - node.scrollTop
     }
-    if (follow.current) follow.current = false
+    if (follow.current) {
+      notifyBreakFollow()
+      follow.current = false
+    }
     setFollowing(prev => (prev ? false : prev))
   }, [scrollerRef])
 
@@ -884,6 +916,7 @@ export const Transcript = memo(function Transcript({
   const dmDisplaySessionId = dmChat.displaySessionId ?? viewedSessionId
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
+    && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
     && (
       (roster?.exchangeTurns && dmDisplaySessionId ? isHiddenTurn(roster, dmDisplaySessionId, dmChat.log.writing.turn) : false)
       || isBareHandoffTurn(dmChat.log, dmChat.log.writing.turn)
@@ -992,8 +1025,8 @@ export const Transcript = memo(function Transcript({
       if (keep.current !== null || stopJumpCentering.current) return
       const prevEnd = lastScrollEndRef.current
       const end = scrollEnd(node)
-      const top = node.scrollTop ?? 0
-      const dist = end - top
+      let top = node.scrollTop ?? 0
+      let dist = end - top
       const now = Date.now()
       const scrollerResized = Array.isArray(entries) && entries.some(entry => entry.target === node)
       const localActive = now < localInteractUntilRef.current
@@ -1004,13 +1037,11 @@ export const Transcript = memo(function Transcript({
             lastScrollTopRef.current = top
             if (dist > 1) {
               suppressColumnPinRef.current = true
-              if (end > prevEnd && now < localDisclosureUntilRef.current) {
-                userBrokeFollowRef.current = true
+              const disclosure = end > prevEnd && now < localDisclosureUntilRef.current
+              if (disclosure || dist >= FOLLOW_PX) {
+                if (disclosure) userBrokeFollowRef.current = true
                 if (deferHeadRef.current && keep.current === null) keep.current = node.scrollHeight - top
-                follow.current = false
-                setFollowing(prev => (prev ? false : prev))
-              } else if (dist >= FOLLOW_PX) {
-                if (deferHeadRef.current && keep.current === null) keep.current = node.scrollHeight - top
+                notifyBreakFollow()
                 follow.current = false
                 setFollowing(prev => (prev ? false : prev))
               }
@@ -1027,21 +1058,20 @@ export const Transcript = memo(function Transcript({
         }
         if (end === 0) maybeAutoFillRef.current?.()
       } else {
+        if (pendingRestoreRef.current === null && typeof reconcileAnchorRef.current === 'function' && reconcileAnchorRef.current()) {
+          top = node.scrollTop ?? 0
+          dist = end - top
+        }
         lastScrollEndRef.current = end
         lastScrollTopRef.current = top
         if (pendingRestoreRef.current !== null) return
-        if (end === 0) {
-          pinTail(node, end)
+        if (end === 0 || (!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
+          if (end === 0) pinTail(node, end)
           userBrokeFollowRef.current = false
-          suppressColumnPinRef.current = false
+          suppressColumnPinRef.current = end > 0 && dist > 1
           follow.current = true
           setFollowing(true)
-          maybeAutoFillRef.current?.()
-        } else if ((!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
-          userBrokeFollowRef.current = false
-          suppressColumnPinRef.current = dist > 1
-          follow.current = true
-          setFollowing(true)
+          if (end === 0) maybeAutoFillRef.current?.()
         }
       }
     })
@@ -1055,8 +1085,9 @@ export const Transcript = memo(function Transcript({
     if (!node || messageJump || stopJumpCentering.current) return
     const top = node.scrollTop ?? 0
     const delta = top - lastScrollTopRef.current
+    const prevEnd = lastScrollEndRef.current
     const end = scrollEnd(node)
-    const grew = end > lastScrollEndRef.current
+    const grew = end > prevEnd
     lastScrollTopRef.current = top
     lastScrollEndRef.current = end
     const dist = end - top
@@ -1065,6 +1096,12 @@ export const Transcript = memo(function Transcript({
     if (follow.current && keep.current === null && !localSuppress && grew && delta >= 0 && dist > 1) {
       pinTail(node, end)
       return
+    }
+    // Upward user scrolling via scrollbar drag or non-wheel gestures (when scrollEnd did
+    // not shrink-clamp scrollTop) breaks tail following so async image loads never yank back.
+    if (delta < -0.5 && end >= prevEnd - 1 && dist > 1) {
+      smoothScrollRef.current = null
+      userBrokeFollowRef.current = true
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
@@ -1083,6 +1120,7 @@ export const Transcript = memo(function Transcript({
         return
       }
     }
+    if (follow.current && !atBottom) notifyBreakFollow()
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
@@ -1361,13 +1399,14 @@ export const Transcript = memo(function Transcript({
 
   const syncScrollAfterHydration = useCallback(() => {
     const node = scrollerRef.current
-    if (!node || messageJump || stopJumpCentering.current) return
+    if (!node || messageJump || stopJumpCentering.current) return false
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
       noteScrollTop(node)
       lastScrollEndRef.current = scrollEnd(node)
       lastScrollTopRef.current = node.scrollTop
       keep.current = null
+      return true
     } else if (follow.current) {
       if (suppressColumnPinRef.current || Date.now() < localInteractUntilRef.current) {
         const end = scrollEnd(node)
@@ -1383,6 +1422,7 @@ export const Transcript = memo(function Transcript({
       }
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
+    return false
   }, [scrollerRef, messageJump, pinTail])
   const onProgrammaticScroll = useCallback((delta) => {
     const node = scrollerRef.current
@@ -1437,7 +1477,12 @@ export const Transcript = memo(function Transcript({
           }, t('Load earlier'))
           : null)
 
-  const sessionNotice = !isRoom && (dmChat.terminalError || dmChat.failed)
+  const hasRecoveryCard = !isRoom
+    && !viewingSubagent
+    && viewedSessionId === activeSessionId
+    && dmChat.terminalError?.code === 'bot/session-corrupt'
+    && hasCorruptRecord
+  const sessionNotice = !isRoom && !hasRecoveryCard && (dmChat.terminalError || dmChat.failed)
     ? h('div', { className: 'dsb-session-error', role: 'alert' },
       h('span', null, dmChat.terminalError?.code === 'bot/stream-overflow'
         ? t('Live updates paused: message too large')
@@ -1548,10 +1593,23 @@ export const Transcript = memo(function Transcript({
       if (idleId !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
     }
   }, [isRoom, deferRoomHead, roomHydrated, rawRoomMounted, room?.id, roomMounted, roomTotal])
-  const visibleRoomItems = useMemo(
-    () => (deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items),
-    [deferRoomHead, roomChat.view.items, roomMounted],
-  )
+  const visibleRoomItems = useMemo(() => {
+    const base = deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items
+    const pendingInbox = roomChat.view.pendingInbox
+    if (!Array.isArray(pendingInbox) || pendingInbox.length === 0) return base
+    const committedRids = new Set()
+    for (const item of roomChat.view.items) {
+      if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
+        committedRids.add(item.requestId.trim())
+      }
+    }
+    const tail = pendingInbox.filter(item => !(
+      typeof item?.requestId === 'string'
+      && item.requestId.trim() !== ''
+      && committedRids.has(item.requestId.trim())
+    ))
+    return tail.length > 0 ? [...base, ...tail] : base
+  }, [deferRoomHead, roomChat.view.items, roomChat.view.pendingInbox, roomMounted])
 
   return h(Fragment, null,
     viewingSubagent ? h(SubagentLineageBar, {
@@ -1621,6 +1679,9 @@ export const Transcript = memo(function Transcript({
               forceFullMount: Boolean(messageJump) || jumpPinned,
               scrollerRef,
               following,
+              followRef: follow,
+              beforeBreakFollowRef,
+              reconcileAnchorRef,
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
               onProgrammaticScroll,
