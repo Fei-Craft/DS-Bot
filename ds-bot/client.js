@@ -93242,14 +93242,19 @@ function GroupTodos({ room: room2, actions }) {
       (0, import_react87.createElement)(
         "label",
         { className: "bt-gt-main" },
-        (0, import_react87.createElement)("input", {
-          type: "checkbox",
-          checked: item.done === true,
-          onChange: () => {
-            void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
-            });
-          }
-        }),
+        (0, import_react87.createElement)(
+          "span",
+          { className: "bt-gt-check" },
+          (0, import_react87.createElement)("input", {
+            type: "checkbox",
+            checked: item.done === true,
+            onChange: () => {
+              void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
+              });
+            }
+          }),
+          (0, import_react87.createElement)("span", { className: "bt-gt-box", "aria-hidden": true }, item.done === true ? (0, import_react87.createElement)(CheckIcon) : null)
+        ),
         (0, import_react87.createElement)("span", { className: "bt-gt-text" }, item.text)
       ),
       (0, import_react87.createElement)("button", {
@@ -93527,7 +93532,13 @@ var GROUP_SETTINGS_CSS = `
 .bt-gt-head>.bt-mini{flex:none}
 .bt-gt-row{display:flex;align-items:flex-start;gap:4px;padding:3px 0;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-gt-main{flex:1;display:flex;align-items:flex-start;gap:8px;min-width:0;cursor:pointer}
-.bt-gt-row input{margin:2px 0 0;flex:none;accent-color:var(--bt-accent);cursor:pointer}
+.bt-gt-check{position:relative;flex:none;display:inline-flex}
+.bt-gt-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.bt-gt-box{display:inline-grid;place-items:center;width:18px;height:18px;box-sizing:border-box;border:.5px solid var(--bt-line-2);border-radius:6px;background:var(--bt-main);color:var(--bt-accent-ink);transition:background-color .12s ease,border-color .12s ease}
+.bt-gt-box svg{width:12px;height:12px}
+.bt-gt-main:hover input:not(:checked)+.bt-gt-box{border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
+.bt-gt-check input:checked+.bt-gt-box{background:var(--bt-accent);border-color:var(--bt-accent)}
+.bt-gt-check input:focus-visible+.bt-gt-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-gt-text{min-width:0;overflow-wrap:anywhere}
 .bt-gt-row.is-done .bt-gt-text{color:var(--bt-ink-3);text-decoration:line-through}
 .bt-gt-row .bt-x{flex:none;margin-top:-3px}
@@ -111587,6 +111598,40 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
 
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
+  {
+    "version": "0.4.15",
+    "date": "2026-12-20",
+    "notes": {
+      "zh": {
+        "items": [
+          "飞书聊天现在支持直接发送文件附件",
+          "手机端支持新建 Bot 对话，安卓支持局域网直连配对",
+          "修复长文和大图加载时聊天界面跳动、出现空白间距的问题",
+          "修复偶发图片上传卡住、冷启动发送超时与会话打开空白问题",
+          "修复侧栏切换偶发错位，优化桌面端文字选中、拖拽与防误触体验",
+          "内置浏览器代理连接更稳定，微信网络报错提示更清晰完整",
+          "优化记忆去重与资料整理，减少团队记录中的无效干扰信息",
+          "预编译桌面端内置 Python 运行环境并加固文件完整性校验",
+          "Bot 详情菜单新增开始页入口，支持主 Bot 清理空白侧栏分组"
+        ],
+        "intro": "飞书支持发文件，多项卡顿、滚动跳动与连接稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Send file attachments directly in Feishu chats",
+          "Start a new chat with a Bot on mobile and pair Android over LAN",
+          "Fixed transcript scroll jumps and blank gaps on long Markdown and big images",
+          "Fixed stalled image uploads, cold send stalls, and blank session openings",
+          "Fixed sidebar layout offset glitches and tightened desktop selection and drag feel",
+          "Improved built-in browser proxy stability and preserved clear WeChat network errors",
+          "Improved memory deduplication and cleanup to reduce noisy team records",
+          "Precompiled the bundled Python runtime on desktop for faster, safer startup",
+          "Added a Start page entry in Bot details and empty sidebar section cleanup"
+        ],
+        "intro": "Feishu file sending, smoother scrolling, mobile new chats, and key stability fixes."
+      }
+    }
+  },
   {
     "version": "0.4.14",
     "date": "2026-12-19",
