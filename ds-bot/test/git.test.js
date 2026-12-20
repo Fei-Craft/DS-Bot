@@ -793,7 +793,6 @@ test('rootsOf accepts Classic sessions and bot-scoped ids while rejecting unknow
 test('resolveInRoot rejects Windows UNC and device namespace paths before realpath', async () => {
   const probed = []
   const winRt = (root) => rtFor(root, {
-    platform: 'win32',
     resolveWorkspaceRoots: async () => [{ path: root, name: 'work', primary: true }],
     realBeyond: async (target) => {
       if (target !== root) probed.push(target)
@@ -805,7 +804,7 @@ test('resolveInRoot rejects Windows UNC and device namespace paths before realpa
     },
   })
 
-  const routes = gitRoutes(winRt('C:\\work'))
+  const routes = gitRoutes(winRt('C:\\work'), { platform: 'win32' })
   for (const bad of [
     '\\\\evil-host\\share\\repo',
     '//evil-host/share/repo',
@@ -825,7 +824,7 @@ test('resolveInRoot rejects Windows UNC and device namespace paths before realpa
   assert.deepEqual(probed, [], 'outside-root Windows paths must never reach realpath')
 
   // UNC path escaping an authorized UNC root is also rejected before realpath.
-  const uncRoutes = gitRoutes(winRt('\\\\fileserver\\team\\work'))
+  const uncRoutes = gitRoutes(winRt('\\\\fileserver\\team\\work'), { platform: 'win32' })
   const escaped = await failure(call(uncRoutes, 'git-repo', { sessionId: 's1', path: '\\\\fileserver\\team\\work\\..\\other' }))
   assert.equal(escaped?.code, 'bot/refused')
   assert.deepEqual(probed, [], 'UNC traversal leaving an authorized UNC root must not reach realpath')
@@ -926,7 +925,7 @@ test('pre-fencing rejects external .git pointers and config [include]/[includeIf
       const err = await failure(call(routes, 'git-repo', { sessionId: 's1', path: relPath }))
       assert.equal(err?.code, 'bot/refused', relPath)
     }
-    const uncForwardErr = await failure(call(gitRoutes(rtFor(workspace, { platform: 'win32' })), 'git-repo', { sessionId: 's1', path: 'unc-forward' }))
+    const uncForwardErr = await failure(call(gitRoutes(rtFor(workspace), { platform: 'win32' }), 'git-repo', { sessionId: 's1', path: 'unc-forward' }))
     assert.equal(uncForwardErr?.code, 'bot/refused', 'unc-forward')
 
     const privErr = await failure(call(gitRoutes(rtFor(workspace, {
@@ -1438,4 +1437,147 @@ test('git-log builds unambiguous ref decorations for comma/NBSP branch names, an
   const detached = await call(routes, 'git-log', { sessionId: 's1' })
   assert.equal(detached.commits[0].refs.head, true)
   assert.deepEqual(detached.commits[0].refs.branches, ['feat/a,b', 'feat/a,\u00a0b', 'main'])
+})
+
+test('empty decoy sub/.git directory does not bypass preFenceGitRepo for malicious ancestor .git', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'decoy-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-decoy-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // 1. Malicious ancestor with symlinked .git + empty decoy sub/.git.
+  const caseSym = join(workspace, 'case-sym')
+  mkdirSync(join(caseSym, 'sub', '.git'), { recursive: true })
+  symlinkSync(join(outside, '.git'), join(caseSym, '.git'))
+
+  // 2. Malicious ancestor with UNC gitdir: pointer + empty decoy sub/.git.
+  const caseUnc = join(workspace, 'case-unc')
+  mkdirSync(join(caseUnc, 'sub', '.git'), { recursive: true })
+  writeFileSync(join(caseUnc, '.git'), 'gitdir: \\\\attacker\\share\\repo\n')
+
+  // 3. Malicious ancestor with external [include] + empty decoy sub/.git.
+  const caseInc = join(workspace, 'case-inc')
+  mkdirSync(caseInc)
+  git(caseInc, 'init', '-q', '-b', 'main')
+  writeFileSync(join(caseInc, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${join(outside, '.git', 'config')}\n`)
+  mkdirSync(join(caseInc, 'sub', '.git'), { recursive: true })
+
+  // 4. Standalone empty decoy with no ancestor repo -> bot/not-found, 0 git spawns.
+  const caseOnlyDecoy = join(workspace, 'only-decoy')
+  mkdirSync(join(caseOnlyDecoy, 'sub', '.git'), { recursive: true })
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'case-sym/sub' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'case-unc/sub' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'case-inc/sub' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'only-decoy/sub' })))?.code, 'bot/not-found')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on decoy sub/.git')
+  })
+})
+
+test('config paths using %(prefix)/ or ~user/ interpolation are refused pre-spawn', async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-interp-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const makeNested = (name, cfgBody) => {
+    const dir = join(workspace, name, 'a', 'b', 'c', 'd', 'e')
+    mkdirSync(dir, { recursive: true })
+    git(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, '.git', 'config'), `[core]\n\tbare = false\n${cfgBody}`)
+    return `${name}/a/b/c/d/e`
+  }
+
+  const pIncPrefix = makeNested('inc-prefix', '[include]\n\tpath = %(prefix)/../../../../../../etc/gitconfig\n')
+  const pExclPrefix = makeNested('excl-prefix', '[core]\n\texcludesfile = %(prefix)/../../../../../../etc/passwd\n')
+  const pAttrPrefix = makeNested('attr-prefix', '[core]\n\tattributesfile = %(prefix)/../../../../../../etc/passwd\n')
+  const pTildeUser = makeNested('tilde-user', '[include]\n\tpath = ~nobody/.gitconfig\n')
+
+  if (process.platform !== 'win32') {
+    const spawnMarker = join(workspace, 'git-spawned.marker')
+    await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+      const routes = gitRoutes(rtFor(workspace))
+      for (const rel of [pIncPrefix, pExclPrefix, pAttrPrefix, pTildeUser]) {
+        assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: rel })))?.code, 'bot/refused', rel)
+      }
+      assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on %(prefix)/ or ~user/ config paths')
+    })
+  } else {
+    const routes = gitRoutes(rtFor(workspace))
+    for (const rel of [pIncPrefix, pExclPrefix, pAttrPrefix, pTildeUser]) {
+      assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: rel })))?.code, 'bot/refused', rel)
+    }
+  }
+})
+
+test('unused .git/hooks and .git/modules are not crawled while loose refs/ symrefs into .git/logs are still fenced', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'skipcrawl-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-skipcrawl-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // 1. Repo with an unrelated symlink inside `.git/hooks/` and `.git/modules/` succeeds normally.
+  const benign = join(workspace, 'benign')
+  mkdirSync(benign)
+  git(benign, 'init', '-q', '-b', 'main')
+  writeFileSync(join(benign, 'a.txt'), 'ok\n')
+  git(benign, 'add', 'a.txt')
+  commit(benign, 'ok')
+  mkdirSync(join(benign, '.git', 'hooks'), { recursive: true })
+  symlinkSync(join(outside, 's.txt'), join(benign, '.git', 'hooks', 'pre-commit'))
+  mkdirSync(join(benign, '.git', 'modules', 'sub'), { recursive: true })
+  symlinkSync(join(outside, 's.txt'), join(benign, '.git', 'modules', 'sub', 'ignored'))
+
+  const benignRepo = await call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'benign' })
+  assert.equal(benignRepo.root, benign)
+
+  // 2. Non-HEAD loose branch ref `refs/heads/sneaky` containing `ref: logs/escape` targeting outside MUST still be refused pre-spawn!
+  const sneaky = join(workspace, 'sneaky')
+  mkdirSync(sneaky)
+  git(sneaky, 'init', '-q', '-b', 'main')
+  mkdirSync(join(sneaky, '.git', 'logs'), { recursive: true })
+  symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(sneaky, '.git', 'logs', 'escape'))
+  writeFileSync(join(sneaky, '.git', 'refs', 'heads', 'sneaky'), 'ref: logs/escape\n')
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const err = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sneaky' }))
+    assert.equal(err?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false)
+  })
+})
+
+test('rootsOf preserves entry.primary: empty and relative paths fail when primary root is missing while absolute extra paths still work', async (t) => {
+  const extra = tempRepo(t, 'surviving-extra')
+  const sub = join(extra, 'sub')
+  mkdirSync(sub)
+  git(sub, 'init', '-q', '-b', 'main')
+  writeFileSync(join(extra, 'e.txt'), 'extra\n')
+  git(extra, 'add', 'e.txt')
+  commit(extra, 'extra commit')
+
+  const routes = gitRoutes(rtFor(extra, {
+    resolveWorkspaceRoots: async () => [
+      { path: extra, name: 'extra', primary: false },
+    ],
+  }))
+
+  // Unqualified (empty) path fails when no primary root exists.
+  const emptyErr = await failure(call(routes, 'git-repo', { sessionId: 's1' }))
+  assert.equal(emptyErr?.code, 'bot/not-found')
+
+  // Relative path also fails when no primary root exists (never redirects to extra/sub).
+  const relErr = await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'sub' }))
+  assert.equal(relErr?.code, 'bot/not-found')
+
+  // Explicit absolute path inside the surviving extra root still succeeds.
+  const absRepo = await call(routes, 'git-repo', { sessionId: 's1', path: extra })
+  assert.equal(absRepo.root, extra)
 })
