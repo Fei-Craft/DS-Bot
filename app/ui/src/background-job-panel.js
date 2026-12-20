@@ -187,7 +187,7 @@ export function BackgroundJobPanel({ sessionId, jobId, feed, readOnly = false, i
     } finally {
       if (seq === requestSeqRef.current) {
         busyRef.current = false
-        if (dirtyRef.current && mountedRef.current) {
+        if (dirtyRef.current && isCurrent()) {
           dirtyRef.current = false
           void refreshRef.current?.()
         }

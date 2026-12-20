@@ -429,7 +429,7 @@ test('BackgroundJobPanel dirty-retry uses latest refresh ref and never refetches
     assert.deepEqual(calls[1], { endpoint: 'job-read', params: { sessionId: 's1', jobId: 'job-1', from: 12 } })
 
     // Now mark req2 dirty while in flight, then re-render with (s2, job-2) BEFORE effects flush,
-    // and resolve req2 in that window so finally's dirty-retry executes with the updated refreshRef.
+    // and resolve req2 in that window so finally's dirty-retry sees the updated activeTargetRef.
     feed.emit('jobs', { sessionId: 's1', jobId: 'job-1' })
     const pendingCommit = inst.renderWithoutEffects({ sessionId: 's2', jobId: 'job-2', feed, initialStatus: 'running' })
 
@@ -440,22 +440,21 @@ test('BackgroundJobPanel dirty-retry uses latest refresh ref and never refetches
     })
     await flushMicrotasks()
 
-    // The dirty retry in finally must have called the latest refreshRef for (s2, job-2), never (s1, job-1).
-    assert.equal(calls.length, 3)
-    assert.equal(calls[2].params.sessionId, 's2')
-    assert.equal(calls[2].params.jobId, 'job-2')
+    // Because activeTargetRef already points to (s2, job-2), finally must skip the dirty retry
+    // instead of issuing either a stale (s1, job-1) fetch or a premature (s2, job-2) fetch with stale offset.
+    assert.equal(calls.length, 2, 'must skip transitional dirty retry when identity changed before effects flush')
 
     // Flush the identity reset effect -> resets offset to 0 and fetches (s2, job-2) from 0.
     pendingCommit.flushEffects()
-    assert.equal(calls.length, 4)
-    assert.deepEqual(calls[3], { endpoint: 'job-read', params: { sessionId: 's2', jobId: 'job-2', from: 0 } })
+    assert.equal(calls.length, 3)
+    assert.deepEqual(calls[2], { endpoint: 'job-read', params: { sessionId: 's2', jobId: 'job-2', from: 0 } })
     assert.equal(
       calls.slice(2).some(c => c.params.sessionId === 's1' || c.params.jobId === 'job-1'),
       false,
       'must never refetch the previous (s1, job-1) after switching identity',
     )
 
-    queue[3].resolve({
+    queue[2].resolve({
       job: { id: 'job-2', status: 'completed' },
       chunks: [{ text: 'fresh-job-2\n' }],
       next: 12,
