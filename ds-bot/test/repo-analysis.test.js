@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn as nodeSpawn } from 'node:child_process'
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -51,7 +51,11 @@ const BOB = { name: 'Bob', email: 'bob@example.test' }
 // is a revert. The tree also carries the files the tech stack and the directory
 // descriptions read. A second repository one level down proves discovery looks below the root.
 let shared
+let savedUmask
 before(() => {
+  // Normalize umask for test fixtures so tests behave identically on Linux runners with
+  // user-private-group umask 0002; group-writable refusal is explicitly tested via chmod.
+  if (process.platform !== 'win32' && typeof process.umask === 'function') savedUmask = process.umask(0o022)
   if (gitMissing) return
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-work-')))
   git(root, ['init', '-q', '-b', 'main'])
@@ -104,6 +108,7 @@ before(() => {
   shared = { root, inner, outside }
 })
 after(() => {
+  if (savedUmask !== undefined && typeof process.umask === 'function') process.umask(savedUmask)
   if (shared === undefined) return
   rmSync(shared.root, { recursive: true, force: true, maxRetries: 5 })
   rmSync(shared.outside, { recursive: true, force: true, maxRetries: 5 })
@@ -711,13 +716,16 @@ test('git config [include] and [includeIf] pointing outside scope are rejected b
   assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for rejected include repo, got ${spawnedArgs.length}`)
 })
 
-test('world-writable repo root or .git directories are refused fail-closed on POSIX', {
+test('world-writable and group-writable repo root or .git entries are refused fail-closed on POSIX', {
   skip: skip || (typeof process.getuid !== 'function' ? 'POSIX uid/mode check only' : false),
 }, async (t) => {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-ww-')))
   t.after(() => {
     // Restore permissions before recursive removal.
-    for (const rel of ['ww-root', 'ww-dotgit/.git', 'ww-objects/.git/objects']) {
+    for (const rel of [
+      'ww-root', 'ww-dotgit/.git', 'ww-objects/.git/objects',
+      'gw-dotgit/.git', 'gw-config/.git/config', 'gw-alternates/.git/objects/info/alternates', 'gw-refs/.git/refs/heads/main',
+    ]) {
       try { chmodSync(join(work, rel), 0o755) } catch {}
     }
     rmSync(work, { recursive: true, force: true, maxRetries: 5 })
@@ -735,13 +743,44 @@ test('world-writable repo root or .git directories are refused fail-closed on PO
   const wwRoot = makeRepo('ww-root')
   const wwDotGit = makeRepo('ww-dotgit')
   const wwObjects = makeRepo('ww-objects')
+  const gwDotGit = makeRepo('gw-dotgit')
+  const gwConfig = makeRepo('gw-config')
+  const gwAlt = makeRepo('gw-alternates')
+  const gwRefs = makeRepo('gw-refs')
+  mkdirSync(join(gwAlt, '.git', 'objects', 'info'), { recursive: true })
+  writeFileSync(join(gwAlt, '.git', 'objects', 'info', 'alternates'), '')
+
   chmodSync(wwRoot, 0o777)
   chmodSync(join(wwDotGit, '.git'), 0o777)
   chmodSync(join(wwObjects, '.git', 'objects'), 0o777)
+  chmodSync(join(gwDotGit, '.git'), 0o775)
+  chmodSync(join(gwConfig, '.git', 'config'), 0o664)
+  chmodSync(join(gwAlt, '.git', 'objects', 'info', 'alternates'), 0o664)
+  chmodSync(join(gwRefs, '.git', 'refs', 'heads', 'main'), 0o664)
 
   const { call } = start(t, work)
   const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
   assert.deepEqual(listed.repos.map(repo => repo.name), ['ok'])
+
+  // Prove 0 git processes are spawned for group-writable repos.
+  for (const targetDir of [gwDotGit, gwConfig, gwAlt, gwRefs]) {
+    const spawnedArgs = []
+    const fakeRt = {
+      load: async () => {},
+      chatOwners: new Map([['s1', 'b1']]),
+      resolveAgent: async id => ({ id, session: { id, header: { cwd: targetDir } } }),
+      sessionFolder: () => targetDir,
+    }
+    const routes = repoAnalysisRoutes(fakeRt, {
+      spawn: (cmd, args, opts) => {
+        spawnedArgs.push(args)
+        return nodeSpawn(cmd, args, opts)
+      },
+    })
+    const res = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+    assert.deepEqual(res.repos, [])
+    assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for ${basename(targetDir)}, got ${spawnedArgs.length}`)
+  }
 })
 
 test('swapping .git during git execution is detected via (dev, ino) verification and refused without caching', { skip }, async (t) => {
@@ -936,4 +975,119 @@ test('depth-2 transitive config includes (config -> a.cfg -> b.cfg) are verified
   )
   assert.equal(swapped, true)
   assert.equal(repoAnalysisInternalsOf(fakeRt).models(), 0, 'model built across depth-2 include swap must not be cached')
+})
+
+test('bare CR in [include]/[includeIf] headers and %(prefix)/ interpolation are rejected with 0 git spawns', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-crprefix-work-')))
+  const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-crprefix-ext-')))
+  t.after(() => {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(external, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const extConfig = join(external, 'outside.cfg')
+  writeFileSync(extConfig, '[user]\n\tname = Outside\n')
+
+  const makeRepo = (name) => {
+    const dir = join(work, name)
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    commit(dir, ADA, `${name} commit`, { 'index.js': 'export const ok = 1\n' })
+    return dir
+  }
+
+  makeRepo('ok')
+
+  // 1. Bare CR before subsection quote in [includeIf\r"gitdir:/"]
+  const crIncludeIf = makeRepo('cr-includeif')
+  appendFileSync(join(crIncludeIf, '.git', 'config'), `\n[includeIf\r"gitdir:/"]\n\tpath = ${extConfig.split(sep).join('/')}\n`)
+
+  // 2. Bare CR before closing bracket in [include\r]
+  const crInclude = makeRepo('cr-include')
+  appendFileSync(join(crInclude, '.git', 'config'), `\n[include\r]\n\tpath = ${extConfig.split(sep).join('/')}\n`)
+
+  // 3. Git %(prefix)/ path interpolation in include.path
+  const prefixInterp = makeRepo('prefix-interp')
+  appendFileSync(join(prefixInterp, '.git', 'config'), '\n[include]\n\tpath = %(prefix)/../../outside.cfg\n')
+
+  // 4. ~user/ home-directory expansion in include.path
+  const tildeUser = makeRepo('tilde-user')
+  appendFileSync(join(tildeUser, '.git', 'config'), '\n[include]\n\tpath = ~otheruser/secret.cfg\n')
+
+  const { call } = start(t, work)
+  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  assert.deepEqual(listed.repos.map(repo => repo.name), ['ok'])
+
+  // Prove zero git processes are ever spawned on any of the four crafted repos.
+  for (const targetDir of [crIncludeIf, crInclude, prefixInterp, tildeUser]) {
+    const spawnedArgs = []
+    const fakeRt = {
+      load: async () => {},
+      chatOwners: new Map([['s1', 'b1']]),
+      resolveAgent: async id => ({ id, session: { id, header: { cwd: targetDir } } }),
+      sessionFolder: () => targetDir,
+    }
+    const routes = repoAnalysisRoutes(fakeRt, {
+      spawn: (cmd, args, opts) => {
+        spawnedArgs.push(args)
+        return nodeSpawn(cmd, args, opts)
+      },
+    })
+    const res = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+    assert.deepEqual(res.repos, [])
+    assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for ${basename(targetDir)}, got ${spawnedArgs.length}`)
+  }
+})
+
+test('in-place rewrite of objects/info/alternates (same inode) during git execution is detected via SHA-256 hash', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-inplace-work-')))
+  const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-inplace-ext-')))
+  t.after(() => {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(external, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  git(external, ['init', '-q', '-b', 'main'])
+  commit(external, ADA, 'external secret', { 'secret.js': 'export const s = 1\n' })
+
+  const repo = join(work, 'inplace-alt')
+  mkdirSync(repo, { recursive: true })
+  git(repo, ['init', '-q', '-b', 'main'])
+  commit(repo, ADA, 'local commit', { 'a.js': 'export const a = 1\n' })
+  const altFile = join(repo, '.git', 'objects', 'info', 'alternates')
+  mkdirSync(dirname(altFile), { recursive: true })
+  writeFileSync(altFile, '')
+  const origIno = lstatSync(altFile, { bigint: true }).ino
+
+  let armRewrite = false
+  let rewrote = false
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      if (armRewrite && !rewrote && args.includes('log') && args.includes('--name-status')) {
+        rewrote = true
+        // Rewrite alternates in place (preserving the exact same inode!).
+        writeFileSync(altFile, `${join(external, '.git', 'objects')}\n`)
+      }
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+
+  const listed = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const tag = listed.repos.find(entry => entry.name === 'inplace-alt')?.tag
+  assert.ok(tag, 'repo with empty alternates should be discovered initially')
+
+  armRewrite = true
+  await assert.rejects(
+    () => routes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag } }),
+    error => error?.code === 'bot/refused',
+  )
+  assert.equal(rewrote, true)
+  assert.equal(lstatSync(altFile, { bigint: true }).ino, origIno, 'rewrite must preserve inode to prove SHA-256 hash caught it')
+  assert.equal(repoAnalysisInternalsOf(fakeRt).models(), 0, 'in-place rewritten repo model must never be cached')
 })

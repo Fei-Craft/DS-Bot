@@ -853,8 +853,16 @@ test('parseGitConfigIncludes handles include/includeIf syntax variants and fails
     '/outside/continued',
     '~/secret.gitconfig',
   ])
-  // Malformed syntax inside include sections must fail closed (null).
+  // Windows CRLF line endings parse cleanly.
+  assert.deepEqual(parseGitConfigIncludes('[include]\r\n\tpath = /crlf/one\r\n[core]\r\n\tbare = false\r\n'), ['/crlf/one'])
+  // Malformed syntax, bare CR (`\r` not followed by `\n`), and control chars must fail closed (null).
   assert.equal(parseGitConfigIncludes('[include]\n\tpath = "unclosed\n'), null)
   assert.equal(parseGitConfigIncludes('[include]\n\tpath\n'), null)
   assert.equal(parseGitConfigIncludes('[include\n\tpath = /outside/x\n'), null)
+  assert.equal(parseGitConfigIncludes('[includeIf\r"gitdir:/"]\n\tpath = /outside/x\n'), null)
+  assert.equal(parseGitConfigIncludes('[includeIf\r "gitdir:/"]\n\tpath = /outside/x\n'), null)
+  assert.equal(parseGitConfigIncludes('[include\r]\n\tpath = /outside/x\n'), null)
+  assert.equal(parseGitConfigIncludes('[includeIf\v"gitdir:/"]\n\tpath = /outside/x\n'), null)
+  assert.equal(parseGitConfigIncludes('[include]\n\tpath\r= /outside/x\n'), null)
+  assert.equal(parseGitConfigIncludes('[include]\rpath = /outside/x\n'), null)
 })

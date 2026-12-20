@@ -41,58 +41,73 @@ const GIT_CONFIG_BYTES_MAX = 256 * 1024
 const GIT_CONFIG_INCLUDE_DEPTH_MAX = 10
 const GIT_CONFIG_INCLUDE_COUNT_MAX = 64
 const IDENTITY_META_ENTRIES = ['HEAD', 'refs', 'objects', 'config', 'config.worktree', 'packed-refs', 'commondir', 'reftable', 'info']
+const HASHED_META_ENTRIES = new Set(['HEAD', 'config', 'config.worktree', 'commondir'])
 const SELF_UID = typeof process.getuid === 'function' ? process.getuid() : null
 const GIT_C_ESCAPES = Object.freeze({
   a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, '\\': 0x5c, '"': 0x22,
 })
 
-// On POSIX, fail closed on directories/files owned by another OS user or world-writable
-// (0o002), preventing another user in a shared workspace from racing a `.git` rename.
-// Symlinks themselves always report mode 0o777 on Linux, so mode is checked on non-symlinks.
+// On POSIX, fail closed on directories/files owned by another OS user or writable by group
+// or others (0o022), preventing shared-group or multi-user peers from racing `.git` renames
+// or in-place `config`/`alternates` rewrites. Symlinks themselves always report mode 0o777
+// on Linux, so mode bits are checked on non-symlinks.
 function isTrustedPosixStat(st) {
   if (SELF_UID === null) return true
   if (st === undefined) return false
   if (Number(st.uid) !== SELF_UID) return false
-  if (!st.isSymbolicLink() && (Number(st.mode) & 0o002) !== 0) return false
+  if (!st.isSymbolicLink() && (Number(st.mode) & 0o022) !== 0) return false
   return true
 }
 
+const isGitConfigIdentChar = (c) => (
+  (c >= 'a' && c <= 'z')
+  || (c >= 'A' && c <= 'Z')
+  || (c >= '0' && c <= '9')
+  || c === '-'
+)
+
 // Parse Git config text and extract all `include.path` and `includeIf.*.path` values.
-// Returns an array of path strings, or null on malformed syntax (fail closed).
+// Returns an array of path strings, or null on malformed syntax or ambiguous control chars
+// (such as bare `\r` not followed by `\n`), failing closed.
 export function parseGitConfigIncludes(text) {
   const includes = []
   let inInclude = false
   let i = text.charCodeAt(0) === 0xfeff ? 1 : 0
   const n = text.length
 
-  const skipSpaces = () => {
-    while (i < n && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i++
+  const skipHorizontal = () => {
+    while (i < n && (text[i] === ' ' || text[i] === '\t')) i++
   }
   const skipComment = () => {
     while (i < n && text[i] !== '\n') i++
   }
 
   while (i < n) {
-    skipSpaces()
+    skipHorizontal()
     if (i >= n) break
     const ch = text[i]
     if (ch === '\n') { i++; continue }
+    if (ch === '\r') {
+      if (i + 1 < n && text[i + 1] === '\n') { i += 2; continue }
+      return null
+    }
     if (ch === '#' || ch === ';') { skipComment(); continue }
 
     if (ch === '[') {
       i++
       let sec = ''
-      while (i < n && text[i] !== ']' && text[i] !== '\n' && text[i] !== '"' && text[i] !== ' ' && text[i] !== '\t' && text[i] !== '.') {
-        sec += text[i++]
-      }
+      while (i < n && isGitConfigIdentChar(text[i])) sec += text[i++]
+      if (sec === '') return null
       if (i < n && text[i] === '.') {
-        while (i < n && text[i] !== ']' && text[i] !== '\n') i++
+        i++
+        while (i < n && text[i] !== ']' && text[i] !== '\n' && text[i] !== '\r') i++
       } else {
-        skipSpaces()
+        skipHorizontal()
         if (i < n && text[i] === '"') {
           i++
           let closed = false
           while (i < n && text[i] !== '\n') {
+            if (text[i] === '\r') return null
             if (text[i] === '\\') {
               i += 2
               if (i > n) return null
@@ -102,7 +117,7 @@ export function parseGitConfigIncludes(text) {
             i++
           }
           if (!closed) return null
-          skipSpaces()
+          skipHorizontal()
         }
       }
       if (i >= n || text[i] !== ']') return null
@@ -113,24 +128,26 @@ export function parseGitConfigIncludes(text) {
     }
 
     let key = ''
-    while (i < n && text[i] !== '=' && text[i] !== '\n' && text[i] !== '#' && text[i] !== ';' && text[i] !== ' ' && text[i] !== '\t' && text[i] !== '\r') {
-      key += text[i++]
-    }
-    skipSpaces()
+    while (i < n && isGitConfigIdentChar(text[i])) key += text[i++]
+    if (key === '') return null
+    skipHorizontal()
     const isIncludePath = inInclude && key.toLowerCase() === 'path'
-    if (i >= n || text[i] === '\n' || text[i] === '#' || text[i] === ';') {
+    if (
+      i >= n
+      || text[i] === '\n'
+      || (text[i] === '\r' && i + 1 < n && text[i + 1] === '\n')
+      || text[i] === '#'
+      || text[i] === ';'
+    ) {
       if (isIncludePath) return null
       if (i < n && (text[i] === '#' || text[i] === ';')) skipComment()
+      if (i < n && text[i] === '\r') i++
       if (i < n && text[i] === '\n') i++
       continue
     }
-    if (text[i] !== '=') {
-      if (inInclude) return null
-      skipComment()
-      continue
-    }
+    if (text[i] !== '=') return null
     i++
-    skipSpaces()
+    skipHorizontal()
 
     let val = ''
     let pendingWs = ''
@@ -139,7 +156,11 @@ export function parseGitConfigIncludes(text) {
       const c = text[i]
       if (!inQuote) {
         if (c === '\n') { i++; break }
-        if (c === '\r') { i++; continue }
+        if (c === '\r') {
+          if (i + 1 < n && text[i + 1] === '\n') { i += 2; break }
+          return null
+        }
+        if (c === '\v' || c === '\f') return null
         if (c === '#' || c === ';') { skipComment(); break }
         if (c === '"') {
           if (pendingWs !== '') { val += pendingWs; pendingWs = '' }
@@ -453,6 +474,9 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
             visited.add(key)
             stack.push({ dir: full, depth: depth + 1 })
           }
+        } else if (SELF_UID !== null) {
+          const fileStat = await lstat(full).catch(() => undefined)
+          if (!isTrustedPosixStat(fileStat)) return false
         }
       }
     }
@@ -490,6 +514,9 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
 
     for (const rawTarget of includes) {
       if (signal?.aborted) throw abortedError()
+      // Fail closed on Git `%(prefix)/` (and any future `%(...)` path interpolation token)
+      // as well as `~user/` home-directory expansion.
+      if (rawTarget.startsWith('%(')) return false
       let expanded = rawTarget
       if (rawTarget.startsWith('~')) {
         if (rawTarget !== '~' && !rawTarget.startsWith('~/') && !rawTarget.startsWith('~\\')) return false
@@ -499,7 +526,7 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
       const candidates = absTarget ? [expanded] : bases.map(base => resolve(base, expanded))
       for (const resolvedPath of candidates) {
         if (signal?.aborted) throw abortedError()
-        cfgState.extraPaths?.push({ path: resolvedPath, required: false })
+        cfgState.extraPaths?.push({ path: resolvedPath, required: false, hashContent: true })
         const check = await lstatIfPresent(resolvedPath)
         if (!check.present) {
           const { resolved, existing } = await realBeyondLocal(resolvedPath)
@@ -512,7 +539,7 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
         if (targetReal === undefined) return false
         if (!absTarget && foldKey(resolvedPath) !== foldKey(targetReal)) return false
         if (foldKey(targetReal) !== foldKey(resolvedPath)) {
-          cfgState.extraPaths?.push({ path: targetReal, required: true })
+          cfgState.extraPaths?.push({ path: targetReal, required: true, hashContent: true })
         }
         const nextState = {
           visited: cfgState.visited,
@@ -635,6 +662,7 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
       const altDirReal = await entryReadable(resolvedAlt, scope)
       if (altDirReal === undefined) return false
       altState.extraPaths?.push({ path: altDirReal, required: true })
+      altState.extraPaths?.push({ path: join(altDirReal, 'info', 'alternates'), required: false, hashContent: true })
       const nextState = { visited: altState.visited, depth: altState.depth + 1, count: altState.count, extraPaths: altState.extraPaths }
       if (!(await objectsDirInside(altDirReal, scope, signal, nextState))) return false
       altState.count = nextState.count
@@ -754,9 +782,10 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
     return { entryReal, gitDirReal, commonDirReal }
   }
 
-  // Capture `(dev, ino)` identity (or verified absence) for every critical path in a
-  // repository so a concurrent rename/swap between validation and git completion is detected.
-  async function capturePathIdentity(path, { required = false } = {}) {
+  // Capture `(dev, ino)` identity (and optional SHA-256 content hash for mutable config /
+  // alternates files, or verified absence) for every critical path in a repository so a
+  // concurrent rename, swap, or in-place rewrite between validation and git completion is detected.
+  async function capturePathIdentity(path, { required = false, hashContent = false } = {}) {
     let lst
     try {
       lst = await lstat(path, { bigint: true })
@@ -772,6 +801,16 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
     const st = await stat(real, { bigint: true }).catch(() => undefined)
     if (!isTrustedPosixStat(st)) return undefined
     if (lst.ino === 0n || st.ino === 0n) return undefined
+    let hash
+    if (hashContent && st.isFile()) {
+      if (st.size > BigInt(GIT_CONFIG_BYTES_MAX)) return undefined
+      try {
+        const bytes = await readFile(real)
+        hash = createHash('sha256').update(bytes).digest('hex')
+      } catch {
+        return undefined
+      }
+    }
     return {
       path,
       absent: false,
@@ -780,29 +819,39 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
       lino: lst.ino,
       rdev: st.dev,
       rino: st.ino,
+      hash,
     }
   }
 
   async function captureRepoIdentity(real, gitDirReal, commonDirReal, extraPaths = []) {
     const items = [
       { path: real, required: true },
-      { path: join(real, '.git'), required: true },
+      { path: join(real, '.git'), required: true, hashContent: true },
       { path: gitDirReal, required: true },
     ]
     const dirs = foldKey(commonDirReal) === foldKey(gitDirReal) ? [gitDirReal] : [gitDirReal, commonDirReal]
     if (dirs.length > 1) items.push({ path: commonDirReal, required: true })
     for (const d of dirs) {
-      for (const name of IDENTITY_META_ENTRIES) items.push({ path: join(d, name), required: false })
-      items.push({ path: join(d, 'objects', 'info', 'alternates'), required: false })
+      for (const name of IDENTITY_META_ENTRIES) {
+        items.push({ path: join(d, name), required: false, hashContent: HASHED_META_ENTRIES.has(name) })
+      }
+      items.push({ path: join(d, 'objects', 'info', 'alternates'), required: false, hashContent: true })
     }
     for (const extra of extraPaths) items.push(extra)
-    const entries = []
-    const seen = new Set()
+    const merged = new Map()
     for (const item of items) {
       const key = foldKey(item.path)
-      if (seen.has(key)) continue
-      seen.add(key)
-      const id = await capturePathIdentity(item.path, { required: item.required })
+      const prev = merged.get(key)
+      if (prev === undefined) {
+        merged.set(key, { path: item.path, required: Boolean(item.required), hashContent: Boolean(item.hashContent) })
+      } else {
+        prev.required = prev.required || Boolean(item.required)
+        prev.hashContent = prev.hashContent || Boolean(item.hashContent)
+      }
+    }
+    const entries = []
+    for (const item of merged.values()) {
+      const id = await capturePathIdentity(item.path, { required: item.required, hashContent: item.hashContent })
       if (id === undefined) return null
       entries.push(id)
     }
@@ -817,13 +866,14 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
         if (check.present) return false
         continue
       }
-      const current = await capturePathIdentity(expected.path, { required: true })
+      const current = await capturePathIdentity(expected.path, { required: true, hashContent: expected.hash !== undefined })
       if (current === undefined || current.absent) return false
       if (
         current.ldev !== expected.ldev
         || current.lino !== expected.lino
         || current.rdev !== expected.rdev
         || current.rino !== expected.rino
+        || current.hash !== expected.hash
         || foldKey(current.real) !== foldKey(expected.real)
       ) return false
       if (!(await readable(current.real, scope))) return false
