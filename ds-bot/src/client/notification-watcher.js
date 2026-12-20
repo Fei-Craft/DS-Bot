@@ -15,6 +15,10 @@ const shellNotify = notice => Promise.resolve(bridge()?.notify?.(notice)).catch(
 const readSystemDark = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-color-scheme: dark)').matches
   : false)
+const BUDGET_SEEN_KEY = 'ds-bot:budget-alert-seen'
+const readBudgetSeen = () => {
+  try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(BUDGET_SEEN_KEY) } catch { return null }
+}
 const prefsNow = () => readNotifyPrefs(typeof localStorage === 'undefined' ? null : localStorage.getItem(NOTIFY_KEY))
 const savePrefs = (next) => {
   try { localStorage.setItem(NOTIFY_KEY, JSON.stringify(next)) } catch { /* storage unavailable */ }
@@ -81,16 +85,14 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     }
   }, [])
 
-  const BUDGET_SEEN_KEY = 'ds-bot:budget-alert-seen'
-  const lastBudgetKey = useRef((() => {
-    try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(BUDGET_SEEN_KEY) } catch { return null }
-  })())
+  const lastBudgetKey = useRef(undefined)
   const dispatchBudgetAlert = (alert) => {
     if (!alert || typeof alert !== 'object') return
     const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
     if (!day) return
     const level = alert.level === 'exceeded' ? 'exceeded' : 'warn'
     const key = `${day}:${level}`
+    if (lastBudgetKey.current === undefined) lastBudgetKey.current = readBudgetSeen()
     if (lastBudgetKey.current === key) return
     if (lastBudgetKey.current === `${day}:exceeded` && level === 'warn') return
     if (enabledRef.current !== true) return

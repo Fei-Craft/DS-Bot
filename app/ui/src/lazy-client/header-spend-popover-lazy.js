@@ -8,7 +8,12 @@ const loadMod = createChunkLoader(
   'header-spend-popover',
 )
 
+const LazyHeaderSpendPill = createRetryableLazy(loadMod, m => m.HeaderSpendPill)
 const LazyHeaderSpendPopover = createRetryableLazy(loadMod, m => m.HeaderSpendPopover)
+
+export function HeaderSpendPill(props) {
+  return h(Suspense, { fallback: null }, h(LazyHeaderSpendPill, props))
+}
 
 export function HeaderSpendPopover(props) {
   return h(Suspense, { fallback: null }, h(LazyHeaderSpendPopover, props))

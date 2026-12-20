@@ -105906,6 +105906,88 @@ var SHORTCUTS_PAGE_CSS = `
 // src/client/header-spend-popover.js
 var import_react105 = require("react");
 init_i18n();
+var SpendChevron = () => (0, import_react105.createElement)("svg", { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react105.createElement)("path", { d: "M4 6l4 4 4-4" }));
+function formatPillUsd(amount) {
+  if (amount === null || amount === void 0 || !Number.isFinite(amount)) return "—";
+  const value = Math.max(0, amount);
+  if (value === 0) return "$0.00";
+  if (value >= 0.01) return `$${value.toFixed(2)}`;
+  if (value >= 1e-4) return `$${value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}`;
+  return "<$0.0001";
+}
+function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
+  const [data, setData] = (0, import_react105.useState)(null);
+  const [open, setOpen] = (0, import_react105.useState)(false);
+  const [rev, setRev] = (0, import_react105.useState)(0);
+  const wrapRef = (0, import_react105.useRef)(null);
+  const actionsRef = (0, import_react105.useRef)(actions);
+  actionsRef.current = actions;
+  const prevRunning = (0, import_react105.useRef)(running);
+  const pricingSig = (0, import_react105.useMemo)(() => JSON.stringify(roster?.prefs?.usagePricing ?? null), [roster?.prefs?.usagePricing]);
+  const budgetSig = (0, import_react105.useMemo)(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget]);
+  (0, import_react105.useEffect)(() => {
+    setOpen(false);
+    setData(null);
+  }, [sessionId]);
+  (0, import_react105.useEffect)(() => {
+    const wasRunning = prevRunning.current;
+    prevRunning.current = running;
+    if (wasRunning && !running) setRev((n) => n + 1);
+  }, [running]);
+  (0, import_react105.useEffect)(() => onUsageUpdated(() => setRev((n) => n + 1)), []);
+  (0, import_react105.useEffect)(() => {
+    if (!sessionId || typeof actionsRef.current?.sessionUsage !== "function") return void 0;
+    let cancelled = false;
+    void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
+      if (!cancelled && result && typeof result === "object") setData(result);
+    }, () => {
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, rev, pricingSig, budgetSig]);
+  if (!data || !(data.calls > 0)) return null;
+  const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0);
+  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced;
+  const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend);
+  const budget = data.dailyBudget;
+  const budgetTone = budget?.exceeded ? "danger" : budget?.warned ? "warn" : "ok";
+  const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? "warn" : data.localShare > 0 ? "local" : "cloud";
+  const callsLabel = data.calls === 1 ? t("1 call") : t("{count} calls", { count: data.calls });
+  const pillTitle = partialUnpriced ? t("{count} unpriced", { count: data.unpricedCount }) : void 0;
+  return (0, import_react105.createElement)(
+    "div",
+    { ref: wrapRef, className: "bt-spend-wrap" },
+    (0, import_react105.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "bt-spend-pill",
+        "aria-expanded": open,
+        "aria-haspopup": "dialog",
+        "aria-label": t("Conversation spend"),
+        title: pillTitle,
+        onClick: () => setOpen((v) => !v)
+      },
+      (0, import_react105.createElement)("span", { className: "bt-spend-dot", "data-tone": dotTone, "aria-hidden": true }),
+      (0, import_react105.createElement)(
+        "span",
+        { className: "bt-spend-text" },
+        allUnpriced ? t("Unpriced") : data.localShare > 0 ? (0, import_react105.createElement)(import_react105.Fragment, null, spendText, (0, import_react105.createElement)("span", { className: "bt-spend-local-part" }, ` · ${t("{pct}% local", { pct: data.localShare })}`)) : spendText
+      ),
+      (0, import_react105.createElement)("span", { className: "bt-spend-chev", "aria-hidden": true }, (0, import_react105.createElement)(SpendChevron))
+    ),
+    open ? (0, import_react105.createElement)(HeaderSpendPopover, {
+      data,
+      allUnpriced,
+      budget,
+      budgetTone,
+      callsLabel,
+      actions,
+      onClose: () => setOpen(false)
+    }) : null
+  );
+}
 function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {
   const modelsRef = (0, import_react105.useRef)(null);
   const budgetUsedText = budget?.unit === "tokens" ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0);
@@ -110165,6 +110247,14 @@ var bridge = () => typeof window === "undefined" ? void 0 : window.dsBotApp;
 var shellNotify = (notice) => Promise.resolve(bridge()?.notify?.(notice)).catch(() => {
 });
 var readSystemDark = () => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)").matches : false;
+var BUDGET_SEEN_KEY = "ds-bot:budget-alert-seen";
+var readBudgetSeen = () => {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage.getItem(BUDGET_SEEN_KEY);
+  } catch {
+    return null;
+  }
+};
 var prefsNow = () => readNotifyPrefs(typeof localStorage === "undefined" ? null : localStorage.getItem(NOTIFY_KEY));
 var savePrefs = (next) => {
   try {
@@ -110232,20 +110322,14 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       if (typeof offSettings === "function") offSettings();
     };
   }, []);
-  const BUDGET_SEEN_KEY = "ds-bot:budget-alert-seen";
-  const lastBudgetKey = (0, import_react111.useRef)((() => {
-    try {
-      return typeof localStorage === "undefined" ? null : localStorage.getItem(BUDGET_SEEN_KEY);
-    } catch {
-      return null;
-    }
-  })());
+  const lastBudgetKey = (0, import_react111.useRef)(void 0);
   const dispatchBudgetAlert = (alert) => {
     if (!alert || typeof alert !== "object") return;
     const day = typeof alert.day === "string" && alert.day !== "" ? alert.day : null;
     if (!day) return;
     const level = alert.level === "exceeded" ? "exceeded" : "warn";
     const key = `${day}:${level}`;
+    if (lastBudgetKey.current === void 0) lastBudgetKey.current = readBudgetSeen();
     if (lastBudgetKey.current === key) return;
     if (lastBudgetKey.current === `${day}:exceeded` && level === "warn") return;
     if (enabledRef.current !== true) return;
@@ -116148,88 +116232,6 @@ var import_react_dom22 = require("react-dom");
 init_text();
 init_i18n();
 var GoArrow = () => (0, import_react124.createElement)("svg", { width: 14, height: 14, viewBox: "-12 -12 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react124.createElement)("path", { d: "M-7 0H7M2 -5L7 0L2 5" }));
-var SpendChevron = () => (0, import_react124.createElement)("svg", { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react124.createElement)("path", { d: "M4 6l4 4 4-4" }));
-function formatPillUsd(amount) {
-  if (amount === null || amount === void 0 || !Number.isFinite(amount)) return "—";
-  const value = Math.max(0, amount);
-  if (value === 0) return "$0.00";
-  if (value >= 0.01) return `$${value.toFixed(2)}`;
-  if (value >= 1e-4) return `$${value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}`;
-  return "<$0.0001";
-}
-function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
-  const [data, setData] = (0, import_react124.useState)(null);
-  const [open, setOpen] = (0, import_react124.useState)(false);
-  const [rev, setRev] = (0, import_react124.useState)(0);
-  const wrapRef = (0, import_react124.useRef)(null);
-  const actionsRef = (0, import_react124.useRef)(actions);
-  actionsRef.current = actions;
-  const prevRunning = (0, import_react124.useRef)(running);
-  const pricingSig = (0, import_react124.useMemo)(() => JSON.stringify(roster?.prefs?.usagePricing ?? null), [roster?.prefs?.usagePricing]);
-  const budgetSig = (0, import_react124.useMemo)(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget]);
-  (0, import_react124.useEffect)(() => {
-    setOpen(false);
-    setData(null);
-  }, [sessionId]);
-  (0, import_react124.useEffect)(() => {
-    const wasRunning = prevRunning.current;
-    prevRunning.current = running;
-    if (wasRunning && !running) setRev((n) => n + 1);
-  }, [running]);
-  (0, import_react124.useEffect)(() => onUsageUpdated(() => setRev((n) => n + 1)), []);
-  (0, import_react124.useEffect)(() => {
-    if (!sessionId || typeof actionsRef.current?.sessionUsage !== "function") return void 0;
-    let cancelled = false;
-    void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
-      if (!cancelled && result && typeof result === "object") setData(result);
-    }, () => {
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, rev, pricingSig, budgetSig]);
-  if (!data || !(data.calls > 0)) return null;
-  const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0);
-  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced;
-  const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend);
-  const budget = data.dailyBudget;
-  const budgetTone = budget?.exceeded ? "danger" : budget?.warned ? "warn" : "ok";
-  const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? "warn" : data.localShare > 0 ? "local" : "cloud";
-  const callsLabel = data.calls === 1 ? t("1 call") : t("{count} calls", { count: data.calls });
-  const pillTitle = partialUnpriced ? t("{count} unpriced", { count: data.unpricedCount }) : void 0;
-  return (0, import_react124.createElement)(
-    "div",
-    { ref: wrapRef, className: "bt-spend-wrap" },
-    (0, import_react124.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "bt-spend-pill",
-        "aria-expanded": open,
-        "aria-haspopup": "dialog",
-        "aria-label": t("Conversation spend"),
-        title: pillTitle,
-        onClick: () => setOpen((v) => !v)
-      },
-      (0, import_react124.createElement)("span", { className: "bt-spend-dot", "data-tone": dotTone, "aria-hidden": true }),
-      (0, import_react124.createElement)(
-        "span",
-        { className: "bt-spend-text" },
-        allUnpriced ? t("Unpriced") : data.localShare > 0 ? (0, import_react124.createElement)(import_react124.Fragment, null, spendText, (0, import_react124.createElement)("span", { className: "bt-spend-local-part" }, ` · ${t("{pct}% local", { pct: data.localShare })}`)) : spendText
-      ),
-      (0, import_react124.createElement)("span", { className: "bt-spend-chev", "aria-hidden": true }, (0, import_react124.createElement)(SpendChevron))
-    ),
-    open ? (0, import_react124.createElement)(HeaderSpendPopover, {
-      data,
-      allUnpriced,
-      budget,
-      budgetTone,
-      callsLabel,
-      actions,
-      onClose: () => setOpen(false)
-    }) : null
-  );
-}
 var MEMORY_NOTICE_MS = 3200;
 var noNews = (select) => select({});
 var noConn = () => null;

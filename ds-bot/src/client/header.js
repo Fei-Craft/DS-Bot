@@ -15,101 +15,17 @@ import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals 
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
-import { HeaderSpendPopover } from './header-spend-popover.js'
-import { onUsageUpdated } from './usage-events.js'
+import { HeaderSpendPill } from './header-spend-popover.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
+
+export { HeaderSpendPill }
 
 // -------------------------------------------------------------------------
 // Conversation header
 
 // The pill's tail: a → that springs in on hover, flipping to ← while details are open.
 const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M-7 0H7M2 -5L7 0L2 5' }))
-const SpendChevron = () => h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M4 6l4 4 4-4' }))
-
-function formatPillUsd(amount) {
-  if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—'
-  const value = Math.max(0, amount)
-  if (value === 0) return '$0.00'
-  if (value >= 0.01) return `$${value.toFixed(2)}`
-  if (value >= 0.0001) return `$${value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`
-  return '<$0.0001'
-}
-
-export function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
-  const [data, setData] = useState(null)
-  const [open, setOpen] = useState(false)
-  const [rev, setRev] = useState(0)
-  const wrapRef = useRef(null)
-  const actionsRef = useRef(actions)
-  actionsRef.current = actions
-  const prevRunning = useRef(running)
-  const pricingSig = useMemo(() => JSON.stringify(roster?.prefs?.usagePricing ?? null), [roster?.prefs?.usagePricing])
-  const budgetSig = useMemo(() => JSON.stringify(roster?.prefs?.usageBudget ?? null), [roster?.prefs?.usageBudget])
-
-  useEffect(() => {
-    setOpen(false)
-    setData(null)
-  }, [sessionId])
-
-  useEffect(() => {
-    const wasRunning = prevRunning.current
-    prevRunning.current = running
-    if (wasRunning && !running) setRev(n => n + 1)
-  }, [running])
-
-  useEffect(() => onUsageUpdated(() => setRev(n => n + 1)), [])
-
-  useEffect(() => {
-    if (!sessionId || typeof actionsRef.current?.sessionUsage !== 'function') return undefined
-    let cancelled = false
-    void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
-      if (!cancelled && result && typeof result === 'object') setData(result)
-    }, () => {})
-    return () => { cancelled = true }
-  }, [sessionId, rev, pricingSig, budgetSig])
-
-  if (!data || !(data.calls > 0)) return null
-
-  const allUnpriced = data.unpricedCount > 0 && !(data.cloudSpend > 0) && !(data.localTokens > 0)
-  const partialUnpriced = data.unpricedCount > 0 && !allUnpriced
-  const spendText = partialUnpriced ? `${formatPillUsd(data.cloudSpend)}+` : formatPillUsd(data.cloudSpend)
-  const budget = data.dailyBudget
-  const budgetTone = budget?.exceeded ? 'danger' : budget?.warned ? 'warn' : 'ok'
-  const dotTone = allUnpriced || partialUnpriced || budget?.warned || budget?.exceeded ? 'warn' : data.localShare > 0 ? 'local' : 'cloud'
-  const callsLabel = data.calls === 1 ? t('1 call') : t('{count} calls', { count: data.calls })
-  const pillTitle = partialUnpriced ? t('{count} unpriced', { count: data.unpricedCount }) : undefined
-
-  return h('div', { ref: wrapRef, className: 'bt-spend-wrap' },
-    h('button', {
-      type: 'button',
-      className: 'bt-spend-pill',
-      'aria-expanded': open,
-      'aria-haspopup': 'dialog',
-      'aria-label': t('Conversation spend'),
-      title: pillTitle,
-      onClick: () => setOpen(v => !v),
-    },
-      h('span', { className: 'bt-spend-dot', 'data-tone': dotTone, 'aria-hidden': true }),
-      h('span', { className: 'bt-spend-text' },
-        allUnpriced
-          ? t('Unpriced')
-          : data.localShare > 0
-            ? h(Fragment, null, spendText, h('span', { className: 'bt-spend-local-part' }, ` · ${t('{pct}% local', { pct: data.localShare })}`))
-            : spendText),
-      h('span', { className: 'bt-spend-chev', 'aria-hidden': true }, h(SpendChevron))),
-    open
-      ? h(HeaderSpendPopover, {
-          data,
-          allUnpriced,
-          budget,
-          budgetTone,
-          callsLabel,
-          actions,
-          onClose: () => setOpen(false),
-        })
-      : null)
-}
 
 // How long the pill says "Memory updated" after the change reaches this window.
 const MEMORY_NOTICE_MS = 3_200
