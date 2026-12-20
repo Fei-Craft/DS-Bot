@@ -364,7 +364,9 @@ jobs:
         run: |
           # Split Windows unit tests across 4 balanced parallel shards while keeping
           # --test-concurrency=2 per shard to avoid Windows file-lock contention.
-          npm run test:windows:shard -- --shard "${MATRIX_SHARD}/4"
+          # Use a 300s per-file timeout because large suites (e.g. group-work.test.js,
+          # group-room-durability-recovery.test.js) take ~105-115s even on Linux.
+          npm run test:windows:shard -- --shard "${MATRIX_SHARD}/4" --timeout 300000
 
   test-node22:
     name: ubuntu-latest · Node 22
