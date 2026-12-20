@@ -177,7 +177,7 @@ export function useStepDrafts(steps, {
     }
   }
 
-  const initial = useMemo(makeInitial, [resetKey])
+  const [initial] = useState(makeInitial)
   const [stateKey, setStateKey] = useState(resetKey)
   const [index, setIndexState] = useState(() => initial.index)
   const [drafts, setDraftsState] = useState(() => initial.drafts)

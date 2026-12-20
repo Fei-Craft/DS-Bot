@@ -44577,11 +44577,11 @@ function installCompiledStyles(source, tag) {
 // src/client/styles.js
 init_text();
 var SHELL_CSS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
 ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-ink-${name}:${dark}}`).join("")}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
@@ -47631,8 +47631,7 @@ function PendingFrame({
   const shownIcon = icon4 ? (0, import_react6.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
   const shownDot = !icon4 && dotTone ? (0, import_react6.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
   const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
-  const hasConfirm = Array.isArray(buttons) && buttons.some((item) => item && typeof item === "object" && "label" in item && Boolean(item.confirm));
-  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? hasConfirm ? (0, import_react6.createElement)(DeepViewActions, { actions: buttons, className: footClassName }) : (0, import_react6.createElement)("div", { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" }, ...buttons.map(renderActionButton)) : null;
+  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react6.createElement)(DeepViewActions, { actions: buttons, hidden, className: footClassName }) : null;
   return (0, import_react6.createElement)(
     as,
     {
@@ -47922,11 +47921,21 @@ function normalizeConfirm(confirm, item) {
     variant: confirm.variant ?? (item.variant === "danger" ? "danger" : "primary")
   };
 }
-function DeepViewActions({ actions: items = [], start = null, className = "" }) {
-  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+function assignRef(ref, node) {
+  if (typeof ref === "function") ref(node);
+  else if (ref && typeof ref === "object") ref.current = node;
+}
+function DeepViewActions({ actions: items = [], start = null, hidden = false, className = "" }) {
+  const list = (0, import_react6.useMemo)(() => Array.isArray(items) ? items.filter(Boolean) : [], [items]);
   const [confirmingKey, setConfirmingKey] = (0, import_react6.useState)(null);
+  const confirmingKeyRef = (0, import_react6.useRef)(confirmingKey);
+  confirmingKeyRef.current = confirmingKey;
+  const cancelBtnRef = (0, import_react6.useRef)(null);
+  const triggerRefs = (0, import_react6.useRef)(/* @__PURE__ */ new Map());
+  const pendingReturnKeyRef = (0, import_react6.useRef)(void 0);
+  const wasActiveRef = (0, import_react6.useRef)(false);
   const activeEntry = (0, import_react6.useMemo)(() => {
-    if (confirmingKey === null) return null;
+    if (hidden || confirmingKey === null) return null;
     for (let i = 0; i < list.length; i += 1) {
       const item = list[i];
       if (!item || typeof item !== "object" || !("label" in item)) continue;
@@ -47937,8 +47946,9 @@ function DeepViewActions({ actions: items = [], start = null, className = "" }) 
       return { item, key, confirm };
     }
     return null;
-  }, [confirmingKey, list]);
+  }, [hidden, confirmingKey, list]);
   const cancelConfirm = (0, import_react6.useCallback)(() => {
+    pendingReturnKeyRef.current = confirmingKeyRef.current ?? void 0;
     setConfirmingKey(null);
   }, []);
   useEscape(cancelConfirm, Boolean(activeEntry), { priority: ESCAPE_PRIORITY.INLINE_ACTION });
@@ -47950,8 +47960,27 @@ function DeepViewActions({ actions: items = [], start = null, className = "" }) 
     };
   }, [Boolean(activeEntry)]);
   (0, import_react6.useEffect)(() => {
-    if (confirmingKey !== null && !activeEntry) setConfirmingKey(null);
-  }, [confirmingKey, activeEntry]);
+    if (confirmingKey !== null && !activeEntry) {
+      if (hidden) pendingReturnKeyRef.current = void 0;
+      setConfirmingKey(null);
+    }
+  }, [hidden, confirmingKey, activeEntry]);
+  (0, import_react6.useEffect)(() => {
+    const isActive = Boolean(activeEntry);
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive) {
+      cancelBtnRef.current?.focus?.();
+    } else if (!isActive && wasActive && !hidden) {
+      const returnKey = pendingReturnKeyRef.current;
+      pendingReturnKeyRef.current = void 0;
+      if (returnKey !== void 0) {
+        triggerRefs.current.get(returnKey)?.focus?.();
+      }
+    } else if (hidden) {
+      pendingReturnKeyRef.current = void 0;
+    }
+  }, [Boolean(activeEntry), hidden]);
   if (list.length === 0 && !start) return null;
   if (activeEntry) {
     const { item, confirm } = activeEntry;
@@ -47960,6 +47989,7 @@ function DeepViewActions({ actions: items = [], start = null, className = "" }) 
     const confirmButtons = [
       {
         key: "cancel",
+        ref: cancelBtnRef,
         label: confirm.cancelLabel,
         variant: "secondary",
         disabled: off,
@@ -47972,6 +48002,7 @@ function DeepViewActions({ actions: items = [], start = null, className = "" }) 
         disabled: off,
         busy: item.busy,
         onClick: (event) => {
+          pendingReturnKeyRef.current = void 0;
           setConfirmingKey(null);
           item.onClick?.(event);
         }
@@ -47992,11 +48023,18 @@ function DeepViewActions({ actions: items = [], start = null, className = "" }) 
   const guarded = list.map((item, idx) => {
     if (!item || typeof item !== "object" || !("label" in item) || !item.confirm) return item;
     const key = item.key ?? idx;
+    const prevRef = item.ref;
     return {
       ...item,
+      ref: (node) => {
+        assignRef(prevRef, node);
+        if (node) triggerRefs.current.set(key, node);
+        else triggerRefs.current.delete(key);
+      },
       onClick: (event) => {
         if (item.disabled || item.busy) return;
         event?.preventDefault?.();
+        pendingReturnKeyRef.current = void 0;
         setConfirmingKey(key);
       }
     };
@@ -48051,7 +48089,7 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-accent-ink)}
+.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
 .bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
 .bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}
@@ -49115,7 +49153,7 @@ function useStepDrafts(steps, {
       extra: null
     };
   };
-  const initial = (0, import_react10.useMemo)(makeInitial, [resetKey]);
+  const [initial] = (0, import_react10.useState)(makeInitial);
   const [stateKey, setStateKey] = (0, import_react10.useState)(resetKey);
   const [index, setIndexState] = (0, import_react10.useState)(() => initial.index);
   const [drafts2, setDraftsState] = (0, import_react10.useState)(() => initial.drafts);
@@ -52894,7 +52932,11 @@ function QuestionCard({ sessionId, matched, actions }) {
       submitAll(nextDrafts);
       return;
     }
-    if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1);
+    if (safeIndex < total - 1) {
+      stepper.setIndex(safeIndex + 1);
+    } else if (nextDrafts.every(isStepDraftReady)) {
+      submitAll(nextDrafts);
+    }
   };
   const handleSubmit = () => {
     if (busy) return;
@@ -52972,7 +53014,7 @@ function QuestionCard({ sessionId, matched, actions }) {
     "div",
     { className: "bt-q-inline" },
     (0, import_react23.createElement)(QuestionStepView, {
-      key: `${requestId}:${safeIndex}`,
+      key: requestId,
       titleId,
       busy,
       header: multiHeader,

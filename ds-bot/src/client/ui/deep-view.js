@@ -5,7 +5,7 @@
 // `deep-view`. Layout/placement is owned by the enclosing container (`.bt-q-inline` in
 // transcript and tail, or panel body inside DynamicIsland / Inbox / details), never by
 // frame props.
-import { createElement as h, useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon, WarnIcon } from '../icons.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
@@ -118,13 +118,10 @@ function PendingFrame({
   const shownIcon = icon ? h('span', { className: 'bt-card-icon', 'aria-hidden': true }, icon) : null
   const shownDot = !icon && dotTone ? h('span', { className: 'bt-card-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null
   const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss)
-  const hasConfirm = Array.isArray(buttons) && buttons.some(item => item && typeof item === 'object' && 'label' in item && Boolean(item.confirm))
   const footNode = footer !== null && footer !== undefined
     ? footer
     : Array.isArray(buttons) && buttons.some(Boolean)
-      ? (hasConfirm
-          ? h(DeepViewActions, { actions: buttons, className: footClassName })
-          : h('div', { className: footClassName ? `bt-q-foot ${footClassName}` : 'bt-q-foot' }, ...buttons.map(renderActionButton)))
+      ? h(DeepViewActions, { actions: buttons, hidden, className: footClassName })
       : null
 
   return h(as, {
@@ -433,12 +430,23 @@ function normalizeConfirm(confirm, item) {
   }
 }
 
-export function DeepViewActions({ actions: items = [], start = null, className = '' }) {
-  const list = Array.isArray(items) ? items.filter(Boolean) : []
+function assignRef(ref, node) {
+  if (typeof ref === 'function') ref(node)
+  else if (ref && typeof ref === 'object') ref.current = node
+}
+
+export function DeepViewActions({ actions: items = [], start = null, hidden = false, className = '' }) {
+  const list = useMemo(() => (Array.isArray(items) ? items.filter(Boolean) : []), [items])
   const [confirmingKey, setConfirmingKey] = useState(null)
+  const confirmingKeyRef = useRef(confirmingKey)
+  confirmingKeyRef.current = confirmingKey
+  const cancelBtnRef = useRef(null)
+  const triggerRefs = useRef(new Map())
+  const pendingReturnKeyRef = useRef(undefined)
+  const wasActiveRef = useRef(false)
 
   const activeEntry = useMemo(() => {
-    if (confirmingKey === null) return null
+    if (hidden || confirmingKey === null) return null
     for (let i = 0; i < list.length; i += 1) {
       const item = list[i]
       if (!item || typeof item !== 'object' || !('label' in item)) continue
@@ -449,9 +457,10 @@ export function DeepViewActions({ actions: items = [], start = null, className =
       return { item, key, confirm }
     }
     return null
-  }, [confirmingKey, list])
+  }, [hidden, confirmingKey, list])
 
   const cancelConfirm = useCallback(() => {
+    pendingReturnKeyRef.current = confirmingKeyRef.current ?? undefined
     setConfirmingKey(null)
   }, [])
 
@@ -464,8 +473,28 @@ export function DeepViewActions({ actions: items = [], start = null, className =
   }, [Boolean(activeEntry)])
 
   useEffect(() => {
-    if (confirmingKey !== null && !activeEntry) setConfirmingKey(null)
-  }, [confirmingKey, activeEntry])
+    if (confirmingKey !== null && !activeEntry) {
+      if (hidden) pendingReturnKeyRef.current = undefined
+      setConfirmingKey(null)
+    }
+  }, [hidden, confirmingKey, activeEntry])
+
+  useEffect(() => {
+    const isActive = Boolean(activeEntry)
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = isActive
+    if (isActive && !wasActive) {
+      cancelBtnRef.current?.focus?.()
+    } else if (!isActive && wasActive && !hidden) {
+      const returnKey = pendingReturnKeyRef.current
+      pendingReturnKeyRef.current = undefined
+      if (returnKey !== undefined) {
+        triggerRefs.current.get(returnKey)?.focus?.()
+      }
+    } else if (hidden) {
+      pendingReturnKeyRef.current = undefined
+    }
+  }, [Boolean(activeEntry), hidden])
 
   if (list.length === 0 && !start) return null
 
@@ -476,6 +505,7 @@ export function DeepViewActions({ actions: items = [], start = null, className =
     const confirmButtons = [
       {
         key: 'cancel',
+        ref: cancelBtnRef,
         label: confirm.cancelLabel,
         variant: 'secondary',
         disabled: off,
@@ -488,6 +518,7 @@ export function DeepViewActions({ actions: items = [], start = null, className =
         disabled: off,
         busy: item.busy,
         onClick: (event) => {
+          pendingReturnKeyRef.current = undefined
           setConfirmingKey(null)
           item.onClick?.(event)
         },
@@ -505,11 +536,18 @@ export function DeepViewActions({ actions: items = [], start = null, className =
   const guarded = list.map((item, idx) => {
     if (!item || typeof item !== 'object' || !('label' in item) || !item.confirm) return item
     const key = item.key ?? idx
+    const prevRef = item.ref
     return {
       ...item,
+      ref: (node) => {
+        assignRef(prevRef, node)
+        if (node) triggerRefs.current.set(key, node)
+        else triggerRefs.current.delete(key)
+      },
       onClick: (event) => {
         if (item.disabled || item.busy) return
         event?.preventDefault?.()
+        pendingReturnKeyRef.current = undefined
         setConfirmingKey(key)
       },
     }
@@ -565,7 +603,7 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-accent-ink)}
+.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
 .bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
 .bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}

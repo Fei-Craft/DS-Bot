@@ -7,7 +7,8 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { DeepView, DeepViewActions, hasActiveInlineConfirm } from './src/client/ui/deep-view.js'",
+      "export { DEEP_VIEW_CSS, DeepView, DeepViewActions, hasActiveInlineConfirm } from './src/client/ui/deep-view.js'",
+      "export { SHELL_CSS } from './src/client/styles.js'",
       "export { DeepViewOptions, DeepViewStepPager, useStepDrafts } from './src/client/ui/deep-view-blocks.js'",
       "export { AppAccessCard } from './src/client/approval-card.js'",
       "export { PendingHandoff } from './src/client/handoff-card.js'",
@@ -133,6 +134,7 @@ function loadHarness() {
     clearTimeout,
   }, { filename: 'decision-primitives.cjs' })
 
+  const focusedLog = []
   const mount = (Component, initialProps) => {
     const states = new Map()
     let props = initialProps
@@ -157,7 +159,19 @@ function loadHarness() {
           current = prev
         }
       }
-      return { ...node, props: { ...node.props, children: expand(node.props?.children, `${path}:c`) } }
+      const rendered = { ...node, props: { ...node.props, children: expand(node.props?.children, `${path}:c`) } }
+      const ref = rendered.props?.ref
+      if (ref) {
+        const label = textOf(rendered)
+        const handle = {
+          tagName: String(rendered.type).toUpperCase(),
+          label,
+          focus() { focusedLog.push(label) },
+        }
+        if (typeof ref === 'function') ref(handle)
+        else if (typeof ref === 'object') ref.current = handle
+      }
+      return rendered
     }
     return {
       render(nextProps = props) {
@@ -175,7 +189,7 @@ function loadHarness() {
     }
   }
 
-  return { ...mod.exports, mount, dispatchKey, react }
+  return { ...mod.exports, mount, dispatchKey, react, focusedLog }
 }
 
 const all = (node, match) => {
@@ -366,5 +380,164 @@ test('PendingQuestion (ask_user) stays compact without a Question 1 of 1 pager',
   const tree = inst.render()
   assert.equal(textOf(tree).includes('Question 1 of 1'), false)
   assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Previous question').length, 0)
+  inst.unmount()
+})
+
+test('DeepViewActions moves focus to Cancel on confirm activation and restores focus to trigger on cancel', () => {
+  const h = loadHarness()
+  const inst = h.mount(h.AppAccessCard, {
+    ask: { id: 'ask-focus', appName: 'Finder' },
+    botName: 'Nova',
+    actions: { computerAppAnswer: async () => {} },
+  })
+  const tree1 = inst.render()
+  const fullBtn = all(tree1, n => n.type === 'button' && textOf(n) === 'Full access')[0]
+  assert.deepEqual(h.focusedLog, [])
+
+  // Activate inline confirm -> focus moves to safe default (Cancel).
+  fullBtn.props.onClick()
+  const tree2 = inst.render()
+  assert.deepEqual(h.focusedLog, ['Cancel'])
+
+  // Cancel via button -> focus returns to Full access trigger.
+  const cancelBtn = all(tree2, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+  cancelBtn.props.onClick()
+  inst.render()
+  assert.deepEqual(h.focusedLog, ['Cancel', 'Full access'])
+
+  // Re-activate and cancel via Escape -> focus moves to Cancel, then returns to Full access.
+  const tree3 = inst.render()
+  all(tree3, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  inst.render()
+  h.dispatchKey('Escape')
+  inst.render()
+  assert.deepEqual(h.focusedLog, ['Cancel', 'Full access', 'Cancel', 'Full access'])
+  inst.unmount()
+})
+
+test('hiding a DeepView card clears active inlineConfirmStore so option shortcuts never lock up', () => {
+  const h = loadHarness()
+  const picked = []
+
+  function Combo({ hidden }) {
+    return h.react.createElement('div', null,
+      h.react.createElement(h.DeepViewOptions, {
+        options: [{ label: 'Alpha' }, { label: 'Beta' }],
+        onPick: value => picked.push(value),
+      }),
+      h.react.createElement(h.DeepView, {
+        title: 'Access',
+        hidden,
+        buttons: [{
+          key: 'full',
+          label: 'Full access',
+          variant: 'danger',
+          confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+          onClick: () => {},
+        }],
+      }))
+  }
+
+  const inst = h.mount(Combo, { hidden: false })
+  const tree1 = inst.render({ hidden: false })
+  all(tree1, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  inst.render({ hidden: false })
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Option shortcut is blocked while confirm bar is visible.
+  h.dispatchKey('a')
+  assert.deepEqual(picked, [])
+
+  // Hiding the card releases inlineConfirmStore immediately even while mounted.
+  inst.render({ hidden: true })
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  h.dispatchKey('a')
+  assert.deepEqual(picked, ['Alpha'])
+
+  // Unhiding renders the default button row rather than a stale confirm bar.
+  const treeAfter = inst.render({ hidden: false })
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  assert.deepEqual(all(treeAfter, n => n.type === 'button' && textOf(n) === 'Full access').length, 1)
+  inst.unmount()
+})
+
+test('solid danger confirm button uses dedicated --bt-danger-ink token with >= 4.5:1 WCAG AA contrast', () => {
+  const h = loadHarness()
+  assert.match(h.DEEP_VIEW_CSS, /\.bt-q-submit\.bt-card-btn-danger-solid\{background:var\(--bt-danger\);color:var\(--bt-danger-ink\)\}/)
+  assert.doesNotMatch(h.DEEP_VIEW_CSS, /\.bt-q-submit\.bt-card-btn-danger-solid\{[^}]*--bt-accent-ink/)
+
+  const lightMatch = /body\{[^}]*--bt-danger:(#[0-9a-f]{6});--bt-danger-ink:(#[0-9a-f]{6})/i.exec(h.SHELL_CSS)
+  const darkMatch = /body\[data-ds-dark-theme\]\{[^}]*--bt-danger:(#[0-9a-f]{6});--bt-danger-ink:(#[0-9a-f]{6})/i.exec(h.SHELL_CSS)
+  assert.ok(lightMatch, 'light theme must define --bt-danger and --bt-danger-ink')
+  assert.ok(darkMatch, 'dark theme must define --bt-danger and --bt-danger-ink')
+
+  const relLum = (hex) => {
+    const ch = [1, 3, 5].map((i) => {
+      const s = parseInt(hex.slice(i, i + 2), 16) / 255
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+  }
+  const contrast = (a, b) => {
+    const [hi, lo] = [relLum(a), relLum(b)].sort((x, y) => y - x)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  assert.ok(contrast(lightMatch[1], lightMatch[2]) >= 4.5, 'light --bt-danger-ink on --bt-danger must meet WCAG AA')
+  assert.ok(contrast(darkMatch[1], darkMatch[2]) >= 4.5, 'dark --bt-danger-ink on --bt-danger must meet WCAG AA')
+})
+
+test('useStepDrafts calls loadInitial only once on mount and once per resetKey change', () => {
+  const h = loadHarness()
+  let loads = 0
+  const stepsA = [{ id: 'a1' }, { id: 'a2' }]
+  const stepsB = [{ id: 'b1' }, { id: 'b2' }]
+  const loadInitial = (key, steps) => {
+    loads += 1
+    return { index: 0, drafts: steps.map(s => ({ id: s.id, selected: [], custom: '', skipped: false })), visited: [0], minimized: key === 'k2' }
+  }
+  function Harness({ resetKey, steps }) {
+    const stepper = h.useStepDrafts(steps, { resetKey, loadInitial })
+    return h.react.createElement('div', { 'data-key': stepper.stateKey, 'data-min': String(Boolean(stepper.initial?.minimized)) })
+  }
+  const inst = h.mount(Harness, { resetKey: 'k1', steps: stepsA })
+  inst.render({ resetKey: 'k1', steps: stepsA })
+  assert.equal(loads, 1)
+  inst.render({ resetKey: 'k1', steps: stepsA })
+  assert.equal(loads, 1)
+  inst.render({ resetKey: 'k2', steps: stepsB })
+  assert.equal(loads, 2)
+  inst.render({ resetKey: 'k2', steps: stepsB })
+  assert.equal(loads, 2)
+  inst.unmount()
+})
+
+test('QuestionCard multi-question Skip on final step submits when all earlier steps are ready', () => {
+  const h = loadHarness()
+  const submitted = []
+  const pending = {
+    key: 'q-skip-last',
+    kind: 'question',
+    sessionId: 'bot-1',
+    questions: [
+      { id: 'q1', question: 'Step 1?', options: ['A', 'B'] },
+      { id: 'q2', question: 'Step 2?', options: ['C', 'D'] },
+    ],
+    answer: async (payload) => { submitted.push(payload) },
+    dismiss: async () => {},
+  }
+  const inst = h.mount(h.QuestionCard, { sessionId: 'bot-1', matched: pending, actions: {} })
+  let tree = inst.render()
+  // Answer Q1 -> advances to Q2.
+  all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt' && textOf(n).includes('A'))[0].props.onClick()
+  tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 2 of 2'))
+  // Skip Q2 -> submits batch with Q1 answered and Q2 skipped (matching ClassicQuestionCard).
+  all(tree, n => n.type === 'button' && textOf(n) === 'Skip')[0].props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(submitted)), [{
+    answers: [
+      { id: 'q1', selected: ['A'] },
+      { id: 'q2', selected: [] },
+    ],
+  }])
   inst.unmount()
 })

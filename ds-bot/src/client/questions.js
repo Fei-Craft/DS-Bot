@@ -461,7 +461,11 @@ export function QuestionCard({ sessionId, matched, actions }) {
       submitAll(nextDrafts)
       return
     }
-    if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1)
+    if (safeIndex < total - 1) {
+      stepper.setIndex(safeIndex + 1)
+    } else if (nextDrafts.every(isStepDraftReady)) {
+      submitAll(nextDrafts)
+    }
   }
 
   const handleSubmit = () => {
@@ -536,7 +540,7 @@ export function QuestionCard({ sessionId, matched, actions }) {
 
   return h('div', { className: 'bt-q-inline' },
     h(QuestionStepView, {
-      key: `${requestId}:${safeIndex}`,
+      key: requestId,
       titleId,
       busy,
       header: multiHeader,
