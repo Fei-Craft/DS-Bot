@@ -19,8 +19,8 @@ import { LoopbackMcp, flattenSchema } from '../src/host/local-agents/mcp.js'
 import { cleanEnv, refreshSearchDirs } from '../src/host/local-agents/discover.js'
 import { ENGINES, validateCustom, isLocalAgentRoute, cliMode, acpMode, sortEfforts, isMetaToolCall, localTeamCall } from '../src/host/local-agents/engines.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/client/agent-routes.js'
-import { INKS } from '../src/client/inks.js'
+import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/shared/agent-routes.js'
+import { INKS } from '../src/shared/inks.js'
 import { install as partsInstall } from '../src/host/parts.js'
 import { install as modelsInstall } from '../src/host/models.js'
 import { install as rosterInstall } from '../src/host/roster.js'
@@ -34,7 +34,7 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
-function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
+function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout, customAgents = [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }, { id: 'fake2', name: 'Fake ACP 2', command: 'x', args: [] }] } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
   const adapter = new LocalAgentAdapter({
@@ -48,7 +48,7 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     ...(switchOnResumeLost !== undefined ? { switchOnResumeLost } : {}),
     setTimeout,
     clearTimeout,
-    customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }, { id: 'fake2', name: 'Fake ACP 2', command: 'x', args: [] }],
+    customAgents: () => customAgents,
     findExecutable: path => path,
     spawnEngine: (kind, route, spec) => {
       const engine = kind === 'acp' ? new AcpEngine(route, { ...spec, command: process.execPath, args: [files.acp, ...acpArgs] }, { findExecutable: path => path, cancelAckTimeoutMs })
@@ -286,8 +286,9 @@ test('closing a session releases a parked reader (#3924)', async (t) => {
   await flushPump()
   assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
   await adapter.closeLive(live)
-  const settled = await Promise.race([parked.then(() => 'done'), delay(2_000).then(() => 'stuck')])
-  assert.equal(settled, 'done', 'a parked reader does not outlive its session')
+  const settled = await Promise.race([parked, delay(2_000).then(() => ({ timeout: true }))])
+  assert.equal(settled.timeout, undefined, 'a parked reader does not outlive its session')
+  assert.equal(settled.finish?.kind, 'stop', 'the parked reader gets the same finish as a drain')
   await Promise.allSettled([first])
 })
 
@@ -873,6 +874,156 @@ test('a request whose delta the replacement already handed does not queue for th
   assert.equal(replacement.readerQueue?.length ?? 0, 0, 'it never joins that queue')
   firstController.abort()
   await Promise.allSettled([first])
+})
+
+// Closing a route while a request waits in the reader queue must fail that request the same way
+// the running reader is failed, not hand it an empty successful stream (#3924).
+test('closing a route fails a parked reader with the same close error (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')]))).catch(error => ({ error }))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-p', 'the clock moved on'),
+  ]))).catch(error => ({ error }))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
+  await adapter.closeRoute('local-acp-fake', 'the route was removed')
+  const [firstOut, parkedOut] = await Promise.all([first, parked])
+  assert.equal(firstOut.error?.code, 'LOCAL_AGENT_EXIT', 'the running reader sees the close error')
+  assert.equal(parkedOut.error?.code, 'LOCAL_AGENT_EXIT', 'the parked reader sees the same close error')
+  assert.match(parkedOut.error.message, /stopped: the route was removed/)
+})
+
+// A queued request cancelled by its own signal still has to report the abort finish a drain emits.
+test('a queued stream cancelled by its signal ends with finish aborted (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const controller = new AbortController()
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-p', 'the clock moved on'),
+  ], { signal: controller.signal })))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
+  controller.abort()
+  const out = await Promise.race([parked, delay(2_000).then(() => ({ timeout: true }))])
+  assert.equal(out.timeout, undefined, 'the cancelled reader settles')
+  assert.equal(out.finish?.kind, 'aborted', 'a queued cancellation produces the abort finish')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A secrets reopen swaps the slot for one on the fresh live; the end of that turn must release
+// the new slot too, or every later ordinary request parks behind it forever (#3924).
+test('a reopen after secretsChanged releases the fresh live reader slot (#3924)', async (t) => {
+  const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3924-secret-gate-'))
+  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  const gateFile = join(gateDir, 'gate')
+  let granted = true
+  const records = {}
+  const adapter = makeAdapter({
+    records,
+    customAgents: [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [], supportsSecretEnv: true }],
+    acpArgs: [`--wait-file-after-permission=${gateFile}`],
+    secretEnvForSession: sessionId => (granted && sessionId === 's1' ? { DSH_SECRET_ENV_PROBE: 'scoped' } : {}),
+  })
+  t.after(() => adapter.dispose())
+  const first = user('m1', 'ask-permission')
+  const ask = await collect(adapter.stream(options('s1', [first])))
+  const call = ask.calls.find(entry => entry.name === 'approve_agent_action')
+  assert.ok(call, 'the approval card is emitted')
+  const live1 = adapter.live.get('s1')
+  const approval = toolResult('m2', call.id, JSON.stringify({ decision: 'allow' }), false)
+  const followup = user('m3', 'queued after reopen')
+  const running = collect(adapter.stream(options('s1', [first, approval, followup])))
+  await until(() => live1.state === 'running' && live1.queue.length === 1, 'the queued follow-up')
+  granted = false
+  await adapter.secretsChanged()
+  assert.equal(live1.secretsStale, true, 'the running live is marked stale')
+  writeFileSync(gateFile, 'go')
+  const combined = await running
+  assert.equal(combined.finish?.kind, 'stop')
+  const live2 = adapter.live.get('s1')
+  assert.ok(live2 !== undefined && live2 !== live1, 'the queued turn ran on the reopened live')
+  assert.equal(live2.readerHolder, undefined, 'the reopened live released its reader slot')
+  // A later ordinary request must run instead of parking behind the old slot forever.
+  const later = await Promise.race([
+    collect(adapter.stream(options('s1', [first, approval, followup, contextOnly('c-later', 'later')]))),
+    delay(5_000).then(() => ({ timeout: true })),
+  ])
+  assert.equal(later.timeout, undefined, 'a later ordinary request is not parked forever')
+  assert.equal(later.finish?.kind, 'stop')
+})
+
+// A cursor rolled back to an id outside the request history (compacted history) is a replay,
+// not a newer turn overtaking the queued request; its input must still be delivered (#3924).
+test('a queued request replays when the handed cursor rolls back outside its history (#3924)', async (t) => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m0', 'hello')])))
+  const live = adapter.live.get('s1')
+  // The persisted cursor points at an id the rewritten history no longer contains.
+  live.handed = 'm-old'
+  records.s1 = { ...records.s1, handedId: 'm-old' }
+  const engine = adapter.engine('local-acp-fake')
+  const originalPrompt = engine.prompt.bind(engine)
+  let rejectFirstPrompt
+  const firstPrompt = new Promise((_, reject) => { rejectFirstPrompt = reject })
+  const prompts = []
+  let promptCalls = 0
+  engine.prompt = (...args) => {
+    promptCalls += 1
+    if (promptCalls === 1) return firstPrompt
+    prompts.push((args[1] ?? []).map(block => block.text ?? '').join('\n'))
+    return originalPrompt(...args)
+  }
+  const first = user('u1', 'first after rewrite')
+  const a = collect(adapter.stream(options('s1', [first]))).catch(error => ({ error }))
+  await until(() => live.handed === 'u1' && live.waiters.length === 1, 'request A to replay and wait for the CLI')
+  const scheduled = { id: 'sched1', role: 'user', content: [{ type: 'text', text: 'scheduled reminder' }], source: { kind: 'schedule' } }
+  const b = collect(adapter.stream(options('s1', [first, scheduled])))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'request B waits behind A')
+  rejectFirstPrompt(new Error('first prompt failed before confirmation'))
+  const [aOut, bOut] = await Promise.all([a, b])
+  assert.match(String(aOut.error?.message ?? ''), /first prompt failed before confirmation/)
+  assert.equal(bOut.finish?.kind, 'stop', 'B completes after the rollback')
+  assert.equal(prompts.length, 1, 'B replayed to the CLI')
+  assert.match(prompts[0], /scheduled reminder/, 'B input is delivered instead of being dropped')
+  assert.equal(records.s1.handedId, 'sched1', 'the cursor advances to the delivered input')
+})
+
+// The takeover wait must ride the injected clock and must not keep the process alive.
+test('waitForTakeover uses the injected clock and unrefs its timer (#3924)', async (t) => {
+  const timers = []
+  const adapter = makeAdapter({
+    setTimeout: (fn, ms) => {
+      const handle = { fn, ms, unrefed: false, cleared: false, unref() { this.unrefed = true; return this } }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeout: (handle) => { handle.cleared = true },
+  })
+  t.after(() => adapter.dispose())
+  const waiting = adapter.waitForTakeover(new Promise(() => {}))
+  await flushPump()
+  assert.equal(timers.length, 1, 'the wait timer goes through the injected clock')
+  assert.equal(timers[0].ms, 15_000)
+  assert.equal(timers[0].unrefed, true, 'the wait timer does not keep the process alive')
+  timers[0].fn()
+  assert.equal(await waiting, false, 'the injected clock ends the wait')
+  assert.equal(timers[0].cleared, true, 'the timer is cleared once it settles')
+  // A takeover that resolves clears its timer without waiting for the clock.
+  assert.equal(await adapter.waitForTakeover(Promise.resolve()), true)
+  assert.equal(timers.length, 2)
+  assert.equal(timers[1].cleared, true)
 })
 
 test('session-title and compaction stay deterministic, no CLI is started', async () => {
@@ -3919,6 +4070,27 @@ test('every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar
   }
 })
 
+test('agentAvatar encodes ASCII and non-ASCII SVG text into byte-identical UTF-8 base64 data URIs', () => {
+  const prefix = 'data:image/svg+xml;base64,'
+  const custom = agentAvatar('local-acp-custom')
+  assert.ok(custom?.image?.startsWith(prefix))
+  const customSvg = Buffer.from(custom.image.slice(prefix.length), 'base64').toString('utf8')
+  assert.ok(customSvg.includes('>AC</text>'))
+  assert.equal(custom.image, `${prefix}${Buffer.from(customSvg, 'utf8').toString('base64')}`)
+
+  const utf8Key = '__utf8-avatar-test__'
+  AGENT_BADGES[utf8Key] = ['中é🚀', 'blue']
+  try {
+    const utf8Avatar = agentAvatar(`local-${utf8Key}`)
+    assert.ok(utf8Avatar?.image?.startsWith(prefix))
+    const decodedSvg = Buffer.from(utf8Avatar.image.slice(prefix.length), 'base64').toString('utf8')
+    assert.ok(decodedSvg.includes('>中é🚀</text>'))
+    assert.equal(utf8Avatar.image, `${prefix}${Buffer.from(decodedSvg, 'utf8').toString('base64')}`)
+  } finally {
+    delete AGENT_BADGES[utf8Key]
+  }
+})
+
 test('AcpEngine.ensure deduplicates concurrent startups and cleans up after failed initialize', async (t) => {
   let findCalls = 0
   const engine = new AcpEngine('local-test', {
@@ -4884,15 +5056,17 @@ test('codex retries an unsent image prompt after a secret change closes the brid
   await collect(adapter.stream(options('s1', messages, route)))
   const request = options('s1', [...messages, imageMsg('m2', 'describe this', ref)], route)
   const pending = collect(adapter.stream(request))
-  const rejected = assert.rejects(pending, { code: 'LOCAL_AGENT_EXIT' })
   await reading.promise
+  const oldLive = adapter.live.get('s1')
   secrets = {}
   await adapter.secretsChanged()
-  image.resolve({ ref, data: bytes })
-  await rejected
+  assert.equal(oldLive.dead, true)
+  assert.equal(oldLive.closeFailure?.error?.secretsStaleRetry, true)
   assert.equal(records.s1.handedId, 'm1')
+  image.resolve({ ref, data: bytes })
 
-  const retried = await collect(adapter.stream(request))
+  const retried = await pending
+  assert.notEqual(adapter.live.get('s1'), oldLive)
   assert.match(retried.text, new RegExp(`data:image/png;base64,${bytes.toString('base64')}`))
   assert.equal(records.s1.handedId, 'm2')
 })
@@ -5808,7 +5982,7 @@ test('failed CLI resume preserves a >2000-char request followed by a clock messa
   // doubled injection or a hash over the pre-refresh system both fail.
   assert.equal(freshPrompt.split('## Working inside DS Bot').length - 1, 1, 'bridge rules appear exactly once after the memory refresh')
   assert.equal(freshPrompt.split('schedule_create / schedule_list / schedule_view / schedule_edit').length - 1, 1, 'the schedule bridge line is not duplicated after the memory refresh')
-  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(refreshedInstructions).digest('hex'), 'promptHash covers the refreshed instructions exactly once')
 
   // On Codex fallback thread/start (after thread/resume fails), startup developerInstructions
@@ -5880,7 +6054,7 @@ test('bridge rules reach ACP prompts exactly once with a matching promptHash, an
   // The recorded hash describes exactly what the prompt carried: the team's words
   // plus one copy of the rules — recomputed here byte for byte, so a doubled
   // injection or a hash over different content both fail.
-  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(expectedInstructions).digest('hex'), 'promptHash covers the instructions exactly once')
 
   // Codex and Claude native channels stay verbatim after the same instructions.
