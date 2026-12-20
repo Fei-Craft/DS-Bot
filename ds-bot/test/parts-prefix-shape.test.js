@@ -58,9 +58,9 @@ function team() {
   }
 }
 
-async function setup(t) {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-4016-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
+async function setup(t, { home: existingHome } = {}) {
+  const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-4016-'))
+  if (existingHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
   const ctx = fakeContext()
   const agents = new Map()
   const agentOf = (sessionId) => {
@@ -144,7 +144,7 @@ async function setup(t) {
   const rt = createRuntime(ctx, { home })
   t.after(async () => {
     await ctx.dispose()
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    if (existingHome === undefined) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
   await rt.teamTools.find(entry => entry.name === 'list_bots').execute({}, { agent: { id: 'a' } })
 
@@ -176,7 +176,7 @@ async function setup(t) {
     return error
   }
 
-  return { rt, ctx, emit, fire, agentOf, failTurn, made: () => made }
+  return { rt, ctx, emit, fire, agentOf, failTurn, made: () => made, home }
 }
 
 test('a detail-less refusal switches the part on its second failure', async (t) => {
@@ -250,6 +250,7 @@ test('a prefix-shape switch skips the handoff note and records the reason', asyn
     .join('\n')
   assert.match(delivered, /kept refusing the previous part's request prefix without saying why/, 'the fresh part is told what happened')
   assert.match(delivered, /kept refusing the part's request prefix without saying why/, 'and why the note is missing')
+  assert.doesNotMatch(delivered, /context window/, 'a prefix-shape switch does not claim the part overflowed')
 })
 
 // The pause card's own action calls recoverNewPart without manual/clean. The failure record
@@ -312,6 +313,35 @@ test('a paused part does not switch again on a later turn', async (t) => {
   assert.equal(made(), 1, 'and none is started late')
 })
 
+// The pause and its saturated count live in memory; after a restart the persisted failure
+// record still says the part is paused, so the next refusals must keep the pause gate.
+test('a prefix-shape pause survives a runtime restart', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-4016-restart-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
+
+  const first = await setup(t, { home })
+  await first.failTurn('b', 1, DETAIL_LESS)
+  await first.failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => first.made() === 1 && first.rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await first.failTurn('s1', 3, DETAIL_LESS)
+  const paused = await first.failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+  await first.rt.save()
+  assert.equal(first.rt.botOf('b').failures.s1.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause is persisted')
+  await first.ctx.dispose()
+
+  const second = await setup(t, { home })
+  const later = await second.failTurn('s1', 5, DETAIL_LESS)
+  assert.equal(later, undefined, 'the first refusal after restart keeps its own error')
+  assert.equal(second.made(), 0, 'the first refusal after restart does not switch')
+  const again = await second.failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(again?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the restored pause gate refuses another switch')
+  assert.equal(second.made(), 0, 'no part is started after the restart')
+  await settle(60)
+  assert.equal(second.made(), 0)
+})
+
 // A pause is not a failure the user fixed: the queued message behind it must not be woken.
 test('a pause does not wake queued inbox input behind it', async (t) => {
   const { rt, agentOf, failTurn, fire, made } = await setup(t)
@@ -334,7 +364,7 @@ test('a pause does not wake queued inbox input behind it', async (t) => {
 
 // The card's own action must not replay the history and tools the service just refused.
 test('the pause card starts a bare part and records why', async (t) => {
-  const { rt, ctx, failTurn, made } = await setup(t)
+  const { rt, ctx, agentOf, failTurn, made } = await setup(t)
 
   await failTurn('b', 1, DETAIL_LESS)
   await failTurn('b', 2, DETAIL_LESS)
@@ -366,6 +396,31 @@ test('the pause card starts a bare part and records why', async (t) => {
   assert.equal(handoff.length, 0, 'no note request goes over the refused prefix')
   assert.ok(jobs.some(seen => seen.some(job => job.bare && job.prefixShape)), 'the paused recovery starts a bare prefix-shape part')
   assert.equal(rt.botOf('b').segments.at(-1).fallback, 'prefix-shape', 'the closed part records why it has no note')
+  const delivered = agentOf('s2').calls
+    .map(([, message]) => (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    .join('\n')
+  assert.match(delivered, /starts without the latest messages from the previous part because the model service kept refusing/, 'the pause-card handoff names the prefix refusal')
+  assert.doesNotMatch(delivered, /context window/, 'the pause-card handoff does not blame the context window')
+})
+
+// A prefix-shape switch is not an overflow / mid-turn switch: it must not spend the
+// AUTO_SWITCH_RESUME_LIMIT budget, or the next overflow pause comes one switch early.
+test('a prefix-shape switch does not consume the overflow switch budget', async (t) => {
+  const { rt, failTurn, made } = await setup(t)
+  const OVERFLOW = { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long for the model' }
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the prefix-shape switch')
+  for (let i = 0; i < 3; i += 1) {
+    const from = `s${i + 1}`
+    const next = await failTurn(from, 3 + i, OVERFLOW)
+    assert.equal(next, undefined, `overflow ${i + 1} switches instead of pausing early`)
+    await waitFor(() => made() === 2 + i && rt.isBotSession(`s${i + 2}`), 5000, `overflow ${i + 1} starts a fresh part`)
+  }
+  const paused = await failTurn('s4', 6, OVERFLOW)
+  assert.equal(paused?.code, 'TURN_PAUSED_SWITCH_LIMIT', 'the fourth overflow hits the same limit as without a prefix-shape switch')
+  assert.equal(made(), 4)
 })
 
 // A gateway names the status in its own code: `HTTP_400` and `BAD_REQUEST` normalise to

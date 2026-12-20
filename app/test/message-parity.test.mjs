@@ -30,7 +30,7 @@ const entryCode = `
   export { parseFileTarget, parseLocalFileHref, isInlineCodeFilePath, extractUserFileRefs, extractProseFileRefs, matchFileMention } from './ui/src/file-references.js'
   export { UserMessageText, tokenizeUserText, copyableUserText } from './ui/src/user-text.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
-  export { adaptRoomItem } from './ui/src/chat-transcript.js'
+  export { adaptRoomItem, latestRetryableFailure } from './ui/src/chat-transcript.js'
   export { buildSessionRows } from './ui/src/session-transcript.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback.js'
   export { FilePreview } from './ui/src/file-preview.js'
@@ -165,6 +165,7 @@ const {
   copyableUserText,
   SessionTranscript,
   adaptRoomItem,
+  latestRetryableFailure,
   buildSessionRows,
   feedbackErrorMessage,
   FilePreview,
@@ -2080,5 +2081,18 @@ test('desktop GFM terminates URL tokens and fallback links at full-width punctua
       assert.deepEqual(rendered.links, ['https://example.com/a'], source)
       assert.equal(rendered.text, 'https://example.com/a.' + char + '说明', source)
     }
+  }
+})
+
+test('the classic composer treats TURN_PAUSED_UNRECOVERABLE as a paused failure (#4016)', () => {
+  const code = 'TURN_PAUSED_UNRECOVERABLE'
+  const events = [{ type: 'turn/error', data: { turn: 4, code } }]
+  const bot = { failures: { 'chief-part': { turn: 4, code } } }
+  const roster = { exchangeTurns: {}, rooms: [], byId: {} }
+  for (const isAgent of [false, true]) {
+    const failure = latestRetryableFailure(events, { bot, roster, sessionId: 'chief-part', isAgent })
+    assert.equal(failure.turn, 4)
+    assert.equal(failure.code, code)
+    assert.equal(failure.paused, true, `isAgent=${isAgent}: the composer must label the button Continue`)
   }
 })

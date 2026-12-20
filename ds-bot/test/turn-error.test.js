@@ -788,7 +788,7 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
   })
   const unrecoverableTree = unrecoverable.render()
   assert.equal(walk(unrecoverableTree, node => node.props?.className === 'bt-fail-hint').length, 0)
-  assert.deepEqual(labels(unrecoverable.buttons(unrecoverableTree)), ['Start a new part', 'Retry'])
+  assert.deepEqual(labels(unrecoverable.buttons(unrecoverableTree)), ['Start a new part', 'Continue'])
   const unrecoverableText = textOf(walk(unrecoverableTree, node => node.props?.className === 'bt-fail-text')[0])
   assert.match(unrecoverableText, /fresh part did not help/)
   assert.match(unrecoverableText, /Check the model service or the model settings/)

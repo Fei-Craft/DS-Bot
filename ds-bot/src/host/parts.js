@@ -2869,7 +2869,7 @@ export function install(rt) {
   const handoffHeading = number => `[Handoff · part ${number}]`
   const namesReceivingPart = (content, number) => textOf(content).startsWith(`${handoffHeading(number)}\n`)
 
-  function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, prefixShape = false, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset }) {
+  function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, prefixShape = false, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset, manualClean = false, contentBlocked = false }) {
     const where = room === undefined ? 'your own chat with the user'
       : self ? `the group chat "${room.name}"` : `your conversation in the group chat "${room.name}"`
     const lookup = room === undefined
@@ -2886,6 +2886,11 @@ export function install(rt) {
                 : folder !== undefined ? `${self ? 'the group\'s' : 'your'} working folder changed to ${folder}`
                   : preset ? 'your agent preset changed'
                     : 'the previous part grew long'
+    const bareWhy = prefixShape ? 'the model service kept refusing the previous part\'s request prefix without saying why'
+      : manualClean ? 'a fresh conversation was started'
+        : contentBlocked ? 'the model service blocked the previous part\'s input'
+          : toolHistoryRepair ? 'an interrupted tool call in the previous part left the history incomplete'
+            : undefined
     const { recent, earlier, tools = [], unlisted, complete } = lines
     const omitted = [
       ...(unlisted > 0 ? [`(${unlisted} older messages are not listed.)`] : []),
@@ -2918,7 +2923,9 @@ export function install(rt) {
       recent.length > 0 ? recent.join('\n') : '(none)',
       ...(room ? omitted : []),
       '',
-      !resume && bare ? 'This fresh conversation starts without the latest messages from the previous part because it no longer fit in the context window. Wait for the next message.'
+      !resume && bare ? (bareWhy !== undefined
+        ? `This fresh conversation starts without the latest messages from the previous part because ${bareWhy}. Wait for the next message.`
+        : 'This fresh conversation starts without the latest messages from the previous part because it no longer fit in the context window. Wait for the next message.')
         : !resume ? 'Every message above has had its answer. Nothing needs an answer now; wait for the next message.'
         : bare ? `Your last turn could not finish because the model request kept failing, also in a fresh conversation with the latest messages carried over, so they are left out this time. First tell ${room ? 'the group' : 'the user'} in one short sentence that the last message could not be sent, and ask for it again.`
         : failed !== undefined ? room
@@ -5101,6 +5108,30 @@ export function install(rt) {
         ...(Number.isInteger(entry.minReleaseTurn) ? { minReleaseTurn: entry.minReleaseTurn } : {}),
       }
     : undefined
+  // A restart drops the in-memory chain while the paused failure record, the last turn end or a
+  // switch journal still says this part is paused. Rebuild the saturated entry before deciding
+  // whether another refusal may switch, so the pause gate matches what the UI shows.
+  const restorePrefixShapePause = (agent) => {
+    const id = agent?.id
+    if (typeof id !== 'string' || id === '') return
+    const existing = autoSwitchChains.get(id)
+    if (existing?.prefixShapePaused === true) return
+    const bot = rt.botOf(rt.selfOf(id))
+    const failure = bot?.failures?.[id]
+    const switching = state.switching?.[id]
+    const end = lastTurnEnd(agent)
+    const lastFailure = end?.data?.reason?.kind === 'error' ? (end.data.reason.error ?? end.data.reason.failure) : undefined
+    const persisted = failure?.code === PREFIX_SHAPE_PAUSE
+      || switching?.prefixShape === true
+      || switching?.handoffMeta?.prefixShape === true
+      || normalizeFailureCode(lastFailure) === PREFIX_SHAPE_PAUSE
+    if (!persisted) return
+    autoSwitchChains.set(id, {
+      ...(existing ?? { resumeSwitches: 0, runtimeLostSwitches: 0, prefixShapeSwitches: 0 }),
+      prefixShapeSwitches: PREFIX_SHAPE_SWITCH_LIMIT,
+      prefixShapePaused: true,
+    })
+  }
   // `released`: the turn ended cleanly, so the service takes the conversation again.
   const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false, released = false } = {}) => {
     if (typeof id !== 'string' || id === '') return
@@ -6174,7 +6205,9 @@ export function install(rt) {
       const pause = prefixShapePauseOf(prevChain)
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
-        resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
+        // Prefix-shape and runtime-lost switches have their own counters and do not spend the
+        // overflow / mid-turn resume budget.
+        resumeSwitches: job.runtimeLost || job.prefixShape ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
         prefixShapeSwitches: job.prefixShape ? (prevChain.prefixShapeSwitches ?? 0) + 1 : (prevChain.prefixShapeSwitches ?? 0),
         ...pause,
@@ -6257,7 +6290,7 @@ export function install(rt) {
             pinCurrentTurn: !hasRuntimeLostUnread,
           })
         }
-        const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, prefixShape: job.prefixShape === true, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset })
+        const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, prefixShape: job.prefixShape === true, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset, manualClean: job.manualClean === true, contentBlocked: job.contentBlocked === true })
         freshParts.set(freshId, estimateTokens(text))
         const handoffSrc = handoffSource(job, handoffResume, { from: agent.id, omitOrigin: hasRuntimeLostUnread })
         const matchesHandoff = (m) => m?.source?.handoff === true
@@ -6953,6 +6986,7 @@ export function install(rt) {
     await rt.load()
     const { agent } = payload
     if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id)) return next()
+    restorePrefixShapePause(agent)
     if (!await overflowed(agent, payload.failure)) {
       // A refusal that names nothing about the request cannot be repaired in place: the
       // history itself may be what the endpoint turns down, so a retry on this part fails

@@ -54,6 +54,7 @@ export function failureText(code: string, name: string, provider: string, status
     case 'TURN_PAUSED_SWITCH_LIMIT': return canContinue
       ? t('{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.', { name })
       : t('{name} paused after switching conversation parts several times without stopping. Reply with guidance.', { name })
+    case 'TURN_PAUSED_UNRECOVERABLE': return t('{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.', { name })
     default: return t('This turn failed.')
   }
 }
@@ -64,6 +65,7 @@ const NEW_PART_CODES = new Set([
   'INPUT_CONTENT_BLOCKED',
   'TOOL_HISTORY_INVALID',
   'INVALID_REPLAY_STATE',
+  'TURN_PAUSED_UNRECOVERABLE',
 ])
 
 export function blockedActions(blocked: { code: string; provider?: string }, _provider: string): { key: boolean; topUp: boolean; newPart: boolean; keyLabel: string } {
@@ -86,7 +88,7 @@ const MODEL_FIX_CODES = new Set([
 
 export const offersModelFix = (code?: string): boolean => code !== undefined && MODEL_FIX_CODES.has(code)
 
-const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'TURN_PAUSED_UNRECOVERABLE'])
 
 // The buttons a failure card carries on this platform: another model where that is
 // the fix, and Continue for a paused turn where the phone may call `resume` (the

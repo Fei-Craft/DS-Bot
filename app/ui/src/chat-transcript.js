@@ -669,9 +669,9 @@ const NON_RETRYABLE_CLASSIC_CODES = new Set([
   'INVALID_CREDENTIAL',
   'AUTH',
 ])
-const PAUSED_FAILURE_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+const PAUSED_FAILURE_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'TURN_PAUSED_UNRECOVERABLE'])
 
-function latestRetryableFailure(events, { bot, roster, sessionId, isAgent }) {
+export function latestRetryableFailure(events, { bot, roster, sessionId, isAgent }) {
   if (!Array.isArray(events) || events.length === 0) return null
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]

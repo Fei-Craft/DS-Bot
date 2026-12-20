@@ -28,7 +28,7 @@ const KEY_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH'])
 // Until the credentials change the host keeps these on the Bot, and a retry would fail
 // the same way, so Retry waits for the fix.
 const CREDENTIAL_CODES = new Set([...KEY_CODES, ...SIGNED_OUT])
-const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'TURN_PAUSED_UNRECOVERABLE'])
 const INPUT_CONTENT_BLOCKED = 'INPUT_CONTENT_BLOCKED'
 const REQUEST_TOO_LARGE = 'REQUEST_TOO_LARGE'
 const TOOL_HISTORY_INVALID = 'TOOL_HISTORY_INVALID'
