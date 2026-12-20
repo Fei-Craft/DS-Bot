@@ -10,8 +10,8 @@
 // Usage: node scripts/start-assets.mjs [--check]   (--check exits 1 when a block is stale and
 // writes nothing)
 import { readFileSync, writeFileSync } from 'node:fs'
-import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/client/characters.js'
-import { INKS, inkFill } from '../../ds-bot/src/client/inks.js'
+import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/shared/characters.js'
+import { INKS, inkFill } from '../../ds-bot/src/shared/inks.js'
 import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
 
 const client = new URL('../../ds-bot/src/client/', import.meta.url)

@@ -1,5 +1,5 @@
-import { isHex } from './inks.js'
-import { SHAPES, markupCache, maskCache, bumpShapeRevision } from './characters.js'
+import { isHex } from '../shared/inks.js'
+import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/characters.js'
 import { createSource } from './sources.js'
 import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.js'
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
