@@ -395,6 +395,24 @@ function quotaBotProps(mainBotId, pref = 'open') {
   }
 }
 
+test('the deferred sidebar update button appears when an update becomes available', async () => {
+  const { api, hooks } = await loadQuotaSidebar()
+  const update = quotaWalk(api.TeamSidebar(quotaBotProps(null)), node => node.type?.name === 'UpdateButton')[0]
+  hooks.clear()
+  const draw = state => {
+    hooks.reset()
+    return update.type({ ...update.props, useUpdate: pick => pick(state) })
+  }
+  assert.equal(draw({}), null)
+  hooks.flush()
+  assert.equal(draw({ available: true, latest: '9.0.0' }), null)
+  hooks.flush()
+  await new Promise(resolve => setImmediate(resolve))
+  const live = draw({ available: true, latest: '9.0.0' })
+  assert.equal(live?.type?.name, 'SidebarUpdateButton')
+  assert.equal(live.props.update.latest, '9.0.0')
+})
+
 // The quota chunk loads after the row's first paint. Drive that row's own hooks
 // until the bridge, the live slot and the aria/title state have all committed.
 async function settleQuotaRow(hooks, rowEl) {
