@@ -716,7 +716,7 @@ test('git config [include] and [includeIf] pointing outside scope are rejected b
   assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for rejected include repo, got ${spawnedArgs.length}`)
 })
 
-test('world-writable and group-writable repo root or .git entries are refused fail-closed on POSIX', {
+test('world-writable is always refused; group-writable is permitted only for verified UPG and refused for shared groups', {
   skip: skip || (typeof process.getuid !== 'function' ? 'POSIX uid/mode check only' : false),
 }, async (t) => {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-ww-')))
@@ -724,7 +724,8 @@ test('world-writable and group-writable repo root or .git entries are refused fa
     // Restore permissions before recursive removal.
     for (const rel of [
       'ww-root', 'ww-dotgit/.git', 'ww-objects/.git/objects',
-      'gw-dotgit/.git', 'gw-config/.git/config', 'gw-alternates/.git/objects/info/alternates', 'gw-refs/.git/refs/heads/main',
+      'gw-dotgit', 'gw-dotgit/.git', 'gw-dotgit/.git/config', 'gw-dotgit/.git/refs/heads/main',
+      'gw-config/.git/config', 'gw-alternates/.git/objects/info/alternates', 'gw-refs/.git/refs/heads/main',
     ]) {
       try { chmodSync(join(work, rel), 0o755) } catch {}
     }
@@ -753,17 +754,35 @@ test('world-writable and group-writable repo root or .git entries are refused fa
   chmodSync(wwRoot, 0o777)
   chmodSync(join(wwDotGit, '.git'), 0o777)
   chmodSync(join(wwObjects, '.git', 'objects'), 0o777)
+  chmodSync(gwDotGit, 0o775)
   chmodSync(join(gwDotGit, '.git'), 0o775)
+  chmodSync(join(gwDotGit, '.git', 'config'), 0o664)
+  chmodSync(join(gwDotGit, '.git', 'refs', 'heads', 'main'), 0o664)
   chmodSync(join(gwConfig, '.git', 'config'), 0o664)
   chmodSync(join(gwAlt, '.git', 'objects', 'info', 'alternates'), 0o664)
   chmodSync(join(gwRefs, '.git', 'refs', 'heads', 'main'), 0o664)
 
+  // 1. World-writable entries are always refused regardless of UPG status.
   const { call } = start(t, work)
-  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
-  assert.deepEqual(listed.repos.map(repo => repo.name), ['ok'])
+  const listedDefault = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  for (const ww of ['ww-root', 'ww-dotgit', 'ww-objects']) {
+    assert.equal(listedDefault.repos.some(repo => repo.name === ww), false, `${ww} must always be rejected`)
+  }
+  assert.equal(listedDefault.repos.some(repo => repo.name === 'ok'), true)
 
-  // Prove 0 git processes are spawned for group-writable repos.
-  for (const targetDir of [gwDotGit, gwConfig, gwAlt, gwRefs]) {
+  // 2. When primary group is shared (`isPrivateUserGroup: false`), all group-writable repos
+  //    are refused fail-closed with 0 git spawns.
+  const sharedRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const sharedRoutes = repoAnalysisRoutes(sharedRt, { isPrivateUserGroup: () => false })
+  const sharedListed = await sharedRoutes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  assert.deepEqual(sharedListed.repos.map(repo => repo.name), ['ok'])
+
+  for (const targetDir of [wwRoot, wwDotGit, gwDotGit, gwConfig, gwAlt, gwRefs]) {
     const spawnedArgs = []
     const fakeRt = {
       load: async () => {},
@@ -772,6 +791,7 @@ test('world-writable and group-writable repo root or .git entries are refused fa
       sessionFolder: () => targetDir,
     }
     const routes = repoAnalysisRoutes(fakeRt, {
+      isPrivateUserGroup: () => false,
       spawn: (cmd, args, opts) => {
         spawnedArgs.push(args)
         return nodeSpawn(cmd, args, opts)
@@ -781,6 +801,23 @@ test('world-writable and group-writable repo root or .git entries are refused fa
     assert.deepEqual(res.repos, [])
     assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for ${basename(targetDir)}, got ${spawnedArgs.length}`)
   }
+
+  // 3. When primary group is a verified single-member UPG (`isPrivateUserGroup: true`,
+  //    modeling default Ubuntu/Fedora `umask 0002`), user-owned 0775/0664 repos are allowed
+  //    and analyzable while world-writable 0777 repos remain rejected with 0 git spawns.
+  const upgRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const upgRoutes = repoAnalysisRoutes(upgRt, { isPrivateUserGroup: () => true })
+  const upgListed = await upgRoutes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const upgNames = upgListed.repos.map(repo => repo.name).sort()
+  assert.deepEqual(upgNames, ['gw-alternates', 'gw-config', 'gw-dotgit', 'gw-refs', 'ok'])
+  const gwTag = upgListed.repos.find(repo => repo.name === 'gw-dotgit').tag
+  const gwReport = await upgRoutes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag: gwTag } })
+  assert.equal(gwReport.vitals.commits, 1)
 })
 
 test('swapping .git during git execution is detected via (dev, ino) verification and refused without caching', { skip }, async (t) => {
@@ -1090,4 +1127,47 @@ test('in-place rewrite of objects/info/alternates (same inode) during git execut
   assert.equal(rewrote, true)
   assert.equal(lstatSync(altFile, { bigint: true }).ino, origIno, 'rewrite must preserve inode to prove SHA-256 hash caught it')
   assert.equal(repoAnalysisInternalsOf(fakeRt).models(), 0, 'in-place rewritten repo model must never be cached')
+})
+
+test('repoOfTag short-circuits discovery and does not spawn git for unrelated workspace repositories', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-shortcircuit-')))
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }))
+
+  const repoA = join(work, 'repo-a')
+  const repoB = join(work, 'repo-b')
+  for (const [dir, file] of [[repoA, 'alpha.js'], [repoB, 'beta.js']]) {
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    commit(dir, ADA, `add ${file}`, { [file]: 'export const x = 1\n' })
+  }
+
+  const spawnedArgs = []
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      spawnedArgs.push(args)
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+
+  const listed = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const tagA = listed.repos.find(entry => entry.name === 'repo-a')?.tag
+  assert.ok(tagA, 'repo-a must be listed')
+
+  // Warm the model cache for repo-a, then reset recorded git spawns.
+  await routes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag: tagA } })
+  spawnedArgs.length = 0
+
+  const found = await routes['repo-analysis-search'].handler({ body: { sessionId: 's1', tag: tagA, q: 'alpha' } })
+  assert.deepEqual(found.files.map(entry => entry.path), ['alpha.js'])
+  assert.equal(
+    spawnedArgs.some(args => args.some(arg => arg.includes('repo-b'))),
+    false,
+    `repo-analysis-search on repo-a must not spawn git for unrelated repo-b: ${JSON.stringify(spawnedArgs)}`,
+  )
 })

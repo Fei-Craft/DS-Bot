@@ -3,8 +3,9 @@
 // conversation is already allowed to work in and answers with the aggregated views.
 // The analysis code under ./repo-analysis/ is adapted from repo-xray (MIT, see NOTICE).
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { within } from './folders.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
@@ -43,20 +44,122 @@ const GIT_CONFIG_INCLUDE_COUNT_MAX = 64
 const IDENTITY_META_ENTRIES = ['HEAD', 'refs', 'objects', 'config', 'config.worktree', 'packed-refs', 'commondir', 'reftable', 'info']
 const HASHED_META_ENTRIES = new Set(['HEAD', 'config', 'config.worktree', 'commondir'])
 const SELF_UID = typeof process.getuid === 'function' ? process.getuid() : null
+const SELF_GID = typeof process.getgid === 'function' ? process.getgid() : null
+const ALLOWED_NSS_SOURCES = new Set(['files', 'systemd'])
 const GIT_C_ESCAPES = Object.freeze({
   a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, '\\': 0x5c, '"': 0x22,
 })
 
-// On POSIX, fail closed on directories/files owned by another OS user or writable by group
-// or others (0o022), preventing shared-group or multi-user peers from racing `.git` renames
-// or in-place `config`/`alternates` rewrites. Symlinks themselves always report mode 0o777
-// on Linux, so mode bits are checked on non-symlinks.
-function isTrustedPosixStat(st) {
-  if (SELF_UID === null) return true
-  if (st === undefined) return false
-  if (Number(st.uid) !== SELF_UID) return false
-  if (!st.isSymbolicLink() && (Number(st.mode) & 0o022) !== 0) return false
-  return true
+// Verify whether `(username, uid, gid)` is a standard single-member User Private Group (UPG),
+// matching OpenSSH / `pam_umask` rules: local NSS sources only (no ldap/sss/nis/compat),
+// `/etc/group` defines `gid` with group name === `username` and no other members, and
+// `/etc/passwd` assigns primary `gid` solely to `uid` (`username`). Fails closed on any error.
+export function isSingleMemberPrivateGroup({ username, uid, gid, etcGroup, etcPasswd, nsswitch } = {}) {
+  if (typeof username !== 'string' || username === '' || /[:\s]/.test(username)) return false
+  if (!Number.isInteger(uid) || uid < 0 || !Number.isInteger(gid) || gid < 0) return false
+  if (typeof etcGroup !== 'string' || etcGroup === '' || typeof etcPasswd !== 'string' || etcPasswd === '') return false
+
+  if (nsswitch !== undefined && nsswitch !== null) {
+    if (typeof nsswitch !== 'string') return false
+    const seenDb = new Set()
+    for (const rawLine of nsswitch.split('\n')) {
+      const line = rawLine.replace(/#.*$/, '').trim()
+      if (line === '') continue
+      const colon = line.indexOf(':')
+      if (colon < 0) continue
+      const db = line.slice(0, colon).trim().toLowerCase()
+      if (db !== 'passwd' && db !== 'group') continue
+      seenDb.add(db)
+      const rest = line.slice(colon + 1)
+      // Reject unclosed NSS action brackets (`[...]`), strip well-formed action blocks.
+      let depth = 0
+      let cleaned = ''
+      for (let i = 0; i < rest.length; i++) {
+        const ch = rest[i]
+        if (ch === '[') { depth++; continue }
+        if (ch === ']') {
+          if (depth === 0) return false
+          depth--
+          cleaned += ' '
+          continue
+        }
+        if (depth === 0) cleaned += ch
+      }
+      if (depth !== 0) return false
+      const sources = cleaned.trim().split(/\s+/).filter(Boolean).map(s => s.toLowerCase())
+      if (sources.length === 0 || !sources.includes('files')) return false
+      if (sources.some(src => !ALLOWED_NSS_SOURCES.has(src))) return false
+    }
+    if (!seenDb.has('passwd') || !seenDb.has('group')) return false
+  }
+
+  let matchedGroup = false
+  for (const rawLine of etcGroup.split('\n')) {
+    const line = rawLine.replace(/\r$/, '').trim()
+    if (line === '' || line.startsWith('#')) continue
+    if (line.startsWith('+') || line.startsWith('-')) return false
+    const parts = line.split(':')
+    if (parts.length < 4) return false
+    if (!/^-?\d+$/.test(parts[2])) return false
+    if (Number(parts[2]) !== gid) continue
+    matchedGroup = true
+    if (parts[0] !== username) return false
+    const members = parts[3].split(',').map(m => m.trim()).filter(Boolean)
+    if (members.some(m => m !== username)) return false
+  }
+  if (!matchedGroup) return false
+
+  let matchedSelf = false
+  for (const rawLine of etcPasswd.split('\n')) {
+    const line = rawLine.replace(/\r$/, '').trim()
+    if (line === '' || line.startsWith('#')) continue
+    if (line.startsWith('+') || line.startsWith('-')) return false
+    const parts = line.split(':')
+    if (parts.length < 4) return false
+    if (!/^-?\d+$/.test(parts[2]) || !/^-?\d+$/.test(parts[3])) return false
+    const entryUid = Number(parts[2])
+    const entryGid = Number(parts[3])
+    if (entryUid === uid && parts[0] !== username) return false
+    if (entryGid === gid) {
+      if (entryUid !== uid || parts[0] !== username) return false
+      matchedSelf = true
+    }
+  }
+  return matchedSelf
+}
+
+let cachedPrivateUserGroup
+function detectPrivateUserGroup() {
+  if (cachedPrivateUserGroup !== undefined) return cachedPrivateUserGroup
+  if (SELF_UID === null || SELF_GID === null) {
+    cachedPrivateUserGroup = false
+    return false
+  }
+  try {
+    const username = userInfo().username
+    const etcGroup = readFileSync('/etc/group', 'utf8')
+    const etcPasswd = readFileSync('/etc/passwd', 'utf8')
+    let nsswitch
+    try {
+      nsswitch = readFileSync('/etc/nsswitch.conf', 'utf8')
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        cachedPrivateUserGroup = false
+        return false
+      }
+    }
+    cachedPrivateUserGroup = isSingleMemberPrivateGroup({
+      username,
+      uid: SELF_UID,
+      gid: SELF_GID,
+      etcGroup,
+      etcPasswd,
+      nsswitch,
+    })
+  } catch {
+    cachedPrivateUserGroup = false
+  }
+  return cachedPrivateUserGroup
 }
 
 const isGitConfigIdentChar = (c) => (
@@ -298,8 +401,26 @@ const tagOf = root => `ra-${createHash('sha256').update(foldKey(root)).digest('h
 const internals = new WeakMap()
 export const repoAnalysisInternalsOf = rt => internals.get(rt)
 
-export function repoAnalysisRoutes(rt, { spawn } = {}) {
+export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
   const runner = createGitRunner(spawn ? { spawn } : undefined)
+  const privateGroupAllowed = typeof isPrivateUserGroup === 'function' ? isPrivateUserGroup : detectPrivateUserGroup
+  // On POSIX, fail closed on directories/files owned by another OS user or world-writable
+  // (0o002), and reject group-writable (0o020) entries unless owned by the current user's
+  // verified single-member User Private Group (matching OpenSSH / pam_umask). Symlinks
+  // themselves always report mode 0o777 on Linux, so mode bits are checked on non-symlinks.
+  function isTrustedPosixStat(st) {
+    if (SELF_UID === null) return true
+    if (st === undefined) return false
+    if (Number(st.uid) !== SELF_UID) return false
+    if (st.isSymbolicLink()) return true
+    const mode = Number(st.mode)
+    if ((mode & 0o002) !== 0) return false
+    if ((mode & 0o020) !== 0) {
+      if (SELF_GID === null || Number(st.gid) !== SELF_GID) return false
+      if (!privateGroupAllowed()) return false
+    }
+    return true
+  }
   // The runner owns the git processes it starts; the runtime takes them down with it.
   rt.ctx?.effect?.(() => () => runner.dispose(), 'ds-bot: repo analysis git')
   const models = new Map()
@@ -913,17 +1034,21 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
 
   // A root that is itself a repository, plus one level of subdirectories that hold one.
   // Every candidate is resolved and re-checked against the authorized roots, so a symlinked
-  // directory cannot widen what a conversation may read.
-  async function discover(scope, signal) {
+  // directory cannot widen what a conversation may read. When `targetTag` is supplied, only
+  // the candidate whose canonical path matches `targetTag` is inspected and discovery stops
+  // as soon as it is found.
+  async function discover(scope, signal, { targetTag } = {}) {
     const found = []
     const seen = new Set()
+    const done = () => found.length >= MAX_REPOS || (targetTag !== undefined && found.length > 0)
     const add = async (dir) => {
-      if (found.length >= MAX_REPOS) return
+      if (done()) return
       const real = await realpath(dir).catch(() => undefined)
       if (real === undefined) return
       const key = foldKey(real)
       if (seen.has(key)) return
       if (!(await readable(real, scope))) return
+      if (targetTag !== undefined && tagOf(real) !== targetTag) return
       const repo = await inspectRepo(real, scope, signal)
       if (repo === null) return
       seen.add(key)
@@ -931,8 +1056,9 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
     }
     for (const root of scope.roots) {
       if (signal?.aborted) throw abortedError()
-      if (found.length >= MAX_REPOS) break
+      if (done()) break
       await add(root)
+      if (done()) break
       let entries = []
       try {
         entries = await readdir(root, { withFileTypes: true })
@@ -942,7 +1068,7 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
       let scanned = 0
       for (const entry of entries) {
         if (signal?.aborted) throw abortedError()
-        if (found.length >= MAX_REPOS || scanned >= MAX_SUBDIRS) break
+        if (done() || scanned >= MAX_SUBDIRS) break
         if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_DIR.test(entry.name)) continue
         scanned++
         await add(join(root, entry.name))
@@ -953,8 +1079,8 @@ export function repoAnalysisRoutes(rt, { spawn } = {}) {
 
   async function repoOfTag(tag, scope, signal) {
     if (typeof tag !== 'string' || tag === '') throw invalid('A repository id is needed')
-    const repos = await discover(scope, signal)
-    const repo = repos.find(entry => tagOf(entry.root) === tag)
+    const repos = await discover(scope, signal, { targetTag: tag })
+    const repo = repos[0]
     if (repo === undefined) throw notFound('That repository is not available in this conversation')
     return repo
   }

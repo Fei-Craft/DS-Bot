@@ -10,7 +10,7 @@ import { MAX_MONTH_BUCKETS, buildDescs, mapView, maxTs, ym, ymLabel } from '../s
 import { createFlights } from '../src/host/repo-analysis/flights.js'
 import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
-import { parseGitConfigIncludes } from '../src/host/repo-analysis.js'
+import { isSingleMemberPrivateGroup, parseGitConfigIncludes } from '../src/host/repo-analysis.js'
 
 // The repository x-ray core without a window: what every git call runs with, what a failure
 // becomes at the route boundary, how a blob read is bounded, that a model is built from one
@@ -865,4 +865,58 @@ test('parseGitConfigIncludes handles include/includeIf syntax variants and fails
   assert.equal(parseGitConfigIncludes('[includeIf\v"gitdir:/"]\n\tpath = /outside/x\n'), null)
   assert.equal(parseGitConfigIncludes('[include]\n\tpath\r= /outside/x\n'), null)
   assert.equal(parseGitConfigIncludes('[include]\rpath = /outside/x\n'), null)
+})
+
+test('isSingleMemberPrivateGroup enforces OpenSSH/pam_umask UPG rules and fails closed on shared/remote groups', () => {
+  const basePasswd = [
+    'root:x:0:0:root:/root:/bin/bash',
+    'nobody:*:-2:-2:Unprivileged User:/var/empty:/usr/bin/false',
+    'alice:x:1000:1000:Alice:/home/alice:/bin/bash',
+    'bob:x:1001:1001:Bob:/home/bob:/bin/bash',
+  ].join('\n')
+  const baseGroup = [
+    'root:x:0:',
+    'staff:x:20:alice,bob',
+    'alice:x:1000:',
+    'bob:x:1001:',
+  ].join('\n')
+  const localNss = [
+    '# Standard Ubuntu/Debian local NSS config',
+    'passwd:         files systemd',
+    'group:          files [SUCCESS=merge] systemd',
+  ].join('\n')
+
+  // Valid single-member UPG (empty member list, explicit self member, or no nsswitch).
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: baseGroup, etcPasswd: basePasswd, nsswitch: localNss }), true)
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: 'alice:x:1000:alice\n', etcPasswd: basePasswd, nsswitch: localNss }), true)
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: baseGroup, etcPasswd: basePasswd }), true)
+
+  // Shared group: macOS staff (group name != username).
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 20, etcGroup: baseGroup, etcPasswd: 'alice:x:1000:20:Alice:/Users/alice:/bin/zsh\n' }), false)
+
+  // Shared group: supplementary member in /etc/group (single or duplicate GID line).
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: 'alice:x:1000:bob\n', etcPasswd: basePasswd, nsswitch: localNss }), false)
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: 'alice:x:1000:alice,bob\n', etcPasswd: basePasswd, nsswitch: localNss }), false)
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: 'alice:x:1000:\nalice:x:1000:bob\n', etcPasswd: basePasswd, nsswitch: localNss }), false)
+
+  // Shared group: another user in /etc/passwd shares primary gid 1000.
+  const sharedPrimaryPasswd = `${basePasswd}\ncharlie:x:1002:1000:Charlie:/home/charlie:/bin/bash\n`
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: baseGroup, etcPasswd: sharedPrimaryPasswd, nsswitch: localNss }), false)
+
+  // Remote or non-local NSS directory sources must fail closed.
+  for (const badNss of [
+    'passwd: files sss\ngroup: files sss\n',
+    'passwd: files ldap\ngroup: files\n',
+    'passwd: files\ngroup: files nis\n',
+    'passwd: compat\ngroup: compat\n',
+    'passwd: files [unclosed\ngroup: files\n',
+    'passwd: files\n', // missing group: line
+  ]) {
+    assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: baseGroup, etcPasswd: basePasswd, nsswitch: badNss }), false, badNss)
+  }
+
+  // NIS compat lines or malformed inputs fail closed.
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: `${baseGroup}\n+:::\n`, etcPasswd: basePasswd }), false)
+  assert.equal(isSingleMemberPrivateGroup({ username: '', uid: 1000, gid: 1000, etcGroup: baseGroup, etcPasswd: basePasswd }), false)
+  assert.equal(isSingleMemberPrivateGroup({ username: 'alice', uid: 1000, gid: 1000, etcGroup: '', etcPasswd: basePasswd }), false)
 })
