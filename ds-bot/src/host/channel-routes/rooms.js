@@ -4,11 +4,16 @@ export function roomRoutes(rt, ch) {
   return {
     'room-progress': {
       readOnly: true,
-      handler: ({ body }) => {
+      handler: async ({ body }) => {
         // Any part id of the group's own Session means the group itself.
         const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
+        const targetRoomId = room?.id ?? body.roomId
+        const hasProgress = room !== undefined && [...rt.roomProgress.values()].some(entry => entry.roomId === room.id)
+        if (hasProgress && typeof rt.ledger?.openAsync === 'function') {
+          await rt.ledger.openAsync(`group-${room.id}`)
+        }
         return [...rt.roomProgress.entries()]
-          .filter(([, entry]) => entry.roomId === (room?.id ?? body.roomId))
+          .filter(([, entry]) => entry.roomId === targetRoomId)
           .map(([callId, entry]) => ({
             callId,
             replies: rt.groupRows(entry.roomId, entry.from, undefined, entry.anchor),
@@ -23,6 +28,7 @@ export function roomRoutes(rt, ch) {
         await rt.load()
         const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
         if (room === undefined) throw ch.fail('Unknown group chat', 'bot/not-found')
+        if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(`group-${room.id}`)
         return rt.groupSearch(room.id, body.query, { before: body.before, offset: body.offset })
       },
     },
@@ -37,6 +43,7 @@ export function roomRoutes(rt, ch) {
         if (room === undefined || !Number.isInteger(from) || (to !== undefined && !Number.isInteger(to))) {
           return { rows: [], open: false, speaking: [] }
         }
+        if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(`group-${room.id}`)
         const rowsView = rt.groupRowsView(room.id, from, to, typeof body.anchor === 'string' ? body.anchor : undefined)
         // The newest call's rows grow while the group works; who is answering shows under them.
         const active = rowsView.open && rt.roomActive(room.id)
@@ -50,6 +57,8 @@ export function roomRoutes(rt, ch) {
       readOnly: true,
       handler: async ({ body }) => {
         await rt.load()
+        const room = rt.roomOf(body.sessionId) ?? rt.roomOf(rt.pastOwners.get(body.sessionId)?.roomId)
+        if (room !== undefined && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(`group-${room.id}`)
         return rt.groupRelayReplies(body.sessionId, body.preview)
       },
     },
