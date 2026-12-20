@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import { test } from 'node:test'
 import { app, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
@@ -54,19 +55,66 @@ test('the updater session goes through the bridge, answers its challenge, and fo
     res.end(req.url === '/latest.yml' ? LATEST : '')
   })
   const feedPort = await listen(feed)
-  // The OS proxy: it reaches the release host, which nothing else resolves.
+  // The OS proxy: PAC `SOCKS5` resolves the release host remotely (ATYP 0x03), since HTTP
+  // upstream proxies fail closed on local ENOTFOUND and nothing else resolves `.invalid`.
   const proxied = []
-  const osProxy = http.createServer((req, res) => {
-    proxied.push(req.url)
-    const target = new URL(req.url)
-    if (target.host !== FEED_HOST) { res.writeHead(502).end(); return }
-    http.get({ host: '127.0.0.1', port: feedPort, path: target.pathname }, (up) => {
-      res.writeHead(up.statusCode ?? 502, up.headers)
-      up.pipe(res)
-    }).once('error', () => res.writeHead(502).end())
+  const osProxySockets = new Set()
+  const osProxy = net.createServer((client) => {
+    osProxySockets.add(client)
+    client.once('close', () => osProxySockets.delete(client))
+    client.on('error', () => client.destroy())
+    let stage = 'greeting'
+    let buf = Buffer.alloc(0)
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      if (stage === 'greeting') {
+        if (buf.length < 2) return
+        const nmethods = buf[1]
+        if (buf.length < 2 + nmethods) return
+        buf = buf.subarray(2 + nmethods)
+        stage = 'request'
+        client.write(Buffer.from([0x05, 0x00]))
+      }
+      if (stage === 'request') {
+        if (buf.length < 4) return
+        const atyp = buf[3]
+        let host = ''
+        let portOff = 4
+        if (atyp === 0x03) {
+          if (buf.length < 5) return
+          const len = buf[4]
+          if (buf.length < 5 + len + 2) return
+          host = buf.subarray(5, 5 + len).toString('utf8')
+          portOff = 5 + len
+        } else {
+          client.end(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+          return
+        }
+        const port = buf.readUInt16BE(portOff)
+        const leftover = buf.subarray(portOff + 2)
+        stage = 'tunneled'
+        client.off('data', onData)
+        proxied.push(`${host}:${String(port)}`)
+        if (host !== FEED_HOST) {
+          client.end(Buffer.from([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+          return
+        }
+        const up = net.connect(feedPort, '127.0.0.1', () => {
+          client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]))
+          if (leftover.length) up.write(leftover)
+          client.pipe(up)
+          up.pipe(client)
+        })
+        osProxySockets.add(up)
+        up.once('close', () => osProxySockets.delete(up))
+        up.on('error', () => client.destroy())
+        client.on('close', () => up.destroy())
+      }
+    }
+    client.on('data', onData)
   })
   const osProxyPort = await listen(osProxy)
-  state.resolvedProxy = url => (url.includes(FEED_HOST) ? `PROXY 127.0.0.1:${String(osProxyPort)}` : 'DIRECT')
+  state.resolvedProxy = url => (url.includes(FEED_HOST) ? `SOCKS5 127.0.0.1:${String(osProxyPort)}` : 'DIRECT')
 
   try {
     await startApp()
@@ -92,7 +140,7 @@ test('the updater session goes through the bridge, answers its challenge, and fo
     const manifest = await throughProxy(bridgePort, `http://${FEED_HOST}/latest.yml`, answers[0])
     assert.equal(manifest.status, 200)
     assert.equal(manifest.body, LATEST)
-    assert.deepEqual(proxied, [`http://${FEED_HOST}/latest.yml`])
+    assert.deepEqual(proxied, [`${FEED_HOST}:80`])
     assert.deepEqual(feedHits, ['/latest.yml'])
 
     // A challenge from any other proxy or from an origin server (isProxy: false) is refused
@@ -122,6 +170,7 @@ test('the updater session goes through the bridge, answers its challenge, and fo
     assert.equal(again.status, 200)
     assert.equal(proxied.length, 2)
   } finally {
+    for (const socket of osProxySockets) socket.destroy()
     await Promise.all([closeServer(osProxy), closeServer(feed)])
   }
 })
