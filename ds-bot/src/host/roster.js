@@ -564,7 +564,15 @@ export function install(rt) {
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
   const deletingRooms = new Set()
   const botDeleteHooks = []
+  const botUpdateHooks = []
   const roomDeleteHooks = []
+  const notifyBotUpdate = async (bot, prev) => {
+    await Promise.allSettled([...botUpdateHooks].map(entry => (
+      Promise.resolve()
+        .then(() => entry.hook({ bot, prev }))
+        .catch(error => rt.warn('ds-bot: onBotUpdate hook failed for %s: %s', bot?.name ?? bot?.id, error?.message ?? error))
+    )))
+  }
   const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
@@ -1031,12 +1039,14 @@ export function install(rt) {
     } finally {
       permission?.dispose()
     }
+    const nameBefore = bot.name
+    const workDirBefore = bot.workDir
+    const roleBefore = bot.role
+    const instructionsBefore = bot.instructions
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
     }
-    const roleBefore = bot.role
-    const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
@@ -1112,6 +1122,9 @@ export function install(rt) {
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
+    if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
+      await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
+    }
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
@@ -1207,6 +1220,7 @@ export function install(rt) {
       else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) nextSec = sectionId
       else throw new Error('Unknown section')
     }
+    const wasHidden = entry.hidden === true
     const wasPinned = entry.pinned === true
     const prevSec = entry.sectionId ?? null
     if (typeof pinned === 'boolean') entry.pinned = pinned
@@ -1222,6 +1236,9 @@ export function install(rt) {
       placePinnedInSection(entry, currentSec)
     }
     await rt.save()
+    if (typeof hidden === 'boolean' && entry === rt.botOf(id) && wasHidden !== (entry.hidden === true)) {
+      notifyBotUpdate(entry, { name: entry.name, role: entry.role, instructions: entry.instructions, workDir: entry.workDir, hidden: wasHidden })
+    }
     return entry
   })
 
@@ -2369,6 +2386,17 @@ export function install(rt) {
         active = false
         const idx = botDeleteHooks.indexOf(entry)
         if (idx >= 0) botDeleteHooks.splice(idx, 1)
+      }
+    },
+    onBotUpdate: (hook) => {
+      const entry = { hook }
+      botUpdateHooks.push(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botUpdateHooks.indexOf(entry)
+        if (idx >= 0) botUpdateHooks.splice(idx, 1)
       }
     },
     onRoomDelete: (hook) => {
