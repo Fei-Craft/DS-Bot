@@ -3232,6 +3232,7 @@ export const ES = {
   "Quota is unavailable.": "La cuota no está disponible.",
   "Quota is not supported.": "No se admite la consulta de cuota.",
   "Quota unavailable": "Cuota no disponible",
+  "Refresh sidebar quotas automatically": "Actualizar automáticamente las cuotas de la barra lateral",
   "Last checked: {time}": "Última comprobación: {time}",
   "Refresh quota": "Actualizar cuota",
   "Could not check quota.": "No se pudo comprobar la cuota.",

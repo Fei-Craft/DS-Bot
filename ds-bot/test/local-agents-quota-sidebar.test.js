@@ -212,7 +212,7 @@ function makeRt(t, { profiles = [], publishLocalFeed } = {}) {
     warn() {},
     publishLocalFeed: publishLocalFeed ?? ((event, data) => localFeedEvents.push({ event, data })),
   }
-  return { rt, localFeedEvents }
+  return { rt, localFeedEvents, effects }
 }
 
 function installWithCodex(rt, { signedIn = true } = {}) {
@@ -389,6 +389,43 @@ test('sidebarWarm skips non-warmable routes without spawning probes and warms si
   assert.equal(answer.skipped['local-goose'].reason, 'no-capability')
 })
 
+test('sidebarWarm skips a profile removed while a preceding route is being probed', async (t) => {
+  const route = 'local-codex-cli@work'
+  const { rt } = makeRt(t, { profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }] })
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let agyChecks = 0
+  const agy = fakeAgy(t, 0.8)
+  installLocalAgents(rt, {
+    findExecutable: cmd => ({ agy, codex: join(rt.home, 'unused-codex') })[cmd],
+    probeVersion: async path => {
+      if (path === agy) {
+        if (++agyChecks === 2) {
+          started.resolve()
+          await release.promise
+        }
+        return { ok: true, version: 'agy 1.5.22' }
+      }
+      return { ok: true, version: 'codex-cli 0.120.0' }
+    },
+    probeSignIn: async () => true,
+    refreshSearchDirs: async () => {},
+  })
+  const batch = rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: ['local-antigravity', route] })
+  await started.promise
+  try {
+    await rt.localAgentsEndpoint('local-agent-profile-remove', { baseRoute: 'local-codex-cli', id: 'work' })
+  } finally {
+    release.resolve()
+  }
+  const result = await batch
+  assert.equal(result.quotas[route], undefined)
+  assert.equal(result.skipped[route]?.reason, 'no-capability')
+  assert.equal(result.skipped[route]?.view, null)
+  const snapshot = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [route] })
+  assert.equal(snapshot.quotas[route], null, 'the removed profile does not repopulate the cache')
+})
+
 test('sidebarWarm requires an explicit routes array and never probes signed-out routes', async (t) => {
   const { rt } = makeRt(t)
   installWithCodex(rt, { signedIn: false })
@@ -519,6 +556,31 @@ test('sidebarWarm cold start: unknown version and sign-in state resolve through 
   await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: ['local-codex-cli'] })
   assert.equal(versionProbes, 1, 'the version probe TTL suppresses repeated probing')
   assert.equal(signInProbes, 1, 'the sign-in TTL suppresses repeated probing')
+})
+
+test('sidebarWarm does not start a sign-in check after disposal during version probing', async (t) => {
+  const { rt, effects } = makeRt(t)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let signInProbes = 0
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => {
+      started.resolve()
+      await release.promise
+      return { ok: true, version: 'codex-cli 0.120.0' }
+    },
+    probeSignIn: async () => { signInProbes += 1; return true },
+    refreshSearchDirs: async () => {},
+  })
+  const route = 'local-codex-cli'
+  const warm = rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: [route] })
+  await started.promise
+  const stopping = effects.shift()()
+  release.resolve()
+  const [result] = await Promise.all([warm, stopping])
+  assert.equal(signInProbes, 0)
+  assert.equal(result.quotas[route], undefined)
 })
 
 test('sidebarWarm cold start with a signed-out CLI resolves the probe and stays skipped', async (t) => {

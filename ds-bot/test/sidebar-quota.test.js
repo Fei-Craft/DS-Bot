@@ -383,7 +383,7 @@ async function loadQuotaSidebar() {
 }
 
 function quotaBotProps(mainBotId, pref = 'open') {
-  const bot = { id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }
+  const bot = { id: 'writer', name: 'Writer', model: 'local-codex-cli/default', createdAt: 1 }
   return {
     useSidebarPref: pick => pick(pref),
     actions: Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
@@ -472,7 +472,7 @@ async function sidebarHarness(useEffectMock = () => {}) {
 }
 
 const sidebarBotProps = (pref, mainBotId = null) => {
-  const bot = { id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }
+  const bot = { id: 'writer', name: 'Writer', model: 'local-codex-cli/default', createdAt: 1 }
   return {
     useSidebarPref: pick => pick(pref),
     actions: Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
@@ -490,7 +490,7 @@ test('quota sync stays active in the rail layout and only stops when the column 
   api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
   const syncDepsOf = (pref, prefs) => {
     effects.length = 0
-    api.TeamSidebar({ ...sidebarBotProps(pref), useRoster: pick => pick({ bots: [{ id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }], rooms: [], agents: [], byId: {}, mainBotId: null, ready: true, exchangeTurns: {}, prefs }) })
+    api.TeamSidebar({ ...sidebarBotProps(pref), useRoster: pick => pick({ bots: [{ id: 'writer', name: 'Writer', model: 'local-codex-cli/default', createdAt: 1 }], rooms: [], agents: [], byId: {}, mainBotId: null, ready: true, exchangeTurns: {}, prefs }) })
     const sync = effects.find(entry => Array.isArray(entry.deps) && entry.deps.length === 3 && typeof entry.deps[1] === 'string' && entry.deps[1].startsWith('["local-'))
     return sync?.deps
   }
@@ -510,10 +510,12 @@ test('the sidebar quota sync effect keys on the route set, not on the bots array
     api.TeamSidebar({ ...sidebarBotProps('open'), useRoster: pick => pick({ bots, rooms: [], agents: [], byId: {}, mainBotId: null, ready: true, exchangeTurns: {} }) })
     return effects.find(entry => Array.isArray(entry.deps) && entry.deps.length === 3 && typeof entry.deps[1] === 'string' && entry.deps[1].startsWith('["local-'))?.deps
   }
-  const bot = { id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }
+  const bot = { id: 'writer', name: 'Writer', model: 'local-codex-cli@work/default', createdAt: 1 }
   const first = depsOf([bot])
+  assert.equal(first?.[1], '["local-codex-cli@work"]')
   assert.deepEqual(depsOf([{ ...bot }]), first, 'a new bots array with the same engines does not restart the sync')
-  const widened = depsOf([bot, { id: 'other', name: 'Other', engine: 'local-claude-code', createdAt: 2 }])
+  const widened = depsOf([bot, { id: 'other', name: 'Other', appliedModel: 'local-claude-code/default', createdAt: 2 }])
+  assert.equal(widened?.[1], '["local-claude-code","local-codex-cli@work"]')
   assert.notDeepEqual(widened, first, 'a different route set restarts the sync')
 })
 
@@ -657,7 +659,7 @@ test('a Bot that leaves a quota engine drops the stale quota label and regains i
   // reports again, so its last answer must not be spent on the row any more.
   const call = (type, props) => (type?.type ?? type)(props)
   hooks.reset()
-  const switched = call(row.type, { ...row.props, bot: { ...row.props.bot, engine: 'dsh' } })
+  const switched = call(row.type, { ...row.props, bot: { ...row.props.bot, model: 'cloud/default', engine: 'local-codex-cli' } })
   assert.equal(quotaWalk(switched, node => node.type?.name === 'SidebarQuotaBridge').length, 0, 'no quota bridge is left')
   assert.equal(switched.props.title, 'Writer', 'the native title comes back once no popover can open')
   assert.equal(String(switched.props['aria-label']).includes('5h 50%'), false, 'the stale reading leaves the aria label')

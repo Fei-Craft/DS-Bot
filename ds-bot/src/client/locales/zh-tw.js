@@ -107,6 +107,7 @@ const DICT_OVERRIDES = {
   "Quota disabled": "額度已停用",
   "Remaining quota unknown": "剩餘額度未知",
   "Quota exhausted": "額度已用盡",
+  "Refresh sidebar quotas automatically": "自動重新整理側邊欄額度",
   "{percent} remaining": "剩餘 {percent}",
   "Resets: {time}": "重設時間：{time}",
 }

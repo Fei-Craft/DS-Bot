@@ -3232,6 +3232,7 @@ export const KO = {
   "Quota is unavailable.": "현재 할당량을 확인할 수 없습니다.",
   "Quota is not supported.": "할당량 조회를 지원하지 않습니다.",
   "Quota unavailable": "할당량을 확인할 수 없습니다",
+  "Refresh sidebar quotas automatically": "사이드바 할당량 자동 새로고침",
   "Last checked: {time}": "마지막 확인: {time}",
   "Refresh quota": "할당량 새로 고침",
   "Could not check quota.": "할당량을 확인하지 못했습니다.",

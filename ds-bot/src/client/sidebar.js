@@ -27,6 +27,13 @@ import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
 import { isSidebarQuotaRoute } from './quota-model.js'
+import { botEngineOf, engineOfRef } from '../shared/agent-routes.js'
+
+const quotaRouteOfBot = (bot) => {
+  const ref = bot.model ?? bot.appliedModel
+  const route = ref == null ? botEngineOf(bot) : engineOfRef(ref)
+  return isSidebarQuotaRoute(route) ? route : null
+}
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -153,7 +160,7 @@ const sameBotRow = (a, b) => a.bot === b.bot
 
 const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id
-  const quotaRoute = isSidebarQuotaRoute(bot.engine) ? bot.engine : null
+  const quotaRoute = quotaRouteOfBot(bot)
   const quotaAnchorRef = useRef(null)
   const quotaTitleRef = useRef('')
   const quotaApi = useRef(QUOTA_API_EMPTY)
@@ -915,7 +922,7 @@ export function TeamSidebar(props) {
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
   const quotaRoutesKey = useMemo(
-    () => JSON.stringify([...new Set((roster.bots ?? []).map(bot => bot.engine).filter(isSidebarQuotaRoute))].sort()),
+    () => JSON.stringify([...new Set((roster.bots ?? []).map(quotaRouteOfBot).filter(route => route !== null))].sort()),
     [roster.bots],
   )
   // The rail renders quota popovers and aria summaries too, so quota sync must
@@ -1648,7 +1655,7 @@ export function TeamSidebar(props) {
       if (event.isPrimary === false || (typeof event.button === 'number' && event.button !== 0)) return
       const target = event.target
       const el = target?.nodeType === 1 ? target : target?.parentElement
-      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop')) return
+      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop,.bt-la-q-pop')) return
       actions.setLeftDrawer?.(false)
     }
     window.addEventListener('pointerdown', onDown)

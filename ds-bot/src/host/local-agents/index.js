@@ -248,7 +248,7 @@ export function install(rt, {
     return [...found.values()]
   }
   async function probeEntryVersion(entry, { force = false } = {}) {
-    if (entry === undefined) return
+    if (disposed || entry === undefined) return
     if (!force && entry.version !== undefined) return
     if (!force && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
     if (force || entry.versionProbe === undefined) {
@@ -291,7 +291,7 @@ export function install(rt, {
     await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force })))
   }
   async function probeProfileSignIn(profile, { force = false } = {}) {
-    if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return
+    if (disposed || ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return
     const route = profileRoute(profile.baseRoute, profile.id)
     const baseFound = found.get(profile.baseRoute)
     if (baseFound === undefined || !supportsProfiles(profile.baseRoute)) {
@@ -343,6 +343,7 @@ export function install(rt, {
   // One base CLI entry's sign-in check, isolated per engine. Also used singly by
   // the sidebar's controlled warm queue for one explicit route at a time.
   async function probeEntrySignIn(entry, { force = false } = {}) {
+    if (disposed) return
     if (entry === undefined) return
     const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
     if (check === undefined) {
@@ -1017,8 +1018,7 @@ export function install(rt, {
   // a signed-out CLI is wasted subprocess work. Antigravity's named profiles
   // carry no quota capability at all (`spec.quota` deleted in engines.js), so
   // they never resolve here and can never borrow the global account's reading.
-  const quotaRouteMeta = (route) => {
-    const target = resolveQuotaTarget(route)
+  const quotaRouteMeta = (route, target = resolveQuotaTarget(route)) => {
     if (target === null) return { exists: false, warmable: false, reason: 'no-capability' }
     const entry = found.get(target.baseRoute)
     if (entry === undefined || !registeredRoutes.has(route)) {
@@ -1039,6 +1039,13 @@ export function install(rt, {
     if (!versionKnown) return { exists: true, warmable: false, reason: 'unknown-version' }
     if (signedIn !== true) return { exists: true, warmable: false, reason: 'unknown-signin' }
     return { exists: true, warmable: true, reason: null }
+  }
+
+  const sidebarWarmMeta = (route, target) => {
+    if (disposed) return { exists: false, warmable: false, reason: 'unavailable' }
+    const info = quotaRouteMeta(route, target)
+    if (info.exists && adapter.hasRouteGate(route)) return { ...info, warmable: false, reason: 'gated' }
+    return info
   }
 
   const quotaEligibleRoutes = () => {
@@ -1131,18 +1138,20 @@ export function install(rt, {
           // probes keep their TTL/epoch guards, so a failing CLI costs at most one
           // attempt per TTL window and a concurrent settings probe is shared.
           for (const route of routes) {
-            let info = quotaRouteMeta(route)
+            if (disposed) break
+            let info = sidebarWarmMeta(route)
             if (!info.exists || (info.reason !== 'unknown-version' && info.reason !== 'unknown-signin')) continue
             const target = resolveQuotaTarget(route)
             if (target === null) continue
             const entry = found.get(target.baseRoute)
-            if (entry === undefined || disposed) continue
+            if (entry === undefined) continue
             // A fresh cold start is unknown on both checks: probe the version
             // first (the gate lists it first), then the sign-in state in the same
             // pass so one warm cycle fully resolves the route.
             if (info.reason === 'unknown-version') {
               await probeEntryVersion(entry)
-              info = quotaRouteMeta(route)
+              if (disposed) break
+              info = sidebarWarmMeta(route)
             }
             if (info.reason !== 'unknown-signin') continue
             if (target.isProfile) {
@@ -1153,41 +1162,32 @@ export function install(rt, {
               await probeEntrySignIn(entry)
             }
           }
-          const skipped = {}
-          const warmable = []
-          for (const route of routes) {
-            const info = quotaRouteMeta(route)
-            if (!info.exists) {
-              skipped[route] = { ...info, view: null }
-              continue
-            }
-            if (!info.warmable) {
-              skipped[route] = { ...info, view: quotaProbes.peek(route) }
-              continue
-            }
-            warmable.push(route)
-          }
-          const targetByRoute = new Map()
-          for (const route of warmable) {
-            const target = resolveQuotaTarget(route)
-            const entry = target === null ? undefined : found.get(target.baseRoute)
-            if (target !== null && entry !== undefined && !disposed) targetByRoute.set(route, { target, entry })
-          }
-          const quotas = await quotaProbes.readBatch(warmable.filter(route => targetByRoute.has(route)), {
+          const warmable = routes.filter(route => sidebarWarmMeta(route).warmable)
+          const probed = new Set()
+          await quotaProbes.readBatch(warmable, {
             probeFor: (route) => {
-              const pair = targetByRoute.get(route)
-              return pair === undefined ? undefined : probeForRoute(pair.target, pair.entry, { safe: true })
+              const target = resolveQuotaTarget(route)
+              const info = sidebarWarmMeta(route, target)
+              if (!info.warmable) return undefined
+              probed.add(route)
+              return probeForRoute(target, found.get(target.baseRoute), { safe: true })
             },
           })
-          for (const [route, view] of Object.entries(quotas)) {
+          const quotas = {}
+          const skipped = {}
+          const generations = {}
+          for (const route of routes) {
+            const info = sidebarWarmMeta(route)
+            const view = info.exists ? quotaProbes.peek(route) : null
+            generations[route] = quotaProbes.generationOf(route)
+            if (!info.warmable || !probed.has(route)) {
+              skipped[route] = { ...info, view }
+              continue
+            }
+            quotas[route] = view
             if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
           }
-          const warmQuotas = Object.fromEntries(warmable.map(route => [route, quotas[route] ?? quotaProbes.peek(route)]))
-          const generations = {}
-          for (const route of new Set([...Object.keys(warmQuotas), ...Object.keys(skipped)])) {
-            generations[route] = quotaProbes.generationOf(route)
-          }
-          return { quotas: warmQuotas, skipped, generations }
+          return { quotas, skipped, generations }
         }
         await scan()
         await Promise.all([probeVersions(), probeSignIns()])

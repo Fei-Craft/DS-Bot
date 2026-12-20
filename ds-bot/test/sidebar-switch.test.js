@@ -2221,7 +2221,7 @@ test('TeamSidebar desktop control: moving from mobile drawer layout to expanded 
 
 test('#3751 TeamSidebar floating drawer dismisses on primary pointerdown outside without misfiring on inside, triggers, portalled menus, secondary buttons, or compatibility mousedown', async () => {
   await withDom(
-    '<!doctype html><body><div class="bt-leftcol"><button class="inside-btn">Bot</button></div><button class="bt-title-toggle"><span class="ico"></span></button><button class="dsb-mobile-menu"><span class="ico"></span></button><div class="bt-menu bt-account-menu"><button class="acct-item">Settings</button></div><div class="bt-update-pop"><button class="upd-item">Update</button></div><div class="bt-sec-add-menu"><button class="sec-item">Group</button></div><div class="x_centerCol">chat body</div></body>',
+    '<!doctype html><body><div class="bt-leftcol"><button class="inside-btn">Bot</button></div><button class="bt-title-toggle"><span class="ico"></span></button><button class="dsb-mobile-menu"><span class="ico"></span></button><div class="bt-menu bt-account-menu"><button class="acct-item">Settings</button></div><div class="bt-update-pop"><button class="upd-item">Update</button></div><div class="bt-sec-add-menu"><button class="sec-item">Group</button></div><div class="bt-la-q-pop"><span class="quota-detail">Quota</span></div><div class="x_centerCol">chat body</div></body>',
     async ({ document, Event: DomEvent, MouseEvent: DomMouseEvent }) => {
       viewport.innerWidth = 600
       const prevElement = sandbox.Element
@@ -2286,6 +2286,8 @@ test('#3751 TeamSidebar floating drawer dismisses on primary pointerdown outside
         firePointerDown(document.querySelector('.bt-update-pop'))
         firePointerDown(document.querySelector('.upd-item'))
         firePointerDown(document.querySelector('.bt-sec-add-menu .sec-item'))
+        firePointerDown(document.querySelector('.bt-la-q-pop'))
+        firePointerDown(document.querySelector('.quota-detail').firstChild)
         assert.deepEqual(drawerCalls, [])
 
         // Secondary mouse buttons (right/middle click) and non-primary multi-touch pointers outside must not dismiss.

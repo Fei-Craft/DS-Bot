@@ -516,7 +516,11 @@ export function settingsPage(page, id, env) {
     case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', ...parts, resetFilterToken: env.resetShortcuts })
     case 'appearance': return h(AppearancePage, { roster, actions, run, ...parts, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh), openMoreColors: env.openMoreColors })
     case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
-    case 'local-agents': return h(LocalAgentsPage, { run, ...parts, readOnly })
+    case 'local-agents': return h(LocalAgentsPage, {
+      run, ...parts, readOnly, Switch,
+      autoQuota: roster?.prefs?.localAgentAutoQuota === true,
+      onAutoQuotaChange: value => run(actions.setPrefs({ localAgentAutoQuota: value })),
+    })
     // A preset opens the page afresh each time search offers it.
     case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id })
     // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.

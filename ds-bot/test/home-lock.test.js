@@ -219,6 +219,18 @@ function start(t, home) {
   return call
 }
 
+test('sidebar quota auto refresh is off by default and can be persisted and cleared', async (t) => {
+  const home = tempHome(t)
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const call = start(t, home)
+  assert.equal((await call('state', {})).value.prefs?.localAgentAutoQuota, undefined)
+  assert.equal((await call('set-prefs', { localAgentAutoQuota: true })).ok, true)
+  assert.equal((await call('state', {})).value.prefs.localAgentAutoQuota, true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).prefs.localAgentAutoQuota, true)
+  assert.equal((await call('set-prefs', { localAgentAutoQuota: false })).ok, true)
+  assert.equal((await call('state', {})).value.prefs?.localAgentAutoQuota, undefined)
+})
+
 test('while another dsh holds the team, the channel reads it, refuses changes, then takes over', async (t) => {
   const home = tempHome(t)
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))

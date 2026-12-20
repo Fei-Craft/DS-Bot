@@ -2966,6 +2966,7 @@ export const ZH = {
   "Quota is unavailable.": "额度暂不可用。",
   "Quota is not supported.": "不支持查询额度。",
   "Quota unavailable": "额度不可用",
+  "Refresh sidebar quotas automatically": "自动刷新侧边栏额度",
   "Last checked: {time}": "上次查询：{time}",
   "Refresh quota": "刷新额度",
   "Could not check quota.": "无法查询额度。",

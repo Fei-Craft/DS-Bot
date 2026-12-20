@@ -3022,6 +3022,7 @@ var init_zh = __esm({
       "Quota is unavailable.": "额度暂不可用。",
       "Quota is not supported.": "不支持查询额度。",
       "Quota unavailable": "额度不可用",
+      "Refresh sidebar quotas automatically": "自动刷新侧边栏额度",
       "Last checked: {time}": "上次查询：{time}",
       "Refresh quota": "刷新额度",
       "Could not check quota.": "无法查询额度。",
@@ -4314,6 +4315,7 @@ var init_zh_tw = __esm({
       "Quota disabled": "額度已停用",
       "Remaining quota unknown": "剩餘額度未知",
       "Quota exhausted": "額度已用盡",
+      "Refresh sidebar quotas automatically": "自動重新整理側邊欄額度",
       "{percent} remaining": "剩餘 {percent}",
       "Resets: {time}": "重設時間：{time}"
     };
@@ -7527,6 +7529,7 @@ var init_ja = __esm({
       "Quota is unavailable.": "利用枠は現在確認できません。",
       "Quota is not supported.": "利用枠の確認には対応していません。",
       "Quota unavailable": "利用枠を取得できません",
+      "Refresh sidebar quotas automatically": "サイドバーの利用枠を自動更新する",
       "Last checked: {time}": "最終確認：{time}",
       "Refresh quota": "利用枠を更新",
       "Could not check quota.": "利用枠を確認できませんでした。",
@@ -12252,6 +12255,7 @@ var init_ko = __esm({
       "Quota is unavailable.": "현재 할당량을 확인할 수 없습니다.",
       "Quota is not supported.": "할당량 조회를 지원하지 않습니다.",
       "Quota unavailable": "할당량을 확인할 수 없습니다",
+      "Refresh sidebar quotas automatically": "사이드바 할당량 자동 새로고침",
       "Last checked: {time}": "마지막 확인: {time}",
       "Refresh quota": "할당량 새로 고침",
       "Could not check quota.": "할당량을 확인하지 못했습니다.",
@@ -16978,6 +16982,7 @@ var init_es = __esm({
       "Quota is unavailable.": "La cuota no está disponible.",
       "Quota is not supported.": "No se admite la consulta de cuota.",
       "Quota unavailable": "Cuota no disponible",
+      "Refresh sidebar quotas automatically": "Actualizar automáticamente las cuotas de la barra lateral",
       "Last checked: {time}": "Última comprobación: {time}",
       "Refresh quota": "Actualizar cuota",
       "Could not check quota.": "No se pudo comprobar la cuota.",
@@ -21660,6 +21665,7 @@ var init_fr = __esm({
       "Quota is unavailable.": "Le quota est indisponible.",
       "Quota is not supported.": "La consultation du quota n’est pas prise en charge.",
       "Quota unavailable": "Quota indisponible",
+      "Refresh sidebar quotas automatically": "Actualiser automatiquement les quotas de la barre latérale",
       "Last checked: {time}": "Dernière vérification : {time}",
       "Refresh quota": "Actualiser le quota",
       "Could not check quota.": "Impossible de vérifier le quota.",
@@ -26385,6 +26391,7 @@ var init_de = __esm({
       "Quota is unavailable.": "Das Kontingent ist nicht verfügbar.",
       "Quota is not supported.": "Die Kontingentabfrage wird nicht unterstützt.",
       "Quota unavailable": "Kontingent nicht verfügbar",
+      "Refresh sidebar quotas automatically": "Seitenleistenkontingente automatisch aktualisieren",
       "Last checked: {time}": "Zuletzt geprüft: {time}",
       "Refresh quota": "Kontingent aktualisieren",
       "Could not check quota.": "Kontingent konnte nicht geprüft werden.",
@@ -86083,6 +86090,12 @@ init_diagnostics();
 init_diagnostics();
 init_overlay_hooks();
 init_quota_model();
+init_agent_routes();
+var quotaRouteOfBot = (bot) => {
+  const ref = bot.model ?? bot.appliedModel;
+  const route = ref == null ? botEngineOf(bot) : engineOfRef(ref);
+  return isSidebarQuotaRoute(route) ? route : null;
+};
 var MAX_COLLAPSE_RETRIES = 3;
 function useMarkedUnread(id, active, marked2, actions) {
   (0, import_react75.useEffect)(() => {
@@ -86165,7 +86178,7 @@ function SidebarQuotaBridge({ route, anchorRef, titleRef, variant, wide, apiRef,
 var sameBotRow = (a, b2) => a.bot === b2.bot && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useBotCompletions === b2.useBotCompletions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useActivity === b2.useActivity && a.useWork === b2.useWork && a.roster.mainBotId === b2.roster.mainBotId && a.roster.mainBotIds === b2.roster.mainBotIds && a.roster.byId === b2.roster.byId && a.roster.roomsById === b2.roster.roomsById && a.roster.exchangeTurns === b2.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b2.roster.botTails?.[b2.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b2.roster.secretRequests?.[b2.bot.id] && a.roster.inbox === b2.roster.inbox;
 var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id;
-  const quotaRoute = isSidebarQuotaRoute(bot.engine) ? bot.engine : null;
+  const quotaRoute = quotaRouteOfBot(bot);
   const quotaAnchorRef = (0, import_react75.useRef)(null);
   const quotaTitleRef = (0, import_react75.useRef)("");
   const quotaApi = (0, import_react75.useRef)(QUOTA_API_EMPTY);
@@ -86973,7 +86986,7 @@ function TeamSidebar(props) {
   const leaving = mode === "hidden" && heldMode !== null;
   const wideContent = shown !== "rail";
   const quotaRoutesKey = (0, import_react75.useMemo)(
-    () => JSON.stringify([...new Set((roster.bots ?? []).map((bot) => bot.engine).filter(isSidebarQuotaRoute))].sort()),
+    () => JSON.stringify([...new Set((roster.bots ?? []).map(quotaRouteOfBot).filter((route) => route !== null))].sort()),
     [roster.bots]
   );
   const quotaSyncOn = mode !== "hidden";
@@ -87657,7 +87670,7 @@ function TeamSidebar(props) {
       if (event.isPrimary === false || typeof event.button === "number" && event.button !== 0) return;
       const target = event.target;
       const el = target?.nodeType === 1 ? target : target?.parentElement;
-      if (typeof el?.closest === "function" && el.closest(".bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop")) return;
+      if (typeof el?.closest === "function" && el.closest(".bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop,.bt-la-q-pop")) return;
       actions.setLeftDrawer?.(false);
     };
     window.addEventListener("pointerdown", onDown);
@@ -96432,7 +96445,7 @@ function quotaEligibleRoutesOf(viewData) {
   }
   return routes;
 }
-function LocalAgentsPage({ run: run2, readOnly = false }) {
+function LocalAgentsPage({ run: run2, readOnly = false, Row: Row4, Switch: Switch2, autoQuota = false, onAutoQuotaChange }) {
   const [view, setView] = (0, import_react93.useState)(null);
   const [editing, setEditing] = (0, import_react93.useState)(null);
   const [armedRemove, setArmedRemove] = (0, import_react93.useState)(null);
@@ -96658,6 +96671,11 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       (0, import_react93.createElement)(
         "div",
         { className: "bt-set-card" },
+        Row4 && Switch2 && onAutoQuotaChange ? (0, import_react93.createElement)(
+          Row4,
+          { label: t("Refresh sidebar quotas automatically"), settingId: "local-agent-auto-quota" },
+          (0, import_react93.createElement)(Switch2, { label: t("Refresh sidebar quotas automatically"), on: autoQuota, disabled: readOnly, onChange: onAutoQuotaChange })
+        ) : null,
         accountsError ? (0, import_react93.createElement)(
           "div",
           { className: "bt-set-row" },
@@ -108333,7 +108351,14 @@ function settingsPage(page, id, env) {
     case "models":
       return (0, import_react110.createElement)(ProvidersPage, { actions, roster, Section: SettingSection });
     case "local-agents":
-      return (0, import_react110.createElement)(LocalAgentsPage, { run: run2, ...parts, readOnly });
+      return (0, import_react110.createElement)(LocalAgentsPage, {
+        run: run2,
+        ...parts,
+        readOnly,
+        Switch,
+        autoQuota: roster?.prefs?.localAgentAutoQuota === true,
+        onAutoQuotaChange: (value) => run2(actions.setPrefs({ localAgentAutoQuota: value }))
+      });
     // A preset opens the page afresh each time search offers it.
     case "bot-models":
       return (0, import_react110.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id });
