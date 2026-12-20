@@ -81,6 +81,29 @@ describe('process-start consolidation', () => {
       }),
       null,
     )
+    // Non-numeric output fails closed (undefined).
+    assert.equal(
+      processStartDefault('win32', 1234, {
+        winNative: () => WIN_NATIVE_UNAVAILABLE,
+        execFile: () => 'unexpected-output\r\n',
+      }),
+      undefined,
+    )
+    // Timeout (ETIMEDOUT) fails closed without retrying a second shell candidate.
+    let timeoutCalls = 0
+    assert.equal(
+      processStartDefault('win32', 1234, {
+        winNative: () => WIN_NATIVE_UNAVAILABLE,
+        execFile: () => {
+          timeoutCalls += 1
+          const err = new Error('timed out')
+          err.code = 'ETIMEDOUT'
+          throw err
+        },
+      }),
+      undefined,
+    )
+    assert.equal(timeoutCalls, 1)
   })
 })
 
