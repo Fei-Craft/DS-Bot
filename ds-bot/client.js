@@ -2644,6 +2644,25 @@ var init_zh = __esm({
       "Not authorized": "未授权",
       "Access granted": "已授权",
       "Disable package": "停用插件包",
+      "Permanently delete plugin data for all listed Bots": "永久删除所列 Bot 的插件数据",
+      "Current package": "当前插件包",
+      "Proposed package": "新插件包",
+      "Changed settings": "变更项",
+      "Matching components": "匹配的已移除组件",
+      "Affected Bots": "受影响的 Bot",
+      "Permissions to revoke": "将撤销的授权",
+      "Grant access again before using this plugin.": "再次使用此插件前需重新授权。",
+      "Bots with plugin data": "存有插件数据的 Bot",
+      "Deleted data cannot be restored.": "删除的数据无法恢复。",
+      "Plugin data will be kept.": "将保留插件数据。",
+      "Confirm {action}": "确认{action}",
+      "Cleanup pending": "数据待清理",
+      "Package uninstalled": "已卸载",
+      "Retry cleanup": "重试清理",
+      "Restore package": "恢复插件包",
+      "Update package": "更新插件包",
+      "Uninstall package": "卸载插件包",
+      "Removed component": "已移除组件",
       "Secret reference ID (optional)": "密钥引用 ID（可选）",
       "Secret field": "密钥字段",
       "Secret purpose": "密钥用途",
@@ -7122,6 +7141,25 @@ var init_ja = __esm({
       "Not authorized": "未承認",
       "Access granted": "許可済み",
       "Disable package": "パッケージを無効化",
+      "Permanently delete plugin data for all listed Bots": "一覧の全 Bot のプラグインデータを完全に削除",
+      "Current package": "現在のパッケージ",
+      "Proposed package": "新しいパッケージ",
+      "Changed settings": "変更項目",
+      "Matching components": "一致する削除済みコンポーネント",
+      "Affected Bots": "影響を受ける Bot",
+      "Permissions to revoke": "取り消される権限",
+      "Grant access again before using this plugin.": "利用する前に再度アクセスを許可してください。",
+      "Bots with plugin data": "プラグインデータがある Bot",
+      "Deleted data cannot be restored.": "削除したデータは復元できません。",
+      "Plugin data will be kept.": "プラグインデータは保持されます。",
+      "Confirm {action}": "「{action}」を確定",
+      "Cleanup pending": "クリーンアップ待ち",
+      "Package uninstalled": "アンインストール済み",
+      "Retry cleanup": "クリーンアップを再試行",
+      "Restore package": "パッケージを復元",
+      "Update package": "パッケージを更新",
+      "Uninstall package": "パッケージをアンインストール",
+      "Removed component": "削除済みコンポーネント",
       "Secret reference ID (optional)": "シークレット参照 ID（任意）",
       "Secret field": "シークレットのフィールド",
       "Secret purpose": "シークレットの用途",
@@ -11871,6 +11909,25 @@ var init_ko = __esm({
       "Not authorized": "권한 미부여",
       "Access granted": "승인됨",
       "Disable package": "패키지 비활성화",
+      "Permanently delete plugin data for all listed Bots": "목록에 있는 모든 Bot의 플러그인 데이터 영구 삭제",
+      "Current package": "현재 패키지",
+      "Proposed package": "새 패키지",
+      "Changed settings": "변경된 설정",
+      "Matching components": "일치하는 삭제된 구성 요소",
+      "Affected Bots": "영향받는 Bot",
+      "Permissions to revoke": "취소할 권한",
+      "Grant access again before using this plugin.": "사용하기 전에 이 플러그인에 다시 권한을 부여하세요.",
+      "Bots with plugin data": "플러그인 데이터가 있는 Bot",
+      "Deleted data cannot be restored.": "삭제된 데이터는 복원할 수 없습니다.",
+      "Plugin data will be kept.": "플러그인 데이터가 유지됩니다.",
+      "Confirm {action}": "{action} 확인",
+      "Cleanup pending": "정리 대기 중",
+      "Package uninstalled": "패키지 제거됨",
+      "Retry cleanup": "정리 다시 시도",
+      "Restore package": "패키지 복원",
+      "Update package": "패키지 업데이트",
+      "Uninstall package": "패키지 제거",
+      "Removed component": "삭제된 구성 요소",
       "Secret reference ID (optional)": "비밀 참조 ID(선택 사항)",
       "Secret field": "비밀 필드",
       "Secret purpose": "비밀 사용 목적",
@@ -16621,6 +16678,25 @@ var init_es = __esm({
       "Not authorized": "Sin autorización",
       "Access granted": "Acceso concedido",
       "Disable package": "Desactivar paquete",
+      "Permanently delete plugin data for all listed Bots": "Eliminar definitivamente los datos del complemento de todos los Bots indicados",
+      "Current package": "Paquete actual",
+      "Proposed package": "Paquete nuevo",
+      "Changed settings": "Ajustes modificados",
+      "Matching components": "Componentes eliminados coincidentes",
+      "Affected Bots": "Bots afectados",
+      "Permissions to revoke": "Permisos que se revocarán",
+      "Grant access again before using this plugin.": "Vuelve a conceder acceso antes de usar este complemento.",
+      "Bots with plugin data": "Bots con datos del complemento",
+      "Deleted data cannot be restored.": "Los datos eliminados no se podrán recuperar.",
+      "Plugin data will be kept.": "Se conservarán los datos del complemento.",
+      "Confirm {action}": "Confirmar «{action}»",
+      "Cleanup pending": "Limpieza pendiente",
+      "Package uninstalled": "Paquete desinstalado",
+      "Retry cleanup": "Reintentar limpieza",
+      "Restore package": "Restaurar paquete",
+      "Update package": "Actualizar paquete",
+      "Uninstall package": "Desinstalar paquete",
+      "Removed component": "Componente eliminado",
       "Secret reference ID (optional)": "ID de referencia del secreto (opcional)",
       "Secret field": "Campo del secreto",
       "Secret purpose": "Uso del secreto",
@@ -21327,6 +21403,25 @@ var init_fr = __esm({
       "Not authorized": "Non autorisé",
       "Access granted": "Accès accordé",
       "Disable package": "Désactiver le paquet",
+      "Permanently delete plugin data for all listed Bots": "Supprimer définitivement les données du plugin pour tous les Bots indiqués",
+      "Current package": "Paquet actuel",
+      "Proposed package": "Nouveau paquet",
+      "Changed settings": "Paramètres modifiés",
+      "Matching components": "Composants supprimés correspondants",
+      "Affected Bots": "Bots concernés",
+      "Permissions to revoke": "Autorisations à révoquer",
+      "Grant access again before using this plugin.": "Autorisez à nouveau l’accès avant d’utiliser ce plugin.",
+      "Bots with plugin data": "Bots avec des données du plugin",
+      "Deleted data cannot be restored.": "Les données supprimées seront irrécupérables.",
+      "Plugin data will be kept.": "Les données du plugin seront conservées.",
+      "Confirm {action}": "Confirmer « {action} »",
+      "Cleanup pending": "Nettoyage en attente",
+      "Package uninstalled": "Paquet désinstallé",
+      "Retry cleanup": "Réessayer le nettoyage",
+      "Restore package": "Restaurer le paquet",
+      "Update package": "Mettre à jour le paquet",
+      "Uninstall package": "Désinstaller le paquet",
+      "Removed component": "Composant supprimé",
       "Secret reference ID (optional)": "ID de référence du secret (facultatif)",
       "Secret field": "Champ du secret",
       "Secret purpose": "Usage du secret",
@@ -26076,6 +26171,25 @@ var init_de = __esm({
       "Not authorized": "Nicht autorisiert",
       "Access granted": "Zugriff gewährt",
       "Disable package": "Paket deaktivieren",
+      "Permanently delete plugin data for all listed Bots": "Plugin-Daten aller aufgeführten Bots endgültig löschen",
+      "Current package": "Aktuelles Paket",
+      "Proposed package": "Neues Paket",
+      "Changed settings": "Geänderte Einstellungen",
+      "Matching components": "Passende entfernte Komponenten",
+      "Affected Bots": "Betroffene Bots",
+      "Permissions to revoke": "Zu entziehende Berechtigungen",
+      "Grant access again before using this plugin.": "Vor der nächsten Nutzung dieses Plugins den Zugriff erneut gewähren.",
+      "Bots with plugin data": "Bots mit Plugin-Daten",
+      "Deleted data cannot be restored.": "Gelöschte Daten lassen sich nicht wiederherstellen.",
+      "Plugin data will be kept.": "Plugin-Daten bleiben erhalten.",
+      "Confirm {action}": "{action} bestätigen",
+      "Cleanup pending": "Bereinigung ausstehend",
+      "Package uninstalled": "Paket deinstalliert",
+      "Retry cleanup": "Bereinigung erneut versuchen",
+      "Restore package": "Paket wiederherstellen",
+      "Update package": "Paket aktualisieren",
+      "Uninstall package": "Paket deinstallieren",
+      "Removed component": "Entfernte Komponente",
       "Secret reference ID (optional)": "Secret-Referenz-ID (optional)",
       "Secret field": "Secret-Feld",
       "Secret purpose": "Verwendungszweck des Secrets",
@@ -41279,6 +41393,11 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     pluginsGrantManaged: (body) => after(call2("plugins-grant-managed", body)),
     pluginsRevokeManaged: (body) => after(call2("plugins-revoke-managed", body)),
     pluginsDisableManaged: (body) => after(call2("plugins-disable-managed", body)),
+    pluginsPreviewChangeManaged: (body) => call2("plugins-preview-change-managed", body),
+    pluginsUpdateManaged: (body) => after(call2("plugins-update-managed", body)),
+    pluginsUninstallManaged: (body) => after(call2("plugins-uninstall-managed", body)),
+    pluginsRestoreManaged: (body) => after(call2("plugins-restore-managed", body)),
+    pluginsRetryCleanupManaged: (body) => after(call2("plugins-retry-cleanup-managed", body)),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),
@@ -97234,14 +97353,94 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
     ]
   );
 }
+function ManagedChange({ preview, uninstall, label, busy, cancel, confirm, purgeData, setPurgeData }) {
+  const { before, after, changes, grants, dataBots, matches, bots } = preview;
+  const list = (title, items) => items.length > 0 && (0, import_react94.createElement)("div", null, (0, import_react94.createElement)("strong", null, title), " · ", items.join(", "));
+  const revision = (title, item) => item && (0, import_react94.createElement)(
+    "div",
+    null,
+    (0, import_react94.createElement)("strong", null, title),
+    " · ",
+    [item.name, item.version, item.fingerprint].filter(Boolean).join(" · "),
+    item.components.map((c) => (0, import_react94.createElement)(
+      "div",
+      { key: c.type + ":" + c.id },
+      [c.type, c.id, c.transport, c.program, c.target, ...c.dependencies].filter(Boolean).join(" · ")
+    )),
+    item.diagnostics.map((reason, i) => (0, import_react94.createElement)(StatusAlert, { key: i, error: pluginErrorText(reason) }))
+  );
+  const purgeLabel = t("Permanently delete plugin data for all listed Bots");
+  return (0, import_react94.createElement)(
+    "div",
+    null,
+    after && (0, import_react94.createElement)("code", { className: "bt-plg-code" }, after.sourceCandidate),
+    revision(t("Current package"), before),
+    revision(t("Proposed package"), after),
+    list(t("Changed settings"), changes),
+    list(t("Matching components"), matches),
+    list(t("Affected Bots"), bots),
+    list(t("Permissions to revoke"), grants.map((g) => [g.subject.id, g.component, g.operation, g.target, g.purpose].filter(Boolean).join(" · "))),
+    (0, import_react94.createElement)("div", null, t("Grant access again before using this plugin.")),
+    list(t("Bots with plugin data"), dataBots),
+    uninstall && dataBots.length > 0 && (0, import_react94.createElement)(
+      "div",
+      null,
+      purgeLabel,
+      (0, import_react94.createElement)(Switch, { label: purgeLabel, on: purgeData, disabled: busy, onChange: setPurgeData })
+    ),
+    (0, import_react94.createElement)(DeepViewActions, {
+      start: purgeData ? t("Deleted data cannot be restored.") : t("Plugin data will be kept."),
+      actions: [
+        { label: t("Cancel"), disabled: busy, onClick: cancel },
+        {
+          label: t("Confirm {action}", { action: label }),
+          variant: purgeData ? "danger" : "primary",
+          disabled: busy || !preview.token,
+          onClick: () => confirm(purgeData)
+        }
+      ]
+    })
+  );
+}
 function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update }) {
+  const [review, setReview] = (0, import_react94.useState)(null);
   const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation };
   const granted = pkg.components.some((component) => component.grants?.length);
-  const status = granted ? t("Access granted") : t("Not authorized");
+  const status = pkg.pendingCleanup ? t("Cleanup pending") : pkg.removed ? t("Package uninstalled") : granted ? t("Access granted") : t("Not authorized");
+  const changeAction = (change, label, apply2) => actions.pluginsPreviewChangeManaged && apply2 && {
+    label,
+    disabled: busy || review?.pending,
+    onClick: async () => {
+      setReview({ pending: true });
+      try {
+        const preview = await actions.pluginsPreviewChangeManaged({ ...source, change });
+        setReview({ change, label, apply: apply2, preview, purgeData: false });
+      } catch (error) {
+        setReview({ error: pluginErrorText(error.message) });
+      }
+    }
+  };
+  const controls2 = pkg.pendingCleanup ? [
+    actions.pluginsRetryCleanupManaged && {
+      label: t("Retry cleanup"),
+      disabled: busy,
+      onClick: () => update(actions.pluginsRetryCleanupManaged(source))
+    }
+  ] : pkg.removed ? [changeAction("restore-managed", t("Restore package"), actions.pluginsRestoreManaged)] : [
+    granted && actions.pluginsDisableManaged && {
+      label: t("Disable package"),
+      disabled: busy || review?.pending,
+      onClick: () => update(actions.pluginsDisableManaged(source))
+    },
+    changeAction("update-managed", t("Update package"), actions.pluginsUpdateManaged),
+    changeAction("uninstall-managed", t("Uninstall package"), actions.pluginsUninstallManaged)
+  ];
   return (0, import_react94.createElement)(
     Row4,
     { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(" · "), hint: pkg.sourceId },
-    pkg.components.map((component) => (0, import_react94.createElement)(
+    pkg.tombstones?.map((c) => (0, import_react94.createElement)("div", { key: c.key }, [t("Removed component"), c.type, c.id, c.shortName].join(" · "))),
+    pkg.dataBots?.length > 0 && !review?.preview && (0, import_react94.createElement)("div", null, t("Bots with plugin data"), " · ", pkg.dataBots.join(", ")),
+    !pkg.removed && !pkg.pendingCleanup && !review?.preview && pkg.components.map((component) => (0, import_react94.createElement)(
       "div",
       { key: component.key ?? component.type + ":" + component.id },
       [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
@@ -97252,15 +97451,26 @@ function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update 
         component,
         source,
         actions,
-        busy,
+        busy: busy || review?.pending,
         update,
         readOnly,
         disabled: Boolean(component.reason || component.conflict)
       }))
     )),
-    !readOnly && granted && actions.pluginsDisableManaged && (0, import_react94.createElement)(DeepViewActions, { actions: [
-      { label: t("Disable package"), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) }
-    ] })
+    review?.error && (0, import_react94.createElement)(StatusAlert, { error: review.error }),
+    !readOnly && (review?.preview ? (0, import_react94.createElement)(ManagedChange, {
+      preview: review.preview,
+      label: review.label,
+      uninstall: review.change === "uninstall-managed",
+      busy,
+      purgeData: review.purgeData,
+      setPurgeData: (purgeData) => setReview({ ...review, purgeData }),
+      cancel: () => setReview(null),
+      confirm: (purgeData) => {
+        setReview(null);
+        return update(review.apply({ ...source, token: review.preview.token, purgeData }));
+      }
+    }) : (0, import_react94.createElement)(DeepViewActions, { actions: controls2, start: review?.pending && t("Loading…") }))
   );
 }
 function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
@@ -97732,6 +97942,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (!aliveRef.current || seq !== seqRef.current) throw failure;
       const handled = onError?.(failure) === true;
       if (!handled) setError(hostText(failure?.message ?? String(failure)));
+      if (id === "managed") return load(false, { keepError: true }).then(() => {
+        throw failure;
+      });
       throw failure;
     }).finally(() => {
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);

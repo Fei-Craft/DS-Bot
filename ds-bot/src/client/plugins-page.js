@@ -540,20 +540,81 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   ])
 }
 
+function ManagedChange({ preview, uninstall, label, busy, cancel, confirm, purgeData, setPurgeData }) {
+  const { before, after, changes, grants, dataBots, matches, bots } = preview
+  const list = (title, items) => items.length > 0 && h('div', null, h('strong', null, title), ' · ', items.join(', '))
+  const revision = (title, item) => item && h('div', null,
+    h('strong', null, title), ' · ', [item.name, item.version, item.fingerprint].filter(Boolean).join(' · '),
+    item.components.map(c => h('div', { key: c.type + ':' + c.id },
+      [c.type, c.id, c.transport, c.program, c.target, ...c.dependencies].filter(Boolean).join(' · '))),
+    item.diagnostics.map((reason, i) => h(StatusAlert, { key: i, error: pluginErrorText(reason) })))
+  const purgeLabel = t('Permanently delete plugin data for all listed Bots')
+  return h('div', null,
+    after && h('code', { className: 'bt-plg-code' }, after.sourceCandidate),
+    revision(t('Current package'), before), revision(t('Proposed package'), after),
+    list(t('Changed settings'), changes), list(t('Matching components'), matches),
+    list(t('Affected Bots'), bots),
+    list(t('Permissions to revoke'), grants.map(g => [g.subject.id, g.component, g.operation, g.target, g.purpose].filter(Boolean).join(' · '))),
+    h('div', null, t('Grant access again before using this plugin.')),
+    list(t('Bots with plugin data'), dataBots),
+    uninstall && dataBots.length > 0 && h('div', null, purgeLabel,
+      h(Switch, { label: purgeLabel, on: purgeData, disabled: busy, onChange: setPurgeData })),
+    h(DeepViewActions, {
+      start: purgeData ? t('Deleted data cannot be restored.') : t('Plugin data will be kept.'),
+      actions: [
+        { label: t('Cancel'), disabled: busy, onClick: cancel },
+        { label: t('Confirm {action}', { action: label }), variant: purgeData ? 'danger' : 'primary',
+          disabled: busy || !preview.token, onClick: () => confirm(purgeData) },
+      ],
+    }))
+}
+
 function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update }) {
+  const [review, setReview] = useState(null)
   const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
   const granted = pkg.components.some(component => component.grants?.length)
-  const status = granted ? t('Access granted') : t('Not authorized')
+  const status = pkg.pendingCleanup ? t('Cleanup pending') : pkg.removed ? t('Package uninstalled')
+    : granted ? t('Access granted') : t('Not authorized')
+  const changeAction = (change, label, apply) => actions.pluginsPreviewChangeManaged && apply && {
+    label, disabled: busy || review?.pending,
+    onClick: async () => {
+      setReview({ pending: true })
+      try {
+        const preview = await actions.pluginsPreviewChangeManaged({ ...source, change })
+        setReview({ change, label, apply, preview, purgeData: false })
+      } catch (error) {
+        setReview({ error: pluginErrorText(error.message) })
+      }
+    },
+  }
+  const controls = pkg.pendingCleanup ? [
+    actions.pluginsRetryCleanupManaged && { label: t('Retry cleanup'), disabled: busy,
+      onClick: () => update(actions.pluginsRetryCleanupManaged(source)) },
+  ] : pkg.removed ? [changeAction('restore-managed', t('Restore package'), actions.pluginsRestoreManaged)] : [
+    granted && actions.pluginsDisableManaged && { label: t('Disable package'), disabled: busy || review?.pending,
+      onClick: () => update(actions.pluginsDisableManaged(source)) },
+    changeAction('update-managed', t('Update package'), actions.pluginsUpdateManaged),
+    changeAction('uninstall-managed', t('Uninstall package'), actions.pluginsUninstallManaged),
+  ]
   return h(Row, { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(' · '), hint: pkg.sourceId },
-    pkg.components.map(component => h('div', { key: component.key ?? component.type + ':' + component.id },
+    pkg.tombstones?.map(c => h('div', { key: c.key }, [t('Removed component'), c.type, c.id, c.shortName].join(' · '))),
+    pkg.dataBots?.length > 0 && !review?.preview && h('div', null, t('Bots with plugin data'), ' · ', pkg.dataBots.join(', ')),
+    !pkg.removed && !pkg.pendingCleanup && !review?.preview && pkg.components.map(component => h('div', { key: component.key ?? component.type + ':' + component.id },
       [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
       [component.conflict, component.reason].filter(Boolean).map(reason => h(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
       component.key && bots.map(bot => h(ManagedAccess, {
-        key: bot.id, bot, component, source, actions, busy, update, readOnly, disabled: Boolean(component.reason || component.conflict),
+        key: bot.id, bot, component, source, actions, busy: busy || review?.pending, update, readOnly, disabled: Boolean(component.reason || component.conflict),
       })))),
-    !readOnly && granted && actions.pluginsDisableManaged && h(DeepViewActions, { actions: [
-      { label: t('Disable package'), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) },
-    ] }))
+    review?.error && h(StatusAlert, { error: review.error }),
+    !readOnly && (review?.preview ? h(ManagedChange, {
+      preview: review.preview, label: review.label, uninstall: review.change === 'uninstall-managed', busy,
+      purgeData: review.purgeData, setPurgeData: purgeData => setReview({ ...review, purgeData }),
+      cancel: () => setReview(null),
+      confirm: purgeData => {
+        setReview(null)
+        return update(review.apply({ ...source, token: review.preview.token, purgeData }))
+      },
+    }) : h(DeepViewActions, { actions: controls, start: review?.pending && t('Loading…') })))
 }
 
 function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
@@ -915,6 +976,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         if (!aliveRef.current || seq !== seqRef.current) throw failure
         const handled = onError?.(failure) === true
         if (!handled) setError(hostText(failure?.message ?? String(failure)))
+        if (id === 'managed') return load(false, { keepError: true }).then(() => { throw failure })
         throw failure
       })
       .finally(() => {

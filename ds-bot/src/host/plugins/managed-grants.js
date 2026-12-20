@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto'
+import { dataName } from './managed-storage.js'
 import { existsSync } from 'node:fs'
 import { mkdir, realpath, rmdir } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
+import { reviewManagedChange } from './managed-review.js'
 import { describeManagedMcp } from './managed-mcp.js'
 
 function refuse(message = 'Managed plugin authorization unavailable') {
@@ -24,6 +25,8 @@ export function createManagedGrants(rt, managedStore, kills) {
   const listeners = new Set()
   const pending = new Map()
   const granting = new Map()
+  const reviews = new Map()
+  const changing = new Set()
   let records = []
   // Teams without managed installs need no extra disk wait during Agent startup.
   let initialized = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
@@ -39,9 +42,12 @@ export function createManagedGrants(rt, managedStore, kills) {
   async function readRecords() {
     const before = epoch
     try {
-      const [next] = await Promise.all([store.list(), kills.load()])
+      await kills.load()
+      const next = !initialized && store.resume && rt.readOnly() === undefined
+        ? await managedStore(rt.teamWriteLease()).resume(terminated) : await store.list()
       if (before === epoch) {
-        records = next
+        records = next.map(item => changing.has(item.sourceId)
+          ? records.find(r => r.sourceId === item.sourceId) ?? item : item)
         initialized = true
       }
       return records
@@ -61,18 +67,21 @@ export function createManagedGrants(rt, managedStore, kills) {
   function enabled(record, key, botId) {
     const live = records.find(r => r.sourceId === record.sourceId)
     const denial = pending.get(record.sourceId)
-    return !stopped && rt.readOnly() === undefined && !!rt.botOf(botId) && !!live &&
+    return !stopped && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
+      rt.readOnly() === undefined && !!rt.botOf(botId) &&
       live.generation === record.generation && live.fingerprint === record.fingerprint && !terminated(live) &&
       !denial?.blocks(key, botId) && live.grants.some(g => matches(g, key, botId))
   }
 
   function dataDirectory(record, botId) {
-    const name = createHash('sha256').update(JSON.stringify([record.sourceId, botId])).digest('hex')
+    const name = dataName(record, botId)
     return resolve(rt.home, 'managed-plugins', 'data', name)
   }
 
-  function notify(sourceId) {
-    return Promise.all([...listeners].map(async fn => fn(sourceId)))
+  async function notify(sourceId) {
+    const results = await Promise.allSettled([...listeners].map(async fn => fn(sourceId)))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason ?? new Error('Managed cleanup failed')
   }
 
   function view() {
@@ -86,10 +95,12 @@ export function createManagedGrants(rt, managedStore, kills) {
           if (!byBot.has(botId)) byBot.set(botId, { botId, operations: [] })
           byBot.get(botId).operations.push(grant.operation)
         }
-        const reason = terminated(record) ? 'terminated' : conflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
+        const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : conflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
         return { key, type, id, shortName, conflict, grants: [...byBot.values()], ...(reason && { reason }) }
       })
-      return { sourceId, packageId, version, fingerprint, generation, components }
+      return { sourceId, packageId, version, fingerprint, generation, components,
+        removed: !!record.removed, pendingCleanup: !!(record.pendingCleanup || record.transition),
+        tombstones: record.tombstones ?? [], dataBots: record.dataBots ?? [] }
     })
   }
 
@@ -171,11 +182,61 @@ export function createManagedGrants(rt, managedStore, kills) {
     return { managed: view() }
   }
 
-  async function endpoint(action, body) {
-    const { sourceId, expectedGeneration, component, botId, binding, operations, target } = structuredClone(body)
+  async function change(action, body, record, lease, signal) {
+    const { sourceId, generation, sourcePath } = record
+    if (granting.has(sourceId) || pending.has(sourceId)) refuse()
+    if (action === 'preview-change-managed') {
+      if (record.pendingCleanup || record.transition) refuse()
+      const result = await reviewManagedChange(rt, record, body.change, terminated, signal)
+      if (stopped || granting.has(sourceId) || pending.has(sourceId)) refuse()
+      reviews.set(sourceId, { action: body.change, generation, token: result.token, fingerprint: result.after?.fingerprint })
+      return result
+    }
+    const review = reviews.get(sourceId)
+    if (action === 'retry-cleanup-managed' ? !(record.pendingCleanup || record.transition) :
+      !review || review.action !== action || review.generation !== generation || review.token !== body.token) refuse()
+    reviews.delete(sourceId)
+    // Reuse the grant writer barrier so a concurrent denial takes the final disk generation.
+    const writing = Promise.withResolvers()
+    granting.set(sourceId, writing)
+    changing.add(sourceId)
+    const cleanup = notify(sourceId).then(() => null, error => error)
+    let next
+    try {
+      next = await managedStore(lease).change({ action, sourceId, path: sourcePath, expectedGeneration: generation,
+        fingerprint: review?.fingerprint, purgeData: action === 'uninstall-managed' && body.purgeData === true,
+        terminated, denied: grant => {
+          const denial = pending.get(sourceId)
+          return stopped || !!denial?.blocks(grant?.component, grant?.subject.id)
+        },
+        async stop() {
+          const error = await cleanup
+          if (error) throw error
+        } }, signal)
+    } catch (error) {
+      if (error.code === 'ELOCKLOST' || signal?.aborted) throw error
+      refuse('Managed plugin change failed. Review the current installation before retrying.')
+    } finally {
+      await cleanup
+      if (!next) next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
+      epoch++
+      records = records.map(r => r.sourceId === sourceId ? next ?? { ...r, grants: [], pendingCleanup: true } : r)
+      changing.delete(sourceId)
+      granting.delete(sourceId)
+      writing.resolve(next ?? record)
+      if (!pending.has(sourceId)) await notify(sourceId)
+    }
+    return { managed: view() }
+  }
+
+  async function endpoint(action, body, signal) {
+    body = structuredClone(body)
+    const { sourceId, expectedGeneration, component, botId, binding, operations, target } = body
+    const lifecycle = ['preview-change-managed', 'update-managed', 'restore-managed', 'uninstall-managed',
+      'retry-cleanup-managed'].includes(action)
     const disable = action === 'disable-managed'
     const revoke = action === 'revoke-managed'
-    if (!disable && (typeof botId !== 'string' || !botId.trim())) refuse()
+    if (!lifecycle && !disable && (typeof botId !== 'string' || !botId.trim())) refuse()
     if (!records.some(r => r.sourceId === sourceId)) {
       await rt.load()
       await refresh()
@@ -188,9 +249,11 @@ export function createManagedGrants(rt, managedStore, kills) {
       refuse('Stale or pending managed plugin change')
     }
     const item = record.components.find(c => c.key === component)
-    if (!disable && !item) refuse()
+    if (!lifecycle && !disable && !item) refuse()
     const lease = rt.teamWriteLease()
     rt.assertTeamWriteLease(lease, 'managed plugin authorization')
+    if (lifecycle) return change(action, body, record, lease, signal)
+    if (!disable && !revoke && (changing.has(sourceId) || record.pendingCleanup || record.transition || record.removed)) refuse()
     const generation = nextPluginGeneration(record.generation)
     const retained = current => disable ? [] : current.grants.filter(g => !matches(g, component, botId))
       .map(g => ({ ...g, generation: nextPluginGeneration(current.generation) }))
@@ -208,6 +271,14 @@ export function createManagedGrants(rt, managedStore, kills) {
       denial.cleanup = failed ? Promise.all([failed.cleanup, cleanup]).then(([prior, next]) => prior ?? next) : cleanup
       const writing = granting.get(sourceId)
       const current = writing ? await writing.promise : record
+      if (current.removed || current.pendingCleanup || current.transition ||
+        (writing && current.generation !== record.generation && !current.grants.some(g => denial.blocks(g.component, g.subject.id)))) {
+        const error = await denial.cleanup
+        pending.delete(sourceId)
+        await notify(sourceId)
+        if (error) throw error
+        return { managed: view() }
+      }
       denial.directories = new Set(current.grants.filter(g => g.operation === 'connect' &&
         denial.blocks(g.component, g.subject.id)).map(g => g.subject.id))
       return commit({ sourceId, expectedGeneration: current.generation, grants: retained(current) }, lease, denial)
@@ -246,7 +317,7 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   const managed = { store, records: () => records, refresh, terminated, enabled, dataDirectory,
     ready: () => initialized ? undefined : refresh().catch(() => {}),
-    pending: sourceId => pending.has(sourceId),
+    pending: sourceId => pending.has(sourceId) || changing.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
   return { managed, endpoint, view, notify, dispose }
 }

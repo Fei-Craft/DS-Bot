@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
+import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
+
+const current = record => ({ sourceId: record.sourceId, expectedGeneration: record.generation })
+const change = (record, action, options) => ({ ...current(record), action, stop: async () => {},
+  denied: () => false, terminated: () => false, ...options })
+
+async function fixture(t) {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-storage-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'managed')
+  const open = options => createManagedInstallStore({ root, assertWritable() {}, ...options })
+  const store = open()
+  async function candidate(version, folder = 'source') {
+    const path = join(home, folder)
+    await mkdir(path, { recursive: true })
+    const schema = 'https://agent-plugins.org/schemas/1.0.0/'
+    await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit', version }))
+    await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+      mcpServers: { review: { type: 'stdio', command: 'example' } } }))
+    return { path, fingerprint: (await previewPluginDirectory(path)).fingerprint }
+  }
+  const first = await store.install(await candidate('1'))
+  const key = first.components[0].key
+  const grants = ['alice', 'bob'].map(id => ({ subject: { kind: 'bot', id }, component: key, revision: first.fingerprint,
+    operation: 'connect', target: 'example', purpose: 'review', generation: first.generation + 1 }))
+  const record = await store.setGrants({ ...current(first), grants })
+  const data = join(root, 'data', createHash('sha256').update(JSON.stringify([first.sourceId, 'alice'])).digest('hex'))
+  await mkdir(data, { recursive: true })
+  await writeFile(join(data, 'history'), 'saved')
+  return { root, store, open, candidate, key, record, data }
+}
+
+test('stop can resolve a component while the durable transition denies mounts and stale writers', async t => {
+  const { root, store, open, candidate, key, record } = await fixture(t)
+  const input = await candidate('2')
+  const result = await store.change(change(record, 'update-managed', { ...input, async stop() {
+    const [offline] = await open().list()
+    assert.deepEqual(offline.grants, [])
+    assert.ok(offline.generation > record.generation)
+    assert.equal(await open().resolveComponent(key), null)
+  } }))
+  assert.equal(result.version, '2')
+  assert.deepEqual(result.grants, [])
+  await assert.rejects(store.setGrants({ ...current(record), grants: [] }), /Stale/)
+  await rm(input.path, { recursive: true })
+  assert.deepEqual(await open().resume(() => false), [result])
+  assert.equal((await store.resolveComponent(key)).revision, input.fingerprint)
+  assert.deepEqual((await readdir(root)).filter(n => n.startsWith('snapshot-')), [result.snapshot])
+})
+
+test('failed update rechecks the old snapshot and filters concurrent denials per Bot', async t => {
+  const { open, candidate, record, store } = await fixture(t)
+  const failing = open({ occupied() { throw new Error('registry unavailable') } })
+  await assert.rejects(failing.change(change(record, 'update-managed', { ...await candidate('2'),
+    denied: grant => grant?.subject.id === 'alice' })), /registry unavailable/)
+  const [prior] = await store.recover()
+  assert.equal(prior.snapshot, record.snapshot)
+  assert.ok(prior.generation > record.generation)
+  assert.deepEqual(prior.grants, [{ ...record.grants[1], generation: prior.generation }])
+  await assert.rejects(failing.change(change(prior, 'update-managed', { ...await candidate('3'), terminated: () => true })))
+  assert.deepEqual((await store.list())[0].grants, [])
+})
+
+test('failed stop stays disabled until retry and never restores grants', async t => {
+  const { store, record, key } = await fixture(t)
+  await assert.rejects(store.change(change(record, 'uninstall-managed', { async stop() { throw new Error('busy') } })), /busy/)
+  const [pending] = await store.list()
+  assert.ok(pending.pendingCleanup)
+  assert.equal(await store.resolveComponent(key), null)
+  const cleaned = await store.change(change(pending, 'retry-cleanup-managed'))
+  assert.ok(!cleaned.pendingCleanup)
+  assert.deepEqual(cleaned.grants, [])
+})
+
+test('tombstones reserve references, preserve data by default and release old snapshot ownership', async t => {
+  const { store, root, candidate, record, data, key } = await fixture(t)
+  const removed = await store.change(change(record, 'uninstall-managed'))
+  assert.equal(removed.removed, true)
+  assert.equal(await store.resolveComponent(key), null)
+  assert.deepEqual(removed.tombstones, record.components)
+  assert.equal(await readFile(join(data, 'history'), 'utf8'), 'saved')
+  const reused = join(root, record.snapshot)
+  await mkdir(reused)
+  await writeFile(join(reused, 'other'), 'untouched')
+  const other = await candidate('1', 'other')
+  await assert.rejects(store.change(change(removed, 'restore-managed', other)))
+  const [offline] = await store.list()
+  const restored = await store.change(change(offline, 'restore-managed', await candidate('1')))
+  assert.deepEqual(restored.components, record.components)
+  assert.deepEqual(restored.grants, [])
+  assert.equal(await readFile(join(reused, 'other'), 'utf8'), 'untouched')
+  await store.change(change(restored, 'uninstall-managed', { purgeData: true }))
+  await assert.rejects(readdir(data), { code: 'ENOENT' })
+})
+
+for (const interrupted of [true, false]) {
+  test((interrupted ? 'offline resume' : 'cleanup retry') + ' discards staged files and data copies together', async t => {
+    const { root, open, candidate, record, store, data } = await fixture(t)
+    let blocked = false
+    const failing = open({
+      occupied() {
+        blocked = true
+        throw new Error('registry unavailable')
+      },
+      assertWritable() {
+        if (!blocked) return
+        blocked = interrupted
+        throw new Error('lost lease')
+      },
+    })
+    const input = await candidate('2')
+    await assert.rejects(failing.change(change(record, 'update-managed', input)))
+    await rm(input.path, { recursive: true })
+    assert.ok((await readdir(root)).some(name => name.endsWith('-data')))
+    const [pending] = await store.list()
+    assert.deepEqual(pending.grants, [])
+    if (interrupted) await open().resume(() => false)
+    else await store.change(change(pending, 'retry-cleanup-managed'))
+    const [recovered] = await open().recover()
+    assert.deepEqual(recovered.grants, [])
+    assert.equal(recovered.snapshot, record.snapshot)
+    assert.ok(!recovered.pendingCleanup)
+    assert.deepEqual((await readdir(root)).filter(n => n.startsWith('snapshot-')), [record.snapshot])
+    assert.equal(await readFile(join(data, 'history'), 'utf8'), 'saved')
+  })
+}
+
+test('a legacy F record finds revoked Bot data but never claims a sibling installation', async t => {
+  const { root, open, record, data } = await fixture(t)
+  delete record.dataBots
+  record.grants = []
+  await writeFile(join(root, 'index.json'), JSON.stringify({ format: 1, records: [record] }))
+  const other = join(root, 'data', 'unrelated')
+  await mkdir(other)
+  const store = open({ botIds: () => ['alice', 'bob'] })
+  const [legacy] = await store.list()
+  assert.deepEqual(legacy.dataBots, ['alice'])
+  await store.change(change(legacy, 'uninstall-managed', { purgeData: true }))
+  await assert.rejects(readdir(data), { code: 'ENOENT' })
+  assert.deepEqual(await readdir(other), [])
+})
+
+test('runtime data can exceed the package file limit without invalidating a switch', async t => {
+  const { store, record, candidate, data } = await fixture(t)
+  const bytes = Buffer.alloc(8 * 1024 * 1024 + 1, 42)
+  await writeFile(join(data, 'large'), bytes)
+  const next = await store.change(change(record, 'update-managed', await candidate('2')))
+  assert.equal(next.version, '2')
+  assert.deepEqual(await readFile(join(data, 'large')), bytes)
+})

@@ -218,6 +218,62 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
 })
 
+test('managed changes review local differences and bind each confirmation to its generation and token', async () => {
+  const requests = []
+  const pkg = { sourceId: 'notes', packageId: 'Notes', components: [], dataBots: ['writer'] }
+  const revision = { name: 'Notes', sourceCandidate: '/private-snapshot', fingerprint: 'old', components: [], diagnostics: [] }
+  const removed = { removed: true, tombstones: [{ type: 'skill', id: 'notes', key: 'local.notes', shortName: 'notes-2' }] }
+  const result = (generation, extra) => ({ managed: [{ ...pkg, generation, ...extra }] })
+  const apply = (name, generation, extra) => async body => {
+    requests.push([name, body])
+    return result(generation, extra)
+  }
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], ...result(1) }, actions: {
+    pluginsPreviewChangeManaged: async body => {
+      requests.push(['preview', body])
+      return {
+        before: body.change === 'restore-managed' ? null : revision,
+        after: body.change === 'uninstall-managed' ? null : { ...revision, sourceCandidate: '/local', fingerprint: 'new' },
+        changes: ['demo · args[0], env.NAME, cwd'], matches: ['notes-2'], bots: ['chief'], dataBots: ['writer'],
+        grants: [{ subject: { id: 'chief' }, operation: 'connect', component: 'demo', target: 'notes.example', purpose: 'lookup' }],
+        token: 'review-' + body.expectedGeneration,
+      }
+    },
+    pluginsUpdateManaged: apply('update', 2),
+    pluginsUninstallManaged: apply('uninstall', 3, { ...removed, pendingCleanup: true }),
+    pluginsRetryCleanupManaged: apply('retry', 4, removed),
+    pluginsRestoreManaged: apply('restore', 5),
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  const click = label => button(label).props.onClick()
+  draw()
+  await flush()
+  click('1 installed')
+  await click('Update package')
+  assert.match(textOf(draw()), /local.*old.*new.*args\[0\].*env.NAME.*notes-2.*chief.*demo.*connect.*notes.example.*lookup.*Grant access again.*writer/)
+  assert.doesNotMatch(textOf(draw()), /private-snapshot|review-1/)
+  click('Cancel')
+  assert.deepEqual(requests, [['preview', { sourceId: 'notes', expectedGeneration: 1, change: 'update-managed' }]])
+  await click('Update package')
+  await click('Confirm Update package')
+  assert.deepEqual(requests.at(-1), ['update', { sourceId: 'notes', expectedGeneration: 1, token: 'review-1', purgeData: false }])
+  await click('Uninstall package')
+  assert.match(textOf(draw()), /Plugin data will be kept/)
+  const toggle = findAll(draw(), n => n.props?.role === 'switch')[0]
+  assert.equal(toggle.props['aria-checked'], false)
+  toggle.props.onClick()
+  assert.match(textOf(draw()), /Deleted data cannot be restored/)
+  await click('Confirm Uninstall package')
+  assert.deepEqual(requests.at(-1), ['uninstall', { sourceId: 'notes', expectedGeneration: 2, token: 'review-2', purgeData: true }])
+  assert.equal(button('Restore package'), undefined)
+  await click('Retry cleanup')
+  assert.deepEqual(requests.at(-1), ['retry', { sourceId: 'notes', expectedGeneration: 3 }])
+  assert.match(textOf(draw()), /Removed component.*notes-2/)
+  await click('Restore package')
+  await click('Confirm Restore package')
+  assert.deepEqual(requests.at(-1), ['restore', { sourceId: 'notes', expectedGeneration: 4, token: 'review-4', purgeData: false }])
+})
+
 test('managed grants require review and bind exact operations to one Bot and target', async () => {
   const requests = []
   const source = { sourceId: 'local', expectedGeneration: 1 }
@@ -1303,4 +1359,28 @@ test('PluginsPage omits redundant category chips when only Browser exists and ke
   assert.equal(findAll(ucTree, n => n.type === 'button' && textOf(n) === 'Approve').length, 0, 'no misleading Approve button for unsupported disabled plugin')
   assert.match(textOf(ucTree), /Not supported on this platform\./, 'detail hero error prioritizes unsupported-platform reason')
   assert.doesNotMatch(textOf(ucTree), /changed since it was approved/)
+})
+
+test('failed managed changes refresh the generation and offer cleanup retry immediately', async () => {
+  const pkg = { sourceId: 'kit', packageId: 'Kit', generation: 1, components: [] }
+  let current = pkg
+  let retry
+  const { draw } = mountPluginsPage({ actions: {
+    pluginsList: async () => ({ ...SAMPLE_VIEW, plugins: [], managed: [current] }),
+    pluginsPreviewChangeManaged: async () => ({ changes: [], grants: [], dataBots: [], bots: [], matches: [], token: 'local' }),
+    pluginsUninstallManaged: async () => {
+      current = { ...pkg, generation: 2, pendingCleanup: true }
+      throw new Error('Cleanup failed')
+    },
+    pluginsRetryCleanupManaged: async body => { retry = body; return { managed: [] } },
+  } })
+  const click = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0].props.onClick()
+  draw()
+  await flush()
+  click('1 installed')
+  await click('Uninstall package')
+  await click('Confirm Uninstall package')
+  await flush()
+  await click('Retry cleanup')
+  assert.deepEqual(retry, { sourceId: 'kit', expectedGeneration: 2 })
 })

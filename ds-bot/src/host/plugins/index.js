@@ -298,6 +298,7 @@ export function install(rt) {
   function managedStore(lease) {
     return createManagedInstallStore({
       root: join(rt.home, 'managed-plugins'),
+      botIds: () => Object.keys(state.bots ?? {}),
       assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
       occupied() {
         const names = []
@@ -4748,12 +4749,17 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'preview-change-managed':
+      case 'update-managed':
+      case 'uninstall-managed':
+      case 'restore-managed':
+      case 'retry-cleanup-managed':
       case 'describe-managed':
       case 'grant-managed':
       case 'revoke-managed':
       case 'disable-managed':
         ensureWritable()
-        return grants.endpoint(action, body)
+        return grants.endpoint(action, body, signal)
       case 'install-managed': {
         await rt.load()
         ensureWritable()

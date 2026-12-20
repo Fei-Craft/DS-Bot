@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
+import { createManagedStorage, legacyDataBots, validateStorage } from './managed-storage.js'
 
 const writers = new Map()
 function serialize(root, operation) {
@@ -65,6 +66,7 @@ function validGrant(record, grant) {
 }
 
 function validateRecords(records) {
+  validateStorage(records)
   const sources = new Set()
   const names = new Set()
   const keys = new Set()
@@ -72,7 +74,7 @@ function validateRecords(records) {
   for (const record of records) {
     const { sourceId, sourcePath, packageId, snapshot, generation, components, tombstones, grants } = record
     if (!sourceId || sources.has(sourceId) || !isAbsolute(sourcePath) || !packageId ||
-      !/^snapshot-[a-z0-9]{6}$/iu.test(snapshot) || !Number.isSafeInteger(generation) || generation < 1 ||
+      (!(record.removed && snapshot === null) && !/^snapshot-[a-z0-9]{6}$/iu.test(snapshot)) || !Number.isSafeInteger(generation) || generation < 1 ||
       !Array.isArray(components) || !Array.isArray(tombstones) || !Array.isArray(grants) ||
       !grants.every(grant => validGrant(record, grant))) throw new Error('Invalid managed plugin record')
     sources.add(sourceId)
@@ -91,7 +93,7 @@ function checkGeneration(record, expected) {
   if (!record || record.generation !== expected) throw new Error('Stale plugin generation')
 }
 
-export function createManagedInstallStore({ root, assertWritable, occupied = async () => [] }) {
+export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], botIds = () => [] }) {
   if (!isAbsolute(root)) throw new Error('Expected absolute managed plugin directory')
   root = resolve(root)
   const index = join(root, 'index.json')
@@ -110,10 +112,14 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       throw new Error('Invalid managed plugin index')
     }
     validateRecords(records)
+    for (const record of records) {
+      record.removed ??= false
+      record.dataBots ??= await legacyDataBots(root, record, botIds())
+    }
     return records
   }
 
-  async function commit(records, signal) {
+  async function commit(records, signal, check) {
     validateRecords(records)
     const temp = index + '.' + randomUUID()
     try {
@@ -121,6 +127,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       await writeFile(temp, JSON.stringify({ format: 1, records }), { flag: 'wx', mode: 0o600, flush: true, signal })
       signal?.throwIfAborted()
       assertWritable()
+      check?.()
       await rename(temp, index)
     } catch (error) {
       await rm(temp, { force: true })
@@ -140,6 +147,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const samePath = records.find(item => !relative(item.sourcePath, sourcePath))
     const prior = sourceId === undefined ? samePath : records.find(item => item.sourceId === sourceId)
     if (sourceId !== undefined && !prior) throw new Error('Unknown plugin source')
+    if (prior?.removed || prior?.transition || prior?.pendingCleanup) throw new Error('Managed plugin requires recovery')
     if (prior && prior.packageId !== preview.name) throw new Error('Plugin package identity changed')
     if (samePath && prior !== samePath) throw new Error('Plugin source already registered')
     if (expectedGeneration !== undefined) checkGeneration(prior, expectedGeneration)
@@ -163,16 +171,8 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     if (relative(root, await realpath(root))) throw new Error('Unsafe managed plugin directory')
     const dir = await mkdtemp(join(root, 'snapshot-'))
     try {
-      await stagePlugin(sourcePath, dir, signal)
-      const staged = await previewPluginDirectory(dir, signal)
-      if (staged.fingerprint !== fingerprint) throw new Error('Plugin changed since preview')
-      const components = componentsFor(staged, sourceId, records, await occupied())
-      const live = new Set(components.map(item => item.key))
-      const tombstones = prior ? [...prior.tombstones, ...prior.components].filter(item => !live.has(item.key)) : []
-      const record = {
-        sourceId, sourcePath, packageId: staged.name, version: staged.version, fingerprint,
-        generation: (prior?.generation ?? 0) + 1, snapshot: relative(root, dir), components, tombstones, grants: [],
-      }
+      const record = await stage({ sourcePath, sourceId, fingerprint, generation: (prior?.generation ?? 0) + 1 },
+        dir, records, prior, signal)
       if (prior) records[records.indexOf(prior)] = record
       else records.push(record)
       await commit(records, signal)
@@ -183,6 +183,20 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     }
   }
 
+  async function stage({ sourcePath, sourceId, fingerprint, generation }, dir, records, prior, signal) {
+    await stagePlugin(sourcePath, dir, signal)
+    const staged = await previewPluginDirectory(dir, signal)
+    if (staged.fingerprint !== fingerprint) throw new Error('Plugin changed since preview')
+    const components = componentsFor(staged, sourceId, records, await occupied())
+    const live = new Set(components.map(item => item.key))
+    const tombstones = prior ? [...prior.tombstones, ...prior.components].filter(item => !live.has(item.key)) : []
+    return {
+      removed: false, dataBots: prior?.dataBots ?? [],
+      sourceId, sourcePath, packageId: staged.name, version: staged.version, fingerprint,
+      generation, snapshot: relative(root, dir), components, tombstones, grants: [],
+    }
+  }
+
   async function setGrants({ sourceId, expectedGeneration, grants }, signal) {
     signal?.throwIfAborted()
     assertWritable()
@@ -190,7 +204,9 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const records = await list()
     const record = records.find(item => item.sourceId === sourceId)
     checkGeneration(record, expectedGeneration)
+    if (record.transition || record.pendingCleanup || record.removed) throw new Error('Managed plugin unavailable')
     if (grants.length) await verify(record, signal)
+    record.dataBots = [...new Set([...record.dataBots, ...grants.filter(g => g?.subject?.kind === 'bot' && g.operation === 'connect').map(g => g.subject.id)])]
     record.grants = grants
     record.generation++
     await commit(records, signal)
@@ -210,6 +226,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
 
   async function resolveComponent(key, signal) {
     for (const record of await list()) {
+      if (record.transition || record.pendingCleanup || record.removed) continue
       const component = record.components.find(c => c.key === key)
       if (!component || component.conflict) continue
       const directory = await verify(record, signal)
@@ -223,16 +240,22 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const records = await list()
     for (const record of records) {
       signal?.throwIfAborted()
-      await verify(record, signal)
+      if (!record.removed) await verify(record, signal)
     }
     return records
   }
 
+  const storage = createManagedStorage({ root, list, commit, assertWritable, stage, verify, checkGeneration })
+  // Lifecycle writers remain ordered while stop drains mounts that may themselves resolve components.
+  const lifecycle = operation => serialize(join(root, 'lifecycle'), operation)
+  const write = operation => lifecycle(() => serialize(root, operation))
   return {
     list,
-    install: (input, signal) => serialize(root, () => install(input, signal)),
-    setGrants: (input, signal) => serialize(root, () => setGrants(input, signal)),
+    change: (input, signal) => lifecycle(() => storage.change(input, signal, fn => serialize(root, fn))),
+    resume: terminated => write(() => storage.resume(terminated)),
+    install: (input, signal) => write(() => install(input, signal)),
+    setGrants: (input, signal) => write(() => setGrants(input, signal)),
     resolveComponent: (key, signal) => serialize(root, () => resolveComponent(key, signal)),
-    recover: signal => serialize(root, () => recover(signal)),
+    recover: signal => write(() => recover(signal)),
   }
 }
