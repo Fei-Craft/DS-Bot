@@ -25,7 +25,7 @@ export function formatHost(host) {
 }
 
 export function parseIpv6Bytes(address) {
-  const bare = stripBrackets(address)
+  const bare = stripBrackets(address).replace(/%.*$/u, '')
   if (!bare || isIP(bare) !== 6) return null
   const [leftRaw, rightRaw] = bare.split('::')
   const left = leftRaw ? leftRaw.split(':').filter(Boolean) : []
@@ -71,7 +71,7 @@ export function canonicalizeHost(hostname) {
 }
 
 export function isLoopbackHost(hostname) {
-  const bare = canonicalizeHost(hostname)
+  const bare = canonicalizeHost(stripBrackets(hostname).replace(/%.*$/u, ''))
   if (!bare) return false
   if (bare === 'localhost' || bare.endsWith('.localhost') || bare === '0.0.0.0') return true
   if (isIP(bare) === 4) return bare.startsWith('127.') || bare === '0.0.0.0'

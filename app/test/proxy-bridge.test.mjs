@@ -2467,12 +2467,13 @@ test('proxy bridge pins verified direct DNS IPs to defeat cloud metadata rebindi
       throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
     },
   })
-  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   const sendHttp = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port: bridge.guestPort,
       method: 'GET',
       path: targetUrl,
       headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
@@ -2488,7 +2489,7 @@ test('proxy bridge pins verified direct DNS IPs to defeat cloud metadata rebindi
   const sendConnect = (authority) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port: bridge.guestPort,
       method: 'CONNECT',
       path: authority,
       headers: { 'proxy-authorization': auth },
@@ -2504,6 +2505,8 @@ test('proxy bridge pins verified direct DNS IPs to defeat cloud metadata rebindi
   try {
     const guestProxy = bridge.guestSessionProxy()
     assert.equal(guestProxy.mode, 'fixed_servers')
+    assert.equal(guestProxy.proxyRules, `http=127.0.0.1:${String(bridge.guestPort)};https=127.0.0.1:${String(bridge.guestPort)}`)
+    assert.notEqual(bridge.guestPort, bridge.port)
     assert.equal(guestProxy.proxyBypassRules, '<-loopback>;localhost;*.localhost;127.0.0.1;[::1]')
 
     // Single DNS lookup is pinned directly to the TCP socket (no second DNS lookup / rebinding TOCTOU) while preserving Host.
@@ -2698,12 +2701,13 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
       throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
     },
   })
-  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   const sendHttp = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port: bridge.guestPort,
       method: 'GET',
       path: targetUrl,
       headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
@@ -2719,7 +2723,7 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
   const sendConnect = (authority) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port: bridge.guestPort,
       method: 'CONNECT',
       path: authority,
       headers: { 'proxy-authorization': auth },
@@ -2832,9 +2836,19 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
         "  dnsLookup: async (h) => h === 'pinned-https.example' ? [{ address: '127.0.0.1', family: 4 }] : (() => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) })(),",
         '})',
         'try {',
-        '  const appFetch = bridge.createFetch()',
-        `  const res = await appFetch('http://pinned-https.example:${String(originPort)}/via-https-proxy')`,
-        '  process.stdout.write(JSON.stringify({ status: res.status, body: await res.text() }))',
+        "  const gCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })",
+        "  const gAuth = `Basic ${Buffer.from(`${gCreds.username}:${gCreds.password}`).toString('base64')}`",
+        "  const httpMod = await import('node:http')",
+        '  const out = await new Promise((resolve, reject) => {',
+        `    const req = httpMod.default.request({ host: '127.0.0.1', port: bridge.guestPort, method: 'GET', path: 'http://pinned-https.example:${String(originPort)}/via-https-proxy', headers: { host: 'pinned-https.example:${String(originPort)}', 'proxy-authorization': gAuth, connection: 'close' } }, res => {`,
+        '      const chunks = []',
+        "      res.on('data', c => chunks.push(c))",
+        "      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))",
+        '    })',
+        "    req.on('error', reject)",
+        '    req.end()',
+        '  })',
+        '  process.stdout.write(JSON.stringify(out))',
         '} finally {',
         '  await bridge.close()',
         '}',
@@ -3044,12 +3058,13 @@ test('proxy bridge refuses RFC 9112 Host-rewriting fallback for hostnames while 
     dnsLookup,
     timeoutMs: 3000,
   })
-  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   const sendReq = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port: bridge.guestPort,
       method: 'GET',
       path: targetUrl,
       headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
@@ -3272,7 +3287,8 @@ test('proxy bridge fails over across verified multi-address DNS records without 
     dnsLookup,
     timeoutMs: 4000,
   })
-  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   const slowSetupBridge = await createProxyBridge({
     getPrefs: () => ({ mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }),
@@ -3301,9 +3317,9 @@ test('proxy bridge fails over across verified multi-address DNS records without 
   })
 
   try {
-    // 1. HTTP CONNECT fails over from rejected IPv6 to verified IPv4 without re-resolving DNS.
+    // 1. HTTP CONNECT fails over from rejected IPv6 to verified IPv4 without re-resolving DNS (guest strict listener).
     dnsCalls = 0
-    const httpRes = await sendHttp(bridge.port, auth, `http://dualstack.example:${String(originPort)}/via-http`, `dualstack.example:${String(originPort)}`)
+    const httpRes = await sendHttp(bridge.guestPort, auth, `http://dualstack.example:${String(originPort)}/via-http`, `dualstack.example:${String(originPort)}`)
     assert.deepEqual(httpRes, { status: 200, body: `ok:/via-http:dualstack.example:${String(originPort)}` })
     assert.deepEqual(seenHttpConnects, [`[2001:db8::1]:${String(originPort)}`, `127.0.0.1:${String(originPort)}`])
     assert.equal(dnsCalls, 1, 'HTTP CONNECT failover must reuse initial DNS records without re-resolving')
@@ -3311,7 +3327,7 @@ test('proxy bridge fails over across verified multi-address DNS records without 
     // 2. SOCKS5 fails over from rejected IPv6 (0x04) to verified IPv4 (0x01) without re-resolving DNS.
     prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }
     dnsCalls = 0
-    const s5Res = await sendHttp(bridge.port, auth, `http://dualstack.example:${String(originPort)}/via-s5`, `dualstack.example:${String(originPort)}`)
+    const s5Res = await sendHttp(bridge.guestPort, auth, `http://dualstack.example:${String(originPort)}/via-s5`, `dualstack.example:${String(originPort)}`)
     assert.deepEqual(s5Res, { status: 200, body: `ok:/via-s5:dualstack.example:${String(originPort)}` })
     assert.deepEqual(seenSocks5Atyps, [0x04, 0x01])
     assert.equal(dnsCalls, 1, 'SOCKS5 failover must reuse initial DNS records without re-resolving')
@@ -3319,7 +3335,7 @@ test('proxy bridge fails over across verified multi-address DNS records without 
     // 3. SOCKS4 skips IPv6, fails over from rejected 198.51.100.1 to verified 127.0.0.1 without re-resolving DNS.
     prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks4Port)}`, bypass: '' }
     dnsCalls = 0
-    const s4Res = await sendHttp(bridge.port, auth, `http://multi-v4.example:${String(originPort)}/via-s4`, `multi-v4.example:${String(originPort)}`)
+    const s4Res = await sendHttp(bridge.guestPort, auth, `http://multi-v4.example:${String(originPort)}/via-s4`, `multi-v4.example:${String(originPort)}`)
     assert.deepEqual(s4Res, { status: 200, body: `ok:/via-s4:multi-v4.example:${String(originPort)}` })
     assert.deepEqual(seenSocks4Ips, ['198.51.100.1', '127.0.0.1'])
     assert.equal(dnsCalls, 1, 'SOCKS4 failover must reuse initial DNS records without re-resolving')
@@ -3499,12 +3515,13 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       dnsLookup,
       timeoutMs: 4000,
     })
-    const closeAuth = `Basic ${Buffer.from(`${new URL(closeBridge.proxyUrl).username}:${new URL(closeBridge.proxyUrl).password}`).toString('base64')}`
+    const closeGuestCreds = closeBridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: closeBridge.guestPort, realm: 'DS Bot' })
+    const closeAuth = `Basic ${Buffer.from(`${closeGuestCreds.username}:${closeGuestCreds.password}`).toString('base64')}`
     const firstConnectP = httpProxy1.waitForFirstConnect()
     const firstCloseP = httpProxy1.waitForFirstSocketClose()
     const connectReq = http.request({
       host: '127.0.0.1',
-      port: closeBridge.port,
+      port: closeBridge.guestPort,
       method: 'CONNECT',
       path: `cancel-dual.example:${String(originPort)}`,
       headers: { 'proxy-authorization': closeAuth },
@@ -3538,7 +3555,8 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       dnsLookup,
       timeoutMs: 4000,
     })
-    const liveAuth = `Basic ${Buffer.from(`${new URL(liveBridge.proxyUrl).username}:${new URL(liveBridge.proxyUrl).password}`).toString('base64')}`
+    const liveGuestCreds = liveBridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: liveBridge.guestPort, realm: 'DS Bot' })
+    const liveAuth = `Basic ${Buffer.from(`${liveGuestCreds.username}:${liveGuestCreds.password}`).toString('base64')}`
 
     try {
       // 2a. CONNECT tunnel client disconnect.
@@ -3546,7 +3564,7 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       const connClosed = httpProxy1.waitForFirstSocketClose()
       const abortConnectReq = http.request({
         host: '127.0.0.1',
-        port: liveBridge.port,
+        port: liveBridge.guestPort,
         method: 'CONNECT',
         path: `cancel-dual.example:${String(originPort)}`,
         headers: { 'proxy-authorization': liveAuth },
@@ -3573,7 +3591,7 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       const httpClosed = httpProxy1.waitForFirstSocketClose()
       const abortHttpReq = http.request({
         host: '127.0.0.1',
-        port: liveBridge.port,
+        port: liveBridge.guestPort,
         method: 'GET',
         path: `http://cancel-dual.example:${String(originPort)}/abort-me`,
         headers: { host: `cancel-dual.example:${String(originPort)}`, 'proxy-authorization': liveAuth, connection: 'close' },
@@ -3736,10 +3754,11 @@ test('proxy bridge handles CONNECT early data cancellation, 64 KiB cap, trailing
     dnsLookup,
     timeoutMs: 4000,
   })
-  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   const connectRaw = () => new Promise((resolve, reject) => {
-    const sock = net.connect({ host: '127.0.0.1', port: bridge.port }, () => resolve(sock))
+    const sock = net.connect({ host: '127.0.0.1', port: bridge.guestPort }, () => resolve(sock))
     sock.once('error', reject)
   })
 
@@ -4024,7 +4043,8 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       return net.connect(opts)
     },
   })
-  const prodAuth = `Basic ${Buffer.from(`${new URL(prodBridge.proxyUrl).username}:${new URL(prodBridge.proxyUrl).password}`).toString('base64')}`
+  const prodGuestCreds = prodBridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: prodBridge.guestPort, realm: 'DS Bot' })
+  const prodAuth = `Basic ${Buffer.from(`${prodGuestCreds.username}:${prodGuestCreds.password}`).toString('base64')}`
 
   let allowPrefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
   const allowDialedDirect = []
@@ -4042,7 +4062,8 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       return net.connect({ host: dialHost, port: opts.port })
     },
   })
-  const allowAuth = `Basic ${Buffer.from(`${new URL(allowBridge.proxyUrl).username}:${new URL(allowBridge.proxyUrl).password}`).toString('base64')}`
+  const allowGuestCreds = allowBridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: allowBridge.guestPort, realm: 'DS Bot' })
+  const allowAuth = `Basic ${Buffer.from(`${allowGuestCreds.username}:${allowGuestCreds.password}`).toString('base64')}`
 
   const sendHttp = (port, auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
     const req = http.request({
@@ -4089,21 +4110,21 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       prefs = { mode: 'custom', url: proxy.url, bypass: '' }
       const before = proxy.hits()
       for (const host of ['empty-dns.example', 'nxdomain.example', 'enodata.example', 'eai-noname.example']) {
-        const httpRes = await sendHttp(prodBridge.port, prodAuth, `http://${host}/latest/meta-data/`, host)
+        const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${host}/latest/meta-data/`, host)
         assert.equal(httpRes.status, 502, `${proxy.label} HTTP must fail closed on ${host}`)
-        assert.equal(await sendConnect(prodBridge.port, prodAuth, `${host}:443`), 502, `${proxy.label} CONNECT must fail closed on ${host}`)
+        assert.equal(await sendConnect(prodBridge.guestPort, prodAuth, `${host}:443`), 502, `${proxy.label} CONNECT must fail closed on ${host}`)
       }
       assert.equal(proxy.hits(), before, `${proxy.label} must open 0 upstream connections on empty/NXDOMAIN/ENODATA`)
     }
 
     // Also verify remote-DNS schemes (socks5h://, socks4a://) still fall back cleanly on empty/ENOTFOUND.
     allowPrefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
-    const s5hRes = await sendHttp(allowBridge.port, allowAuth, `http://remote.test:${String(originPort)}/s5h-empty`, `remote.test:${String(originPort)}`)
+    const s5hRes = await sendHttp(allowBridge.guestPort, allowAuth, `http://remote.test:${String(originPort)}/s5h-empty`, `remote.test:${String(originPort)}`)
     assert.deepEqual(s5hRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s5h-empty` })
     assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
 
     allowPrefs = { mode: 'custom', url: `socks4a://127.0.0.1:${String(socks4Port)}`, bypass: '' }
-    const s4aRes = await sendHttp(allowBridge.port, allowAuth, `http://remote.test:${String(originPort)}/s4a-empty`, `remote.test:${String(originPort)}`)
+    const s4aRes = await sendHttp(allowBridge.guestPort, allowAuth, `http://remote.test:${String(originPort)}/s4a-empty`, `remote.test:${String(originPort)}`)
     assert.deepEqual(s4aRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s4a-empty` })
     assert.deepEqual(socks4Seen.at(-1), { host: 'remote.test', port: originPort, isSocks4a: true })
 
@@ -4120,9 +4141,9 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       '[fe80:0000:0000:0000::1]:80',
       '[febf::1]:80',
     ]) {
-      const httpRes = await sendHttp(prodBridge.port, prodAuth, `http://${literal}/meta`, literal)
+      const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${literal}/meta`, literal)
       assert.equal(httpRes.status, 403, `literal HTTP ${literal} must return 403`)
-      assert.equal(await sendConnect(prodBridge.port, prodAuth, literal), 403, `literal CONNECT ${literal} must return 403`)
+      assert.equal(await sendConnect(prodBridge.guestPort, prodAuth, literal), 403, `literal CONNECT ${literal} must return 403`)
     }
     for (const dnsHost of [
       'dns-fd00-padded.example',
@@ -4135,15 +4156,15 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       'dns-fe80-zone.example',
       'dns-febf.example',
     ]) {
-      const httpRes = await sendHttp(prodBridge.port, prodAuth, `http://${dnsHost}/meta`, dnsHost)
+      const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${dnsHost}/meta`, dnsHost)
       assert.equal(httpRes.status, 403, `DNS HTTP ${dnsHost} must return 403`)
-      assert.equal(await sendConnect(prodBridge.port, prodAuth, `${dnsHost}:443`), 403, `DNS CONNECT ${dnsHost} must return 403`)
+      assert.equal(await sendConnect(prodBridge.guestPort, prodAuth, `${dnsHost}:443`), 403, `DNS CONNECT ${dnsHost} must return 403`)
     }
     assert.equal(dialedDirectHosts.length, 0, 'blocked IPv6 metadata targets must never dial')
 
     // Negative controls: non-metadata IPv6 DNS targets must not be rejected with 403 (they dial and fail with 502).
     for (const safeHost of ['dns-fec0-safe.example', 'dns-fd00-255-safe.example', 'dns-siit-public.example']) {
-      assert.notEqual(await sendConnect(prodBridge.port, prodAuth, `${safeHost}:443`), 403, `${safeHost} must not be classified as metadata`)
+      assert.notEqual(await sendConnect(prodBridge.guestPort, prodAuth, `${safeHost}:443`), 403, `${safeHost} must not be classified as metadata`)
     }
 
     // 3. P2 #2: CONNECT passes canonicalized IP to dialWithFallback for non-canonical IPv4/IPv6 literals,
@@ -4151,20 +4172,20 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
     allowPrefs = { mode: 'direct', url: '', bypass: '' }
     allowDialedDirect.length = 0
     dnsCalls.length = 0
-    assert.equal(await sendConnect(allowBridge.port, allowAuth, `0x08080808:${String(echoPort)}`), 200)
-    assert.equal(await sendConnect(allowBridge.port, allowAuth, `134744072:${String(echoPort)}`), 200)
-    assert.equal(await sendConnect(allowBridge.port, allowAuth, `127.1:${String(echoPort)}`), 200)
-    assert.equal(await sendConnect(allowBridge.port, allowAuth, `[0:0:0:0:0:0:0:1]:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `0x08080808:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `134744072:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `127.1:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `[0:0:0:0:0:0:0:1]:${String(echoPort)}`), 200)
     assert.deepEqual(dnsCalls, [], 'literal non-canonical IP CONNECT targets must never invoke dnsLookup')
     assert.deepEqual(allowDialedDirect.map(d => d.host), ['8.8.8.8', '8.8.8.8', '127.0.0.1', '::1'])
 
     allowPrefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
     const connectsBefore = httpProxy.seen.connect.length
-    assert.equal(await sendConnect(allowBridge.port, allowAuth, `0x7f000001:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `0x7f000001:${String(echoPort)}`), 200)
     assert.equal(dnsCalls.length, 0, 'non-canonical IPv4 CONNECT via HTTP proxy must not invoke dnsLookup')
     assert.deepEqual(httpProxy.seen.connect.slice(connectsBefore), [`127.0.0.1:${String(echoPort)}`])
 
-    assert.equal(await sendConnect(allowBridge.port, allowAuth, `fqdn-dot.example.:${String(echoPort)}`), 200)
+    assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `fqdn-dot.example.:${String(echoPort)}`), 200)
     assert.deepEqual(dnsCalls, ['fqdn-dot.example.'], 'trailing FQDN dot must still be preserved for DNS hostnames')
     assert.equal(httpProxy.seen.connect.at(-1), `127.0.0.1:${String(echoPort)}`)
   } finally {
@@ -4215,12 +4236,13 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
       throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
     },
   })
-  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
 
   const sendHttp = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port: bridge.guestPort,
       method: 'GET',
       path: targetUrl,
       headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
@@ -4234,7 +4256,7 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
   })
 
   try {
-    // 1. P1: Fail-closed HTTP and socks5:// proxies allow >1s legitimate DNS within timeoutMs (3000ms).
+    // 1. P1: Fail-closed HTTP (guest listener) and socks5:// proxies allow >1s legitimate DNS within timeoutMs (3000ms).
     prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
     const slowHttpRes = await sendHttp(`http://slow-valid.example:${String(originPort)}/slow-http`, `slow-valid.example:${String(originPort)}`)
     assert.deepEqual(slowHttpRes, { status: 200, body: `ok:slow-valid.example:${String(originPort)}:/slow-http` })
@@ -4277,5 +4299,168 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
   } finally {
     await bridge.close()
     await Promise.all([httpProxy.close(), socks5Proxy.close(), closeServer(origin)])
+  }
+})
+
+test('trusted desktop HTTP proxy preserves hostnames and allows remote-DNS fallback while still blocking metadata/loopback and isolating guest auth', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  const echoServer = net.createServer((sock) => {
+    sock.once('data', chunk => sock.end(Buffer.concat([Buffer.from('UP:'), chunk])))
+  })
+  const echoPort = await listen(echoServer)
+
+  const seenHttp = []
+  const seenConnects = []
+  const proxySockets = new Set()
+  const ruleBasedProxy = http.createServer((req, res) => {
+    seenHttp.push({ method: req.method, url: req.url, host: req.headers.host })
+    const target = new URL(req.url)
+    const up = http.request({
+      host: '127.0.0.1',
+      port: Number(target.port || originPort),
+      method: req.method,
+      path: `${target.pathname}${target.search}`,
+      headers: { ...req.headers, host: target.host },
+    }, (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+      upRes.pipe(res)
+    })
+    up.on('error', () => { if (!res.headersSent) res.writeHead(502).end() })
+    req.pipe(up)
+  })
+  ruleBasedProxy.on('connect', (req, client, head) => {
+    seenConnects.push(req.url)
+    proxySockets.add(client)
+    client.once('close', () => proxySockets.delete(client))
+    const [, portStr] = req.url.split(':')
+    const up = net.connect(Number(portStr), '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      client.pipe(up)
+      up.pipe(client)
+    })
+    proxySockets.add(up)
+    up.once('close', () => proxySockets.delete(up))
+    up.on('error', () => client.destroy())
+    client.on('error', () => up.destroy())
+  })
+  const proxyPort = await listen(ruleBasedProxy)
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'custom', url: `http://127.0.0.1:${String(proxyPort)}`, bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: false,
+    timeoutMs: 3000,
+    dnsLookup: async (host) => {
+      if (host === 'poisoned-or-fake.example') return [{ address: '198.18.0.1', family: 4 }]
+      if (host === 'nxdomain-corp.example') throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+      if (host === 'enodata-corp.example') throw Object.assign(new Error('ENODATA'), { code: 'ENODATA' })
+      if (host === 'eai-again-corp.example') throw Object.assign(new Error('EAI_AGAIN'), { code: 'EAI_AGAIN' })
+      if (host === 'stalled-corp.example') return new Promise(() => {})
+      if (host === 'meta-hit.example') return [{ address: '169.254.169.254', family: 4 }]
+      if (host === 'loopback-hit.example') return [{ address: '127.0.0.1', family: 4 }]
+      if (host === 'loopback-zone-hit.example') return [{ address: '::1%lo0', family: 6 }]
+      if (host === 'dns-bug.example') throw new TypeError('unexpected dns bug')
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    },
+  })
+  const trustedAuth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const guestAuth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
+
+  const sendHttp = (port, auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendConnect = (port, auth, authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Privilege separation: trusted and guest listeners use distinct secrets and reject cross-use.
+    assert.notEqual(guestAuth, trustedAuth)
+    assert.equal((await sendHttp(bridge.port, guestAuth, `http://nxdomain-corp.example:${String(originPort)}/`, `nxdomain-corp.example:${String(originPort)}`)).status, 407)
+    assert.equal((await sendHttp(bridge.guestPort, trustedAuth, `http://nxdomain-corp.example:${String(originPort)}/`, `nxdomain-corp.example:${String(originPort)}`)).status, 407)
+
+    // 2. Trusted desktop listener forwards hostnames (CONNECT <host>:<port> and absolute-form HTTP)
+    //    for both poisoned/fake-IP local DNS and proxy-only DNS (ENOTFOUND/ENODATA/EAI_AGAIN/ETIMEDOUT).
+    for (const host of ['poisoned-or-fake.example', 'nxdomain-corp.example', 'enodata-corp.example', 'eai-again-corp.example']) {
+      const httpRes = await sendHttp(bridge.port, trustedAuth, `http://${host}:${String(originPort)}/api`, `${host}:${String(originPort)}`)
+      assert.deepEqual(httpRes, { status: 200, body: `ok:${host}:${String(originPort)}:/api` })
+      assert.equal(await sendConnect(bridge.port, trustedAuth, `${host}:${String(echoPort)}`), 200)
+    }
+    const t0 = Date.now()
+    assert.equal(await sendConnect(bridge.port, trustedAuth, `stalled-corp.example:${String(echoPort)}`), 200)
+    assert.ok(Date.now() - t0 < 2200, 'trusted HTTP proxy local DNS check must cap at ~1s before remote-DNS fallback')
+    assert.deepEqual(seenHttp.map(r => r.url), [
+      `http://poisoned-or-fake.example:${String(originPort)}/api`,
+      `http://nxdomain-corp.example:${String(originPort)}/api`,
+      `http://enodata-corp.example:${String(originPort)}/api`,
+      `http://eai-again-corp.example:${String(originPort)}/api`,
+    ])
+    assert.deepEqual(seenConnects, [
+      `poisoned-or-fake.example:${String(echoPort)}`,
+      `nxdomain-corp.example:${String(echoPort)}`,
+      `enodata-corp.example:${String(echoPort)}`,
+      `eai-again-corp.example:${String(echoPort)}`,
+      `stalled-corp.example:${String(echoPort)}`,
+    ])
+
+    // 3. Locally-resolved metadata, loopback (including IPv6 zone ID), and unexpected runtime errors
+    //    are STILL rejected with 0 upstream proxy hits on BOTH trusted and guest listeners.
+    const httpBefore = seenHttp.length
+    const connectBefore = seenConnects.length
+    for (const [port, auth] of [[bridge.port, trustedAuth], [bridge.guestPort, guestAuth]]) {
+      for (const badHost of ['meta-hit.example', 'loopback-hit.example', 'loopback-zone-hit.example']) {
+        assert.equal((await sendHttp(port, auth, `http://${badHost}:${String(originPort)}/`, `${badHost}:${String(originPort)}`)).status, 403)
+        assert.equal(await sendConnect(port, auth, `${badHost}:${String(echoPort)}`), 403)
+      }
+      assert.equal((await sendHttp(port, auth, `http://dns-bug.example:${String(originPort)}/`, `dns-bug.example:${String(originPort)}`)).status, 502)
+      assert.equal(await sendConnect(port, auth, `dns-bug.example:${String(echoPort)}`), 502)
+    }
+    assert.equal(seenHttp.length, httpBefore)
+    assert.equal(seenConnects.length, connectBefore)
+
+    // 4. Guest listener still fails closed on ENOTFOUND/ENODATA/EAI_AGAIN for HTTP proxy.
+    for (const host of ['nxdomain-corp.example', 'enodata-corp.example', 'eai-again-corp.example']) {
+      assert.equal((await sendHttp(bridge.guestPort, guestAuth, `http://${host}:${String(originPort)}/`, `${host}:${String(originPort)}`)).status, 502)
+      assert.equal(await sendConnect(bridge.guestPort, guestAuth, `${host}:${String(echoPort)}`), 502)
+    }
+    assert.equal(seenHttp.length, httpBefore)
+    assert.equal(seenConnects.length, connectBefore)
+  } finally {
+    await bridge.close()
+    for (const s of proxySockets) s.destroy()
+    await Promise.all([closeServer(ruleBasedProxy), closeServer(origin), closeServer(echoServer)])
   }
 })

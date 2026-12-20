@@ -21,19 +21,11 @@ const execFileAsync = promisify(execFile)
 
 const RELEASES = readFileSync(new URL('./fixtures/github-releases.json', import.meta.url), 'utf8')
 const RELEASE_HOST = 'api.github.invalid'
-const RELEASE_PINNED_IP = '198.51.100.10'
 const RELEASES_PATH = '/repos/Fei-Craft/DS-Bot/releases?per_page=100'
 // The version the report came from.
 const CURRENT = '0.4.2'
 const DEB = version => `DS-Bot-${version}-linux-amd64.deb`
 const NO_ENV_PROXY = () => ({ http: null, https: null, noProxy: '' })
-// HTTP upstream proxies fail closed on local ENOTFOUND (no unpinned hostname fallback), so
-// bridge tests resolve the synthetic `.invalid` release host to a non-loopback TEST-NET-2 IP
-// while keeping `globalThis.fetch` unresolvable for the direct-route negative control.
-const releaseDnsLookup = async (host) => {
-  if (host === RELEASE_HOST) return [{ address: RELEASE_PINNED_IP, family: 4 }]
-  throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
-}
 
 function listen(server) {
   return new Promise((resolve, reject) => {
@@ -147,7 +139,7 @@ test('an update check that only the proxy can reach finds the release through th
   const hits = []
   const api = http.createServer(releaseHandler(hits))
   const apiPort = await listen(api)
-  const upstream = await createUpstreamProxy({ routes: { [`${RELEASE_HOST}:80`]: apiPort, [`${RELEASE_PINNED_IP}:80`]: apiPort } })
+  const upstream = await createUpstreamProxy({ routes: { [`${RELEASE_HOST}:80`]: apiPort } })
   const bridgeLog = capture()
   // System mode with nothing in the environment: the OS proxy decides, as resolveProxy() answers it.
   const lookups = []
@@ -155,7 +147,6 @@ test('an update check that only the proxy can reach finds the release through th
     getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
     resolveSystemProxy: async (url) => { lookups.push(url); return `PROXY 127.0.0.1:${String(upstream.port)}` },
     getEnvProxy: NO_ENV_PROXY,
-    dnsLookup: releaseDnsLookup,
     log: bridgeLog,
   })
   const feed = `http://${RELEASE_HOST}${RELEASES_PATH}`
@@ -168,11 +159,10 @@ test('an update check that only the proxy can reach finds the release through th
     assert.match(found?.notes ?? '', /Removed paused-work confirmation cards/u)
     assert.equal(watcher.state().phase, 'available')
     assert.deepEqual(log.lines, ['DS Bot: update 0.4.9 available'])
-    // The request left through the OS proxy via IP-pinned CONNECT while keeping the release host header.
-    assert.ok(upstream.seen.some(line => line.includes(`${RELEASE_PINNED_IP}:80`)), upstream.seen.join('\n'))
+    // The request left through the OS proxy, for the release host, as the app sends it.
+    assert.ok(upstream.seen.some(line => line.includes(`${RELEASE_HOST}:80`) || line.includes(`${RELEASE_HOST}/`)), upstream.seen.join('\n'))
     assert.ok(lookups.some(url => url.includes(RELEASE_HOST)))
     assert.equal(hits.length, 1)
-    assert.equal(hits[0].host, RELEASE_HOST)
     assert.equal(hits[0].url, RELEASES_PATH)
     assert.equal(hits[0].userAgent, `DS-Bot/${CURRENT}`)
     assert.equal(hits[0].accept, 'application/vnd.github+json')
@@ -198,7 +188,7 @@ test('a refused, stalled or missing proxy fails the check cleanly, leaks no cred
   const hits = []
   const api = http.createServer(releaseHandler(hits))
   const apiPort = await listen(api)
-  const routes = { [`${RELEASE_HOST}:80`]: apiPort, [`${RELEASE_PINNED_IP}:80`]: apiPort }
+  const routes = { [`${RELEASE_HOST}:80`]: apiPort }
   const refusing = await createUpstreamProxy({ routes, auth: 'bob:the-right-one' })
   const stalled = await createUpstreamProxy({ routes, stall: true })
   // A port that nothing listens on any more.
@@ -213,7 +203,6 @@ test('a refused, stalled or missing proxy fails the check cleanly, leaks no cred
     getPrefs: () => prefs,
     resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(gonePort)}`,
     getEnvProxy: NO_ENV_PROXY,
-    dnsLookup: releaseDnsLookup,
     log: bridgeLog,
     timeoutMs: 400,
     badGatewayLogWindowMs: 0,
@@ -263,12 +252,11 @@ test('Electron sessions reach the bridge as a fixed proxy and answer only its ow
   const hits = []
   const api = http.createServer(releaseHandler(hits))
   const apiPort = await listen(api)
-  const upstream = await createUpstreamProxy({ routes: { [`${RELEASE_HOST}:80`]: apiPort, [`${RELEASE_PINNED_IP}:80`]: apiPort } })
+  const upstream = await createUpstreamProxy({ routes: { [`${RELEASE_HOST}:80`]: apiPort } })
   const bridge = await createProxyBridge({
     getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
     resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(upstream.port)}`,
     getEnvProxy: NO_ENV_PROXY,
-    dnsLookup: releaseDnsLookup,
   })
   try {
     const port = String(bridge.port)
@@ -300,13 +288,16 @@ test('Electron sessions reach the bridge as a fixed proxy and answer only its ow
     })
     assert.equal(answer.status, 200)
     assert.equal(JSON.parse(answer.body)[0].tag_name, 'v0.4.9')
-    assert.ok(upstream.seen.some(line => line.includes(`${RELEASE_PINNED_IP}:80`)), upstream.seen.join('\n'))
-    assert.equal(hits[0]?.host, RELEASE_HOST)
+    assert.ok(upstream.seen.some(line => line.includes(RELEASE_HOST)))
 
     // Another proxy's challenge, a server's challenge, wrong scheme/realm, non-127.0.0.1 loopback
     // spellings, and a bracketed loopback form on another port get nothing from the bridge.
-    assert.equal(bridge.answerLogin({ ...authInfo, port: bridge.port + 1 }), null)
-    assert.equal(bridge.answerLogin({ ...authInfo, host: '[127.0.0.1]', port: bridge.port + 1 }), null)
+    // The dedicated guest listener gets its own distinct secret (never reusing the trusted secret).
+    const otherPort = Math.max(bridge.port, bridge.guestPort) + 1
+    const guestCreds = bridge.answerLogin({ ...authInfo, port: bridge.guestPort })
+    assert.ok(guestCreds && guestCreds.password !== creds.password)
+    assert.equal(bridge.answerLogin({ ...authInfo, port: otherPort }), null)
+    assert.equal(bridge.answerLogin({ ...authInfo, host: '[127.0.0.1]', port: otherPort }), null)
     assert.equal(bridge.answerLogin({ ...authInfo, host: 'localhost' }), null)
     assert.equal(bridge.answerLogin({ ...authInfo, host: '[::1]' }), null)
     assert.equal(bridge.answerLogin({ ...authInfo, host: '10.0.0.8' }), null)
@@ -373,7 +364,7 @@ test('the macOS updater reads the release API over HTTPS through the bridge and 
     releaseHandler(hits)(req, res)
   })
   const apiPort = await listen(api)
-  const upstream = await createUpstreamProxy({ routes: { [`${RELEASE_HOST}:443`]: apiPort, [`${RELEASE_PINNED_IP}:443`]: apiPort } })
+  const upstream = await createUpstreamProxy({ routes: { [`${RELEASE_HOST}:443`]: apiPort } })
   const dir = mkdtempSync(join(tmpdir(), 'dsb-update-proxy-'))
   try {
     writeFileSync(join(dir, 'ca.pem'), cert)
@@ -385,7 +376,6 @@ test('the macOS updater reads the release API over HTTPS through the bridge and 
       "  getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),",
       `  resolveSystemProxy: async () => 'PROXY 127.0.0.1:${String(upstream.port)}',`,
       "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
-      `  dnsLookup: async (host) => host === ${JSON.stringify(RELEASE_HOST)} ? [{ address: ${JSON.stringify(RELEASE_PINNED_IP)}, family: 4 }] : (() => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) })(),`,
       '})',
       'try {',
       `  const updater = createMacUpdater({ current: ${JSON.stringify(CURRENT)}, arch: 'arm64', appPath: '/Applications/DS Bot.app', stagingRoot: ${JSON.stringify(join(dir, 'staging'))}, fetch: bridge.createFetch(), log: { info() {}, error() {} }, quit() {}, onWillQuit() {} })`,
@@ -403,7 +393,7 @@ test('the macOS updater reads the release API over HTTPS through the bridge and 
       timeout: 20_000,
     })
     assert.deepEqual(JSON.parse(stdout), { available: true, version: '0.4.9' })
-    assert.deepEqual(upstream.seen, [`CONNECT ${RELEASE_PINNED_IP}:443`])
+    assert.deepEqual(upstream.seen, [`CONNECT ${RELEASE_HOST}:443`])
     assert.deepEqual(servernames, [RELEASE_HOST])
     assert.equal(hits.length, 1)
   } finally {
