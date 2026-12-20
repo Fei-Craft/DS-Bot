@@ -1078,6 +1078,8 @@ export const ZH = {
   'Settings pages': '设置页面',
   'Advanced settings': '高级设置',
   'Back to models': '返回模型',
+  'Back to Connectors': '返回连接器',
+  'Not connected': '未连接',
   'Open Plugins': '打开插件页',
   'Open settings': '打开设置',
   'Open settings file': '打开配置文件',
@@ -1841,6 +1843,7 @@ export const ZH = {
   'New browser tab': '新建浏览器页',
   Terminal: '终端',
   Files: '文件树',
+  'Start page': '开始页',
   'Close side chat': '关闭侧边对话',
   'Delete side chat': '删除侧边对话',
   'Ask without interrupting': '不打断当前工作，顺便问一句',
@@ -3428,6 +3431,12 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Items": "项目",
+  "Previous": "上一项",
+  "The interface could not be shown": "无法显示界面",
+  "Preparing card…": "正在准备卡片…",
+  "Loading card…": "正在加载卡片…",
+  "Search plugins": "搜索插件",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the
