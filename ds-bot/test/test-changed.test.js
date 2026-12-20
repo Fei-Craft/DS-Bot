@@ -534,6 +534,8 @@ describe('test-changed dependency graph and selection', () => {
     for (const [path, testFile] of [
       ['ds-bot/src/deep-view/option-keys.js', 'test/deep-view-sync.test.js'],
       ['ds-bot/src/deep-view/react/draft-fill.jsx', 'test/client-bundle.test.js'],
+      ['ds-bot/src/office/cli.js', 'test/office.test.js'],
+      ['ds-bot/office.js', 'test/office.test.js'],
       ['ds-bot/src/client/themes.js', 'test/ui-standard-guards.test.js'],
       ['ds-bot/src/client/themes.js', 'test/i18n.test.js'],
       ['ds-bot/cordis.patch.yml', 'test/settings-shell.test.js'],

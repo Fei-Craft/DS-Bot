@@ -326,6 +326,7 @@ function reachableTestFiles(graph, start, pluginRoot) {
     if (visited.has(current)) continue
     visited.add(current)
     if (BUNDLE_ENTRY_POINTS.has(current)) addTestIfExists(pluginRoot, found, 'test/client-bundle.test.js')
+    if (current === 'src/office/cli.js' || current === 'office.js') addTestIfExists(pluginRoot, found, 'test/office.test.js')
     for (const dependent of graph.get(current) || []) {
       if (/^test\/[^/]+\.test\.js$/u.test(dependent)) found.add(dependent)
       queue.push(dependent)
