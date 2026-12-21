@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { paintCss } from './inks.js'
-import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from './characters.js'
+import { paintCss } from '../shared/inks.js'
+import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from '../shared/characters.js'
 import { isMainOf } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
@@ -9,7 +9,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
 import { CodeModeMenu, codeModeHint } from './code-mode-menu.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
-import { botEngineOf } from './agent-routes.js'
+import { botEngineOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { Collapse } from './ui/popover.js'
 import { WorkingFolders } from './folder-menu.js'
@@ -52,7 +52,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   const confirmGenRef = useRef(0)
   const currentEngine = botEngineOf(bot)
   const engineName = currentEngine === undefined
-    ? t('Built-in engine')
+    ? t('Model API')
     : ((roster?.models ?? []).find(model => model.provider === currentEngine)?.providerName ?? currentEngine)
   useEffect(() => {
     confirmGenRef.current += 1
@@ -405,7 +405,7 @@ label.bt-bs-row{cursor:text}
 .bt-look-color input{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:6px;background:none;cursor:pointer}
 .bt-look-color input::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-color input::-webkit-color-swatch{border:0;border-radius:6px}
-.bt-look-warn{flex-basis:100%;padding-left:32px;color:var(--bt-warn);font-size:11px}
+.bt-look-warn{flex-basis:100%;box-sizing:border-box;padding-left:32px;color:var(--bt-warn);font-size:11px}
 .bt-look-pair{display:flex;gap:16px}
 .bt-look-cin{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}

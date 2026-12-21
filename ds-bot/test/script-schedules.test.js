@@ -37,7 +37,7 @@ const TEAM = {
   questions: {},
 }
 
-async function createRealPtcRuntime(t) {
+async function createRealPtcRuntime(t, executionMode = 'per-call') {
   const [
     { PtcRuntime },
     { mountAgentLoopTestDependencies },
@@ -61,7 +61,7 @@ async function createRealPtcRuntime(t) {
   await host.plugin(SubprocessLocal)
   await host.plugin(SandboxLocal)
   await host.plugin(SandboxPolicy, { defaultMode: 'workspace-write' })
-  await host.plugin(NodePtcRuntime, { executionMode: 'per-call', timeoutMs: 30000 })
+  await host.plugin(NodePtcRuntime, { executionMode, timeoutMs: 30000 })
   const runtime = host.get('ptcRuntime')
   assert.ok(runtime instanceof PtcRuntime, 'expected real @deepseek-ai/dsh-ptc-runtime-node instance')
   t.after(async () => { await host.fiber.dispose() })
@@ -194,6 +194,35 @@ test('interpretCheckResult maps empty/false to 0-token noop and strings/objects 
     summary: 'PR #42 updated',
   })
 })
+
+for (const programFormat of ['repl', 'scoped-repl', undefined]) {
+  test(`check scripts preserve results and errors with ${programFormat ?? 'no explicit format'} (#3807)`, async (t) => {
+    // The pinned runtime calls its REPL format "repl". Exercise both labels
+    // with the same real evaluator, and the legacy default with a function body.
+    const runtime = await createRealPtcRuntime(t, programFormat ? 'persistent-in-memory' : 'per-call')
+    const ptcRuntime = {
+      programFormat,
+      resolve: spec => runtime.resolve(spec),
+      run: spec => runtime.run(spec),
+    }
+    const { call, sentMessages } = setupHost(t, { ptcRuntime })
+    const check = async script => {
+      const reply = await call('schedule-test', { target: 'm1', title: 'Check', script })
+      assert.equal(reply.ok, true)
+      return reply.value.result
+    }
+
+    const silent = await check('return null;')
+    assert.equal(silent.outcome, 'noop', silent.error)
+    const wake = await check("return 'ready';")
+    assert.equal(wake.outcome, 'triggered', wake.error)
+    assert.equal(wake.prompt, 'ready')
+    const failure = await check("throw new Error('check failed');")
+    assert.equal(failure.outcome, 'error')
+    assert.match(failure.error, /check failed/)
+    assert.equal(sentMessages.length, 0)
+  })
+}
 
 test('real @deepseek-ai/dsh-ptc-runtime-node: 0-token noop, stateful cursor dedup, and [SCHEDULE REMINDER] wake', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
@@ -329,6 +358,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     { name: 'write', description: 'write file', parameters: {}, async execute() { return 'mutated' } },
     { name: 'bash', description: 'run shell', parameters: {}, async execute() { return 'shell' } },
     { name: 'save_capability', description: 'save cap', parameters: {}, async execute() { return 'cap' } },
+    { name: 'delete_section', description: 'delete a section', parameters: {}, async execute() { return 'gone' } },
     { name: 'read', description: 'read file', parameters: {}, async execute() { return 'ok' } },
   ]
   const { home, call } = setupHost(t, { ptcRuntime, tools: fakeTools })
@@ -397,7 +427,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
   const checkTools = await call('schedule-test', {
     target: 'm1',
     title: 'Tool surface check',
-    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability });',
+    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section });',
   })
   assert.equal(checkTools.ok, true)
   assert.equal(checkTools.value.result.outcome, 'triggered')
@@ -406,6 +436,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     hasWrite: 'undefined',
     hasBash: 'undefined',
     hasSaveCap: 'undefined',
+    hasDeleteSection: 'undefined',
   })
 })
 
@@ -1091,13 +1122,18 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
 
   // 1. Simulate Windows EBUSY during renameSync (teamWriteLease sync path) and abort signal mid-retry.
   const syncAbort = new AbortController()
-  const syncAttempts = busyRename(t, home, Infinity, Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }))
+  const syncAttempts = busyRename(
+    t,
+    home,
+    Infinity,
+    Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }),
+    () => queueMicrotask(() => syncAbort.abort()),
+  )
   const syncEdit = tool.execute({
     action: 'edit',
     id: seeded.id,
     prompt: 'Must not commit on Windows sync retry abort',
   }, { agent, signal: syncAbort.signal })
-  setTimeout(() => syncAbort.abort(), 15)
   await assert.rejects(
     syncEdit,
     err => err?.code === 'bot/refused' && /cancelled/i.test(err.message),
@@ -1116,7 +1152,7 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
   let renameAttempts = 0
   fsp.rename = async () => {
     renameAttempts += 1
-    setTimeout(() => retryAbort.abort(), 10)
+    queueMicrotask(() => retryAbort.abort())
     throw Object.assign(new Error('EBUSY simulated async'), { code: 'EBUSY' })
   }
   syncBuiltinESMExports()
