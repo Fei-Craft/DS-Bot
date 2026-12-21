@@ -202,7 +202,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, beforeForward, onUnauthorized, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, beforeForward, onUnauthorized, unauthorizedMessage, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -351,7 +351,7 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       jsonrpc: '2.0', id: rpc.id,
-      error: { code: -32001, message: `The ${id} connector needs sign-in again. Call request_connector with id ${id} so the user can sign in, or ask them to sign in under Settings → Connectors.` },
+      error: { code: -32001, message: unauthorizedMessage ?? `The ${id} connector needs sign-in again. Call request_connector with id ${id} so the user can sign in, or ask them to sign in under Settings → Connectors.` },
     }))
     return true
   }

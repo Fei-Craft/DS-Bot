@@ -9,6 +9,7 @@ import * as client from '@deepseek-ai/dsh-mcp-client'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 import { createManagedMcpAdapter, describeManagedMcp } from '../src/host/plugins/managed-mcp.js'
+import { matchesRelayNonce } from '../src/host/plugins/managed-mcp-stdio.js'
 
 function reply({ id, method, params }, detail) {
   const results = {
@@ -89,6 +90,13 @@ async function endpoint(t, redirect, respond) {
     headers: { 'X-Test': '${credential:untrusted}' } } }
 }
 
+test('stdio relay rejects incomplete or mismatched nonces', () => {
+  const expected = Buffer.from('fixture')
+  assert.equal(matchesRelayNonce(expected.subarray(0, 3), expected), false)
+  assert.equal(matchesRelayNonce(Buffer.from('invalid'), expected), false)
+  assert.equal(matchesRelayNonce(Buffer.from(expected), expected), true)
+})
+
 test('real DSH stdio handles separate arguments, private environment, resources and release', async t => {
   const ambient = { ELECTRON_RUN_AS_NODE: '1', my_token: 'ambient' }
   for (const [key, value] of Object.entries(ambient)) {
@@ -150,7 +158,9 @@ test('managed HTTP does not refresh on first request or session rebuild when ups
   const initialize = { protocolVersion: '2025-03-26' }
   const unauthorized = await send('initialize', initialize)
   assert.equal(unauthorized.status, 200)
-  assert.equal((await unauthorized.json()).error.code, -32001)
+  assert.deepEqual((await unauthorized.json()).error, {
+    code: -32001, message: 'The managed plugin MCP server rejected the credentials.',
+  })
   const connected = await send('initialize', initialize)
   await connected.json()
   const session = connected.headers.get('mcp-session-id')

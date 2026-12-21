@@ -127,6 +127,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           readOnly: () => facts().session.readOnly,
           onUnauthorized: () => false,
+          unauthorizedMessage: 'The managed plugin MCP server rejected the credentials.',
           beforeForward: async (url, path) => {
             if (path !== '/' || url !== initial.url) throw denied()
             await check('connect')

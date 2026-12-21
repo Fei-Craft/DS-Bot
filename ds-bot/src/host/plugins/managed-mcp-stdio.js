@@ -6,6 +6,10 @@ const loopback = '127.0.0.1'
 const electronMode = 'ELECTRON_RUN_AS_NODE'
 const relayNonce = 'DS_BOT_MCP_RELAY_NONCE'
 
+export function matchesRelayNonce(received, expected) {
+  return received.length === expected.length && timingSafeEqual(received, expected)
+}
+
 const relay = `
   const socket = require('node:net').connect(+process.argv[1], '127.0.0.1', () => {
     socket.write(process.env.${relayNonce})
@@ -67,11 +71,14 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
     socket.on('error', () => socket.destroy())
     socket.once('close', () => sockets.delete(socket))
     socket.setTimeout(5000, () => socket.destroy())
+    const rejectIncomplete = () => socket.destroy()
+    socket.once('end', rejectIncomplete)
     function authenticate() {
       const received = socket.read(expected.length)
       if (!received) return socket.once('readable', authenticate)
-      if (stopping || starting || !timingSafeEqual(received, expected)) return socket.destroy()
+      if (stopping || starting || !matchesRelayNonce(received, expected)) return socket.destroy()
       starting = true
+      socket.removeListener('end', rejectIncomplete)
       socket.setTimeout(0)
       for (const other of sockets) {
         if (other !== socket) other.destroy()
