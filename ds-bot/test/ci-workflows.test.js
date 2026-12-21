@@ -1007,9 +1007,19 @@ describe('CI workflow separation and path classification', () => {
       'scripts/check-release-milestone.mjs',
       'scripts/release-auto-fixes.mjs',
       'scripts/issue-housekeeping.mjs',
+      'scripts/scan.mjs',
+      'mobile/scripts/gen-island-avatar-shapes.mjs',
+      'browser-plugins/bench/run.mjs',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
+    }
+    for (const file of [
+      'mobile/scripts/ios-archive.sh',
+      'browser-plugins/bench/upstream_browser_use.py',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.ds_bot, 'false', `${file} must not unnecessarily trigger ds_bot tests in test.yml`)
     }
   })
 

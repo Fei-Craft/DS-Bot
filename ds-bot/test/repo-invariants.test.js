@@ -339,36 +339,95 @@ test('MAIN_ONLY_TOOLS stays bound directly to BUILTIN_PACKS["team-admin"].tools 
 })
 
 function isImportMetaUrl(node) {
+  if (
+    !node
+    || node.type !== 'MemberExpression'
+    || node.object?.type !== 'MetaProperty'
+    || node.object.meta?.name !== 'import'
+    || node.object.property?.name !== 'meta'
+  ) return false
+  if (!node.computed) return node.property?.type === 'Identifier' && node.property.name === 'url'
+  return staticString(node.property) === 'url'
+}
+
+function memberPropName(node) {
+  if (!node || node.type !== 'MemberExpression') return null
+  if (!node.computed && node.property?.type === 'Identifier') return node.property.name
+  return staticString(node.property)
+}
+
+function isUrlModuleSpecifier(node) {
+  const spec = staticString(node)
+  return spec === 'node:url' || spec === 'url'
+}
+
+function isUrlRequireCall(node) {
   return Boolean(
     node
-    && node.type === 'MemberExpression'
-    && !node.computed
-    && node.object?.type === 'MetaProperty'
-    && node.object.meta?.name === 'import'
-    && node.object.property?.name === 'meta'
-    && node.property?.type === 'Identifier'
-    && node.property.name === 'url',
+    && node.type === 'CallExpression'
+    && calleeName(node.callee) === 'require'
+    && node.arguments.length >= 1
+    && isUrlModuleSpecifier(node.arguments[0]),
   )
 }
 
 export function findLegacyImportMetaUrl(file, source) {
   const ast = parseModule(source)
   const localAliases = new Set(['fileURLToPath'])
+  const urlNamespaces = new Set()
+  const importMetaUrlVars = new Set()
+
+  const isUrlNamespaceExpr = (expr) => (
+    isUrlRequireCall(expr)
+    || (expr?.type === 'Identifier' && urlNamespaces.has(expr.name))
+  )
+
+  const isFileUrlToPathExpr = (expr) => {
+    if (!expr) return false
+    if (expr.type === 'Identifier') return localAliases.has(expr.name)
+    if (expr.type === 'MemberExpression') {
+      return memberPropName(expr) === 'fileURLToPath' && isUrlNamespaceExpr(expr.object)
+    }
+    return false
+  }
+
   for (const stmt of ast.body) {
-    if (stmt.type !== 'ImportDeclaration') continue
-    if (stmt.source?.value !== 'node:url' && stmt.source?.value !== 'url') continue
+    if (stmt.type !== 'ImportDeclaration' || !isUrlModuleSpecifier(stmt.source)) continue
     for (const spec of stmt.specifiers) {
       if (spec.type === 'ImportSpecifier' && spec.imported?.name === 'fileURLToPath' && spec.local?.name) {
         localAliases.add(spec.local.name)
+      } else if ((spec.type === 'ImportNamespaceSpecifier' || spec.type === 'ImportDefaultSpecifier') && spec.local?.name) {
+        urlNamespaces.add(spec.local.name)
       }
     }
   }
+
+  walkAst(ast, (node) => {
+    if (node.type !== 'VariableDeclarator' || !node.init) return
+    if (node.id.type === 'Identifier') {
+      if (isUrlNamespaceExpr(node.init)) urlNamespaces.add(node.id.name)
+      else if (isFileUrlToPathExpr(node.init)) localAliases.add(node.id.name)
+      else if (isImportMetaUrl(node.init) || (node.init.type === 'Identifier' && importMetaUrlVars.has(node.init.name))) {
+        importMetaUrlVars.add(node.id.name)
+      }
+    } else if (node.id.type === 'ObjectPattern' && isUrlNamespaceExpr(node.init)) {
+      for (const prop of node.id.properties) {
+        if (prop.type !== 'Property') continue
+        const keyName = !prop.computed && prop.key?.type === 'Identifier' ? prop.key.name : staticString(prop.key)
+        if (keyName === 'fileURLToPath' && prop.value?.type === 'Identifier') {
+          localAliases.add(prop.value.name)
+        }
+      }
+    }
+  })
+
   const hits = []
   walkAst(ast, (node) => {
     if (node.type !== 'CallExpression' || node.arguments.length !== 1) return
-    if (!isImportMetaUrl(node.arguments[0])) return
-    const fn = calleeName(node.callee)
-    if (localAliases.has(fn)) {
+    const arg = node.arguments[0]
+    const isMetaUrlArg = isImportMetaUrl(arg) || (arg.type === 'Identifier' && importMetaUrlVars.has(arg.name))
+    if (!isMetaUrlArg) return
+    if (isFileUrlToPathExpr(node.callee)) {
       hits.push(`${file}: use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url)`)
     }
   })
@@ -415,8 +474,14 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('bad3.mjs', 'const d = path.dirname(fileURLToPath(import.meta.url))').length, 1)
   assert.equal(findLegacyImportMetaUrl('bad4.mjs', "import { fileURLToPath as toPath } from 'node:url'\nconst f = toPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad5.mjs', "import * as url from 'node:url'\nconst f = url.fileURLToPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad6.mjs', "const f = fileURLToPath(import.meta['url'])").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad7.mjs', "import { fileURLToPath } from 'node:url'\nconst toPath = fileURLToPath\nconst u = import.meta.url\nconst f = toPath(u)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad8.mjs', "const { fileURLToPath: toPath } = require('node:url')\nconst f = toPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad9.mjs', "const f = require('url').fileURLToPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad10.mjs', "import * as url from 'node:url'\nconst f = url['fileURLToPath'](import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('ok1.mjs', "const p = fileURLToPath(new URL('../foo.js', import.meta.url))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok2.mjs', "const p = fileURLToPath(import.meta.resolve('pkg'))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok3.mjs', 'const p = fileURLToPath(dynamicUrl)').length, 0)
   assert.equal(findLegacyImportMetaUrl('ok4.mjs', "const s = 'fileURLToPath(import.meta.url)'").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok5.mjs', 'const p = customHelper.fileURLToPath(import.meta.url)').length, 0)
 })
