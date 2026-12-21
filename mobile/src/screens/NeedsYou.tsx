@@ -496,7 +496,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
     <DraftProvider value={drafts}>
     <SensitiveWipeProvider value={wipeRegistry}>
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       style={[styles.root, { backgroundColor: p.main }]}
     >
       <View style={[styles.topBar, { borderBottomColor: p.line }]}>
