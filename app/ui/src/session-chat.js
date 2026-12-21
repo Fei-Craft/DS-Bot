@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -1344,20 +1344,75 @@ function classifyToolTree(block) {
   }
   return kind
 }
-// When `visibleOnly` is true, excludes settled-only tools while running and settled `read_group_chat`
-// calls whose target group no longer exists in `rooms` (which render `CellEmpty`).
-function hasBotToolInTree(block, visibleOnly = false, rooms = null) {
+const MEMORY_SAVED_RE = /^(Saved to|Updated in|Removed from) /
+const MEMORY_ALREADY_RE = /^Already in /
+const MEMORY_TEAM_RE = /^(team|团队|共享)$/i
+
+function findRosterBot(roster, ref) {
+  if (!ref || !roster) return undefined
+  if (roster.byId?.[ref]) return roster.byId[ref]
+  const low = String(ref).toLowerCase()
+  return Array.isArray(roster.bots)
+    ? roster.bots.find(entry => typeof entry?.name === 'string' && entry.name.toLowerCase() === low)
+    : undefined
+}
+
+// Mirrors `ToolCell/renderCall` & `MemoryEvent` visibility for settled-only Bot tools so
+// rows that render `CellEmpty` stay 0px and excluded from `visibleRowCount`.
+function isSettledToolVisible(cur, name, ctx) {
+  if (cur.kind !== 'tool-result') return false
+  const roster = ctx?.roster ?? null
+  const sessionId = ctx?.sessionId ?? ''
+  const arg = key => toolArgs(cur).text(key)
+  const self = roster?.byId?.[sessionId]
+  switch (name) {
+    case 'create_bot':
+      return !roster || findRosterBot(roster, arg('name')) !== undefined
+    case 'update_bot': {
+      const result = contentText(cur.content)
+      if (cur.isError || !result.startsWith('Updated ')) return true
+      if (!roster) return true
+      return Boolean(findRosterBot(roster, arg('name')) ?? findRosterBot(roster, arg('bot')) ?? (arg('bot') ? undefined : self))
+    }
+    case 'read_group_chat': {
+      const rooms = roster?.rooms ?? ctx?.rooms ?? null
+      if (!Array.isArray(rooms)) return true
+      const group = arg('group')
+      return typeof group === 'string' && rooms.some(r => r?.name === group)
+    }
+    case 'ask_user_question': {
+      let parsed = null
+      try { parsed = JSON.parse(contentText(cur.content)) } catch { parsed = null }
+      const answer = Array.isArray(parsed?.answers) ? parsed.answers[0] : undefined
+      return Boolean(answer && typeof answer === 'object')
+    }
+    case 'bot_remember':
+    case 'remember':
+    case 'bot_forget':
+    case 'forget': {
+      if (cur.isError) return true
+      const result = contentText(cur.content)
+      if (MEMORY_ALREADY_RE.test(result) || !MEMORY_SAVED_RE.test(result) || !roster) return true
+      const named = String(arg('scope') ?? '').trim()
+      const team = MEMORY_TEAM_RE.test(named)
+      const other = team || named === '' ? undefined : findRosterBot(roster, named)
+      return Boolean((other && other.id !== self?.id) ? other : self)
+    }
+    default:
+      return true
+  }
+}
+
+// When `visibleOnly` is true, excludes settled-only tools while running and any settled
+// tool call whose `ToolCell/renderCall` branch produces `CellEmpty`.
+function hasBotToolInTree(block, visibleOnly = false, ctx = null) {
   if (!visibleOnly) return classifyToolTree(block) > 0
   if (!block || typeof isBotTool !== 'function') return false
   for (const cur of walkCallTree(block)) {
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
       if (!SETTLED_ONLY_BOT_TOOLS.has(name)) return true
-      if (cur.kind === 'tool-result') {
-        if (name !== 'read_group_chat' || !Array.isArray(rooms)) return true
-        const group = toolArgs(cur).text('group')
-        if (typeof group === 'string' && rooms.some(r => r?.name === group)) return true
-      }
+      if (isSettledToolVisible(cur, name, ctx)) return true
     }
   }
   return false
@@ -1799,10 +1854,10 @@ function countLines(text) {
   return n
 }
 
-function estimateCommittedRowHeight(row, { classic, showThinking, rooms }) {
+function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessionId, rooms }) {
   if (!row) return 0
   if ((row.kind === 'compaction' || row.kind === 'context') && !classic) return 0
-  if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block, true, rooms)) return 0
+  if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block, true, { roster, sessionId, rooms })) return 0
   let base = 0
   switch (row.kind) {
     case 'user': {
@@ -2018,10 +2073,10 @@ export function computeAnchorDrift(anchor, scroller) {
   return docDrift
 }
 
-function isVisibleSessionRow(row, { classic, showThinking, rooms }) {
+function isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, rooms }) {
   if (!row || row.kind === 'part-start' || row.kind === 'turn-tail') return false
   if (!classic && (row.kind === 'compaction' || row.kind === 'context')) return false
-  if (!classic && row.kind === 'tool' && !hasBotToolInTree(row.block, true, rooms)) return false
+  if (!classic && row.kind === 'tool' && !hasBotToolInTree(row.block, true, { roster, sessionId, rooms })) return false
   if (row.kind === 'assistant') {
     return row.texts.length > 0
       || (row.images?.length ?? 0) > 0
@@ -2292,6 +2347,7 @@ export function SessionTranscript({
     && !hasMore
     && canLoadEarlierParts
     && leadingPartStartIndex >= 0
+  const skipLeadingPartStartKey = hoistLeadingPartStart ? rowParts.committed[leadingPartStartIndex].key : null
   useLayoutEffect(() => {
     const scroller = scrollerRef?.current
     if (!scroller || !virtualActive) return undefined
@@ -2307,8 +2363,8 @@ export function SessionTranscript({
     let acc = 0
     for (let i = 0; i < n; i += 1) {
       offsets[i] = acc
-      if (hoistLeadingPartStart && i === leadingPartStartIndex) continue
-      const est = estimateCommittedRowHeight(rows[i], { classic, showThinking, rooms: roster?.rooms })
+      if (skipLeadingPartStartKey !== null && rows[i].key === skipLeadingPartStartKey) continue
+      const est = estimateCommittedRowHeight(rows[i], { classic, showThinking, roster, sessionId, rooms: roster?.rooms })
       const real = measured.get(rows[i].key)
       acc += real !== undefined ? real : est
     }
@@ -2387,7 +2443,7 @@ export function SessionTranscript({
       firstKey,
       livePrependDelta,
     }
-  }, [sessionId, virtualActive, displayCommitted, hoistLeadingPartStart, leadingPartStartIndex, classic, showThinking, roster?.rooms, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick])
+  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick])
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
@@ -2759,10 +2815,10 @@ export function SessionTranscript({
   const visibleRowCount = useMemo(() => {
     let count = 0
     for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
-      for (const row of list) if (isVisibleSessionRow(row, { classic, showThinking, rooms: roster?.rooms })) count += 1
+      for (const row of list) if (isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, rooms: roster?.rooms })) count += 1
     }
     return count
-  }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster?.rooms])
+  }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
   const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
     && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
   const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || visibleRowCount === 0
@@ -2880,7 +2936,6 @@ export function SessionTranscript({
   // commits keeps the same component instance instead of unmounting into another subtree.
   // The committed elements are memoized without `thinkingAt`, so stream chunks and
   // reasoning clocks never repaint finished history.
-  const skipLeadingPartStartKey = hoistLeadingPartStart ? rowParts.committed[leadingPartStartIndex].key : null
   const committedElements = useMemo(() => (classic ? renderClassicGroupedRows : renderTranscriptRows)({
     ...baseRowProps,
     thinkingAt: undefined,

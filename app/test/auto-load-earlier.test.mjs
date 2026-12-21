@@ -21,7 +21,7 @@ const stubs = {
     export const Elapsed = () => null
     export const workPhrase = () => ''
     export const ToolCell = props => ({ type: 'tool-cell', props: { ...props, children: [] } })
-    export const isBotTool = name => ['show_view', 'ask_user', 'request_secret', 'message_bot', 'computer_handoff', 'read_group_chat', 'bot_remember'].includes(name)
+    export const isBotTool = name => ['show_view', 'ask_user', 'request_secret', 'message_bot', 'computer_handoff', 'read_group_chat', 'bot_remember', 'create_bot', 'update_bot', 'ask_user_question'].includes(name)
   `,
   'widget-cell.js': `
     export const WidgetCell = () => null
@@ -1106,6 +1106,16 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 995, type: 'assistant/message', data: { turn: 1, step: 251, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-deleted', name: 'read_group_chat', arguments: { group: 'DeletedGroup' } }] } } } })
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 996, type: 'tool/call', data: { turn: 1, step: 251, callId: 'rgc-deleted', name: 'read_group_chat', arguments: { group: 'DeletedGroup' } } } })
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/result', data: { turn: 1, step: 251, callId: 'rgc-deleted', name: 'read_group_chat', message: { source: { callId: 'rgc-deleted' }, content: [{ type: 'text', text: 'ok' }] } } } })
+  // Settled create_bot / update_bot targeting deleted Bots and malformed ask_user_question also render CellEmpty.
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'assistant/message', data: { turn: 1, step: 251, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'cb-deleted', name: 'create_bot', arguments: { name: 'DeletedBot' } }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/call', data: { turn: 1, step: 251, callId: 'cb-deleted', name: 'create_bot', arguments: { name: 'DeletedBot' } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/result', data: { turn: 1, step: 251, callId: 'cb-deleted', name: 'create_bot', message: { source: { callId: 'cb-deleted' }, content: [{ type: 'text', text: 'Created DeletedBot' }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'assistant/message', data: { turn: 1, step: 251, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'ub-deleted', name: 'update_bot', arguments: { bot: 'DeletedBot' } }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/call', data: { turn: 1, step: 251, callId: 'ub-deleted', name: 'update_bot', arguments: { bot: 'DeletedBot' } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/result', data: { turn: 1, step: 251, callId: 'ub-deleted', name: 'update_bot', message: { source: { callId: 'ub-deleted' }, content: [{ type: 'text', text: 'Updated DeletedBot' }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'assistant/message', data: { turn: 1, step: 251, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'auq-empty', name: 'ask_user_question', arguments: { questions: [] } }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/call', data: { turn: 1, step: 251, callId: 'auq-empty', name: 'ask_user_question', arguments: { questions: [] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/result', data: { turn: 1, step: 251, callId: 'auq-empty', name: 'ask_user_question', message: { source: { callId: 'auq-empty' }, content: [{ type: 'text', text: '{}' }] } } } })
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 998, type: 'assistant/message', data: { turn: 1, step: 252, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } }] } } } })
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 999, type: 'tool/call', data: { turn: 1, step: 252, callId: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } } } })
 
