@@ -932,3 +932,21 @@ test('a stored record without learned efforts still loads and offers every suppo
   assert.equal(restarted.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
   assert.equal((await restarted.listModels())[0].reasoningEfforts.off, 'none')
 })
+
+test('a stored record with malformed learned efforts fails closed', async t => {
+  const f = await fixture(t, { models: astraModels })
+  await f.login()
+  const stored = await f.stored()
+  const file = join(f.userData, 'chatgpt-signin.enc')
+  const write = async (record) => fs.writeFile(file, safeStorage.encryptString(JSON.stringify(record)))
+
+  for (const malformed of [
+    { 'gpt-6.3-astra': 'none' },
+    { ['x'.repeat(129)]: ['none'] },
+    Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`m${i}`, ['none']])),
+  ]) {
+    await write({ ...stored, unsupportedEfforts: malformed })
+    const broken = await createChatGPTSignIn(f.clientOptions)
+    assert.deepEqual(broken.status(), { state: 'temporarily-unavailable' }, 'a malformed learned-effort record must fail closed')
+  }
+})
