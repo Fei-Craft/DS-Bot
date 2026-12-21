@@ -263,5 +263,5 @@ test('missing external cwd opens an answerable manual card without invoking the 
   assert.equal(entry.answerable, true)
   assert.equal(review.inputs.length, 0)
   rt.answerApproval(entry.id, 'reject')
-  assert.deepEqual(JSON.parse(await result), { decision: 'deny' })
+  assert.deepEqual(JSON.parse(await result), { decision: 'deny', reason: 'denied' })
 })
