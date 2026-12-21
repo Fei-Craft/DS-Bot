@@ -56,6 +56,21 @@ test('a Main Bot cannot infer a private member’s grant from the refusal', () =
   assert.deepEqual(decide({ ...input, grant: null }), deny('forbidden-selection'))
 })
 
+for (const actor of [main, { ...main, main: false }]) {
+  test(`a ${actor.main ? 'Main' : 'peer'} Bot cannot infer a private member’s plugin state from the refusal`, () => {
+    const input = facts({ ...select, actor, privateBot: true })
+    for (const current of [null, { ...input.current, enabled: false }, { ...input.current, terminated: true },
+      { ...input.current, generation: 5 }, { ...input.current, revision: 'r2' },
+      { ...input.current, component: 'other' }]) {
+      assert.deepEqual(decide({ ...input, current }), deny('forbidden-selection'), JSON.stringify(current))
+    }
+    for (const policy of [{ memberAllowed: false }, { privacy: 'blocked' }]) {
+      assert.deepEqual(decide({ ...input, session: { ...input.session, ...policy } }),
+        deny('forbidden-selection'), JSON.stringify(policy))
+    }
+  })
+}
+
 test('a pending local confirmation expires when consent changes', () => {
   const input = facts({ intent: 'grant' })
   input.grant = null
