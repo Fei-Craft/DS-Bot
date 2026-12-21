@@ -1091,10 +1091,12 @@ export function createRunCoordinator(rt, auth) {
 
   // An API prompt may be queued behind unrelated work. Snapshot at dispatch,
   // before the prompt can create cards, so older decisions stay with their owner.
-  function markDispatched(tracker) {
+  function markDispatched(tracker, retained) {
     tracker.priorCardIds ??= new Set()
     for (const kind of ['question', 'view']) {
-      for (const [, card] of pendingCardEntries(state, kind)) tracker.priorCardIds.add(card.id)
+      for (const [, card] of pendingCardEntries(state, kind)) {
+        if (!retained?.has(card.id)) tracker.priorCardIds.add(card.id)
+      }
     }
     tracker.dispatched = true
   }
@@ -1474,6 +1476,9 @@ export function createRunCoordinator(rt, auth) {
   let liveSessionTurns = new Map()
 
   function bindChatTurn(tracker, sid, turn) {
+    // A different turn can open cards while queued or waiting for an answer.
+    // Carry forward siblings from our last turn, not cards opened in between.
+    markDispatched(tracker, tracker.waitingReply?.cardIds)
     tracker.chatTurn = turn
     tracker.composerAnswer = undefined
     tracker.resumeSession = undefined
@@ -1857,7 +1862,14 @@ export function createRunCoordinator(rt, auth) {
         const pending = detectPendingAction(tracker)
         if (pending !== null) {
           const card = actionCard(pending)
+          const cardIds = new Set()
+          for (const kind of ['question', 'view']) {
+            for (const sibling of pendingCards(state, kind, sid)) {
+              if (belongsToRun(tracker, sibling)) cardIds.add(sibling.id)
+            }
+          }
           tracker.waitingReply = {
+            cardIds,
             sessionId: pending.sessionId,
             callId: card !== undefined || pending.kind === 'browser_hold' ? card?.callId ?? pending.actionId : undefined,
             secretKey: pending.kind === 'secret' ? `secret:${pending.actionId}` : undefined,

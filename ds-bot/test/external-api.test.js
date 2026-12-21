@@ -944,6 +944,39 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(doneS.output.text, 'Continued after human input.')
 })
 
+test('a queued API chat claims only questions created after its own prompt enters the turn', async t => {
+  const h = createHarness()
+  t.after(h.stop)
+  await h.rt.load()
+  const sid = h.rt.chatOf('b1')
+  h.ensureSession(sid)
+  h.agents.get(sid).status = 'running'
+  let seq = 0
+  const emit = (type, data) => h.emitSessionEvent(sid, { type, seq: ++seq, time: Date.now(), data })
+  emit('turn/start', { turn: 1 })
+  const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'Caller', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+  const post = text => fetch(`${view.baseUrl}/v1/bots/b1/messages`, {
+    method: 'POST', headers, body: JSON.stringify({ text, mode: 'chat' }),
+  })
+  const getRun = runId => fetch(`${view.baseUrl}/v1/runs/${runId}`, { headers }).then(r => r.json())
+  const run = await post('Second prompt').then(r => r.json())
+  assert.equal(run.status, 'queued')
+  const { requestId, content } = h.prompted.at(-1)
+  h.rt.state.questions[sid] = { id: 'first', callId: 'call-a', question: 'From turn one?' }
+  emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  emit('turn/start', { turn: 2 })
+  emit('user/message', { content, source: { kind: 'user', rpcId: requestId } })
+  h.rt.state.questionBacklog ??= {}
+  h.rt.state.questionBacklog[sid] = [{ id: 'second', callId: 'call-b', question: 'From turn two?' }]
+  emit('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const waiting = await getRun(run.runId)
+  assert.equal(waiting.status, 'waiting_human')
+  assert.equal(waiting.pendingAction.actionId, 'second')
+  assert.equal(h.rt.state.questions[sid].id, 'first')
+})
+
 test('an API run waiting for ask_user completes after a typed composer answer', async t => {
   const questionId = 'composer-question'
   const h = createHarness(undefined, {
@@ -975,8 +1008,11 @@ test('an API run waiting for ask_user completes after a typed composer answer', 
   assert.equal(run.pendingAction.actionId, questionId)
 
   const sid = run.pendingAction.sessionId
+  h.rt.state.questionBacklog ??= {}
+  h.rt.state.questionBacklog[sid] = [{ id: 'local-card', question: 'Keep me?', workId: 'fg:b1' }]
   await h.rt.sendUser({ sessionId: sid, requestId: '00000000-0000-4000-8000-000000000001', content: [{ type: 'text', text: 'Yes, please' }] })
-  assert.equal(h.rt.state.questions[sid], undefined)
+  assert.equal(h.rt.state.questions[sid].id, 'local-card')
+  delete h.rt.state.questions[sid]
   const done = await getRun(run.runId)
   assert.equal(done.status, 'completed')
   assert.equal(done.output.text, 'Continuing: Yes, please')

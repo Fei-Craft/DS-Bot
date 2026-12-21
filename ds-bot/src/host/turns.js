@@ -3477,15 +3477,15 @@ export function install(rt) {
               removeCard(state, 'view', id, draft)
             }
             if (drafts.length) void rt.save().catch(() => {})
-            const remaining = views.filter(view => view.issueDraft === undefined)
-            if (questions.length + remaining.length === 1) {
-              const card = questions[0] ?? remaining[0]
-              if (rt.apiHasPendingCard?.(card.id)) {
-                const kind = questions.length ? 'question' : 'view'
-                rt.closeCard(id, card, 'replied', { session, source, ownerComposer })
-                removeCard(state, kind, id, card)
-                void rt.save().catch(() => {})
-              }
+            // Ordinary cards do not consume composer answers. Only an
+            // unambiguous API action can accept one without a card ID.
+            const apiQuestions = questions.filter(card => rt.apiHasPendingCard?.(card.id))
+            const apiViews = views.filter(card => card.issueDraft === undefined && rt.apiHasPendingCard?.(card.id))
+            if (apiQuestions.length + apiViews.length === 1) {
+              const card = apiQuestions[0] ?? apiViews[0]
+              rt.closeCard(id, card, 'replied', { session, source, ownerComposer })
+              removeCard(state, apiQuestions.length ? 'question' : 'view', id, card)
+              void rt.save().catch(() => {})
             }
           }
         }
