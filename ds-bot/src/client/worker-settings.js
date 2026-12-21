@@ -2,7 +2,7 @@ import { createElement as h, useMemo, useState } from 'react'
 import { SelectMenu } from './select-menu.js'
 import { MiddleEllipsis, SettingRow, SettingSection } from './ui/controls.js'
 import { useLocalAgents } from './agent-cards.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { t } from './i18n.js'
 
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
