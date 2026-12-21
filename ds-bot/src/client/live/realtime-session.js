@@ -82,6 +82,7 @@ export function createRealtimeLiveSession({
   let activeSources = new Set()
   let levelFrame = 0
   let decodeChain = Promise.resolve()
+  let sessionCtl = null
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -99,6 +100,8 @@ export function createRealtimeLiveSession({
 
   const teardownTransport = () => {
     connected = false
+    sessionCtl?.abort()
+    sessionCtl = null
     cancelAnimationFrame(levelFrame)
     levelFrame = 0
     clearGeminiAudio()
@@ -288,29 +291,38 @@ export function createRealtimeLiveSession({
     // credential even needs to leave the host.
     const offer = await peer.createOffer()
     await peer.setLocalDescription(offer)
-    const tokenInfo = await actions.createRealtimeSession({
-      provider: 'openai',
-      sessionId,
-      sdp: offer.sdp,
-    })
-    if (!active || ownStart !== startGen) return
-    sessionInfo = tokenInfo
-    let answerSdp = typeof tokenInfo?.answerSdp === 'string' ? tokenInfo.answerSdp : ''
-    if (!answerSdp) {
-      if (isDesktopShell()) {
-        throw new Error('OpenAI Realtime SDP exchange requires host signaling on desktop')
+    const ctl = new AbortController()
+    sessionCtl = ctl
+    let tokenInfo
+    let answerSdp = ''
+    try {
+      tokenInfo = await actions.createRealtimeSession({
+        provider: 'openai',
+        sessionId,
+        sdp: offer.sdp,
+      }, ctl.signal)
+      if (!active || ownStart !== startGen) return
+      sessionInfo = tokenInfo
+      answerSdp = typeof tokenInfo?.answerSdp === 'string' ? tokenInfo.answerSdp : ''
+      if (!answerSdp) {
+        if (isDesktopShell()) {
+          throw new Error('OpenAI Realtime SDP exchange requires host signaling on desktop')
+        }
+        const model = encodeURIComponent(tokenInfo.model || 'gpt-4o-realtime-preview')
+        const res = await fetch(`${OPENAI_REALTIME_URL}?model=${model}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenInfo.token}`,
+            'Content-Type': 'application/sdp',
+          },
+          body: offer.sdp,
+          signal: ctl.signal,
+        })
+        if (!res.ok) throw new Error(`OpenAI Realtime handshake failed (HTTP ${res.status})`)
+        answerSdp = await res.text()
       }
-      const model = encodeURIComponent(tokenInfo.model || 'gpt-4o-realtime-preview')
-      const res = await fetch(`${OPENAI_REALTIME_URL}?model=${model}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${tokenInfo.token}`,
-          'Content-Type': 'application/sdp',
-        },
-        body: offer.sdp,
-      })
-      if (!res.ok) throw new Error(`OpenAI Realtime handshake failed (HTTP ${res.status})`)
-      answerSdp = await res.text()
+    } finally {
+      if (sessionCtl === ctl) sessionCtl = null
     }
     if (!active || ownStart !== startGen) return
     await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp })
@@ -320,7 +332,14 @@ export function createRealtimeLiveSession({
     if (isDesktopShell()) {
       throw new Error('Gemini Live WebSocket is blocked by the desktop renderer connection policy')
     }
-    const tokenInfo = await actions.createRealtimeSession({ provider: 'gemini', sessionId })
+    const ctl = new AbortController()
+    sessionCtl = ctl
+    let tokenInfo
+    try {
+      tokenInfo = await actions.createRealtimeSession({ provider: 'gemini', sessionId }, ctl.signal)
+    } finally {
+      if (sessionCtl === ctl) sessionCtl = null
+    }
     if (!active || ownStart !== startGen) return
     // Acquire mic capture BEFORE opening WebSocket so failed mic permission never
     // leaks a live socket, and attach message handlers BEFORE sending setup so

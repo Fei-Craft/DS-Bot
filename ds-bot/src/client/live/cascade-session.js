@@ -73,6 +73,8 @@ export function createCascadeLiveSession({
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true
       if (activeAttemptId !== null) silencedAttemptId = activeAttemptId
+      const covered = plainSpeakableText(lastStreamRaw)
+      if (covered) silencedCoverText = covered
     }
     activeReplyTurn = false
   }
@@ -320,7 +322,7 @@ export function createCascadeLiveSession({
         return
       }
       streamInFlight = true
-      if (replySilenced || turnTtsFailed || muted || recordingUtterance || !data.text) return
+      if (replySilenced || turnTtsFailed || muted || suspendedByReadAloud || recordingUtterance || !data.text) return
       lastStreamRaw = String(data.text)
       if (SILENT_SENTINEL.test(lastStreamRaw)) return
       if (!activeReplyTurn) {
@@ -379,7 +381,7 @@ export function createCascadeLiveSession({
         if (!recordingUtterance && (phase === 'thinking' || phase === 'speaking')) emitPhase(muted ? 'muted' : 'listening')
         return
       }
-      if (muted || recordingUtterance) {
+      if (muted || suspendedByReadAloud || recordingUtterance) {
         activeAttemptId = null
         activeReplyTurn = false
         splitter.reset()
@@ -432,16 +434,11 @@ export function createCascadeLiveSession({
         const midWordSplit = /[A-Za-z0-9_]$/.test(streamedCoverText) && /^[A-Za-z0-9_]/.test(rawSuffix)
         let tailToSpeak = rawSuffix.trim()
         if (midWordSplit) {
-          const cutIdx = Math.max(
-            streamedCoverText.lastIndexOf('. '),
-            streamedCoverText.lastIndexOf('! '),
-            streamedCoverText.lastIndexOf('? '),
-            streamedCoverText.lastIndexOf('。'),
-            streamedCoverText.lastIndexOf('！'),
-            streamedCoverText.lastIndexOf('？'),
-            streamedCoverText.lastIndexOf('\n'),
-          )
-          const sentenceStart = cutIdx >= 0 ? cutIdx + 1 : 0
+          let sentenceStart = 0
+          const boundaryRe = /(?:[.!?]["')\]\u201d\u2019]*\s+|[。！？]["')\]」』\u201d\u2019]*|\n+)/g
+          for (let m = boundaryRe.exec(streamedCoverText); m !== null; m = boundaryRe.exec(streamedCoverText)) {
+            sentenceStart = m.index + m[0].length
+          }
           tailToSpeak = cleanBlock.slice(sentenceStart).trim()
         }
         streamedCoverText = cleanBlock
@@ -717,12 +714,17 @@ export function createCascadeLiveSession({
       }
       if (sawRunning && !recordingUtterance && !queueBusy) {
         sawRunning = false
-        streamInFlight = false
-        activeReplyTurn = false
-        replySilenced = false
-        awaitingNewAttempt = false
-        silencedAttemptId = null
-        silencedCoverText = ''
+        // Preserve silencedAttemptId, silencedCoverText, and live activeReplyTurn so
+        // trailing settled messages from an interrupted or streaming turn are never
+        // replayed if running flips false right before message delivery.
+        if (replySilenced) {
+          streamInFlight = false
+          activeReplyTurn = false
+          if (silencedCoverText) replySilenced = false
+          awaitingNewAttempt = false
+        } else if (!streamInFlight) {
+          awaitingNewAttempt = false
+        }
         if (phase === 'thinking' || phase === 'speaking') {
           emitPhase(muted ? 'muted' : 'listening')
         }

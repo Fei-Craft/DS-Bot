@@ -116582,6 +116582,8 @@ function createCascadeLiveSession({
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true;
       if (activeAttemptId !== null) silencedAttemptId = activeAttemptId;
+      const covered = plainSpeakableText(lastStreamRaw);
+      if (covered) silencedCoverText = covered;
     }
     activeReplyTurn = false;
   };
@@ -116808,7 +116810,7 @@ function createCascadeLiveSession({
         return;
       }
       streamInFlight = true;
-      if (replySilenced || turnTtsFailed || muted || recordingUtterance || !data.text) return;
+      if (replySilenced || turnTtsFailed || muted || suspendedByReadAloud || recordingUtterance || !data.text) return;
       lastStreamRaw = String(data.text);
       if (SILENT_SENTINEL.test(lastStreamRaw)) return;
       if (!activeReplyTurn) {
@@ -116862,7 +116864,7 @@ function createCascadeLiveSession({
         if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
         return;
       }
-      if (muted || recordingUtterance) {
+      if (muted || suspendedByReadAloud || recordingUtterance) {
         activeAttemptId = null;
         activeReplyTurn = false;
         splitter.reset();
@@ -116900,16 +116902,11 @@ function createCascadeLiveSession({
         const midWordSplit = /[A-Za-z0-9_]$/.test(streamedCoverText) && /^[A-Za-z0-9_]/.test(rawSuffix);
         let tailToSpeak = rawSuffix.trim();
         if (midWordSplit) {
-          const cutIdx = Math.max(
-            streamedCoverText.lastIndexOf(". "),
-            streamedCoverText.lastIndexOf("! "),
-            streamedCoverText.lastIndexOf("? "),
-            streamedCoverText.lastIndexOf("。"),
-            streamedCoverText.lastIndexOf("！"),
-            streamedCoverText.lastIndexOf("？"),
-            streamedCoverText.lastIndexOf("\n")
-          );
-          const sentenceStart = cutIdx >= 0 ? cutIdx + 1 : 0;
+          let sentenceStart = 0;
+          const boundaryRe = /(?:[.!?]["')\]\u201d\u2019]*\s+|[。！？]["')\]」』\u201d\u2019]*|\n+)/g;
+          for (let m = boundaryRe.exec(streamedCoverText); m !== null; m = boundaryRe.exec(streamedCoverText)) {
+            sentenceStart = m.index + m[0].length;
+          }
           tailToSpeak = cleanBlock.slice(sentenceStart).trim();
         }
         streamedCoverText = cleanBlock;
@@ -117178,12 +117175,14 @@ function createCascadeLiveSession({
       }
       if (sawRunning && !recordingUtterance && !queueBusy) {
         sawRunning = false;
-        streamInFlight = false;
-        activeReplyTurn = false;
-        replySilenced = false;
-        awaitingNewAttempt = false;
-        silencedAttemptId = null;
-        silencedCoverText = "";
+        if (replySilenced) {
+          streamInFlight = false;
+          activeReplyTurn = false;
+          if (silencedCoverText) replySilenced = false;
+          awaitingNewAttempt = false;
+        } else if (!streamInFlight) {
+          awaitingNewAttempt = false;
+        }
         if (phase === "thinking" || phase === "speaking") {
           emitPhase(muted ? "muted" : "listening");
         }
@@ -117329,6 +117328,7 @@ function createRealtimeLiveSession({
   let activeSources = /* @__PURE__ */ new Set();
   let levelFrame = 0;
   let decodeChain = Promise.resolve();
+  let sessionCtl = null;
   const emitPhase = (next) => {
     if (phase === next) return;
     phase = next;
@@ -117346,6 +117346,8 @@ function createRealtimeLiveSession({
   };
   const teardownTransport = () => {
     connected = false;
+    sessionCtl?.abort();
+    sessionCtl = null;
     cancelAnimationFrame(levelFrame);
     levelFrame = 0;
     clearGeminiAudio();
@@ -117544,29 +117546,38 @@ function createRealtimeLiveSession({
     };
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    const tokenInfo = await actions.createRealtimeSession({
-      provider: "openai",
-      sessionId,
-      sdp: offer.sdp
-    });
-    if (!active || ownStart !== startGen) return;
-    sessionInfo = tokenInfo;
-    let answerSdp = typeof tokenInfo?.answerSdp === "string" ? tokenInfo.answerSdp : "";
-    if (!answerSdp) {
-      if (isDesktopShell2()) {
-        throw new Error("OpenAI Realtime SDP exchange requires host signaling on desktop");
+    const ctl = new AbortController();
+    sessionCtl = ctl;
+    let tokenInfo;
+    let answerSdp = "";
+    try {
+      tokenInfo = await actions.createRealtimeSession({
+        provider: "openai",
+        sessionId,
+        sdp: offer.sdp
+      }, ctl.signal);
+      if (!active || ownStart !== startGen) return;
+      sessionInfo = tokenInfo;
+      answerSdp = typeof tokenInfo?.answerSdp === "string" ? tokenInfo.answerSdp : "";
+      if (!answerSdp) {
+        if (isDesktopShell2()) {
+          throw new Error("OpenAI Realtime SDP exchange requires host signaling on desktop");
+        }
+        const model = encodeURIComponent(tokenInfo.model || "gpt-4o-realtime-preview");
+        const res = await fetch(`${OPENAI_REALTIME_URL}?model=${model}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tokenInfo.token}`,
+            "Content-Type": "application/sdp"
+          },
+          body: offer.sdp,
+          signal: ctl.signal
+        });
+        if (!res.ok) throw new Error(`OpenAI Realtime handshake failed (HTTP ${res.status})`);
+        answerSdp = await res.text();
       }
-      const model = encodeURIComponent(tokenInfo.model || "gpt-4o-realtime-preview");
-      const res = await fetch(`${OPENAI_REALTIME_URL}?model=${model}`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${tokenInfo.token}`,
-          "Content-Type": "application/sdp"
-        },
-        body: offer.sdp
-      });
-      if (!res.ok) throw new Error(`OpenAI Realtime handshake failed (HTTP ${res.status})`);
-      answerSdp = await res.text();
+    } finally {
+      if (sessionCtl === ctl) sessionCtl = null;
     }
     if (!active || ownStart !== startGen) return;
     await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
@@ -117575,7 +117586,14 @@ function createRealtimeLiveSession({
     if (isDesktopShell2()) {
       throw new Error("Gemini Live WebSocket is blocked by the desktop renderer connection policy");
     }
-    const tokenInfo = await actions.createRealtimeSession({ provider: "gemini", sessionId });
+    const ctl = new AbortController();
+    sessionCtl = ctl;
+    let tokenInfo;
+    try {
+      tokenInfo = await actions.createRealtimeSession({ provider: "gemini", sessionId }, ctl.signal);
+    } finally {
+      if (sessionCtl === ctl) sessionCtl = null;
+    }
     if (!active || ownStart !== startGen) return;
     let setupReady = false;
     const opened = await openLiveAudioCapture({

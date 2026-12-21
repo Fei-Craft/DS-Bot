@@ -73,6 +73,11 @@ export const speechController = {
     loadedMod?.speechController?.stop(onlyKey)
   },
   toggleMessage(options) {
+    if (!loadedMod?.speechController && options?.key && pendingKey === options.key) {
+      pendingGen += 1
+      pendingKey = null
+      return
+    }
     const own = ++pendingGen
     pendingKey = options?.key ?? null
     if (loadedMod?.speechController) {

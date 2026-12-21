@@ -1327,21 +1327,37 @@ test('createCascadeLiveSession recovers cleanly when settled reply TTS fails and
     FakeAudio.all.at(-1).end()
     await tick()
 
-    // Mid-word partial stream end backs up to the affected sentence start instead of speaking "ceeded.".
+    // Mid-word partial stream end backs up to the affected sentence start (including after quoted sentences)
+    // instead of speaking "ceeded." or re-reading prior quoted sentences.
     emit('stream', { sessionId: 'b1', attemptId: 'part2', phase: 'start' })
-    emit('stream', { sessionId: 'b1', attemptId: 'part2', text: 'First done. Deployment suc' })
+    emit('stream', { sessionId: 'b1', attemptId: 'part2', text: 'He said "Done." Deployment suc' })
     emit('stream', { sessionId: 'b1', attemptId: 'part2', phase: 'end' })
     await tick()
     FakeAudio.all.at(-1).end()
     await tick()
-    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 7, text: 'First done. Deployment succeeded.' } })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 7, text: 'He said "Done." Deployment succeeded.' } })
     await tick()
     assert.equal(spoken.at(-1), 'Deployment succeeded.')
     FakeAudio.all.at(-1).end()
     await tick()
 
+    // Stop speaking mid-stream followed by stream end + syncRunning(false) BEFORE trailing settled message
+    // MUST still swallow the trailing settled message and never replay from sentence 1.
+    const countBeforeSyncStop = spoken.length
+    session.syncRunning(true)
+    emit('stream', { sessionId: 'b1', attemptId: 'syncstop1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'syncstop1', text: 'Silenced one. Silenced two' })
+    await tick()
+    assert.equal(spoken.length, countBeforeSyncStop + 1)
+    session.interrupt()
+    emit('stream', { sessionId: 'b1', attemptId: 'syncstop1', phase: 'end' })
+    session.syncRunning(false)
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 75, text: 'Silenced one. Silenced two.' } })
+    await tick()
+    assert.equal(spoken.length, countBeforeSyncStop + 1)
+
     // Interrupting an aborted streaming turn (phase returns to 'listening') + syncRunning(false)
-    // must clear replySilenced so a later non-streamed message still speaks cleanly.
+    // must still allow a later unrelated non-streamed message to speak cleanly.
     session.syncRunning(true)
     emit('stream', { sessionId: 'b1', attemptId: 'abort1', phase: 'start' })
     emit('stream', { sessionId: 'b1', attemptId: 'abort1', text: 'Aborted reply. Still going' })
@@ -1477,6 +1493,67 @@ test('Read Aloud started during Live connecting mutes mic capture upon resolutio
     assert.equal(remoteAudioEl.muted, false)
 
     session.stop()
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.RTCPeerConnection = prevRtc
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+  }
+})
+
+test('createRealtimeLiveSession aborts in-flight createRealtimeSession RPC on stop()', async () => {
+  setupAudioEnv()
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRtc = globalThis.RTCPeerConnection
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+
+  const track = { enabled: true, stop() {} }
+  const fakeStream = { getTracks: () => [track], getAudioTracks: () => [track] }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en-US', mediaDevices: { getUserMedia: async () => fakeStream } },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioContext {
+    constructor() { this.sampleRate = 16000; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {} } }
+    close() { return Promise.resolve() }
+  }
+  globalThis.RTCPeerConnection = class FakePeer {
+    addTrack() {}
+    createDataChannel() { return { readyState: 'connecting', send() {}, close() {} } }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\n' } }
+    async setLocalDescription() {}
+    async setRemoteDescription() {}
+    close() {}
+  }
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    let seenSignal = null
+    const session = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b1',
+      actions: {
+        createRealtimeSession: (_body, signal) => new Promise((_resolve, reject) => {
+          seenSignal = signal
+          signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        }),
+        send: async () => {},
+      },
+    })
+    const pending = session.start()
+    await tick()
+    assert.ok(seenSignal instanceof AbortSignal)
+    assert.equal(seenSignal.aborted, false)
+    session.stop()
+    await pending
+    assert.equal(seenSignal.aborted, true)
   } finally {
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
