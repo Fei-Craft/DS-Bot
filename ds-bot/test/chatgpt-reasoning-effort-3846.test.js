@@ -44,8 +44,9 @@ const UNSUPPORTED_NONE_ERROR = {
   },
 }
 
-async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initialModels, liveSelections } = {}) {
-  const userData = await fs.mkdtemp(join(tmpdir(), 'ds-bot-3846-'))
+async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initialModels, liveSelections, holdModels, userData: sharedUserData, skipSignIn = false } = {}) {
+  const ownUserData = sharedUserData === undefined
+  const userData = sharedUserData ?? await fs.mkdtemp(join(tmpdir(), 'ds-bot-3846-'))
   let authorization
   const nowMs = Date.now()
   const upstreamRequests = []
@@ -109,7 +110,7 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
   t.after(async () => {
     upstream.closeAllConnections()
     await new Promise(resolve => upstream.close(resolve))
-    await fs.rm(userData, { recursive: true, force: true })
+    if (ownUserData) await fs.rm(userData, { recursive: true, force: true })
   })
 
   const ipc = new EventEmitter()
@@ -122,19 +123,21 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
     now: () => nowMs,
     onChange: status => ipc.emit('message', { type: 'chatgpt:changed', status }),
   })
-  await signIn.signIn({
-    consent: true,
-    openExternal: async (url) => {
-      authorization = new URL(url)
-      const callback = new URL(authorization.searchParams.get('redirect_uri'))
-      callback.search = new URLSearchParams({
-        code: 'synthetic-code-3846',
-        state: authorization.searchParams.get('state'),
-        client_id: 'issued-client',
-      }).toString()
-      await fetch(callback)
-    },
-  })
+  if (!skipSignIn) {
+    await signIn.signIn({
+      consent: true,
+      openExternal: async (url) => {
+        authorization = new URL(url)
+        const callback = new URL(authorization.searchParams.get('redirect_uri'))
+        callback.search = new URLSearchParams({
+          code: 'synthetic-code-3846',
+          state: authorization.searchParams.get('state'),
+          client_id: 'issued-client',
+        }).toString()
+        await fetch(callback)
+      },
+    })
+  }
 
   const relay = await createChatGPTRelay({
     signIn,
@@ -238,7 +241,10 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
   const request = async (method) => {
     if (method === 'chatgpt:status') return signIn.status()
     if (method === 'chatgpt:route') return relay.route()
-    if (method === 'chatgpt:models') return signIn.listModels()
+    if (method === 'chatgpt:models') {
+      if (holdModels?.next !== undefined) await holdModels.next
+      return signIn.listModels()
+    }
     throw new Error(`Unexpected ChatGPT IPC method: ${method}`)
   }
   installChatGPT(rt, { env: { DS_BOT_APP: '1' }, ipc, request })
@@ -676,4 +682,146 @@ test('PR #3861 R1: persisted off=none is stripped and never resurrected when /v1
     (await stack.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
     ['low', 'high'],
   )
+})
+
+// ---------------------------------------------------------------------------
+// R2: a slow catalog refresh never holds a finished stream; learned effort data
+// survives a restart.
+// ---------------------------------------------------------------------------
+
+const astraCatalog = [{
+  slug: 'gpt-6.3-astra',
+  display_name: 'GPT-6.3 Astra',
+  visibility: 'list',
+  default_reasoning_level: 'none',
+  supported_reasoning_levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+}]
+
+const astraSuccess = (res, id) => {
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  const msgItem = {
+    type: 'message',
+    id,
+    status: 'completed',
+    role: 'assistant',
+    content: [{ type: 'output_text', text: 'ok', annotations: [] }],
+  }
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id, status: 'in_progress', role: 'assistant', content: [] } },
+    { type: 'response.content_part.added', item_id: id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
+    { type: 'response.output_text.delta', item_id: id, output_index: 0, content_index: 0, delta: 'ok' },
+    { type: 'response.content_part.done', item_id: id, output_index: 0, content_index: 0, part: { type: 'output_text', text: 'ok', annotations: [] } },
+    { type: 'response.output_item.done', output_index: 0, item: msgItem },
+    {
+      type: 'response.completed',
+      response: { id: `resp_${id}`, status: 'completed', output: [msgItem], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
+    },
+  ]
+  res.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+}
+
+test('PR #3861 R2: a slow models refresh never holds a finished stream, while a 400-triggered effort drop still converges before it ends', async (t) => {
+  const holdModels = {}
+  let releaseModels
+  const stack = await createChatGPTStack(t, {
+    catalogModels: astraCatalog,
+    initialModels: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', reasoningEfforts: { off: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } }],
+    holdModels,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_3861_r2_slow')
+    },
+  })
+  await stack.rt.chatgptModels()
+
+  // An unrelated "Refresh models" is held in its chatgpt:models IPC indefinitely.
+  holdModels.next = new Promise(resolve => { releaseModels = resolve })
+  const refresh = stack.rt.chatgptModels()
+  await new Promise(resolve => setImmediate(resolve))
+
+  const outcome = await Promise.race([
+    stack.runTurn('gpt-6.3-astra', 'off'),
+    new Promise(resolve => setTimeout(() => resolve('timeout'), 2_000)),
+  ])
+  assert.notEqual(outcome, 'timeout', 'the finished stream must not wait for the unrelated /v1/models refresh')
+  assert.equal(outcome.finish.reason.kind, 'stop')
+
+  // The 400-triggered local convergence still ran before the wrapped stream ended.
+  assert.deepEqual(
+    (await stack.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['low', 'medium', 'high', 'xhigh', 'max'],
+    'dropOffLocally must converge before the stream finishes',
+  )
+  const stored = stack.routes['openai-chatgpt'].models.find(model => model.id === 'gpt-6.3-astra')
+  assert.equal(stored?.reasoningEfforts?.off, undefined, 'the persisted provider model no longer offers off')
+
+  holdModels.next = undefined
+  releaseModels()
+  await refresh
+})
+
+test('PR #3861 R2: a restarted host keeps the learned unsupported effort and never re-exposes off', async (t) => {
+  const userData = await fs.mkdtemp(join(tmpdir(), 'ds-bot-3861-restart-'))
+  t.after(() => fs.rm(userData, { recursive: true, force: true }))
+
+  const stack1 = await createChatGPTStack(t, {
+    userData,
+    catalogModels: astraCatalog,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_3861_r2_first')
+    },
+  })
+  await stack1.rt.chatgptModels()
+  const firstTurn = await stack1.runTurn('gpt-6.3-astra', 'off')
+  assert.equal(firstTurn.finish.reason.kind, 'stop')
+  assert.equal(stack1.signIn.isEffortUnsupported('gpt-6.3-astra', 'none'), true)
+
+  // The learned capability is written beside the encrypted credentials asynchronously.
+  const persisted = async () => {
+    try {
+      const raw = await fs.readFile(join(userData, 'chatgpt-signin.enc'))
+      return JSON.parse(safeStorage.decryptString(raw)).unsupportedEfforts?.['gpt-6.3-astra'] ?? []
+    } catch { return [] }
+  }
+  const until = Date.now() + 5_000
+  while (!(await persisted()).includes('none') && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok((await persisted()).includes('none'), 'the learned effort is persisted in the encrypted store')
+
+  // Restart: fresh sign-in and host instances over the same encrypted store and state.
+  let secondNoneRequests = 0
+  const stack2 = await createChatGPTStack(t, {
+    userData,
+    skipSignIn: true,
+    catalogModels: astraCatalog,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        secondNoneRequests += 1
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_3861_r2_second')
+    },
+  })
+  assert.equal(stack2.signIn.isEffortUnsupported('gpt-6.3-astra', 'none'), true, 'the learned effort loads from the store on restart')
+  const listed = await stack2.signIn.listModels()
+  assert.equal(listed[0]?.reasoningEfforts?.off, undefined, 'a restarted listModels omits off immediately')
+  await stack2.rt.chatgptModels()
+  assert.deepEqual(
+    (await stack2.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['low', 'medium', 'high', 'xhigh', 'max'],
+    'the restarted synchronize never writes off back into the provider models',
+  )
+  const secondTurn = await stack2.runTurn('gpt-6.3-astra', undefined)
+  assert.equal(secondTurn.finish.reason.kind, 'stop')
+  assert.equal(secondNoneRequests, 0, 'a restarted process sends no reasoning.effort=none request')
 })

@@ -890,3 +890,45 @@ test('in-flight relay 400 racing real signOut never repopulates unsupportedEffor
   assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false, 'delayed 400 after signOut must not write unsupportedEfforts')
   assert.equal(changes.length, changesAfterSignOut, 'delayed 400 after signOut must not broadcast unsupportedEffort')
 })
+
+const astraModels = [{
+  slug: 'gpt-6.3-astra',
+  display_name: 'GPT-6.3 Astra',
+  visibility: 'list',
+  default_reasoning_level: 'none',
+  supported_reasoning_levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+}]
+
+test('learned unsupported efforts survive a restart and are cleared on sign-out', async t => {
+  const f = await fixture(t, { models: astraModels })
+  await f.login()
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+
+  // The learned capability is written beside the encrypted credentials asynchronously.
+  const persisted = async () => {
+    try { return (await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'] ?? [] } catch { return [] }
+  }
+  const until = Date.now() + 3_000
+  while (!(await persisted()).includes('none') && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok((await persisted()).includes('none'), 'the learned effort is persisted in the encrypted store')
+
+  // A fresh process over the same store reloads the learned capability and filters it.
+  const restarted = await createChatGPTSignIn(f.clientOptions)
+  assert.equal(restarted.isEffortUnsupported('gpt-6.3-astra', 'none'), true)
+  assert.equal((await restarted.listModels())[0].reasoningEfforts.off, undefined)
+
+  // Signing out drops the learned capability from the store as well.
+  await restarted.signOut()
+  assert.equal('unsupportedEfforts' in await f.stored(), false, 'sign-out clears the persisted learned efforts')
+  const afterSignOut = await createChatGPTSignIn(f.clientOptions)
+  assert.equal(afterSignOut.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+})
+
+test('a stored record without learned efforts still loads and offers every supported effort', async t => {
+  const f = await fixture(t, { models: astraModels })
+  await f.login()
+  assert.equal('unsupportedEfforts' in await f.stored(), false, 'a fresh record carries no learned effort field')
+  const restarted = await createChatGPTSignIn(f.clientOptions)
+  assert.equal(restarted.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+  assert.equal((await restarted.listModels())[0].reasoningEfforts.off, 'none')
+})

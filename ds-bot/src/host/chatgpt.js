@@ -31,6 +31,16 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   const enabled = env.DS_BOT_APP === '1'
   const call = (method, body) => enabled ? request(method, body) : Promise.resolve(unsupported())
   let pending = Promise.resolve()
+  // 400 / unsupported-effort convergence has its own chain: a finished stream waits for
+  // it, never for an unrelated model-catalog refresh that may be slow or stuck.
+  let effortPending = Promise.resolve()
+  // Settings mutations from either chain still run one at a time.
+  let writes = Promise.resolve()
+  const withWrites = (work) => {
+    const result = writes.then(work)
+    writes = result.catch(() => {})
+    return result
+  }
   const droppedOffModels = new Set()
   let lastAccountKey
   const accountKeyOf = (status) => {
@@ -113,8 +123,8 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       }
       await rt.syncModels?.()
     }
-    const result = pending.then(work)
-    pending = result.catch(() => {})
+    const result = effortPending.then(() => withWrites(work))
+    effortPending = result.catch(() => {})
     return result
   }
   const synchronize = (status, refreshModels = false) => {
@@ -127,9 +137,12 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       const previous = current?.value?.providers?.[CHATGPT_PROVIDER]
       if (status.state === 'signed-out' && !status.account) {
         if (current?.user?.providers?.[CHATGPT_PROVIDER]) {
-          await settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', CHATGPT_PROVIDER] }], current.revision)
-          await credentials.unset(KEY_REF)
-          rt.dropCatalog()
+          await withWrites(async () => {
+            const latest = section(settings)
+            await settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', CHATGPT_PROVIDER] }], latest?.revision)
+            await credentials.unset(KEY_REF)
+            rt.dropCatalog()
+          })
         }
         return []
       }
@@ -137,7 +150,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       let models = previous?.models ?? []
       const route = await call('chatgpt:route')
       await credentials.set(KEY_REF, route.secret)
-      const write = async list => {
+      const write = list => withWrites(async () => {
         // The sync owns the route's connection and models; what the provider page set
         // beside them (its retry policy) stays.
         const stored = section(settings)?.user?.providers?.[CHATGPT_PROVIDER]
@@ -147,7 +160,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
         }
         await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], section(settings)?.revision)
         rt.dropCatalog()
-      }
+      })
       if (previous) await write(models)
       if (refreshModels || status.state === 'connected') models = await call('chatgpt:models')
       // Seed the route with bare ids/names so saveProviderModels writes the normalized
@@ -157,7 +170,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       }
       if (models.length) {
         const sanitized = stripDroppedOffFromModels(models, previous?.models)
-        await rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: sanitized })
+        await withWrites(() => rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: sanitized }))
       }
       return models
     }
@@ -191,13 +204,16 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // registered in `affinityOriginal`, so this listener passes it straight through while
   // every earlier DS Bot hook skips on `isCacheAffinityRewritten`, and `usage` (the
   // last listener) still journals the real child session via `originalSessionId`.
-  const waitPendingSync = (signal) => {
+  // A finished ChatGPT stream waits only for its own 400 / unsupported-effort local
+  // convergence; an unrelated startup sync or "Refresh models" (up to 30s) never holds
+  // the turn open.
+  const waitEffortPending = (signal) => {
     if (signal?.aborted) return Promise.resolve()
-    if (!signal) return pending.catch(() => {})
+    if (!signal) return effortPending.catch(() => {})
     return new Promise((resolve) => {
       const onAbort = () => resolve()
       signal.addEventListener('abort', onAbort, { once: true })
-      void pending.catch(() => {}).finally(() => {
+      void effortPending.catch(() => {}).finally(() => {
         signal.removeEventListener('abort', onAbort)
         resolve()
       })
@@ -209,7 +225,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       try {
         yield* stream
       } finally {
-        await waitPendingSync(options.signal)
+        await waitEffortPending(options.signal)
       }
     })()
   }

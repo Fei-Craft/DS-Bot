@@ -2,6 +2,17 @@ import * as filesystem from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
+// Learned unsupported efforts: bounded non-secret capability data (model slug -> effort
+// levels). Older records have no such field and stay valid.
+const validUnsupportedEfforts = (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const entries = Object.entries(value)
+  if (entries.length > 256) return false
+  return entries.every(([slug, levels]) => typeof slug === 'string' && slug.length > 0 && slug.length <= 128
+    && Array.isArray(levels) && levels.length <= 16
+    && levels.every(level => typeof level === 'string' && level.length > 0 && level.length <= 32))
+}
+
 export class ChatGPTStoreError extends Error {
   constructor() { super('ChatGPT credentials could not be stored or read securely.'); this.name = 'ChatGPTStoreError' }
 }
@@ -46,7 +57,8 @@ export function createChatGPTStore({ userData, safeStorage, fs = filesystem, pla
             || typeof record.tokens.accessToken !== 'string' || !record.tokens.accessToken
             || typeof record.tokens.refreshToken !== 'string' || !record.tokens.refreshToken
             || !Number.isFinite(record.tokens.expiresAt) || !Array.isArray(record.tokens.scopes)
-            || !record.tokens.scopes.every(scope => typeof scope === 'string')))) throw new ChatGPTStoreError()
+            || !record.tokens.scopes.every(scope => typeof scope === 'string'))
+          || (record.unsupportedEfforts !== undefined && !validUnsupportedEfforts(record.unsupportedEfforts)))) throw new ChatGPTStoreError()
         return record
       } catch {
         throw new ChatGPTStoreError()
