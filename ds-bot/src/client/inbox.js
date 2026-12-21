@@ -21,6 +21,7 @@ import { ConnectorCard, MailSendCard } from './connectors.js'
 import { PendingHandoff } from './handoff-card.js'
 import { PendingComputerHandoff } from './computer.js'
 import { ProposalCard } from './learning-card.js'
+import { AutonomyProposalCard } from './autonomy-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart, previewOf } from './text.js'
 import { t } from './i18n.js'
@@ -97,6 +98,7 @@ function resolvePayload(item, bot, roster, hooks) {
     case 'room-paused':
     case 'blocked': return true
     case 'learning': return (roster.learning?.[item.botId] ?? NONE).find(entry => entry.id === item.ref) ?? null
+    case 'autonomy': return (roster.autonomy?.bots?.[item.botId]?.pending ?? NONE).find(entry => entry.id === item.ref) ?? null
     default: return null
   }
 }
@@ -232,6 +234,8 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
       )
     case 'learning':
       return payload ? h(ProposalCard, { proposal: payload, actions, onFailure: () => {}, onResolved: () => {} }) : openFallback()
+    case 'autonomy':
+      return payload ? h(AutonomyProposalCard, { proposal: payload, actions, readOnly }) : openFallback()
     default:
       return openFallback()
   }

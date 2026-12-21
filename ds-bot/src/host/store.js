@@ -13,6 +13,7 @@ import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
 import { cleanSemver } from '../shared/semver.js'
+import { DEFAULT_AUTONOMY, DEFAULT_AUTONOMY_POLICY, isAutonomyLevel, normalizeAutonomy, normalizeAutonomyPolicy } from '../shared/autonomy.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
 // outside (a request body, a tool argument, a name a model gives) go through this, so
@@ -724,6 +725,16 @@ export function install(rt) {
         delete bot.codeMode
         migrated = true
       }
+      if ('workStyle' in bot) {
+        const mapped = normalizeAutonomy(bot.workStyle)
+        if (bot.autonomy === undefined && isAutonomyLevel(mapped)) bot.autonomy = mapped
+        delete bot.workStyle
+        migrated = true
+      }
+      if (bot.autonomy !== undefined && !isAutonomyLevel(bot.autonomy)) {
+        delete bot.autonomy
+        migrated = true
+      }
       // LEGACY: Bots saved with a lab ran on that lab's default model; the model they
       // last ran on becomes their own, so dropping the lab changes nothing for them.
       if ('lab' in bot) {
@@ -895,6 +906,39 @@ export function install(rt) {
       } else if (clean !== state.prefs.defaultBotPreset) {
         state.prefs.defaultBotPreset = clean
         migrated = true
+      }
+    }
+    if ('defaultWorkStyle' in state.prefs) {
+      const mapped = normalizeAutonomy(state.prefs.defaultWorkStyle)
+      if (state.prefs.defaultAutonomy === undefined && isAutonomyLevel(mapped) && mapped !== DEFAULT_AUTONOMY) {
+        state.prefs.defaultAutonomy = mapped
+      }
+      delete state.prefs.defaultWorkStyle
+      migrated = true
+    }
+    if (state.prefs.defaultAutonomy !== undefined) {
+      const mapped = normalizeAutonomy(state.prefs.defaultAutonomy)
+      if (!isAutonomyLevel(mapped) || mapped === DEFAULT_AUTONOMY) {
+        delete state.prefs.defaultAutonomy
+        migrated = true
+      } else if (mapped !== state.prefs.defaultAutonomy) {
+        state.prefs.defaultAutonomy = mapped
+        migrated = true
+      }
+    }
+    if (state.prefs.autonomyPolicy !== undefined) {
+      if (state.prefs.autonomyPolicy === null || typeof state.prefs.autonomyPolicy !== 'object' || Array.isArray(state.prefs.autonomyPolicy)) {
+        delete state.prefs.autonomyPolicy
+        migrated = true
+      } else {
+        const cleanPolicy = normalizeAutonomyPolicy(state.prefs.autonomyPolicy, DEFAULT_AUTONOMY_POLICY)
+        state.prefs.autonomyPolicy = {
+          enabled: cleanPolicy.enabled,
+          maxUnpromptedPerDay: cleanPolicy.maxUnpromptedPerDay,
+          cooldownMs: cleanPolicy.cooldownMs,
+          humanIdleMs: cleanPolicy.humanIdleMs,
+          quietHours: cleanPolicy.quietHours,
+        }
       }
     }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}

@@ -23,6 +23,7 @@ import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
+import { DEFAULT_AUTONOMY, autonomyLabel, effectiveAutonomy } from '../shared/autonomy.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -313,7 +314,8 @@ export function install(rt) {
     if (!canSeeBotDetails(bot, self)) return `- ${bot.name} (${[bot.role, 'private Bot, closed to other Bots'].filter(Boolean).join(', ')})`
     const model = bot.appliedModel ?? bot.model
     const section = sectionNameOf(bot.sectionId)
-    const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
+    const autoTier = effectiveAutonomy(bot, state.prefs)
+    const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', autoTier !== DEFAULT_AUTONOMY ? `autonomy ${autonomyLabel(autoTier).toLowerCase()}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
     const caps = capabilitySummary(bot, byName)
@@ -1484,6 +1486,7 @@ export function install(rt) {
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
       work_dir: WORK_DIR_PARAM,
+      autonomy: { type: 'string', description: 'Autonomy level: "controlled" (more controlled), "proactive" (more proactive, default), "autonomous" (very proactive), or "default" to follow team default.' },
       section: SECTION_PARAM,
       avatar: AVATAR_PARAM,
     },
@@ -1500,7 +1503,7 @@ export function install(rt) {
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         const creator = callerBot(exec)
         const fallbackModels = [state.prefs.defaultBotModel, creator?.model]
-        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
+        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, ...(args.autonomy !== undefined ? { autonomy: args.autonomy } : args.work_style !== undefined ? { workStyle: args.work_style } : {}), section: args.section, createdBy: creator?.id })
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
@@ -1510,12 +1513,13 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'update_bot',
-    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, or instructions. Every Bot may change itself; only a Main Bot may change another Bot.',
+    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, autonomy level, or instructions. Every Bot may change itself; only a Main Bot may change another Bot.',
     parameters: {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
       role: { type: 'string', description: `New role label; at most ${ROLE_MAX} characters` },
       instructions: { type: 'string', description: 'Replacement instructions; keep concise and focused on role boundaries instead of duplicating project rules in AGENTS.md' },
+      autonomy: { type: 'string', description: 'Autonomy level: "controlled" (more controlled), "proactive" (more proactive), "autonomous" (very proactive), or "default" (empty string) to follow team default' },
       color: { type: 'string', description: `One of ${[...COLORS, ...EXTRA_COLORS].join(', ')}` },
       avatar: { ...AVATAR_PARAM, description: `${AVATAR_PARAM.description} An empty string removes the photo and shows the Bot's character again.` },
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between DS Bot models and a local agent CLI, or between two CLIs, in its settings.' },
@@ -1551,7 +1555,7 @@ export function install(rt) {
         const instructionsBefore = bot.instructions
         const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(args.autonomy !== undefined ? { autonomy: args.autonomy } : args.work_style !== undefined ? { workStyle: args.work_style } : {}), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
         let hygieneNote = ''
         if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {

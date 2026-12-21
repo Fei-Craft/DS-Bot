@@ -2,6 +2,7 @@
 // record, so the prefix stays byte-stable across turns and roster changes.
 import { join } from 'node:path'
 import { manualDirectory } from './manual-skills.js'
+import { autonomyPromptContract, effectiveAutonomy } from '../shared/autonomy.js'
 
 const TEAM_RULES = [
   '## How your Bot team works',
@@ -71,10 +72,13 @@ export function install(rt) {
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const autonomy = effectiveAutonomy(bot, rt.state?.prefs)
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        '',
+        autonomyPromptContract(autonomy),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

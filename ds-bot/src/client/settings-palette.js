@@ -20,6 +20,7 @@ export const SEARCH_ENTRIES = [
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', isPage: true, keywords: 'basics language workspace 通用 基础 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-model', keywords: 'new bots model default 默认模型 新建 机器人 模型' },
   { id: 'default-agent-preset', label: 'Agent preset', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-agent-preset', keywords: 'new bots team default preset agent 新建 默认预设 预设 角色' },
+  { id: 'default-autonomy', label: 'Autonomy', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-autonomy', keywords: 'autonomy proactive controlled autonomous initiative work style 自主 自主程度 主动 更可控 更主动 非常主动 工作风格' },
   { id: 'permission', label: 'Default permissions', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'permission', requiresDshItem: 'permission', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问' },
   { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
@@ -40,6 +41,8 @@ export const SEARCH_ENTRIES = [
   { id: 'memory-limit-bot', label: 'Bot memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-bot', expandAdvanced: true, keywords: 'bot memory size limit characters Bot 记忆上限 记忆大小 容量' },
   { id: 'memory-limit-team', label: 'Team memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-team', expandAdvanced: true, keywords: 'team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量' },
   { id: 'background', label: 'Background commands after (seconds)', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'background-after', expandAdvanced: true, keywords: 'background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒' },
+  { id: 'autonomy-daily-limit', label: 'Daily proactive limit', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'autonomy-daily-limit', expandAdvanced: true, keywords: 'autonomy proactive daily limit budget cap quota 自主 主动 每日上限 额度 预算' },
+  { id: 'autonomy-quiet-hours', label: 'Proactive quiet hours', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'autonomy-quiet-hours', expandAdvanced: true, keywords: 'autonomy proactive quiet hours night do not disturb 自主 主动 静默时段 勿扰' },
   { id: 'notifications', label: 'Notifications', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'notifications', expandAdvanced: true, requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
 
   // Shortcuts

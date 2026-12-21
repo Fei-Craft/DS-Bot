@@ -11,6 +11,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
+import { AutonomySelect } from './autonomy-select.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
 import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
@@ -52,6 +53,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [instructions, setInstructions] = useState('')
   const [workDir, setWorkDir] = useState('')
   const [extraDirs, setExtraDirs] = useState([])
+  const [autonomy, setAutonomy] = useState(null)
   const local = mode === 'local'
   const chosen = local ? agentModel : model
   const chosenEffort = local ? agentEffort : effort
@@ -71,7 +73,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setError('')
     setBusy(true)
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId }))
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, autonomy, ownLook, sectionId: start?.sectionId }))
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -166,7 +168,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       !local ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Agent preset')),
         h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-        createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null),
+        createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null,
+      h('div', { className: 'bt-field' },
+        h('span', { className: 'bt-field-label' }, t('Autonomy')),
+        h(AutonomySelect, { value: autonomy, prefs: roster?.prefs, wide: true, onPick: setAutonomy }))),
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),

@@ -32,6 +32,8 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { autonomyRoutes } from './autonomy.js'
+import { DEFAULT_AUTONOMY, DEFAULT_AUTONOMY_POLICY, normalizeAutonomy, normalizeAutonomyPolicy } from '../shared/autonomy.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -698,6 +700,7 @@ export function install(rt) {
       memoryReviews: rt.memoryReviews(),
       learning,
       learningSettled: rt.learningSettledView(),
+      autonomy: rt.autonomyView?.() ?? null,
       connectors: rt.connectorsView(),
       capabilityStatuses: rt.capabilityStatusesView(),
       phone: rt.phoneView(),
@@ -817,6 +820,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('autonomy', autonomyRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
 
@@ -975,6 +979,35 @@ export function install(rt) {
       else if (body.learning === true) delete state.prefs.learning
       else throw invalid('Automatic learning must be on or off')
     }
+    const rawDefaultAutonomy = body.defaultAutonomy !== undefined ? body.defaultAutonomy : body.defaultWorkStyle
+    let autonomyPrefChanged = false
+    if (rawDefaultAutonomy !== undefined) {
+      const normalized = normalizeAutonomy(rawDefaultAutonomy)
+      if (normalized === undefined) throw invalid('Choose autonomy "controlled", "proactive", or "autonomous"')
+      const prev = state.prefs.defaultAutonomy ?? DEFAULT_AUTONOMY
+      if (normalized === null || normalized === DEFAULT_AUTONOMY) delete state.prefs.defaultAutonomy
+      else state.prefs.defaultAutonomy = normalized
+      if ((state.prefs.defaultAutonomy ?? DEFAULT_AUTONOMY) !== prev) autonomyPrefChanged = true
+    }
+    if (body.autonomyPolicy !== undefined) {
+      if (body.autonomyPolicy === null) {
+        delete state.prefs.autonomyPolicy
+      } else if (typeof body.autonomyPolicy === 'object' && !Array.isArray(body.autonomyPolicy)) {
+        const base = normalizeAutonomyPolicy(state.prefs.autonomyPolicy, DEFAULT_AUTONOMY_POLICY)
+        const next = normalizeAutonomyPolicy(body.autonomyPolicy, base)
+        state.prefs.autonomyPolicy = {
+          enabled: next.enabled,
+          maxUnpromptedPerDay: next.maxUnpromptedPerDay,
+          cooldownMs: next.cooldownMs,
+          humanIdleMs: next.humanIdleMs,
+          quietHours: next.quietHours,
+        }
+      } else {
+        throw invalid('Autonomy policy must be an object')
+      }
+      autonomyPrefChanged = true
+    }
+    if (autonomyPrefChanged) rt.autonomyPolicyChanged?.()
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel
       else state.prefs.memoryReviewModel = memoryReviewModel
@@ -1299,7 +1332,7 @@ export function install(rt) {
         }
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, ...(body.autonomy !== undefined ? { autonomy: body.autonomy } : body.workStyle !== undefined ? { workStyle: body.workStyle } : {}), section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
         case 'update-bot':
@@ -1731,6 +1764,8 @@ export function install(rt) {
           const ids = Array.isArray(body.images) ? body.images.map(String) : []
           const fileIds = Array.isArray(body.files) ? body.files.map(String) : []
           if ((text === '' && ids.length === 0 && fileIds.length === 0) || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
+          const targetBotId = rt.selfOf?.(body.sessionId)
+          if (targetBotId) rt.autonomyNoteUserActivity?.(targetBotId)
           if (new Set(ids).size !== ids.length || new Set(fileIds).size !== fileIds.length) return fail('Duplicate attachment reference', 'bot/invalid')
           const callerRequestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
           const requestId = callerRequestId ?? randomUUID()

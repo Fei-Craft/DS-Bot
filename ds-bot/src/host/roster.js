@@ -9,6 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { autonomyLabel, effectiveAutonomy, isAutonomyLevel, normalizeAutonomy } from '../shared/autonomy.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -645,7 +646,12 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, autonomy, workStyle, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+    const rawAutonomy = autonomy !== undefined ? autonomy : workStyle
+    const autonomyPick = rawAutonomy === undefined ? undefined : normalizeAutonomy(rawAutonomy)
+    if (rawAutonomy !== undefined && autonomyPick === undefined) {
+      throw Object.assign(new Error('Choose autonomy "controlled", "proactive", "autonomous", or null for default'), { code: 'bot/invalid' })
+    }
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
@@ -709,6 +715,7 @@ export function install(rt) {
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
+        ...(isAutonomyLevel(autonomyPick) ? { autonomy: autonomyPick } : {}),
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
         instructions: String(instructions).trim(),
         createdAt: Date.now(),
@@ -896,6 +903,7 @@ export function install(rt) {
       agentPreset: bot.agentPreset ?? null,
       workDir,
       extraDirs,
+      autonomy: isAutonomyLevel(bot.autonomy) ? bot.autonomy : undefined,
       sectionId: bot.sectionId,
       copyOf: bot.id,
     })
@@ -928,6 +936,11 @@ export function install(rt) {
       : patch.codeMode === null || patch.codeMode === '' ? null
       : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
       : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
+    const rawAutonomyPatch = patch.autonomy !== undefined ? patch.autonomy : patch.workStyle
+    const autonomyPick = rawAutonomyPatch === undefined ? undefined : normalizeAutonomy(rawAutonomyPatch)
+    if (rawAutonomyPatch !== undefined && autonomyPick === undefined) {
+      throw Object.assign(new Error('Choose autonomy "controlled", "proactive", "autonomous", or null for default'), { code: 'bot/invalid' })
+    }
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1044,6 +1057,7 @@ export function install(rt) {
     const workDirBefore = bot.workDir
     const roleBefore = bot.role
     const instructionsBefore = bot.instructions
+    const effectiveAutonomyBefore = effectiveAutonomy(bot, state.prefs)
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
@@ -1120,6 +1134,10 @@ export function install(rt) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
     }
+    if (autonomyPick !== undefined) {
+      if (autonomyPick === null) delete bot.autonomy
+      else bot.autonomy = autonomyPick
+    }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
@@ -1133,6 +1151,10 @@ export function install(rt) {
     const notes = []
     if (bot.role !== roleBefore) notes.push(`Your role is now "${bot.role || '(none)'}"`)
     if (bot.instructions !== instructionsBefore) notes.push(`Your instructions now read:\n${bot.instructions || '(none)'}`)
+    const effectiveAutonomyAfter = effectiveAutonomy(bot, state.prefs)
+    if (effectiveAutonomyAfter !== effectiveAutonomyBefore) {
+      notes.push(`Your autonomy level is now "${autonomyLabel(effectiveAutonomyAfter)}" (${effectiveAutonomyAfter}).`)
+    }
     // A held greeting already reads the new profile when the model is picked.
     // A Bot editing itself in its own chat sees the change in the tool result.
     // An edit from a group Session still leaves a note in the own chat.

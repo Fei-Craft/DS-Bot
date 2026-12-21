@@ -212,6 +212,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
     closeSignIn: () => ui.set(state => ({ ...state, signIn: null })),
     learningAnswer: (id, approve) => after(call('learning-answer', { id, approve })),
+    autonomyStatus: (botId = null) => call('autonomy-status', botId ? { botId } : {}),
+    autonomyScan: (botId = null, options = {}) => after(call('autonomy-scan', { ...(botId ? { botId } : {}), ...options })),
+    autonomyAnswer: (id, approve, reason = '') => after(call('autonomy-answer', { id, approve, ...(reason ? { reason } : {}) })),
+    autonomyUpdatePolicy: patch => after(call('autonomy-policy', patch ?? {})),
+    autonomyVerifyReceipt: receiptOrId => call('autonomy-verify-receipt', typeof receiptOrId === 'string' ? { id: receiptOrId } : { receipt: receiptOrId }),
     beginAgentRename: sessionId => ui.set(state => ({ ...state, renameAgent: sessionId })),
     endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),
     setPanelView: (view) => {

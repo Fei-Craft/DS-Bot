@@ -5,6 +5,7 @@ import { FONT_SIZE, LINE_HEIGHT, readAppearance } from '../shared/appearance.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { AUTONOMY_CHOICES, DEFAULT_AUTONOMY_POLICY, autonomyLabel, defaultAutonomyOf, normalizeAutonomy, normalizeAutonomyPolicy } from '../shared/autonomy.js'
 import { runningEnterMode } from './enter-key.js'
 import { t } from './i18n.js'
 import { ROOM_MODES, shownMode } from './room-modes.js'
@@ -120,6 +121,14 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     pref('enter-while-running', 'Enter while running', 'General', { kind: 'choice', value: runningEnterMode(prefs), options: [['queue', t('Queue')], ['steer', t('Steer')]] }, runningEnter => ({ runningEnter }))
   }
   pref('default-model', 'Default model', 'New Bots', { kind: 'model', value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, defaultBotModel => ({ defaultBotModel }))
+  pref('default-autonomy', 'Autonomy', 'New Bots', {
+    kind: 'choice',
+    value: defaultAutonomyOf(prefs),
+    options: AUTONOMY_CHOICES.map(([id, label]) => [id, t(label)]),
+  }, defaultAutonomy => ({ defaultAutonomy }))
+  const autonomyPolicy = normalizeAutonomyPolicy(prefs.autonomyPolicy, DEFAULT_AUTONOMY_POLICY)
+  pref('autonomy-daily-limit', 'Daily proactive limit', 'General', { kind: 'number', value: autonomyPolicy.maxUnpromptedPerDay, min: 0, max: 50, step: 1 }, maxUnpromptedPerDay => ({ autonomyPolicy: { maxUnpromptedPerDay } }))
+  pref('autonomy-quiet-hours', 'Proactive quiet hours', 'General', { kind: 'switch', value: autonomyPolicy.quietHours.enabled === true }, enabled => ({ autonomyPolicy: { quietHours: { enabled } } }))
   pref('approval-model', 'Approval model', 'Approvals', { kind: 'model', value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, approvalModel => ({ approvalModel }))
   pref('memory', 'Bring up related memory', 'Memory', { kind: 'switch', value: prefs.memoryAutoRecall !== false }, memoryAutoRecall => ({ memoryAutoRecall }))
   if (roster.memoryReviewAvailable === true) {
@@ -174,6 +183,16 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     if (!isLocalRoute(ref)) own('model', 'Model', { kind: 'model', value: ref ?? null, part: model => ({ model }), batch: profile })
     own('name', 'Name', { kind: 'text', value: bot.name, required: true, part: name => ({ name }), batch: profile })
     own('role', 'Label', { kind: 'text', value: bot.role || null, nullable: true, part: role => ({ role: role ?? '' }), batch: profile })
+    own('autonomy', 'Autonomy', {
+      kind: 'choice',
+      value: normalizeAutonomy(bot.autonomy) ?? '',
+      options: [
+        ['', t('Default ({level})', { level: t(autonomyLabel(defaultAutonomyOf(prefs))) })],
+        ...AUTONOMY_CHOICES.map(([id, label]) => [id, t(label)]),
+      ],
+      part: value => ({ autonomy: value === '' ? null : value }),
+      batch: profile,
+    })
     const main = mains.includes(bot.id)
     // Only what Undo puts back as it was: the order of the Main Bots, the first one's tile and
     // a hidden Bot's place all move along otherwise. The Bot's own page has the switch for that.

@@ -259,6 +259,7 @@ const EAGER_CSS_SPECS = [
   ['task-board.js', ['TASK_CSS']],
   ['group-delegations.js', ['DELEGATIONS_CSS']],
   ['learning-card.js', ['LEARNING_CSS']],
+  ['autonomy-card.js', ['AUTONOMY_CSS']],
   ['schedules.js', ['SCHEDULE_CSS']],
   ['feedback.js', ['FEEDBACK_CSS']],
   ['privacy-page.js', ['PRIVACY_CSS']],

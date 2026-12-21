@@ -132,6 +132,22 @@ export interface HostRuntime {
   assistantMentionRefs: any
   /** @owner src/host/delivery.js */
   attachLong: any
+  /** @owner src/host/autonomy.js */
+  autonomyAnswer: any
+  /** @owner src/host/autonomy.js */
+  autonomyEvaluateBoundary: any
+  /** @owner src/host/autonomy.js */
+  autonomyNoteUserActivity: any
+  /** @owner src/host/autonomy.js */
+  autonomyPolicyChanged: any
+  /** @owner src/host/autonomy.js */
+  autonomyScan: any
+  /** @owner src/host/autonomy.js */
+  autonomyUpdatePolicy: any
+  /** @owner src/host/autonomy.js */
+  autonomyVerifyReceipt: any
+  /** @owner src/host/autonomy.js */
+  autonomyView: any
   /** @owner src/host/roster.js */
   autoRoomName: any
   /** @owner src/host/avatar-library.js */
@@ -1436,6 +1452,8 @@ export interface HostRuntime {
   refreshToolScopeForSession: any
   /** @owner src/host/approvals.js */
   registerApprovalSource: any
+  /** @owner src/host/autonomy.js */
+  registerAutonomySource: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
   /** @owner src/host/dsh-adapter.js */

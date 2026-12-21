@@ -8,7 +8,7 @@ export const INBOX_SECTIONS = [['decide', 'Your call'], ['fix', 'Needs a fix'], 
 const TAGS = {
   approval: 'Approval', question: 'Question', view: 'Form', secret: 'Secret', connector: 'Connector', mail: 'Email',
   computer: 'Computer', handoff: 'Hand-off', goal: 'Goal', blocked: 'Stopped', model: 'No model', paused: 'Paused',
-  'room-paused': 'Paused', learning: 'Proposal',
+  'room-paused': 'Paused', learning: 'Proposal', autonomy: 'Proactive',
 }
 
 /** The item's tag key, before `t`: what kind of thing waits. */

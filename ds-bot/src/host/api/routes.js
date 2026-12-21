@@ -8,6 +8,7 @@ import { openTasksOf } from '../tasks.js'
 import { API_ACTOR } from '../roster.js'
 import { AvatarValidationError, mimeOf } from '../avatar.js'
 import { cleanText } from '../diagnostics.js'
+import { effectiveAutonomy } from '../../shared/autonomy.js'
 import { createSseLeaseManager } from './sse-leases.js'
 import { createSsePacer, createSseStreamLifecycle } from './sse-stream.js'
 
@@ -37,7 +38,7 @@ const SSE_KEEPALIVE_MS = 20_000
 // (sse-leases.js) to flush and close before the response is destroyed —
 // guaranteeing revoked streams actually disconnect instead of lingering
 // half-open forever.
-const BOT_FIELDS = new Set(['name', 'role', 'instructions', 'color', 'avatar', 'model', 'effort'])
+const BOT_FIELDS = new Set(['name', 'role', 'instructions', 'color', 'avatar', 'model', 'effort', 'autonomy', 'workStyle'])
 const GROUP_FIELDS = new Set(['name', 'notice', 'mode', 'members', 'add', 'remove', 'avatar'])
 
 function safeFields(body, allowed) {
@@ -574,6 +575,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       busy,
       activeTaskCount: activeTasks.length,
       sessionId: sid ?? null,
+      autonomy: bot.autonomy ?? null,
+      effectiveAutonomy: effectiveAutonomy(bot, rt.state?.prefs),
     }
   }
 

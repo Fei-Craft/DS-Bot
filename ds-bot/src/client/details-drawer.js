@@ -17,6 +17,7 @@ import { useGlide, useMorph } from './motion.js'
 import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWork, workState } from './member-status.js'
 import { canSetGoal, goalView, hasGoalAdmin } from './goal-model.js'
 import { PermissionPicker, presetDanger, presetName } from './permission-picker.js'
+import { AutonomySelect } from './autonomy-select.js'
 import { TaskBoard } from './task-board.js'
 import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
@@ -376,6 +377,15 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),
+        h('div', { key: 'autonomy', className: 'bt-drawer-permission' },
+          h('div', { className: 'bt-section-title' }, t('Autonomy')),
+          h(AutonomySelect, {
+            value: bot.autonomy,
+            prefs: roster?.prefs,
+            wide: true,
+            disabled: Boolean(roster?.readOnly),
+            onPick: autonomy => run(actions.updateBot(bot.id, { autonomy })),
+          })),
         h(BotConnectors, { key: 'connectors', bot, roster, actions, run, disabled: Boolean(roster?.readOnly) }),
         h('div', { key: 'folder', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Working folder')),

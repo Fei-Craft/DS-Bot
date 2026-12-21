@@ -83,6 +83,8 @@ export function install(rt) {
     if (role === 'kickoff') return '[Bot team setup]'
     if (role === 'continue') return '[Retry after a failed turn]'
     if (role === 'update') return '[Your profile was updated — follow the latest version]'
+    if (role === 'autonomy') return `[Proactive initiative · ${label}]`
+    if (role === 'autonomy-approved') return `[Approved initiative · ${label}]`
     if (role === 'secret') return '[Secret card]'
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`

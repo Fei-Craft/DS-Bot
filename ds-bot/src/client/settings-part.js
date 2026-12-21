@@ -12,6 +12,7 @@ import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { AUTONOMY_CHOICES, DEFAULT_AUTONOMY_POLICY, defaultAutonomyOf, normalizeAutonomyPolicy } from '../shared/autonomy.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
@@ -83,12 +84,25 @@ function SecondsField({ label, value, save, disabled = false }) {
   return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 600, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
+function DailyLimitField({ label, value, save, disabled = false }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const commit = () => {
+    if (disabled) return
+    const number = Number(text)
+    if (text.trim() !== '' && Number.isInteger(number) && number >= 0 && number <= 50 && number !== value) save(number)
+    else setText(String(value))
+  }
+  return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 50, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
+}
+
 export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, deviceSaves = 0 }) {
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const newBotDsh = NEW_BOT_ITEMS.filter(id => items.includes(id))
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
   const more = items.filter(id => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
   const prefs = roster.prefs ?? {}
+  const autonomyPolicy = normalizeAutonomyPolicy(prefs.autonomyPolicy, DEFAULT_AUTONOMY_POLICY)
   const readOnly = Boolean(roster?.readOnly)
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
@@ -115,6 +129,14 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           wide: true, disabled: readOnly,
         }),
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
+      h(SetRow, { label: t('Autonomy'), settingId: 'default-autonomy' },
+        h(Choice, {
+          label: t('Autonomy'),
+          value: defaultAutonomyOf(prefs),
+          options: AUTONOMY_CHOICES,
+          disabled: readOnly,
+          pick: defaultAutonomy => run(actions.setPrefs({ defaultAutonomy })),
+        })),
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
@@ -177,6 +199,10 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           h(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: value => run(actions.setPrefs({ memoryLimits: { [scope]: value } })) }))),
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)'), settingId: 'background-after' },
           h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
+        h(SetRow, { key: 'autonomy-limit', label: t('Daily proactive limit'), settingId: 'autonomy-daily-limit' },
+          h(DailyLimitField, { label: t('Daily proactive limit'), value: autonomyPolicy.maxUnpromptedPerDay, disabled: readOnly, save: maxUnpromptedPerDay => run(actions.setPrefs({ autonomyPolicy: { maxUnpromptedPerDay } })) })),
+        h(SetRow, { key: 'autonomy-quiet', label: t('Proactive quiet hours'), settingId: 'autonomy-quiet-hours' },
+          h(Switch, { label: t('Proactive quiet hours'), on: autonomyPolicy.quietHours.enabled === true, disabled: readOnly, onChange: enabled => run(actions.setPrefs({ autonomyPolicy: { quietHours: { enabled } } })) })),
         ...more.map(id => dshItem(dsh, id)),
       ] : null),
   ]

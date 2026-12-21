@@ -8,6 +8,7 @@ import { ModelMenu, modelOf } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
 import { CodeModeMenu, codeModeHint } from './code-mode-menu.js'
+import { AutonomySelect } from './autonomy-select.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
 import { botEngineOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
@@ -220,6 +221,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
   const [savingCodeMode, setSavingCodeMode] = useState(false)
+  const [savingAutonomy, setSavingAutonomy] = useState(false)
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -247,6 +249,11 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     setSavingCodeMode(true)
     void Promise.resolve(save({ codeMode: next })).finally(() => setSavingCodeMode(false))
   }
+  const saveAutonomy = (next) => {
+    if (readOnly || savingAutonomy) return
+    setSavingAutonomy(true)
+    void Promise.resolve(save({ autonomy: next })).finally(() => setSavingAutonomy(false))
+  }
   const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
   const modelNote = modelHint(bot, roster)
@@ -264,7 +271,16 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         h('span', { className: 'bt-bs-sub' }, [bot.role, isMainBot ? t('Main Bot') : ''].filter(Boolean).join(' · ') || t('Bot')))),
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
-      h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
+      h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) })),
+      h('div', { className: 'bt-set-row bt-bs-row' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-bs-label' }, t('Autonomy'))),
+        h(AutonomySelect, {
+          value: bot.autonomy,
+          prefs: roster?.prefs,
+          disabled: readOnly || savingAutonomy,
+          onPick: saveAutonomy,
+        }))),
     h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },

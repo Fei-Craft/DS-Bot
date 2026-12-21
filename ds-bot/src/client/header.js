@@ -11,6 +11,7 @@ import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from
 import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
+import { AutonomyIslandPod, autonomyActionableCount } from './autonomy-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
@@ -421,6 +422,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const connStatus = conn && conn.status !== 'connected' ? conn.status : null
   const learning = usePendingLearning(sessionId, useRoster)
   const showLearning = !away && Boolean(PendingLearning) && learning.proposals.length > 0
+  const autonomyView = bot ? roster.autonomy?.bots?.[bot.id] ?? null : null
+  const autonomyCount = away || room !== undefined ? 0 : autonomyActionableCount(autonomyView)
+  const showAutonomy = autonomyCount > 0
   const sessionTodos = useSessions(list => list.projectionsBySession?.[sessionId]?.values?.todos ?? list.byId?.[sessionId]?.projectionValues?.todos)
   const resolvedTodos = todos !== undefined ? todos : sessionTodos
   const showTodos = !away && room === undefined && hasActiveTodos(resolvedTodos)
@@ -437,10 +441,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }, [openExtraPod, sessionId])
   useEffect(() => {
     if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
+    else if (activeExtraPod === 'autonomy' && !showAutonomy) setOpenExtraPod(null)
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable])
+  }, [activeExtraPod, showLearning, showAutonomy, showTodos, showComputer, memberWorkExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -454,6 +459,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     setOpenExtraPod(next === null ? null : { sessionId, id: next })
   }
   const learningOpen = activeExtraPod === 'learning' && showLearning
+  const autonomyOpen = activeExtraPod === 'autonomy' && showAutonomy
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
@@ -483,6 +489,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       open: learningOpen,
       count: learning.proposals.length,
     } : null,
+    showAutonomy ? {
+      id: 'autonomy',
+      node: h(AutonomyIslandPod, {
+        view: autonomyView,
+        open: autonomyOpen,
+        onToggle: () => toggleExtraPod('autonomy'),
+        actions,
+        readOnly: Boolean(roster.readOnly),
+      }),
+      open: autonomyOpen,
+      count: autonomyCount,
+    } : null,
     showTodos ? {
       id: 'todo',
       node: h(TodoIslandPod, {
@@ -511,7 +529,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen
+  const extraOpen = learningOpen || autonomyOpen || todoOpen || computerOpen || memberWorkOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
