@@ -1357,24 +1357,40 @@ export function install(rt) {
         const outcome = rt.steerQueued(sessionId, ids)
         if (outcome?.fallback !== true) {
           notify()
-          return { accepted: (outcome?.steered ?? 0) > 0, steered: outcome?.steered ?? 0 }
+          const steered = outcome?.steered ?? 0
+          if (steered > 0) return { accepted: true, steered }
+          const liveNextTurn = serviceOf(ctx, 'agents')?.get?.(sessionId)?.inbox?.nextTurn ?? []
+          const wantedSet = ids ? new Set(ids) : undefined
+          const stillQueued = liveNextTurn.some(row => row?.source?.kind === 'user' && (wantedSet === undefined || wantedSet.has(row.id)))
+          return {
+            accepted: false,
+            steered: 0,
+            code: stillQueued ? 'session/steer-unavailable' : 'session/queue-item-not-found',
+            ...(stillQueued && typeof outcome?.reason === 'string' ? { reason: outcome.reason } : {}),
+          }
         }
       }
       const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
       const userRows = serializeQueueRows(liveAgent?.inbox?.nextTurn).filter(row => row.source?.kind === 'user')
       const wanted = ids ? userRows.filter(row => ids.includes(row.id)) : userRows
       let steered = 0
+      let lastErrorCode
       for (const row of wanted) {
         try {
           await controller.updateQueue({ sessionId, itemId: row.id, action: { kind: 'steer' } })
           steered += 1
         } catch (error) {
-          if (error?.code === 'session/queue-item-not-found' || error?.code === 'session/steer-unavailable') break
+          if (error?.code === 'session/queue-item-not-found' || error?.code === 'session/steer-unavailable') {
+            lastErrorCode = error.code
+            if (error.code === 'session/steer-unavailable') break
+            continue
+          }
           throw windowError(error)
         }
       }
       notify()
-      return { accepted: steered > 0, steered }
+      if (steered > 0) return { accepted: true, steered }
+      return { accepted: false, steered: 0, code: lastErrorCode ?? 'session/queue-item-not-found' }
     }
 
     const steerOne = async (itemId) => {
@@ -1425,22 +1441,35 @@ export function install(rt) {
     // Wake an idle (or cold/maintenance) session to run queued `next-turn` item(s) immediately,
     // preserving FIFO order and leaving unselected rows untouched in `next-turn`.
     // Allowed for foreground Bot DMs, owned Classic sessions, active group rooms (guarded by
-    // stop-guards and room ledger pruning), and owned continuable subagents. Room members,
-    // background tasks, and retired past parts stay blocked.
+    // stop-guards and room ledger pruning), and live owned continuable subagents. Cold subagents
+    // are not cold-resumed here because `rt.resolveAgent` rejects `origin === 'subagent'` and
+    // DSH's `SubagentRuntime` has no resume-without-new-message API (appending a prompt would
+    // duplicate persisted queued items). Room members, background tasks, and retired past parts
+    // stay blocked.
     const sendQueuedIdle = async (ids, kinds) => {
       if (Array.isArray(ids) && ids.length === 0) return { accepted: false, sent: 0 }
-      const currentRoom = currentRoomOf(sessionId)
-      const directAllowed = isOwnedClassic(sessionId) || isForegroundBotSession(sessionId) || currentRoom !== undefined
-      if (!directAllowed && !isOwnedSubagentSession(sessionId)) {
-        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      const resolveTargetEligibility = (agentOverride) => {
+        const currentRoom = currentRoomOf(sessionId)
+        const directAllowed = isOwnedClassic(sessionId) || isForegroundBotSession(sessionId) || currentRoom !== undefined
+        const subagentIdentity = subagentIdentityOf(sessionId, agentOverride)
+        if (subagentIdentity && (subagentIdentity.mode !== 'continuable' || subagentIdentity.inherited)) {
+          return { ok: false, readOnlySubagent: true }
+        }
+        if (directAllowed) {
+          if (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true) {
+            return { ok: false, code: 'session/steer-unavailable' }
+          }
+          return { ok: true, currentRoom, directAllowed: true }
+        }
+        if (isOwnedSubagentSession(sessionId, agentOverride)) {
+          return { ok: true, currentRoom: undefined, directAllowed: false }
+        }
+        return { ok: false, code: 'session/steer-unavailable' }
       }
-      if (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true) {
-        notify()
-        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
-      }
-      const resolveLiveOrCold = async () => {
+      const resolveLiveOrCold = async (allowColdResume) => {
         const live = serviceOf(ctx, 'agents')?.get?.(sessionId)
         if (live !== undefined && live.lifetimeSignal?.aborted !== true) return live
+        if (!allowColdResume) return undefined
         if (typeof rt.resolveAgent === 'function') {
           try {
             return await rt.resolveAgent(sessionId)
@@ -1448,36 +1477,43 @@ export function install(rt) {
             if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
               return null
             }
+            if (error?.code === 'session/subagent-owned') {
+              return undefined
+            }
             throw windowError(error)
           }
         }
         return live
       }
-      let agent = await resolveLiveOrCold()
-      if (agent === null || agent === undefined) {
+
+      let target = resolveTargetEligibility()
+      if (target.readOnlySubagent) throw refused('This subagent session is read-only')
+      if (!target.ok) {
+        notify()
+        return { accepted: false, sent: 0, code: target.code }
+      }
+      let agent = await resolveLiveOrCold(target.directAllowed)
+      if (agent === null) {
         notify()
         return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
       }
-      if (agent.lifetimeSignal?.aborted === true) {
+      if (agent === undefined || agent.lifetimeSignal?.aborted === true) {
         notify()
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
-      const subagentIdentity = subagentIdentityOf(sessionId, agent)
-      if (subagentIdentity && (subagentIdentity.mode !== 'continuable' || subagentIdentity.inherited)) {
-        throw refused('This subagent session is read-only')
-      }
-      if (!directAllowed && !subagentIdentity) {
-        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      target = resolveTargetEligibility(agent)
+      if (target.readOnlySubagent) throw refused('This subagent session is read-only')
+      if (!target.ok) {
+        notify()
+        return { accepted: false, sent: 0, code: target.code }
       }
       if (agent.status === 'running') return null
-      if (rt.isSwitchingPart?.(sessionId) === true
-        || rt.isHandingOff?.(sessionId) === true
-        || (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true)) {
+      if (rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
         notify()
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
-      if (currentRoom !== undefined) {
-        rt.pruneCommittedRoomInbox?.(currentRoom.id, agent)
+      if (target.currentRoom !== undefined) {
+        rt.pruneCommittedRoomInbox?.(target.currentRoom.id, agent)
       }
       const cancelledCompaction = rt.cancelIdleCompaction?.(sessionId) === true
       const wanted = Array.isArray(ids) ? new Set(ids) : undefined
@@ -1489,28 +1525,52 @@ export function install(rt) {
       if (cancelledCompaction || agent.phase?.kind === 'maintenance') {
         await waitForMaintenanceExit(agent)
       }
+      if (agent.phase?.kind === 'maintenance') {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      target = resolveTargetEligibility(agent)
+      if (target.readOnlySubagent) throw refused('This subagent session is read-only')
+      if (!target.ok || rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
+        notify()
+        return { accepted: false, sent: 0, code: target.ok ? 'session/steer-unavailable' : target.code }
+      }
       if (typeof rt.ensureCapabilities === 'function') {
         await rt.ensureCapabilities(sessionId, { visible: true }).catch(() => {})
       }
-      const refreshed = await resolveLiveOrCold()
-      if (refreshed === null || refreshed === undefined) {
+      // Re-evaluate ownership BEFORE refreshing/resolving so a room deletion or completed
+      // part switch during async awaits can never resurrect a disposed agent.
+      target = resolveTargetEligibility()
+      if (target.readOnlySubagent) throw refused('This subagent session is read-only')
+      if (!target.ok || rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
+        notify()
+        return { accepted: false, sent: 0, code: target.ok ? 'session/steer-unavailable' : target.code }
+      }
+      const refreshed = await resolveLiveOrCold(target.directAllowed)
+      if (refreshed === null) {
         notify()
         return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
       }
-      agent = refreshed
-      if (agent.lifetimeSignal?.aborted === true) {
+      if (refreshed === undefined || refreshed.lifetimeSignal?.aborted === true) {
         notify()
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      agent = refreshed
+      target = resolveTargetEligibility(agent)
+      if (target.readOnlySubagent) throw refused('This subagent session is read-only')
+      if (!target.ok) {
+        notify()
+        return { accepted: false, sent: 0, code: target.code }
       }
       if (agent.status === 'running') return null
-      if (rt.isSwitchingPart?.(sessionId) === true
-        || rt.isHandingOff?.(sessionId) === true
-        || (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true)) {
+      if (agent.phase?.kind === 'maintenance'
+        || rt.isSwitchingPart?.(sessionId) === true
+        || rt.isHandingOff?.(sessionId) === true) {
         notify()
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
-      if (currentRoom !== undefined) {
-        rt.pruneCommittedRoomInbox?.(currentRoom.id, agent)
+      if (target.currentRoom !== undefined) {
+        rt.pruneCommittedRoomInbox?.(target.currentRoom.id, agent)
       }
       const liveNextTurn = [...(agent.inbox?.nextTurn ?? [])]
       const removedAll = []

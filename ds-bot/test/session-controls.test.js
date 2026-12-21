@@ -1691,3 +1691,223 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.deepEqual(staleAgentSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
   delete botAgent.lifetimeSignal
 })
+
+test('session-queue-update send-all preserves hidden-work reason/code, guards maintenance timeout & ownership TOCTOU, and handles live vs cold subagents safely', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      m1: [
+        { id: 'u1', content: [{ type: 'text', text: 'queued 1' }], source: { kind: 'user' } },
+        { id: 'u2', content: [{ type: 'text', text: 'queued 2' }], source: { kind: 'user' } },
+      ],
+    },
+  })
+  t.after(h.stop)
+  await h.call('state')
+
+  const botAgent = h.liveAgents.get('m1')
+  const wakes = []
+  botAgent.send = (msg, target, wakeup) => {
+    wakes.push({ id: msg.id, target, wakeup })
+    botAgent.inbox.nextStep.length = 0
+  }
+
+  // 1. steerAll (`send-all` on running session) preserves `reason: 'hidden-work'` and `code`
+  //    so callers show the background-task notice and stay silent on already-claimed rows.
+  botAgent.status = 'running'
+  h.rt.steerQueued = () => ({ steered: 0, reason: 'hidden-work' })
+  const hiddenBatch = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemIds: ['u1', 'u2'],
+    action: { kind: 'send-all' },
+  })
+  assert.equal(hiddenBatch.body.ok, true)
+  assert.deepEqual(hiddenBatch.body.value, {
+    accepted: false,
+    steered: 0,
+    code: 'session/steer-unavailable',
+    reason: 'hidden-work',
+  })
+
+  // Already-claimed items in steerAll return `session/queue-item-not-found` without spurious reason.
+  h.rt.steerQueued = () => ({ steered: 0 })
+  const claimedBatch = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemIds: ['already-claimed'],
+    action: { kind: 'send-all' },
+  })
+  assert.equal(claimedBatch.body.ok, true)
+  assert.deepEqual(claimedBatch.body.value, {
+    accepted: false,
+    steered: 0,
+    code: 'session/queue-item-not-found',
+  })
+  delete h.rt.steerQueued
+  botAgent.status = 'idle'
+
+  // 2. Maintenance timeout fall-through guard: if `agent.phase.kind === 'maintenance'` is still
+  //    active after `waitForMaintenanceExit`, refuse cleanly WITHOUT mutating `next-turn`/`next-step`.
+  botAgent.phase = { kind: 'maintenance' }
+  botAgent.whenIdle = () => new Promise(() => {}) // never resolves -> hits 1500ms timeout
+  const stuckMaint = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemIds: ['u1', 'u2'],
+    action: { kind: 'send-all' },
+  })
+  assert.equal(stuckMaint.body.ok, true)
+  assert.deepEqual(stuckMaint.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['u1', 'u2'], 'maintenance timeout must leave next-turn untouched')
+  assert.deepEqual(botAgent.inbox.nextStep.map(m => m.id), [], 'maintenance timeout must not leak rows into next-step')
+  assert.equal(wakes.length, 0)
+  delete botAgent.phase
+  delete botAgent.whenIdle
+
+  // 3. Ownership TOCTOU during `ensureCapabilities`: if the Bot part switches into `pastOwners`
+  //    and its prior live agent aborts while awaiting `ensureCapabilities`, `sendQueuedIdle` must
+  //    refuse without resurrecting the retired session via `rt.resolveAgent`.
+  const resolveBefore = h.resolveAgentCalls.length
+  const abortPart = new AbortController()
+  h.rt.ensureCapabilities = async () => {
+    h.rt.pastOwners.set('m1', { botId: 'm1', part: 1 })
+    abortPart.abort()
+    botAgent.lifetimeSignal = abortPart.signal
+  }
+  const retiredSend = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'u1',
+    action: { kind: 'send' },
+  })
+  assert.equal(retiredSend.body.ok, true)
+  assert.deepEqual(retiredSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  assert.equal(h.resolveAgentCalls.length, resolveBefore, 'retired part must never be resurrected via rt.resolveAgent')
+  assert.equal(wakes.length, 0)
+  h.rt.pastOwners.delete('m1')
+  delete botAgent.lifetimeSignal
+  delete h.rt.ensureCapabilities
+
+  // 4. Room deletion TOCTOU during `ensureCapabilities`: room entering `rt.deletingRooms` must
+  //    refuse without waking or resurrecting the room agent.
+  h.rt.state.rooms.r2 = { id: 'r2', name: 'Deleting Room', sessionId: 'r2', members: ['m1'], sessions: { m1: 'r2-m1' } }
+  h.rt.roomOf = id => (id === 'r2' ? h.rt.state.rooms.r2 : undefined)
+  h.rt.deletingRooms = new Set()
+  const roomWakes = []
+  const roomAgent = {
+    id: 'r2',
+    session: { id: 'r2' },
+    status: 'idle',
+    inbox: {
+      nextTurn: [{ id: 'rq2', content: [{ type: 'text', text: 'room msg' }], source: { kind: 'user' } }],
+      nextStep: [],
+      remove(id) {
+        const idx = this.nextTurn.findIndex(m => m.id === id)
+        if (idx === -1) return false
+        this.nextTurn.splice(idx, 1)
+        return true
+      },
+      prepend(lane, msg) { (lane === 'next-step' ? this.nextStep : this.nextTurn).unshift(msg) },
+      append(lane, msg) { (lane === 'next-step' ? this.nextStep : this.nextTurn).push(msg) },
+    },
+    send: (msg) => { roomWakes.push(msg.id) },
+  }
+  h.liveAgents.set('r2', roomAgent)
+  h.rt.ensureCapabilities = async () => { h.rt.deletingRooms.add('r2') }
+  const deletingRoomSend = await h.call('session-queue-update', {
+    sessionId: 'r2',
+    itemId: 'rq2',
+    action: { kind: 'send' },
+  })
+  assert.equal(deletingRoomSend.body.ok, true)
+  assert.deepEqual(deletingRoomSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  assert.equal(roomWakes.length, 0, 'deleting room must not wake')
+  delete h.rt.ensureCapabilities
+
+  // 5. Subagents: live continuable subagent wakes cleanly; cold retained continuable subagent
+  //    refuses cleanly without calling `rt.resolveAgent`; read-only subagent is refused.
+  const subagentMeta = new Map([
+    ['sub-live', { parentSessionId: 'm1', mode: 'continuable', seq: 1 }],
+    ['sub-cold', { parentSessionId: 'm1', mode: 'continuable', seq: 1 }],
+    ['sub-ro', { parentSessionId: 'm1', mode: 'one-shot', seq: 1 }],
+  ])
+  const retainedSubSessions = new Map([
+    ['sub-cold', { id: 'sub-cold', seq: 2, isOwnSeq: () => true }],
+    ['sub-ro', { id: 'sub-ro', seq: 2, isOwnSeq: () => true }],
+  ])
+  const origSessions = h.ctx.get('sessions')
+  const origProjections = h.ctx.get('sessionProjections')
+  const origGet = h.ctx.get.bind(h.ctx)
+  h.ctx.get = (name) => {
+    if (name === 'sessions') {
+      return {
+        ...origSessions,
+        get: id => retainedSubSessions.get(id) ?? origSessions.get?.(id),
+        list: () => [...(origSessions.list?.() ?? []), ...retainedSubSessions.values()],
+      }
+    }
+    if (name === 'sessionProjections') {
+      return {
+        ...origProjections,
+        snapshot: (session, keys) => {
+          const base = origProjections.snapshot(session, keys)
+          const sub = subagentMeta.get(session?.id)
+          if (!sub) return base
+          return {
+            ...base,
+            values: {
+              ...base.values,
+              subagent: sub,
+              ...(session.id === 'sub-cold'
+                ? { inbox: { 'next-turn': [{ id: 'sc1', content: [{ type: 'text', text: 'cold sub' }], source: { kind: 'user' } }] } }
+                : {}),
+            },
+          }
+        },
+      }
+    }
+    return origGet(name)
+  }
+
+  const subLiveWakes = []
+  h.liveAgents.set('sub-live', {
+    id: 'sub-live',
+    status: 'idle',
+    session: { id: 'sub-live', seq: 2, isOwnSeq: () => true },
+    inbox: {
+      nextTurn: [{ id: 'sl1', content: [{ type: 'text', text: 'wake live sub' }], source: { kind: 'user' } }],
+      nextStep: [],
+      remove(id) {
+        const idx = this.nextTurn.findIndex(m => m.id === id)
+        if (idx === -1) return false
+        this.nextTurn.splice(idx, 1)
+        return true
+      },
+      prepend(lane, msg) { (lane === 'next-step' ? this.nextStep : this.nextTurn).unshift(msg) },
+      append(lane, msg) { (lane === 'next-step' ? this.nextStep : this.nextTurn).push(msg) },
+    },
+    send: (msg, target, wakeup) => { subLiveWakes.push({ id: msg.id, target, wakeup }) },
+  })
+  const resolveBeforeSub = h.resolveAgentCalls.length
+  const liveSubSend = await h.call('session-queue-update', {
+    sessionId: 'sub-live',
+    itemId: 'sl1',
+    action: { kind: 'send' },
+  })
+  assert.equal(liveSubSend.body.ok, true)
+  assert.deepEqual(liveSubSend.body.value, { accepted: true, sent: 1 })
+  assert.deepEqual(subLiveWakes, [{ id: 'sl1', target: 'next-turn', wakeup: true }])
+
+  const coldSubSend = await h.call('session-queue-update', {
+    sessionId: 'sub-cold',
+    itemId: 'sc1',
+    action: { kind: 'send' },
+  })
+  assert.equal(coldSubSend.body.ok, true)
+  assert.deepEqual(coldSubSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  assert.equal(h.resolveAgentCalls.length, resolveBeforeSub, 'cold continuable subagent must not invoke rt.resolveAgent')
+
+  const roSubSend = await h.call('session-queue-update', {
+    sessionId: 'sub-ro',
+    itemId: 'sr1',
+    action: { kind: 'send' },
+  })
+  assert.equal(roSubSend.body.ok, false)
+  assert.equal(roSubSend.body.error.code, 'bot/refused')
+})
