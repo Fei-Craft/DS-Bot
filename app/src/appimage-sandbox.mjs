@@ -47,23 +47,23 @@ export function appImageSandboxPatch(profile, executable = process.execPath, pat
   const runnerCommand = ['/bin/sh', runner, bwrap, mount]
   const base = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent']
   const timeout = local.config?.probeTimeoutMs
-  const deadline = performance.now() + (Number.isSafeInteger(timeout) && timeout > 0 ? timeout : 5000)
-  const works = (program, args) => {
-    const remaining = Math.ceil(deadline - performance.now())
-    return remaining > 0 && spawnSync(program, args, { stdio: 'ignore', timeout: remaining }).status === 0
+  const probeTimeout = Number.isSafeInteger(timeout) && timeout > 0 ? timeout : 5000
+  const warnAndSkip = () => {
+    console.warn('AppImage sandbox probe failed. DSH may select bwrap without access to the bundled Node runtime in workspace-write mode.')
+    return skip()
   }
-  const probe = () => works(runnerCommand[0], [
+  const run = (program, args) => spawnSync(program, args, { stdio: 'ignore', timeout: probeTimeout })
+  const probe = () => run(runnerCommand[0], [
     ...runnerCommand.slice(1), ...base, '--tmpfs', '/tmp', '--', executable, '-v',
   ])
-  if (!probe()) {
+  if (probe().status !== 0) {
     // DSH probes only read-only mode. If that works, it can still select
     // unmodified bwrap and hide Node again in workspace-write mode.
-    if (!works(bwrap, [...base, '--', 'true'])) return skip()
+    const native = run(bwrap, [...base, '--', 'true'])
+    if (native.error?.code === 'ETIMEDOUT') return warnAndSkip()
+    if (native.status !== 0) return skip()
     // Retry once after a transient startup failure before giving up the overlay.
-    if (!probe()) {
-      console.warn('AppImage sandbox probe failed. DSH may select bwrap without access to the bundled Node runtime in workspace-write mode.')
-      return skip()
-    }
+    if (probe().status !== 0) return warnAndSkip()
   }
 
   const config = { ...local.config, runnerCommand, runnerFailureSignatures: ['bwrap: '] }

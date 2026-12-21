@@ -76,6 +76,28 @@ if (!fs.existsSync(marker)) {
 `)
   assert.deepEqual(appImageSandboxPatch(profile, node, dir), [file])
   assert.equal(warn.mock.callCount(), 1)
+
+  // First probe timing out should not starve the native check or retry.
+  const slow = { ...profile, patches: [{ insert: [{ ...local, config: { probeTimeoutMs: 400 } }] }] }
+  const timeoutMarker = join(dir, 'first-timeout')
+  writeFileSync(bwrap, `#!${process.execPath}
+const fs = require('node:fs')
+const marker = ${JSON.stringify(timeoutMarker)}
+if (!fs.existsSync(marker)) {
+  fs.writeFileSync(marker, '')
+  setTimeout(() => {}, 5000)
+}
+`)
+  assert.deepEqual(appImageSandboxPatch(slow, node, dir), [file])
+  assert.equal(warn.mock.callCount(), 1)
+
+  // Repeated timeouts warn and retire the stale overlay instead of failing silently.
+  writeFileSync(file, 'stale')
+  writeFileSync(bwrap, `#!${process.execPath}\nsetTimeout(() => {}, 5000)\n`)
+  assert.deepEqual(appImageSandboxPatch(slow, node, dir), [])
+  assert.equal(existsSync(file), false)
+  assert.equal(warn.mock.callCount(), 2)
+  assert.match(warn.mock.calls[1].arguments[0], /workspace-write/)
 })
 
 test('AppImage Node runs read-only alongside a writable workspace and private tmp', { skip: process.platform !== 'linux' }, async t => {
