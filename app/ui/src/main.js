@@ -5,7 +5,7 @@ import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
 import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
-import { App, preloadOverlays } from './app.js'
+import { App } from './app.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -98,7 +98,6 @@ if (/mac/iu.test(navigator.userAgentData?.platform ?? navigator.platform)) docum
 // Light or dark before the team arrives; then the team's choice (mode.js).
 paintMode(readAppearance(readSavedPrefs()?.appearance).mode)
 
-void preloadOverlays()
 const root = createRoot(document.getElementById('root'))
 const INITIAL_SYSTEM_LANG_WAIT_MS = 150
 const INITIAL_LOCALE_WAIT_MS = 800

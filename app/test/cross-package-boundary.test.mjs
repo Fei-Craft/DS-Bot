@@ -99,6 +99,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/opening.js',
   'ds-bot/src/client/overlay-boundary.js',
   'ds-bot/src/client/overlay-hooks.js',
+  'ds-bot/src/client/overlays.js',
   'ds-bot/src/client/palette.js',
   'ds-bot/src/client/paste-card.js',
   'ds-bot/src/client/permission-picker.js',
