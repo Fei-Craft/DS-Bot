@@ -2648,6 +2648,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       const queued = live.queue.at(-1)
       if (queued !== undefined) {
         attemptQueuedEntry = queued
+        queued.targetModel = requestedModel
+        queued.requestedRoute = requestedRoute
         if (last !== undefined) queued.delivery = { id: last.id, promptHash: sentInstructions ? nextPromptHash : undefined }
       } else {
         const prevPromptHash = live.promptHash
@@ -3516,7 +3518,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.stashQueuedContext(live.sessionId, queuedItems)
         return false
       }
-      const reopened = await this.reopenStaleLive(live.sessionId, options, queuedItems, {
+      const reopened = await this.reopenStaleLive(live.sessionId, opts?.options ?? options, queuedItems, {
         ...opts,
         retriesLeft: Math.max(0, 2 - staleReopenRetries),
         onStaleRetry: () => { staleReopenRetries += 1 },
@@ -3831,7 +3833,35 @@ export class LocalAgentAdapter extends LlmAdapter {
             break
           }
           // Input queued while this turn ran goes out as the next prompt
-          // inside the same drain (ACP takes one prompt at a time).
+          // inside the same drain (ACP takes one prompt at a time). If the
+          // queued input targets a different model (or route after a busy
+          // failover turn finished), recycle the now-idle CLI so the queued
+          // prompt runs on the newly requested model instead of the old one.
+          if (live.queue.length > 0 && live.queue[0].targetModel !== undefined && live.queue[0].targetModel !== live.model) {
+            const queuedItems = live.queue.splice(0)
+            const targetModel = queuedItems[0].targetModel
+            const targetRequestedRoute = queuedItems[0].requestedRoute ?? options.provider
+            let nextRoute = targetRequestedRoute
+            if (typeof this.deps.resolveQuotaRoute === 'function') {
+              const resolved = this.deps.resolveQuotaRoute(targetRequestedRoute, {
+                sessionId: live.sessionId,
+                model: targetModel,
+                exclude: new Set(),
+              })
+              if (resolved?.route == null && resolved?.allExhausted === true) {
+                throw new LlmError(this.allExhaustedMessage(targetRequestedRoute, resolved, new Set(), targetModel), 'LOCAL_AGENT_QUOTA')
+              }
+              if (resolved?.route) nextRoute = resolved.route
+            }
+            this.stashCarriedState(live)
+            await this.closeLive(live, { idle: true }).catch(() => {})
+            const nextOptions = { ...options, provider: nextRoute, model: targetModel }
+            if (!(await reopenOrAbort(queuedItems, { onReplaceLive, options: nextOptions }))) {
+              yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
+              return
+            }
+            break
+          }
           const next = live.queue.shift()
           if (next !== undefined) {
             next.dispatched = true

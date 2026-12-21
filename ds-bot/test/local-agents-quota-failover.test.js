@@ -2016,3 +2016,93 @@ test('non-steerable old model rejecting settled continuation turn/start with quo
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('queued post-switch input recycles the now-idle CLI onto the new model when the busy old-model turn completes normally', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-queued-switch-normal-done-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const records = new Map()
+  const promptsByModel = []
+  let activeOldSession
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        const text = Array.isArray(blocks)
+          ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+          : String(blocks ?? '')
+        promptsByModel.push({ model, text })
+        if (model === 'gemini-4-neon') {
+          activeOldSession = session
+          session.push({ type: 'text', text: 'turn-1-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        session.push({ type: 'text', text: `answered-by-${model}` })
+        session.push({ type: 'done' })
+      })
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-antigravity'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Establish warm ACP live on gemini-4-neon.
+    await collectStream(adapter.stream({
+      sessionId: 'queued-normal-done-sess',
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+    }))
+    const busyLive = adapter.live.get('queued-normal-done-sess')
+    assert.equal(busyLive?.model, 'gemini-4-neon')
+    busyLive.state = 'running'
+
+    // Old gemini-4-neon turn finishes normally right after Turn 2 (switched to
+    // claude-opus-4-6-thinking) is queued behind it.
+    activeOldSession.push({ type: 'text', text: 'old-turn-finished' })
+    activeOldSession.push({ type: 'done' })
+    const t2 = await collectStream(adapter.stream({
+      sessionId: 'queued-normal-done-sess',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'run this on claude' }] },
+      ],
+    }))
+    const t2Text = t2.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.match(t2Text, /answered-by-claude-opus-4-6-thinking/)
+    assert.equal(adapter.live.get('queued-normal-done-sess')?.model, 'claude-opus-4-6-thinking')
+    const newModelPrompt = promptsByModel.find(p => p.model === 'claude-opus-4-6-thinking')
+    assert.ok(newModelPrompt && /run this on claude/.test(newModelPrompt.text), 'queued input must execute on the newly selected model, not the old model')
+    assert.equal(
+      promptsByModel.some(p => p.model === 'gemini-4-neon' && /run this on claude/.test(p.text)),
+      false,
+      'old model must never receive the post-switch queued prompt',
+    )
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
