@@ -282,13 +282,18 @@ export function createCascadeLiveSession({
       // attempt is dropped immediately so interleaved steer chunks from Turn A can never reset
       // or corrupt Turn B's active splitter and stream state.
       if (incomingId !== null && retiredAttemptIds.has(incomingId)) {
+        const ownsActiveState = activeAttemptId === incomingId || activeAttemptId === null
         if (data.phase === undefined && data.text) {
-          const covered = plainSpeakableText(String(data.text))
-          if (covered) silencedCoverText = covered
+          if (ownsActiveState) {
+            const covered = plainSpeakableText(String(data.text))
+            if (covered) silencedCoverText = covered
+          }
         } else if (data.phase === 'end') {
-          if (activeAttemptId === incomingId) streamInFlight = false
-          const covered = plainSpeakableText(lastStreamRaw)
-          if (covered) silencedCoverText = covered
+          if (activeAttemptId === incomingId) {
+            streamInFlight = false
+            const covered = plainSpeakableText(lastStreamRaw)
+            if (covered) silencedCoverText = covered
+          }
           if (awaitingNewAttempt && silencedAttemptId === incomingId) {
             awaitingNewAttempt = false
             replySilenced = false
@@ -307,6 +312,13 @@ export function createCascadeLiveSession({
         if (incomingId !== null && incomingId === activeAttemptId && (activeReplyTurn || streamInFlight)) {
           streamInFlight = true
           return
+        }
+        // If a new attempt starts while an earlier attempt is still active (e.g. external typed steer),
+        // retire the old attempt and stop its queued playback so late interleaved chunks from the old
+        // attempt can never bounce back and reset the new attempt's splitter.
+        if (activeAttemptId !== null && activeAttemptId !== incomingId) {
+          retireAttempt(activeAttemptId)
+          stopPlayback()
         }
         replySilenced = false
         silencedAttemptId = null
@@ -365,6 +377,10 @@ export function createCascadeLiveSession({
       }
       // A distinct new attemptId unblocks a previously silenced / steered turn.
       if (data.attemptId !== undefined && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || (activeAttemptId !== null && data.attemptId !== activeAttemptId))) {
+        if (activeAttemptId !== null && activeAttemptId !== data.attemptId) {
+          retireAttempt(activeAttemptId)
+          stopPlayback()
+        }
         replySilenced = false
         silencedAttemptId = null
         silencedMessageSeq = null

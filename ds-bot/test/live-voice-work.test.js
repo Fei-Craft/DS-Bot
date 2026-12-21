@@ -1874,7 +1874,8 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
     await session.start()
 
-    // 1. Interleaved A-start -> steer (retires A) -> B-start -> B-chunk -> late-A-chunk -> B-chunk2 -> A-end -> B-end.
+    // 1. Interleaved A-start -> steer (retires A) -> B-start -> B-chunk -> late-A-chunk -> B-chunk2 -> A-end -> B-end
+    //    followed by Turn B settled message: late A-end MUST NOT poison silencedCoverText with Turn B's text!
     emit('stream', { sessionId: 'b1', attemptId: 'att-A', phase: 'start' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-A', text: 'Old alpha. Old beta' })
     await tick()
@@ -1886,13 +1887,39 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', phase: 'start' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', text: 'Plan B step one. ' })
     await tick()
-    // Late chunk and end from retired Turn A must NOT reset Turn B or re-speak Turn A!
+    // Late chunk and end from retired Turn A must NOT reset Turn B or poison silencedCoverText!
     emit('stream', { sessionId: 'b1', attemptId: 'att-A', text: 'Old alpha. Old beta done. Old gamma.' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-A', phase: 'end' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', text: 'Plan B step one. Plan B step two.' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', phase: 'end' })
     await tick()
     assert.deepEqual(spoken, ['Old alpha.', 'Plan B step one.', 'Plan B step two.'])
+    FakeAudio.all.at(-2).end()
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    // Settled Turn B multi-block message (block 1 unstreamed) must STILL speak block 1 cleanly!
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 85, block: 0, text: 'Plan B step one. Plan B step two.' } })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 85, block: 1, text: 'Plan B final summary.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Plan B final summary.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // 1b. External typed steer (no submitSpoken): Turn C starts while Turn X is active -> late X chunks stay retired!
+    const beforeExt = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-X', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-X', text: 'External old. Waiting' })
+    await tick()
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-C', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-C', text: 'External new one. Next' })
+    await tick()
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-X', text: 'External old. Waiting. Should be ignored.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-X', phase: 'end' })
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-C', text: 'External new one. External new two.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'ext-C', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken.slice(beforeExt), ['External old.', 'External new one.', 'External new two.'])
     FakeAudio.all.at(-2).end()
     await tick()
     FakeAudio.all.at(-1).end()
@@ -1991,6 +2018,30 @@ test('Gemini Live interrupt() silences remaining audio frames of the in-flight t
     sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: pcmChunk } }] } } }) })
     await tick()
     assert.equal(startedSources, 2)
+
+    // Fast turnComplete followed by Stop speaking on buffered audio MUST NOT swallow the next turn!
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    session.interrupt()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 3)
+
+    // Read Aloud suspend + resume while idle MUST NOT swallow the next Gemini turn!
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    speechController.toggleMessage({
+      key: 'm:gemini-idle-read',
+      text: 'Quick read aloud.',
+      prefs: { deepseekServices: { tts: 'deepseek', voice: 'stella' } },
+      synthesizeSpeech: async () => clip(),
+    })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 4)
     session.stop()
   } finally {
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)

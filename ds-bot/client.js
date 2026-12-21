@@ -116470,6 +116470,20 @@ var baseName = (filePath) => {
   const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
   return sep >= 0 ? clean.slice(sep + 1) : clean;
 };
+var resolveRosterBot = (roster, id) => {
+  if (!roster || !id) return null;
+  if (roster.byId?.[id]) return roster.byId[id];
+  if (Array.isArray(roster.bots)) {
+    const found = roster.bots.find((bot) => bot?.id === id || bot?.sessionId === id);
+    if (found) return found;
+  }
+  if (roster.byId && typeof roster.byId === "object") {
+    for (const bot of Object.values(roster.byId)) {
+      if (bot?.id === id || bot?.sessionId === id) return bot;
+    }
+  }
+  return null;
+};
 function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVisible } = {}) {
   const context = {};
   const effectivePanelVisible = panelVisible !== void 0 ? Boolean(panelVisible) : ui?.details !== void 0 ? Boolean(ui.details) : true;
@@ -116499,7 +116513,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         }
       }
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
-      const ownerId = ui.details ? roster?.byId?.[ui.details]?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? roster?.byId?.[sessionId]?.id ?? sessionId : null;
+      const ownerId = ui.details ? resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
       const activeFile = list.find((item) => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view));
       if (activeFile) {
@@ -116513,7 +116527,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
       context.tab = ui.view === "details" && typeof ui.tab === "string" && ui.tab ? ui.tab : ui.view;
     }
   }
-  const bot = sessionId ? roster?.byId?.[sessionId] : null;
+  const bot = resolveRosterBot(roster, sessionId);
   const browserViewActive = effectivePanelVisible && (ui?.view === "browser" || context.tab === "browser");
   const page = browserViewActive && bot?.id && browserPages ? browserPages[bot.id] : null;
   if (page && typeof page.url === "string" && page.url.trim() !== "" && page.url !== "about:blank") {
@@ -116820,13 +116834,18 @@ function createCascadeLiveSession({
     if (event === "stream") {
       const incomingId = data.attemptId ?? null;
       if (incomingId !== null && retiredAttemptIds.has(incomingId)) {
+        const ownsActiveState = activeAttemptId === incomingId || activeAttemptId === null;
         if (data.phase === void 0 && data.text) {
-          const covered = plainSpeakableText(String(data.text));
-          if (covered) silencedCoverText = covered;
+          if (ownsActiveState) {
+            const covered = plainSpeakableText(String(data.text));
+            if (covered) silencedCoverText = covered;
+          }
         } else if (data.phase === "end") {
-          if (activeAttemptId === incomingId) streamInFlight = false;
-          const covered = plainSpeakableText(lastStreamRaw);
-          if (covered) silencedCoverText = covered;
+          if (activeAttemptId === incomingId) {
+            streamInFlight = false;
+            const covered = plainSpeakableText(lastStreamRaw);
+            if (covered) silencedCoverText = covered;
+          }
           if (awaitingNewAttempt && silencedAttemptId === incomingId) {
             awaitingNewAttempt = false;
             replySilenced = false;
@@ -116842,6 +116861,10 @@ function createCascadeLiveSession({
         if (incomingId !== null && incomingId === activeAttemptId && (activeReplyTurn || streamInFlight)) {
           streamInFlight = true;
           return;
+        }
+        if (activeAttemptId !== null && activeAttemptId !== incomingId) {
+          retireAttempt(activeAttemptId);
+          stopPlayback();
         }
         replySilenced = false;
         silencedAttemptId = null;
@@ -116889,6 +116912,10 @@ function createCascadeLiveSession({
         return;
       }
       if (data.attemptId !== void 0 && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || activeAttemptId !== null && data.attemptId !== activeAttemptId)) {
+        if (activeAttemptId !== null && activeAttemptId !== data.attemptId) {
+          retireAttempt(activeAttemptId);
+          stopPlayback();
+        }
         replySilenced = false;
         silencedAttemptId = null;
         silencedMessageSeq = null;
@@ -117445,6 +117472,7 @@ function createRealtimeLiveSession({
   let decodeChain = Promise.resolve();
   let sessionCtl = null;
   let cancelHandshake = null;
+  let geminiTurnInFlight = false;
   let silencedGeminiTurn = false;
   const emitPhase = (next) => {
     if (phase === next) return;
@@ -117463,6 +117491,7 @@ function createRealtimeLiveSession({
   };
   const teardownTransport = () => {
     connected = false;
+    geminiTurnInFlight = false;
     silencedGeminiTurn = false;
     sessionCtl?.abort();
     sessionCtl = null;
@@ -117759,21 +117788,26 @@ function createRealtimeLiveSession({
           return;
         }
         if (msg.serverContent?.interrupted) {
+          geminiTurnInFlight = false;
           silencedGeminiTurn = false;
           clearGeminiAudio();
           emitPhase(muted ? "muted" : "listening");
           return;
         }
         const parts = msg.serverContent?.modelTurn?.parts;
-        if (Array.isArray(parts) && !silencedGeminiTurn) {
-          for (const part of parts) {
-            if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data);
-            if (typeof part.text === "string" && part.text.trim()) {
-              onCaption?.({ role: "bot", text: part.text.trim() });
+        if (Array.isArray(parts)) {
+          geminiTurnInFlight = true;
+          if (!silencedGeminiTurn) {
+            for (const part of parts) {
+              if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data);
+              if (typeof part.text === "string" && part.text.trim()) {
+                onCaption?.({ role: "bot", text: part.text.trim() });
+              }
             }
           }
         }
         if (msg.serverContent?.turnComplete) {
+          geminiTurnInFlight = false;
           silencedGeminiTurn = false;
           if (activeSources.size === 0 && (phase === "thinking" || phase === "speaking")) {
             emitPhase(muted ? "muted" : "listening");
@@ -117781,6 +117815,7 @@ function createRealtimeLiveSession({
         }
         const calls = msg.toolCall?.functionCalls;
         if (Array.isArray(calls) && calls.length > 0) {
+          geminiTurnInFlight = false;
           silencedGeminiTurn = false;
           emitPhase("thinking");
           void Promise.all(calls.map(async (call2) => ({
@@ -117851,7 +117886,7 @@ function createRealtimeLiveSession({
   const liveAudioOwner = {
     onSuspend() {
       suspendedByReadAloud = true;
-      silencedGeminiTurn = true;
+      if (ws && geminiTurnInFlight) silencedGeminiTurn = true;
       capture?.setMuted(true);
       clearGeminiAudio();
       if (remoteAudio) remoteAudio.muted = true;
@@ -117864,6 +117899,7 @@ function createRealtimeLiveSession({
     onResume() {
       if (!suspendedByReadAloud) return;
       suspendedByReadAloud = false;
+      if (!geminiTurnInFlight) silencedGeminiTurn = false;
       if (!active || muted) return;
       capture?.setMuted(false);
       if (remoteAudio) remoteAudio.muted = false;
@@ -117916,7 +117952,7 @@ function createRealtimeLiveSession({
       emitPhase("listening");
     },
     interrupt() {
-      if (ws) silencedGeminiTurn = true;
+      if (ws && geminiTurnInFlight) silencedGeminiTurn = true;
       clearGeminiAudio();
       cancelOpenAiOutput();
       if (active && phase === "speaking") emitPhase(muted ? "muted" : "listening");
@@ -118037,7 +118073,7 @@ function LiveVoicePod({
   useFrame,
   useSidebarPref
 }) {
-  const bot = roster?.byId?.[sessionId];
+  const bot = resolveRosterBot(roster, sessionId);
   const useReadStatus = useSessionStatus ?? useFalseHook;
   const useReadUi = useUi ?? useNullHook;
   const useReadPages = useBrowserPages ?? useNullHook;

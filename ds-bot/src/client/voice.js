@@ -12,7 +12,7 @@ import { frameLayout } from './frame-layout.js'
 import { preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave } from './speech.js'
 import { createCascadeLiveSession } from './live/cascade-session.js'
 import { createRealtimeLiveSession } from './live/realtime-session.js'
-import { collectWorkspaceContext } from './live/context-collector.js'
+import { collectWorkspaceContext, resolveRosterBot } from './live/context-collector.js'
 
 const LIVE_LABELS = {
   connecting: 'Connecting…',
@@ -94,7 +94,7 @@ export function LiveVoicePod({
   useFrame,
   useSidebarPref,
 }) {
-  const bot = roster?.byId?.[sessionId]
+  const bot = resolveRosterBot(roster, sessionId)
   const useReadStatus = useSessionStatus ?? useFalseHook
   const useReadUi = useUi ?? useNullHook
   const useReadPages = useBrowserPages ?? useNullHook

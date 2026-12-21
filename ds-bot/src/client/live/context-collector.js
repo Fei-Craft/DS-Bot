@@ -17,6 +17,21 @@ const baseName = (filePath) => {
   return sep >= 0 ? clean.slice(sep + 1) : clean
 }
 
+export const resolveRosterBot = (roster, id) => {
+  if (!roster || !id) return null
+  if (roster.byId?.[id]) return roster.byId[id]
+  if (Array.isArray(roster.bots)) {
+    const found = roster.bots.find(bot => bot?.id === id || bot?.sessionId === id)
+    if (found) return found
+  }
+  if (roster.byId && typeof roster.byId === 'object') {
+    for (const bot of Object.values(roster.byId)) {
+      if (bot?.id === id || bot?.sessionId === id) return bot
+    }
+  }
+  return null
+}
+
 // Read visible workspace context from UI state & browser pages store.
 // Respects `panelVisible`: when the desktop/plugin side panel is closed or folded
 // on narrow viewports, saved previews/file tabs are NOT reported as visible context.
@@ -60,8 +75,8 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       // DSH Web plugin side-app file tabs (stored on ui.fileTabs[subject]).
       // Mirror BotPanel: only attach a file tab when its app matches the current ui.view.
       const ownerId = ui.details
-        ? (roster?.byId?.[ui.details]?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details)
-        : (sessionId ? (roster?.byId?.[sessionId]?.id ?? sessionId) : null)
+        ? (resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details)
+        : (sessionId ? (resolveRosterBot(roster, sessionId)?.id ?? sessionId) : null)
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : []
       const activeFile = list.find(item => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view))
       if (activeFile) {
@@ -78,7 +93,7 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
     }
   }
 
-  const bot = sessionId ? roster?.byId?.[sessionId] : null
+  const bot = resolveRosterBot(roster, sessionId)
   const browserViewActive = effectivePanelVisible && (
     ui?.view === 'browser'
     || context.tab === 'browser'
