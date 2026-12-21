@@ -4,7 +4,7 @@
 
 **官网：[dsbot.app](https://dsbot.app)** · [English](README.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
 
-![版本](https://img.shields.io/badge/版本-v0.4.14-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
+![版本](https://img.shields.io/badge/版本-v0.4.15-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
 
 DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
 
@@ -51,7 +51,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 web
 
 **回收站（默认关闭）**：在 `bot` 的 `config` 里写 `recycleBin: true` 并重启后，Bot 用 `rm`、`del`、`Remove-Item` 或补丁里的 `Delete File` 删除工作目录中的文件时，文件会移到数据目录的 `trash/`，而不是直接删除。不写这一项或设为 `false` 时，仍是原来的直接删除。详见 [ds-bot/README.md](ds-bot/README.md#configuration)。
 
-**设置**默认打开**概览**总控台，汇总待处理事项、团队卡片、近 7 天用量与各功能区入口；按 `⌘K` / `Ctrl+K`（或点顶部搜索栏）可直接搜到任意设置项、Bot、群聊或模型。**通用**在「通用 / 快捷键」页签间切换，其余多分区大类在一页内滚动并附顶部锚点：
+**设置**打开就是一个输入框：用自己的话说想改什么，逐项看清改动，一起应用或撤销。右侧按钮在同一个输入框下展开所有设置页，从**概览**开始（待处理事项、团队卡片、近 7 天用量）；在任意页面按 `⌘K` / `Ctrl+K` 回到输入框，直达任意设置项、Bot、群聊或模型。**通用**在「通用 / 快捷键」页签间切换，其余多分区大类在一页内滚动并附顶部锚点：
 
 - **账号**：DS Bot 云账号与 DSH 账号
 - **通用**与**外观**（通用 · 快捷键；实时预览、8 种界面语言、主题、布局与动效）
@@ -72,7 +72,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 web
 
 每个 Bot 都是持久化身份，对外始终只有一条连续对话——没有会话列表，也不用手动切会话或开新会话。上下文快满时系统自动压缩或换段，历史记录持续可读可搜。每个 Bot 拥有自己保存的配置（模型、思考强度、指令、工作文件夹和权限预设），不同于 DSH 的安装 profile。
 
-Bot 空闲时输入 `/new-part` 可开启不带交接摘要的干净新段（群聊中输入 `/new-part` 为所有空闲成员换段，或 `/new-part @Bot` 指定成员；群记录、群公告、共享待办、定时任务与长期记忆都完整保留）。IM 和手机 App 不提供 `/new-part`。其他渠道发往 Bot 的消息都继续当前对话；互不相关的工作请交给不同的 Bot 或群聊。
+Bot 空闲时输入 `/new-part` 可开启不带交接摘要的干净新段（群聊中输入 `/new-part` 为所有空闲成员换段，或 `/new-part @Bot` 指定成员；群记录、群公告、共享待办、定时任务与长期记忆都完整保留）。IM 不提供 `/new-part`。手机 App 里可以在 Bot 的私聊输入 `/new-part`，或用 Bot 详情里的「换到新的一段」；群聊换段请在电脑上操作。其他渠道发往 Bot 的消息都继续当前对话；互不相关的工作请交给不同的 Bot 或群聊。
 
 每个 Bot 可以单独设置工作文件夹、额外文件夹和权限预设——换文件夹直接和它说一声就行。耗时的终端命令会自动转入后台执行；Bot 正忙时发新消息可顺手插话或排队，需要并行干活时交给多个 Bot 分工协作，也可以输入 `/side` 开侧边对话顺手问一句。Bot 还支持长期记忆、在回复里绘制交互式图表/表格/表单、定时任务（`/scheduled-task` 打开本对话的定时任务），并可在侧边栏按工作收进折叠分组。
 
@@ -122,9 +122,9 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 
 ### 连接器、能力与插件
 
-- **设置 → 连接 → 连接器**：接入 GitHub、X、Gmail、QQ 邮箱、163 等邮箱及远程 MCP 服务（支持浏览器 OAuth 登录或固定 Header/Key），或从 Claude Desktop、Cursor、VS Code 导入配置。凭据存在受保护/可加密的密钥库中（**设置 → 工具 → 密钥**，可选接入 1Password CLI），发邮件默认需要确认。
+- **设置 → 扩展 → 连接器**：接入 GitHub、X、Gmail、QQ 邮箱、163 等邮箱及远程 MCP 服务（支持浏览器 OAuth 登录或固定 Header/Key），或从 Claude Desktop、Cursor、VS Code 导入配置。凭据存在受保护/可加密的密钥库中（**设置 → 工具 → 密钥**，可选接入 1Password CLI），发邮件默认需要确认。
 - **设置 → 工具 → 能力**：管理团队共享的 MCP 服务、技能和能力包。每个 Bot 可按项设为**常驻**（每轮加载）、**清单**（提示词仅占一行索引，任务需要时由 Bot 用 `use_pack` / `drop_pack` 按会话装卸）或**关**；Bot 添加的本地命令必须经你批准才能运行。
-- **设置 → 插件**：管理内置插件（如 Bot Browser）、浏览插件目录并启用界面或主题扩展。详见 [`docs/plugin-development.md`](docs/plugin-development.md)。
+- **设置 → 扩展 → 插件**：管理内置插件（如 Bot Browser）、浏览插件目录并启用界面或主题扩展。详见 [`docs/plugin-development.md`](docs/plugin-development.md)。
 - **可选代码执行器（实验性）**：在当前 profile 的 `bot` 行（`cordis.patch.yml`）中设置 `config.codeMode.enabled: true` 并重启，即可启用 `ds-bot/code-mode` 脚本执行沙箱。详见 [`docs/plans/2026-12-09-code-mode-v2.md`](docs/plans/2026-12-09-code-mode-v2.md)。
 
 ### 联网搜索与 DeepSeek 服务
