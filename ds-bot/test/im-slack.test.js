@@ -1532,22 +1532,22 @@ test('Slack resolves member names and mentions bidirectionally (#3927), skips am
   assert.equal(messages[0].sender.name, 'Alice')
   assert.equal(messages[0].text, 'ask @Alice and @Alex and @Alex and @Bob and <@U99>')
 
-  // Outbound maps unambiguous @Alice -> <@U2> and @Bob -> <@U5>, skips ambiguous @Alex, and preserves code spans/fences.
-  await handle.send({ key: 'C1', kind: 'group' }, {
-    text: 'Hi @Alice and @Bob and @Alex, keep `@Alice` and\n```js\n@Alice\n```',
+  // Outbound maps unambiguous @Alice -> <@U2> and @Bob -> <@U5>, skips ambiguous @Alex, restores nested mentions inside Markdown links cleanly, and preserves code spans/fences.
+  // Explicit threadTs is honored while plain channel sends are never hijacked by an earlier threaded mention.
+  await handle.send({ key: 'C1', kind: 'group', threadTs: '1.0' }, {
+    text: 'Hi @Alice, [@Alice](https://example.com) and @Bob and @Alex, keep `@Alice` and\n```js\n@Alice\n```',
   })
   const post = calls.find(c => c.method === 'chat.postMessage')
-  assert.equal(post.params.thread_ts, '1.0', 'reply preserves active thread_ts')
-  assert.equal(post.params.blocks[0].text.text, 'Hi <@U2> and <@U5> and @Alex, keep `@Alice` and\n```\n@Alice\n```')
+  assert.equal(post.params.thread_ts, '1.0', 'explicit threadTs is passed to chat.postMessage')
+  assert.equal(post.params.blocks[0].text.text, 'Hi <@U2>, <https://example.com|<@U2>> and <@U5> and @Alex, keep `@Alice` and\n```\n@Alice\n```')
+  assert.doesNotMatch(post.params.blocks[0].text.text, /\uE000/, 'nested sentinels inside links are fully restored')
   assert.equal(post.params.text, post.params.blocks[0].text.text, 'fallback text uses rendered mrkdwn')
 
-  // Next top-level message clears active thread_ts.
-  ws.send(JSON.stringify(envelope({ type: 'app_mention', channel: 'C1', user: 'U2', ts: '2.0', text: '<@U81> top' })))
-  await until(() => messages.length === 2)
+  // Plain/proactive channel send after a threaded mention is NOT hijacked into stale thread_ts 1.0.
   calls.length = 0
-  await handle.send({ key: 'C1', kind: 'group' }, { text: 'back in channel' })
+  await handle.send({ key: 'C1', kind: 'group' }, { text: 'proactive channel notice' })
   const topPost = calls.find(c => c.method === 'chat.postMessage')
-  assert.equal(topPost.params.thread_ts, undefined)
+  assert.equal(topPost.params.thread_ts, undefined, 'channel sends without explicit threadTs are not hijacked into stale threads')
 })
 
 test('Slack startup permanent auth.test failure reports error instead of green ready', async (t) => {

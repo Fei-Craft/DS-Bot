@@ -1480,3 +1480,51 @@ test('Telegram marks pre-headers TCP reset on sendMessage as unknown: true while
     error => error.unknown !== true && error.permanent !== true,
   )
 })
+
+test('Telegram stop() interrupting an in-flight delivery rejects retryably without stopped:true and preserves non-2xx verdicts', async (t) => {
+  const api = await fakeApi()
+  t.after(async () => { await api.close() })
+  const base = env(api.api)
+  let entered
+  const inFlightReady = new Promise(resolve => { entered = resolve })
+  const stalled403Fetch = async (url, init) => {
+    if (String(url).endsWith('/sendDocument')) {
+      entered()
+      return new Response(new ReadableStream({ start() {} }), { status: 403, headers: { 'content-type': 'application/json' } })
+    }
+    if (String(url).endsWith('/sendMessage')) {
+      return new Promise((_, reject) => {
+        entered()
+        init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+      })
+    }
+    return base.fetch(url, init)
+  }
+
+  // Case 1: in-flight sendMessage aborted by stop() rejects retryably without stopped:true or unknown:true.
+  const handle1 = telegram.connect({ token: 'TOKEN' }, { ...base, fetch: stalled403Fetch }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  const sending1 = handle1.send({ key: '5', kind: 'direct' }, { text: 'in flight' })
+  await inFlightReady
+  handle1.stop()
+  await assert.rejects(sending1, err => err.stopped !== true && err.unknown !== true && err.permanent !== true && /stopped before delivery/i.test(err.message))
+  // Subsequent send after stop() still throws stopped: true.
+  await assert.rejects(() => handle1.send({ key: '5', kind: 'direct' }, { text: 'after stop' }), err => err.stopped === true)
+
+  // Case 2: stop() racing a stalled 403 error body on sendFile preserves status: 403 and permanent: true.
+  let entered2
+  const inFlightReady2 = new Promise(resolve => { entered2 = resolve })
+  const handle2 = telegram.connect({ token: 'TOKEN' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/sendDocument')) {
+        entered2()
+        return new Response(new ReadableStream({ start() {} }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  const sending2 = handle2.sendFile({ key: '5', kind: 'direct' }, { name: 'a.txt', data: Buffer.from('x') })
+  await inFlightReady2
+  handle2.stop()
+  await assert.rejects(sending2, err => err.status === 403 && err.permanent === true && err.stopped !== true && err.unknown !== true)
+})

@@ -288,7 +288,11 @@ const toMrkdwnProse = (prose) => {
   work = formatSlackInline(escapeSlackAngle(work))
   if (stash.length === 0) return work
   const restoreRe = new RegExp(`${escapeRegex(sentinel)}(\\d+)${escapeRegex(sentinel)}`, 'g')
-  return work.replace(restoreRe, (_, id) => stash[Number(id)])
+  let out = work
+  for (let pass = 0; pass < stash.length && out.includes(sentinel); pass += 1) {
+    out = out.replace(restoreRe, (_, id) => stash[Number(id)])
+  }
+  return out
 }
 
 const toMrkdwn = (markdown) => splitCodeSegments(markdown).map((seg) => {
@@ -363,23 +367,6 @@ export default {
         channelTitles.delete(channelTitles.keys().next().value)
       }
       return pending
-    }
-
-    // Track the active thread_ts per channel when inbound messages arrive inside
-    // a thread so outbound replies and uploads stay inside that thread without
-    // breaking chat.key channel bindings; top-level channel messages clear it.
-    const channelThreads = new Map()
-    const setChannelThread = (channelKey, threadTs) => {
-      if (!channelKey) return
-      if (typeof threadTs === 'string' && threadTs !== '') {
-        channelThreads.delete(channelKey)
-        channelThreads.set(channelKey, threadTs)
-        if (channelThreads.size > CHANNEL_TITLES_MAX) {
-          channelThreads.delete(channelThreads.keys().next().value)
-        }
-      } else {
-        channelThreads.delete(channelKey)
-      }
     }
 
     // LRU-bounded user display-name cache (#3927) populated lazily via
@@ -574,7 +561,6 @@ export default {
         ? ''
         : (await channelTitle(key)) || key
       if (stopped) return
-      setChannelThread(key, event.thread_ts)
       const senderId = String(event.user ?? '')
       const senderDisplayName = senderId !== '' ? await userName(senderId) : ''
       if (stopped) return
@@ -603,7 +589,6 @@ export default {
         ? (named !== '' ? named : (await channelTitle(key)) || key)
         : ''
       if (stopped) return
-      setChannelThread(key, payload.message?.thread_ts)
       const senderId = String(payload.user?.id ?? '')
       const senderName = String(payload.user?.name ?? payload.user?.id ?? '')
       if (senderId !== '' && payload.user?.name) rememberUser(senderId, payload.user.name)
@@ -871,7 +856,7 @@ export default {
         let doneResp
         let done
         let doneHeadersReceived = false
-        const activeThreadTs = threadTs ?? channelThreads.get(chat.key)
+        const activeThreadTs = threadTs ?? (typeof chat?.threadTs === 'string' && chat.threadTs !== '' ? chat.threadTs : undefined)
         try {
           ({ response: doneResp, body: done } = await fetchWithDeadline(env.fetch, `${apiBase(env)}files.completeUploadExternal`, {
             method: 'POST',
@@ -922,10 +907,14 @@ export default {
         const { text, buttons } = message
         const rawText = String(text ?? '')
         const chunks = chunkMarkdown(text, TEXT_LIMIT)
-        const done = delivered.get(message)?.text === rawText ? delivered.get(message) : undefined
+        const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
+        const done = prev?.text === rawText && prev?.chatKey === chat.key ? prev : undefined
         let count = done?.count ?? 0
         let messageId = done?.messageId
-        const threadTs = channelThreads.get(chat.key)
+        const explicitThreadTs = typeof message?.threadTs === 'string' && message.threadTs !== ''
+          ? message.threadTs
+          : (typeof chat?.threadTs === 'string' && chat.threadTs !== '' ? chat.threadTs : undefined)
+        const threadTs = done !== undefined ? done.threadTs : explicitThreadTs
         try {
           for (const [index, chunk] of chunks.entries()) {
             if (index < count) continue
@@ -940,9 +929,11 @@ export default {
             })
             messageId = String(result?.ts ?? messageId ?? '')
             count += 1
-            delivered.set(message, { text: rawText, count, messageId })
+            if (typeof message === 'object' && message !== null) {
+              delivered.set(message, { chatKey: chat.key, text: rawText, threadTs, count, messageId })
+            }
           }
-          delivered.delete(message)
+          if (typeof message === 'object' && message !== null) delivered.delete(message)
           return { messageId }
         } catch (error) {
           if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
@@ -1002,7 +993,6 @@ export default {
         stopPing()
         stopPing = () => {}
         channelTitles.clear()
-        channelThreads.clear()
         users.clear()
         clearTimeout(reconnectTimer)
         clearTimeout(helloTimer)

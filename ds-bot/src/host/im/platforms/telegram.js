@@ -108,6 +108,7 @@ export default {
       : (POLL_TIMEOUT + 15) * 1000
 
     const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
+    const interruptedByStopError = () => new Error('Telegram connection stopped before delivery')
 
     const call = async (method, params, { download = false, timeout = defaultTimeoutMs, limit = FILE_LIMIT } = {}) => {
       if (stopped || stopping.signal.aborted) throw stoppedError()
@@ -146,7 +147,6 @@ export default {
           try {
             ({ value: body } = await readJson(response, { allowInvalid: true, signal }))
           } catch (error) {
-            if (stopped) throw stoppedError()
             if (!response.ok) {
               const failure = telegramError({}, response)
               failure.cause = error
@@ -155,14 +155,15 @@ export default {
             if (DELIVERY_METHODS.has(method)) {
               throw Object.assign(new Error('Telegram did not finish answering in time'), { unknown: true, cause: error })
             }
+            if (stopped) throw stoppedError()
             throw error
           }
           if (!response.ok || !body?.ok) throw telegramError(body, response)
           return body.result
         }, timeout)
       } catch (error) {
-        if (stopped) throw stoppedError()
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error
+        if (stopped) throw DELIVERY_METHODS.has(method) ? interruptedByStopError() : stoppedError()
         if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
           if (DELIVERY_METHODS.has(method)) {
             throw Object.assign(new Error('Telegram did not answer in time'), { unknown: true, cause: error })
@@ -544,7 +545,6 @@ export default {
           try {
             ({ value: body } = await readJson(response, { allowInvalid: true, signal }))
           } catch (error) {
-            if (stopped) throw stoppedError()
             if (!response.ok) {
               const failure = telegramError({}, response)
               failure.cause = error
@@ -556,8 +556,8 @@ export default {
           return { messageId: body.result?.message_id }
         }, defaultTimeoutMs)
       } catch (error) {
-        if (stopped) throw stoppedError()
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error
+        if (stopped) throw interruptedByStopError()
         if (abort.signal.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
           throw Object.assign(new Error('Telegram did not answer in time'), { unknown: true, cause: error })
         }
