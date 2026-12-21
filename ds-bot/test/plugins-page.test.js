@@ -169,6 +169,7 @@ const flush = () => new Promise(r => setTimeout(r, 0))
 
 test('managed installation confirms the preview, discards stale previews and shows persisted conflicts', async () => {
   const installs = []
+  const install = Promise.withResolvers()
   let fingerprint = 'before'
   const managed = [{
     sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
@@ -181,7 +182,7 @@ test('managed installation confirms the preview, discards stale previews and sho
     } }),
     pluginsInstallManaged: async body => {
       installs.push(body)
-      if (body.fingerprint === 'before') throw new Error('Preview again')
+      if (body.fingerprint === 'before') return install.promise
       return { managed }
     },
   } })
@@ -198,9 +199,16 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.deepEqual(installs, [])
   fingerprint = 'before'
   await button('Choose a folder…').props.onClick()
-  await button('Confirm installation').props.onClick()
+  const back = () => findAll(draw(), n => n.type === 'button' && n.props['aria-label'] === 'Back')[0]
+  const pending = button('Confirm installation').props.onClick()
+  assert.equal(button('Cancel').props.disabled, true)
+  assert.equal(back().props.disabled, true)
+  install.reject(new Error('Preview again'))
+  await pending
   assert.match(textOf(draw()), /Preview again/)
   assert.equal(button('Confirm installation'), undefined)
+  assert.equal(button('Cancel').props.disabled, false)
+  assert.equal(back().props.disabled, false)
   button('Cancel').props.onClick()
   fingerprint = 'after'
   await button('Choose a folder…').props.onClick()
@@ -308,6 +316,11 @@ test('managed grants require review and bind exact operations to one Bot and tar
   assert.equal(button('Review access').props.disabled, true)
   fill('Extra operations (one per line)', 'tools/call:admin.reset')
   assert.equal(button('Review access').props.disabled, true)
+  fill('Extra operations (one per line)', 'resources/read:uri')
+  assert.equal(button('Review access').props.disabled, true)
+  const operations = findAll(draw(), n => n.props?.['aria-label'] === 'Extra operations (one per line)')[0]
+  fill('Extra operations (one per line)', operations.props.placeholder)
+  assert.equal(button('Review access').props.disabled, false)
   fill('Extra operations (one per line)', 'tools/call:lookup\nresources/list\nresources/read:notes://one')
   await button('Review access').props.onClick()
   assert.match(textOf(draw()), /mcp__notes__lookup/)

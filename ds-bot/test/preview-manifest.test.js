@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parsePluginPreview } from '../src/host/plugins/preview-manifest.js'
+import { parsePluginPreview, parsePluginSkill } from '../src/host/plugins/preview-manifest.js'
 
 const json = value => Buffer.from(JSON.stringify(value))
 const schema = (version, file) => 'https://agent-plugins.org/schemas/' + version + '/' + file + '.schema.json'
@@ -42,6 +42,15 @@ for (const version of ['1.0.0', '1.1.0']) {
     })
   })
 }
+
+test('skill descriptions preserve quoted hashes and strip only trailing comments', () => {
+  const parse = description => parsePluginSkill('demo', Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n'))
+  assert.equal(parse('"Review issue #42"').description, 'Review issue #42')
+  assert.equal(parse("'Review issue #42' # comment").description, 'Review issue #42')
+  assert.equal(parse('"Review issue #42" # comment with a closing "').description, 'Review issue #42')
+  assert.equal(parse('Review issue #42').description, 'Review issue')
+  for (const invalid of ['""', '"Review issue #42', '"Review issue #42" trailing']) assert.equal(parse(invalid), false)
+})
 
 test('version-specific fields use the declared schema', () => {
   const extended = { ...local, extensions: { 'org.example': {} } }

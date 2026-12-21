@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { isManagedPath } from './managed-path.js'
+import { isManagedPath, isPluginFilename } from './managed-path.js'
 
 export async function stagePlugin(source, destination, signal, { data = false } = {}) {
   let entries = 0
@@ -12,7 +12,7 @@ export async function stagePlugin(source, destination, signal, { data = false } 
       signal?.throwIfAborted()
       if (!data && ++entries > 2048) throw new Error('Too many plugin entries')
       const path = join(dir, name)
-      if (relative(source, path).length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw new Error('Invalid plugin path')
+      if (relative(source, path).length > 1024 || !isPluginFilename(name)) throw new Error('Invalid plugin path')
       const stat = await lstat(path)
       const out = join(target, name)
       if (stat.isDirectory()) {

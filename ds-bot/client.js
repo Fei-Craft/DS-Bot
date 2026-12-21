@@ -97346,14 +97346,14 @@ function RefreshGlyph({ spinning }) {
     (0, import_react94.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title, onBack, backDisabled, end = null, children }) {
   return (0, import_react94.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react94.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react94.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react94.createElement)(ChevronLeftIcon)),
+      (0, import_react94.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), disabled: backDisabled, onClick: onBack }, (0, import_react94.createElement)(ChevronLeftIcon)),
       (0, import_react94.createElement)("h3", null, title),
       end ? (0, import_react94.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
@@ -97638,7 +97638,8 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
     {
       title: t("Preview local plugin"),
       onBack,
-      end: (0, import_react94.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onBack }, t("Cancel"))
+      backDisabled: busy,
+      end: (0, import_react94.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onBack }, t("Cancel"))
     },
     error ? (0, import_react94.createElement)(StatusAlert, { error }) : !preview ? (0, import_react94.createElement)("p", { role: "status" }, t("Loading…")) : [
       (0, import_react94.createElement)(

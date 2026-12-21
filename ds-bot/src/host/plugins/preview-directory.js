@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { parsePluginPreview } from './preview-manifest.js'
+import { isPluginFilename } from './managed-path.js'
 
 const MAX_ENTRIES = 2048
 const MAX_FILE = 8 * 1024 * 1024
@@ -53,7 +54,7 @@ export async function previewPluginDirectory(path, signal, onMcp) {
     for (const name of names.sort()) {
       signal?.throwIfAborted()
       const key = prefix + name
-      if (key.length > 1024 || /[\\:\u0000-\u001f\ufffd]/.test(name)) throw new Error('Invalid plugin path')
+      if (key.length > 1024 || !isPluginFilename(name)) throw new Error('Invalid plugin path')
       const full = join(dir, name)
       const stat = await lstat(full)
       if (stat.isDirectory()) {

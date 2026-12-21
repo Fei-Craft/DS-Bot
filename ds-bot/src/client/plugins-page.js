@@ -257,10 +257,10 @@ function RefreshGlyph({ spinning }) {
     h('path', { d: 'M16 3.5v4h-4' }))
 }
 
-function Subview({ title, onBack, end = null, children }) {
+function Subview({ title, onBack, backDisabled, end = null, children }) {
   return h('div', { className: 'bt-plg-subview' },
     h('div', { className: 'bt-plg-sub-head' },
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: onBack }, h(ChevronLeftIcon)),
+      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), disabled: backDisabled, onClick: onBack }, h(ChevronLeftIcon)),
       h('h3', null, title),
       end ? h('div', { className: 'bt-plg-sub-end' }, end) : null),
     children)
@@ -565,8 +565,8 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   const { preview, error } = result
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
-    title: t('Preview local plugin'), onBack,
-    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onBack }, t('Cancel')),
+    title: t('Preview local plugin'), onBack, backDisabled: busy,
+    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onBack }, t('Cancel')),
   },
   error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
     h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },

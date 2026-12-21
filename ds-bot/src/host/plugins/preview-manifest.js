@@ -68,13 +68,17 @@ export function parsePluginSkill(id, bytes) {
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
     block = /^[|>][-+]?$/u.test(raw) ? key : null
-    let value = raw.replace(/\s+#.*$/u, '').trim()
+    let value = raw.trim()
     if (/^['"]/u.test(value)) {
-      if (value.length < 2 || value.at(-1) !== value[0]) return false
-      value = value.slice(1, -1)
-    } else if (['user-invocable', 'disable-model-invocation'].includes(key)) {
-      if (!['true', 'false'].includes(value)) return false
-    } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+      const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?$/u.exec(value)
+      if (!quoted) return false
+      value = quoted[1] ?? quoted[2]
+    } else {
+      value = value.replace(/\s+#.*$/u, '').trim()
+      if (['user-invocable', 'disable-model-invocation'].includes(key)) {
+        if (!['true', 'false'].includes(value)) return false
+      } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+    }
     values.set(key, block ? '' : value)
   }
   const description = values.get('description')?.trim()

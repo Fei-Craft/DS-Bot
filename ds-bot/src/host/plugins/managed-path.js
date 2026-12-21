@@ -1,6 +1,8 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 
+export const isPluginFilename = name => !/[\\:\p{Cc}\ufffd]/u.test(name)
+
 async function existingAncestor(path) {
   try {
     return await realpath(path)
