@@ -10,6 +10,7 @@ import { parseScriptCall, ScriptCallError } from './code-mode/parser.js'
 import {
   TOP_LEVEL_ONLY_TOOLS,
   buildBindings,
+  formatBindingAccess,
   isDirectTool,
   isProgramTool,
   renderDeltaBindings,
@@ -349,13 +350,17 @@ export class CodeModeRegistry extends NativeToolRegistry {
       if (!ownsStep) return decision
       const definition = exec.definition
       if (this.config.mode !== 'script' || this.config.strictScriptDirectCalls || exec.parent
-        || result.isError || TOP_LEVEL_ONLY_TOOLS.has(exec.name) || this.get(exec.name, exec.agent) !== definition) return decision
+        || result.isError || this.get(exec.name, exec.agent) !== definition) return decision
+      const programTools = this.bindings(exec.agent, exec.toolStep)
+      if (programTools.get(exec.name) !== definition) return decision
+      const binding = buildBindings([...programTools.values()], this.config.mode).find(entry => entry.toolName === exec.name)
+      if (binding === undefined) return decision
       return {
         ...decision,
         additionalContexts: [...(decision.additionalContexts ?? []), createUserMessage({
           content: [{
             type: 'text',
-            text: `[code-mode] Note: "${exec.name}" is bound inside run_code as tools.${exec.name}(args). Next time, call it inside run_code to batch related steps in one turn.`,
+            text: `[code-mode] Note: "${exec.name}" is bound inside run_code as ${formatBindingAccess(binding)}(args). Next time, call it inside run_code to batch related steps in one turn.`,
           }],
           source: { kind: 'code-mode', internal: true },
         })],

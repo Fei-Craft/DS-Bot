@@ -187,6 +187,10 @@ export function buildBindings(tools, mode = 'script') {
   return bindings
 }
 
+export function formatBindingAccess({ path }) {
+  return 'tools' + path.map(key => VALID_IDENT_RE.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`).join('')
+}
+
 function formatPropKey(key) {
   return VALID_IDENT_RE.test(key) ? key : JSON.stringify(key)
 }

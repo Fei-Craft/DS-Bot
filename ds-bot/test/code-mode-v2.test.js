@@ -133,6 +133,7 @@ test('script mode keeps interactive/team tools top-level direct, softens stray d
   const { ctx, register, run, agent } = await bootV2(t, { mode: 'script' })
   register('ask_user', { execute: async () => 'asked' })
   register('message_bot', { execute: async () => 'sent' })
+  register('present', { execute: async () => 'presented' })
   let reads = 0
   register('read', { execute: async () => { reads++; return 'data' } })
   register('mcp__linear__list', { execute: async () => '[]' })
@@ -158,6 +159,15 @@ test('script mode keeps interactive/team tools top-level direct, softens stray d
   assert.equal(textOf(directRead), 'data')
   assert.equal(directRead.additionalContexts.length, 1)
   assert.match(directRead.additionalContexts[0].content[0].text, /tools\.read\(args\)/)
+
+  const directMcp = await run([call('mcp__linear__list', {}, 'mcp-direct')], { toolStep })
+  assert.equal(directMcp.results[0].result.isError, false)
+  assert.equal(directMcp.additionalContexts.length, 1)
+  assert.match(directMcp.additionalContexts[0].content[0].text, /tools\.mcp\.linear\.list\(args\)/)
+
+  const directPresent = await run([call('present', {}, 'present-direct')], { toolStep })
+  assert.equal(directPresent.results[0].result.isError, false)
+  assert.equal(directPresent.additionalContexts.length, 0)
 
   // Strict opt-in rejects direct calls to non-top-level tools.
   const strict = await bootV2(t, { mode: 'script', strictScriptDirectCalls: true })
