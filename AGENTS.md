@@ -27,4 +27,3 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 ## Review labels
 
 - Use `reviewed-by/gemini` for Gemini App reviews.
-- The fork PR review relay takes effect when `.github/workflows/pr-triage-labels-relay.yml` is on the default branch. Regular PR comments with the review header are labelled directly.
