@@ -3552,6 +3552,13 @@ export function install(rt) {
       ? previous.step.original
       : context.toolStep
     if (previous !== undefined) {
+      // Discard an unclaimed lazySlot only on synchronous re-entry replacing an
+      // active override (`expected === undefined`), never on microtask cleanup
+      // (`expected !== undefined`) so async `{ prepend: true }` assemble hooks
+      // still find their slot when `scopeTeamTools` runs.
+      if (expected === undefined && previous.lazySlot !== undefined) {
+        rt.discardLazyMcpSlot?.(context, previous.lazySlot)
+      }
       if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
         if (previous.set.hadOwn) context.toolSet = toolSet
         else delete context.toolSet
@@ -3597,6 +3604,7 @@ export function install(rt) {
           const visible = lazyMcp
             ? (rt.filterLazyMcpDefinitions?.(id, enabled, lazySlot ?? context) ?? enabled)
             : enabled
+          if (lazyMcp) rt.attachFoldedMcpToToolSet?.(filtered, lazySlot, toolSet)
           return new Map(visible.map(tool => [tool.name, tool]))
         },
       }
@@ -3625,10 +3633,19 @@ export function install(rt) {
         if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
           const keptByName = new Map(kept.map(tool => [tool.name, tool]))
+          const foldedByName = lazyMcp && lazySlot?.snapshot?.active === true && Array.isArray(lazySlot.snapshot.mcpTools)
+            ? new Map(lazySlot.snapshot.mcpTools.map(tool => [tool.name, tool]))
+            : undefined
           const filtered = {
             agent: scope,
             declarations: kept,
-            declares: definition => definition !== undefined && sameToolDefinition(definition, keptByName.get(definition.name)),
+            declares: (definition) => {
+              if (definition === undefined) return false
+              const keptDef = keptByName.get(definition.name)
+              if (keptDef !== undefined && sameToolDefinition(definition, keptDef)) return true
+              const foldedDef = foldedByName?.get(definition.name)
+              return foldedDef !== undefined && sameToolDefinition(definition, foldedDef)
+            },
           }
           if (lazyMcp) rt.attachFoldedMcpToToolStep?.(filtered, lazySlot)
           stepRecord = { original: toolStep, filtered, hadOwn }

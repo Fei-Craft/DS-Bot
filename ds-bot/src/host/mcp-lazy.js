@@ -412,6 +412,17 @@ export function install(rt) {
     }
   }
 
+  const noteZeroMcpStepInGrace = (sessionId) => {
+    const entry = getLatch(sessionId)
+    if (entry === undefined) return
+    // Cap at MAX_TRANSIENT_ZERO_STEPS while provider-owned tools for this
+    // assembly still retain meta tools, so overlapping assemblies in the same
+    // reconnect window never clear the pinned catalog out of sync with provider
+    // tools; the next assembly sees `isWithinZeroGrace === false`, strips meta
+    // tools from provider tools, and retires the latch + catalog in lockstep.
+    entry.zeroSteps = Math.min(entry.zeroSteps + 1, MAX_TRANSIENT_ZERO_STEPS)
+  }
+
   const noteZeroMcpStep = (sessionId) => {
     const entry = getLatch(sessionId)
     if (entry === undefined) return false
@@ -476,6 +487,12 @@ export function install(rt) {
   // step-snapshot identity whether the host passes the raw or filtered `ToolStep`.
   const foldedMcpByToolStep = new WeakMap()
 
+  // Maps each synthesized filtered DSH 0.2.2 `toolSet` (whose `view()` omits
+  // folded `mcp__*` tools) to `{ originalToolSet, foldedMap }` so `mcp_search`
+  // and `mcp_call` honor exact step-snapshot identity for folded MCP tools while
+  // keeping non-folded / denied tools strictly blocked by the filtered `toolSet`.
+  const foldedMcpByToolSet = new WeakMap()
+
   const attachFoldedMcpToToolStep = (toolStep, slotOrContext) => {
     if (!toolStep || typeof toolStep !== 'object') return
     const snapshot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
@@ -483,6 +500,23 @@ export function install(rt) {
       : undefined
     if (snapshot?.active === true && Array.isArray(snapshot.mcpTools) && snapshot.mcpTools.length > 0) {
       foldedMcpByToolStep.set(toolStep, new Map(snapshot.mcpTools.map(tool => [tool.name, tool])))
+    } else {
+      foldedMcpByToolStep.delete(toolStep)
+    }
+  }
+
+  const attachFoldedMcpToToolSet = (filteredToolSet, slotOrContext, originalToolSet) => {
+    if (!filteredToolSet || typeof filteredToolSet !== 'object') return
+    const isSlot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
+    if (isSlot && slotOrContext.claimed) return
+    const snapshot = isSlot ? slotOrContext.snapshot : undefined
+    if (snapshot?.active === true && Array.isArray(snapshot.mcpTools) && snapshot.mcpTools.length > 0) {
+      foldedMcpByToolSet.set(filteredToolSet, {
+        originalToolSet,
+        foldedMap: new Map(snapshot.mcpTools.map(tool => [tool.name, tool])),
+      })
+    } else {
+      foldedMcpByToolSet.delete(filteredToolSet)
     }
   }
 
@@ -494,8 +528,24 @@ export function install(rt) {
   const resolveExecutableMcpTool = (targetName, exec) => {
     if (!isMcpToolName(targetName)) return undefined
     if (typeof ctx.tools?.executable === 'function') {
-      // DSH 0.2.2: strictly honor `exec.toolSet` when present — never fall back
-      // to an unfiltered lookup if the current step's `toolSet` excluded the tool.
+      const setEntry = exec?.toolSet && typeof exec.toolSet === 'object'
+        ? foldedMcpByToolSet.get(exec.toolSet)
+        : undefined
+      if (setEntry !== undefined) {
+        // When lazy MCP folded this DSH 0.2.2 step's `toolSet`, every allowed
+        // `mcp__*` tool in that step is in `setEntry.foldedMap`; anything absent
+        // was denied, masked, or added after step capture.
+        const foldedDef = setEntry.foldedMap.get(targetName)
+        if (foldedDef === undefined) return undefined
+        let live
+        try {
+          live = ctx.tools.executable(targetName, exec?.agent, setEntry.originalToolSet)
+        } catch {
+          return undefined
+        }
+        return sameToolDefinition(live, foldedDef) ? live : undefined
+      }
+      // DSH 0.2.2 without a lazy-folded `toolSet`: strictly honor `exec.toolSet`.
       try {
         return ctx.tools.executable(targetName, exec?.agent, exec?.toolSet)
       } catch {
@@ -719,6 +769,15 @@ export function install(rt) {
     return slot.snapshot
   }
 
+  const discardLazyMcpSlot = (assembleContext, slot) => {
+    if (!slot || slot.claimed) return
+    if (slot.timer !== undefined) {
+      clearTimeout(slot.timer)
+      slot.timer = undefined
+    }
+    removeSlot(assembleContext, slot)
+  }
+
   const recordSlotSnapshot = (target, snapshot) => {
     if (!target || typeof target !== 'object') return
     if (Object.hasOwn(target, 'snapshot') && Object.hasOwn(target, 'claimed')) {
@@ -874,14 +933,7 @@ export function install(rt) {
           })
         }
       } else {
-        const stillInGrace = noteZeroMcpStep(sessionId)
-        if (!stillInGrace) {
-          // Grace window exhausted: retire meta tools and clear pinned catalog.
-          const stripped = Array.isArray(nextTools)
-            ? nextTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
-            : nextTools
-          return clearPinnedCatalogSection({ ...assembled, tools: stripped })
-        }
+        noteZeroMcpStepInGrace(sessionId)
         if (Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
           nextSections = assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION)
         }
@@ -994,7 +1046,9 @@ export function install(rt) {
   Object.assign(rt, {
     isLazyMcpEnabled: isLazyEnabledFor,
     beginLazyMcpAssembly,
+    discardLazyMcpSlot,
     filterLazyMcpDefinitions,
+    attachFoldedMcpToToolSet,
     attachFoldedMcpToToolStep,
     claimLazyMcpSnapshot,
     foldLazyMcpAssembly,

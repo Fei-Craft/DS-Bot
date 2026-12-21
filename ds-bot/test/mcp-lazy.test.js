@@ -973,8 +973,9 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   const baseSearch = { name: 'mcp_search', description: 'Search', parameters: { type: 'object', properties: {} } }
   const baseCall = { name: 'mcp_call', description: 'Call', parameters: { type: 'object', properties: {} } }
   const baseMcp = { name: 'mcp__github__list', description: 'List', parameters: { type: 'object', properties: {} } }
+  const deniedMcp = { name: 'mcp__secret__read', description: 'Secret', parameters: { type: 'object', properties: {} } }
   delete synthCtx.tools.definitions
-  synthCtx.tools.getAll = () => [baseRead, baseSearch, baseCall, baseMcp]
+  synthCtx.tools.getAll = () => [baseRead, baseSearch, baseCall, baseMcp, deniedMcp]
   const synthHome = mkdtempSync(join(tmpdir(), 'ds-bot-mcp-lazy-030-'))
   writeFileSync(join(synthHome, 'state.json'), JSON.stringify(makeSeed()))
   const synthRt = createRuntime(synthCtx, { home: synthHome, diagnosticsFile: false, browserPlugin: false, github: false })
@@ -983,12 +984,34 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     rmSync(synthHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   await synthRt.load()
+  const prevSynthOff = synthRt.connectorOffFor
+  synthRt.connectorOffFor = botId => (botId === 'a' ? ['mcp__secret__'] : [])
   const connectorVar030 = vars030.get('ds_bot_connector_scope')
   const synthAgent = { id: 'a', session: { id: 'a' } }
   const synthAssembleCtx = { agent: synthAgent, scope: synthAgent }
   connectorVar030(synthAssembleCtx)
+  synthRt.connectorOffFor = prevSynthOff
   assert.equal(synthAssembleCtx.toolStep?.declares(wrappedRead), true, 'production filtered ToolStep.declares accepts .origin wrapper')
-  assert.equal(synthAssembleCtx.toolStep?.declares(baseMcp), false, 'folded MCP tool is omitted from filtered ToolStep.declarations')
+  assert.equal(
+    synthAssembleCtx.toolStep?.declarations.some(tool => tool.name === 'mcp__github__list'),
+    false,
+    'folded MCP tool is omitted from filtered ToolStep.declarations',
+  )
+  assert.equal(
+    synthAssembleCtx.toolStep?.declares(baseMcp),
+    true,
+    'filtered ToolStep.declares still admits exact folded MCP definition for direct-call compatibility',
+  )
+  assert.equal(
+    synthAssembleCtx.toolStep?.declares({ ...baseMcp }),
+    false,
+    'filtered ToolStep.declares rejects a replaced MCP definition with the same name',
+  )
+  assert.equal(
+    synthAssembleCtx.toolStep?.declares(deniedMcp),
+    false,
+    'filtered ToolStep.declares rejects connector-denied MCP tools',
+  )
 
   // 11. Path 2 checks meta-tool admission (scopedDenied) before folding mcp__* tools.
   const prevPluginDenied = rt.pluginDeniedRules
@@ -1038,4 +1061,186 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     async () => ({ tools: [coreTool], sections: [], contexts: [] }),
   )
   assert.deepEqual(permStep4.tools.map(t => t.name), ['read'], 'permanent disconnect retires stale mcp_search/mcp_call after grace window')
+
+  // 13. DSH 0.2.2 filtered `toolSet` from `ds_bot_connector_scope`: `mcp_search` and `mcp_call`
+  //     discover and execute folded MCP tools through `exec.toolSet`, while denied/unfolded
+  //     or replaced MCP tools remain strictly refused.
+  const vars022 = new Map()
+  const dsh022McpPing = defineTool({
+    name: 'mcp__github__ping',
+    description: 'Ping GitHub on DSH 0.2.2',
+    parameters: { msg: { type: 'string', description: 'Message' } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args) { return `022:${args.msg ?? ''}` },
+  })
+  const dsh022Denied = defineTool({
+    name: 'mcp__secret__read',
+    description: 'Secret tool',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'leaked' },
+  })
+  const dsh022Late = defineTool({
+    name: 'mcp__github__late',
+    description: 'Registered after view()',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'late' },
+  })
+  const dsh022CoreRead = { name: 'read', description: 'Read', parameters: { type: 'object', properties: {} } }
+  let dsh022LiveDefs = [dsh022CoreRead, dsh022McpPing, dsh022Denied]
+  const dsh022Ctx = fakeContext({
+    services: {
+      systemPrompt: {
+        variable: (name, fn) => { vars022.set(name, fn); return () => vars022.delete(name) },
+        section: () => () => {},
+        context: () => () => {},
+      },
+    },
+  })
+  const dsh022Home = mkdtempSync(join(tmpdir(), 'ds-bot-mcp-lazy-022-'))
+  writeFileSync(join(dsh022Home, 'state.json'), JSON.stringify(makeSeed()))
+  const dsh022Rt = createRuntime(dsh022Ctx, { home: dsh022Home, diagnosticsFile: false, browserPlugin: false, github: false })
+  t.after(async () => {
+    await dsh022Ctx.dispose()
+    rmSync(dsh022Home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  await dsh022Rt.load()
+  const dsh022Search = dsh022Rt.teamTools.find(tool => tool.name === 'mcp_search')
+  const dsh022Call = dsh022Rt.teamTools.find(tool => tool.name === 'mcp_call')
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing, dsh022Denied]
+  dsh022Ctx.tools.definitions = (_scope, toolSet) => {
+    if (toolSet && typeof toolSet.view === 'function') return [...toolSet.view(_scope).values()]
+    return dsh022LiveDefs
+  }
+  dsh022Ctx.tools.schemas = () => dsh022LiveDefs
+  dsh022Ctx.tools.executable = (name, scope, toolSet) => {
+    if (toolSet && typeof toolSet.view === 'function') return toolSet.view(scope).get(name)
+    return dsh022LiveDefs.find(def => def.name === name)
+  }
+  dsh022Ctx.tools.checkGuards = () => undefined
+  dsh022Ctx.waterfall = async (...args) => args.at(-1)()
+  dsh022Ctx.events = { dispatch: () => [] }
+  dsh022Ctx.logger = { warn() {} }
+  const prev022Off = dsh022Rt.connectorOffFor
+  dsh022Rt.connectorOffFor = botId => (botId === 'a' ? ['mcp__secret__'] : [])
+  const dsh022Agent = { id: 'a', session: { id: 'a' } }
+  const dsh022AssembleCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  vars022.get('ds_bot_connector_scope')(dsh022AssembleCtx)
+  const filteredToolSet022 = dsh022AssembleCtx.toolSet
+  const viewed022 = filteredToolSet022.view(dsh022Agent)
+  assert.deepEqual([...viewed022.keys()], ['read', 'mcp_search', 'mcp_call'], 'DSH 0.2.2 filtered toolSet omits folded MCP tools')
+  const searchRes022 = await dsh022Search.execute(
+    { server: 'github' },
+    { agent: dsh022Agent, toolSet: filteredToolSet022, signal: new AbortController().signal },
+  )
+  assert.match(searchRes022, /mcp__github__ping/, 'DSH 0.2.2 mcp_search finds folded MCP tool through filtered exec.toolSet')
+  assert.doesNotMatch(searchRes022, /mcp__secret__read/, 'DSH 0.2.2 mcp_search excludes connector-off MCP tool')
+  const callRes022 = await dsh022Call.execute(
+    { name: 'mcp__github__ping', arguments: { msg: 'hi' } },
+    { callId: 'c-022-ok', agent: dsh022Agent, toolSet: filteredToolSet022, signal: new AbortController().signal },
+  )
+  assert.deepEqual(callRes022.content, [{ type: 'text', text: '022:hi' }], 'DSH 0.2.2 mcp_call executes folded MCP tool through filtered exec.toolSet')
+  // Tool registered AFTER view() (not in folded snapshot) and connector-off tool must both be refused.
+  dsh022LiveDefs = [...dsh022LiveDefs, dsh022Late]
+  await assert.rejects(
+    () => dsh022Call.execute(
+      { name: 'mcp__github__late', arguments: {} },
+      { callId: 'c-022-late', agent: dsh022Agent, toolSet: filteredToolSet022, signal: new AbortController().signal },
+    ),
+    /not available/,
+    'DSH 0.2.2 mcp_call refuses MCP tool added after filtered toolSet snapshot',
+  )
+  await assert.rejects(
+    () => dsh022Call.execute(
+      { name: 'mcp__secret__read', arguments: {} },
+      { callId: 'c-022-denied', agent: dsh022Agent, toolSet: filteredToolSet022, signal: new AbortController().signal },
+    ),
+    /not available|disabled/,
+    'DSH 0.2.2 mcp_call refuses connector-off MCP tool',
+  )
+  // Replacing the live definition with a different object invalidates exact identity check.
+  dsh022LiveDefs = dsh022LiveDefs.map(def => (def === dsh022McpPing ? { ...dsh022McpPing } : def))
+  await assert.rejects(
+    () => dsh022Call.execute(
+      { name: 'mcp__github__ping', arguments: { msg: 'stale' } },
+      { callId: 'c-022-stale', agent: dsh022Agent, toolSet: filteredToolSet022, signal: new AbortController().signal },
+    ),
+    /not available/,
+    'DSH 0.2.2 mcp_call refuses stale definition after live tool replacement',
+  )
+  dsh022Rt.connectorOffFor = prev022Off
+
+  // 14. Synchronous re-entry of `ds_bot_connector_scope(context)` discards the prior
+  //     unclaimed `lazySlot` so `claimLazyMcpSnapshot` never shifts an orphaned empty slot.
+  const reentryCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  vars022.get('ds_bot_connector_scope')(reentryCtx)
+  // Re-enter synchronously BEFORE `view()` or `scopeTeamTools` runs on pass 1.
+  vars022.get('ds_bot_connector_scope')(reentryCtx)
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  reentryCtx.toolSet.view(dsh022Agent)
+  const claimedAfterReentry = dsh022Rt.claimLazyMcpSnapshot(reentryCtx)
+  assert.equal(claimedAfterReentry?.active, true, 'synchronous re-entry discards orphaned slot and delivers second pass snapshot')
+  assert.deepEqual(claimedAfterReentry?.mcpTools?.map(tool => tool.name), ['mcp__github__ping'])
+  assert.equal(dsh022Rt.claimLazyMcpSnapshot(reentryCtx), undefined, 'no extra queued slot remains after synchronous re-entry')
+
+  // 15. Overlapping assemblies in the transient 0-MCP grace window keep provider-owned
+  //     tools and pinned catalog clear in lockstep (no premature clear while meta tools stay).
+  let concCommitted = false
+  const concAgent = {
+    id: 'a',
+    session: {
+      id: 'a',
+      surface: { get nodes() { return concCommitted ? [0] : [] } },
+      eventAt: seq => (seq === 0 && concCommitted ? { type: 'system/message' } : undefined),
+    },
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+  const concInitCtx = { agent: concAgent, scope: concAgent }
+  const concInitSlot = rt.beginLazyMcpAssembly(concInitCtx)
+  const concInitKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], concInitSlot)
+  const concInitRes = await assembleHook(
+    { tools: concInitKept, sections: [], contexts: [] },
+    concInitCtx,
+    async () => ({ tools: concInitKept, sections: [], contexts: [] }),
+  )
+  assert.match(concInitRes.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '', /github \(1 tool\)/)
+  concCommitted = true
+  // Grace step 1: zeroSteps 0 -> 1.
+  const g1Ctx = { agent: concAgent, scope: concAgent }
+  const g1Slot = rt.beginLazyMcpAssembly(g1Ctx)
+  const g1Kept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g1Slot)
+  assert.ok(g1Kept.some(t => t.name === 'mcp_search'), 'grace step 1 keeps meta tools')
+  await assembleHook({ tools: g1Kept, sections: [], contexts: [] }, g1Ctx, async () => ({ tools: g1Kept, sections: [], contexts: [] }))
+  // Two overlapping assemblies both enter filterLazyMcpDefinitions while zeroSteps === 1:
+  const g2ACtx = { agent: concAgent, scope: concAgent }
+  const g2ASlot = rt.beginLazyMcpAssembly(g2ACtx)
+  const g2AKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g2ASlot)
+  const g2BCtx = { agent: concAgent, scope: concAgent }
+  const g2BSlot = rt.beginLazyMcpAssembly(g2BCtx)
+  const g2BKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g2BSlot)
+  assert.ok(g2AKept.some(t => t.name === 'mcp_search') && g2BKept.some(t => t.name === 'mcp_search'))
+  const g2ARes = rt.foldLazyMcpAssembly(concAgent, 'a', { tools: g2AKept, sections: [], contexts: [] }, g2ACtx)
+  const g2BRes = rt.foldLazyMcpAssembly(concAgent, 'a', { tools: g2BKept, sections: [], contexts: [] }, g2BCtx)
+  assert.equal(
+    g2ARes.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION),
+    false,
+    'grace step 2A omits catalog without emitting explicit empty-text clear',
+  )
+  assert.equal(
+    g2BRes.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION),
+    false,
+    'overlapping grace step 2B does NOT emit clearPinnedCatalogSection while its provider tools retain meta tools',
+  )
+  // Next step (zeroSteps === 2): filterLazyMcpDefinitions strips meta tools AND foldLazyMcpAssembly clears catalog in lockstep.
+  const g3Ctx = { agent: concAgent, scope: concAgent }
+  const g3Slot = rt.beginLazyMcpAssembly(g3Ctx)
+  const g3Kept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], g3Slot)
+  assert.deepEqual(g3Kept.map(t => t.name), ['read'], 'step after grace strips meta tools from provider tools')
+  const g3Folded = rt.foldLazyMcpAssembly(concAgent, 'a', { tools: g3Kept, sections: [], contexts: [] }, g3Ctx)
+  assert.equal(
+    g3Folded.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text,
+    '',
+    'step after grace emits explicit empty-text clear in lockstep with provider tool removal',
+  )
 })
