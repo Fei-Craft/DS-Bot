@@ -409,3 +409,35 @@ test('runScript items/findRef and no-done fallback preserve download notices and
   assert.match(snap, /late\.csv.*canceled/)
   await session.close()
 })
+
+test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, preserves tree boundaries, and compacts data URIs', () => {
+  const bigDataUri = `data:image/png;base64,${'A'.repeat(200)}`
+  const raw = [
+    '- presentation:',
+    '  - list:',
+    '    - listitem:',
+    '      - link "Open PR #42" [ref=e1]:',
+    '        - /url: /Fei-Craft/DS-Bot/pull/42',
+    '        - generic:',
+    '          - text: Open PR #42',
+    '    - listitem:',
+    '      - link "Repo" [ref=e2]:',
+    '        - /url: /Fei-Craft/DS-Bot',
+    '        - img "Logo"',
+    '        - text: Repo',
+    '    - listitem:',
+    '      - link "Preview" [ref=e3]:',
+    `        - /url: ${bigDataUri}`,
+  ].join('\n')
+  const compacted = compactAriaSnapshot(raw)
+  assert.doesNotMatch(compacted, /- presentation:/)
+  assert.doesNotMatch(compacted, /- \/url:/)
+  assert.match(compacted, /- link "Open PR #42" \[ref=e1\] -> \/Fei-Craft\/DS-Bot\/pull\/42\n/)
+  assert.doesNotMatch(compacted, /- text: Open PR #42/)
+  assert.match(compacted, /- link "Repo" \[ref=e2\] -> \/Fei-Craft\/DS-Bot:\n\s+- img "Logo"/)
+  assert.doesNotMatch(compacted, /- text: Repo/)
+  assert.match(compacted, /- link "Preview" \[ref=e3\] -> data:image\/png;base64,A+\.\.\.\(\d+B\)/)
+  // Grandchild /url must never be hoisted onto ancestor list/listitem lines.
+  assert.doesNotMatch(compacted, /- list ->/)
+  assert.doesNotMatch(compacted, /- listitem ->/)
+})

@@ -49,7 +49,22 @@ export function install(rt) {
     await rt.load()
     if (!rt.isBotSession(agent.id) || signal.aborted) return decision
     const appended = rt.appendImChannelContext?.(decision.messages)
-    const base = appended && appended !== decision.messages ? { ...decision, messages: appended } : decision
+    let messages = appended && appended !== decision.messages ? appended : decision.messages
+    const packDelta = rt.consumeFeaturePackDelta?.(agent.id)
+    if (typeof packDelta === 'string' && packDelta !== '') {
+      messages = [...messages, createUserMessage({
+        content: [{ type: 'text', text: packDelta }],
+        source: { kind: 'ds-bot-feature-packs-update', internal: true },
+      })]
+    }
+    const toolSearchNotice = rt.consumeToolSearchNotice?.(agent.id)
+    if (typeof toolSearchNotice === 'string' && toolSearchNotice !== '') {
+      messages = [...messages, createUserMessage({
+        content: [{ type: 'text', text: toolSearchNotice }],
+        source: { kind: 'ds-bot-tool-search-update', internal: true },
+      })]
+    }
+    const base = messages === decision.messages ? decision : { ...decision, messages }
     // A loaded DSH clock covers every step itself. Its listener may run before or
     // after this one (a reload reorders them), so its presence is read from its
     // projection, not from the messages added so far.

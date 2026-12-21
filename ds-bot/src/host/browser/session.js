@@ -54,6 +54,36 @@ const NON_INTERACTIVE_ROLES = new Set([
   'form', 'group', 'none', 'presentation',
 ])
 
+const BARE_CONTAINER_RE = /^- (?:generic|none|presentation|group)(?:\s+\[[^\]]+\])*:\s*$/
+
+function formatSnapshotUrl(rawUrl, truncateUrls) {
+  const url = String(rawUrl ?? '').trim()
+  if (/^data:/i.test(url) && url.length > 64) {
+    return `${url.slice(0, 32)}...(${url.length}B)`
+  }
+  if (truncateUrls && url.length > 84) {
+    return `${url.slice(0, 81)}...`
+  }
+  return url
+}
+
+function quotedLabelOf(lineText) {
+  const match = /^- '?[a-z][\w-]* "((?:[^"\\]|\\.)*)"/.exec(lineText)
+  return match ? match[1].replace(/\\(["\\])/g, '$1').trim() : ''
+}
+
+function isRedundantChildLabel(childText, parentLabel) {
+  if (!parentLabel) return false
+  if (/\[ref=(?:f\d+)?e\d+\]/.test(childText) || INTERACTIVE_STATE_RE.test(childText)) return false
+  const textMatch = /^- (?:text|generic):\s*(.+)$/.exec(childText)
+  if (!textMatch) return false
+  const raw = textMatch[1].trim()
+  const unquoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
+    ? raw.slice(1, -1).replace(/\\(["\\])/g, '$1').trim()
+    : raw
+  return unquoted === parentLabel
+}
+
 export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'string' && yaml.length > 20_000 } = {}) {
   if (typeof yaml !== 'string' || yaml.length === 0) return ''
   const nodes = yaml.split('\n').map(line => {
@@ -65,11 +95,10 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
     if (hasPointer) node.text = node.text.replace(/ \[cursor=pointer\]/g, '')
     const roleMatch = /^- ['"]?([a-z][\w-]*)\b/.exec(node.text)
     const role = roleMatch?.[1] ?? ''
-    if (role === 'generic') {
-      // Collapse bare container generic wrappers (no direct text) by dropping their ref,
-      // while keeping refs on generic nodes that hold direct text or pointer interaction.
-      const isBareContainer = /^- generic(?:\s+\[[^\]]+\])*:\s*$/.test(node.text)
-      if (isBareContainer && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
+    if (role === 'generic' || role === 'none' || role === 'presentation' || role === 'group') {
+      // Collapse bare structural wrappers (no direct text, label, or interaction) by
+      // dropping their ref, while keeping refs on nodes with text or pointer interaction.
+      if (BARE_CONTAINER_RE.test(node.text) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
         node.text = '- generic:'
       }
     } else if (role && NON_INTERACTIVE_ROLES.has(role) && !INTERACTIVE_ROLES.has(role) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
@@ -92,17 +121,49 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
     }
     let lineText = cur.text
     if (lineText.endsWith(':') && i + 1 < nodes.length) {
-      const next = nodes[i + 1]
-      const afterNext = nodes[i + 2]
-      const urlMatch = /^- \/url:\s*(.+)$/.exec(next.text)
-      if (urlMatch && next.indent > cur.indent && (!afterNext || afterNext.indent <= cur.indent)) {
-        const rawUrl = urlMatch[1]
-        const shownUrl = truncateUrls && rawUrl.length > 84 ? `${rawUrl.slice(0, 81)}...` : rawUrl
-        lineText = `${lineText.slice(0, -1)} -> ${shownUrl}`
-        i += 1
-        const newIndent = Math.max(0, cur.indent - skippedAbove * 2)
-        out.push(`${' '.repeat(newIndent)}${lineText}`)
-        continue
+      // Inline direct `/url:` children onto the parent line (even when sibling
+      // children exist) and drop duplicate direct child text that merely repeats the parent label.
+      // Track `blockedUntilIndent` so we never steal `/url:` or text from a nested child's subtree.
+      const parentLabel = quotedLabelOf(lineText)
+      let inlinedUrl = null
+      let cursor = i + 1
+      let hasKeptDescendant = false
+      let blockedUntilIndent = Infinity
+      while (cursor < nodes.length && nodes[cursor].indent > cur.indent) {
+        const child = nodes[cursor]
+        if (child.indent > blockedUntilIndent) {
+          hasKeptDescendant = true
+          cursor += 1
+          continue
+        }
+        blockedUntilIndent = Infinity
+        if (!child.text || child.text === '- generic:') {
+          cursor += 1
+          continue
+        }
+        const isLeaf = !nodes[cursor + 1] || nodes[cursor + 1].indent <= child.indent
+        const urlMatch = inlinedUrl === null && isLeaf ? /^- \/url:\s*(.+)$/.exec(child.text) : null
+        if (urlMatch) {
+          inlinedUrl = formatSnapshotUrl(urlMatch[1], truncateUrls)
+          child.text = ''
+          cursor += 1
+          continue
+        }
+        if (isLeaf && isRedundantChildLabel(child.text, parentLabel)) {
+          child.text = ''
+          cursor += 1
+          continue
+        }
+        hasKeptDescendant = true
+        blockedUntilIndent = child.indent
+        cursor += 1
+      }
+      if (inlinedUrl !== null) {
+        lineText = hasKeptDescendant
+          ? `${lineText.slice(0, -1)} -> ${inlinedUrl}:`
+          : `${lineText.slice(0, -1)} -> ${inlinedUrl}`
+      } else if (!hasKeptDescendant) {
+        lineText = lineText.slice(0, -1)
       }
     }
     const newIndent = Math.max(0, cur.indent - skippedAbove * 2)

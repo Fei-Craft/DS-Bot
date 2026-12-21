@@ -6,6 +6,7 @@ import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
 import { createMcpClientLoader } from './mcp-client-loader.js'
 import { own } from './store.js'
+import { estimateTokens } from './text.js'
 import { activeTasksOf, isMissingSessionError } from './threads.js'
 
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -14,6 +15,7 @@ const ENSURE_TIMEOUT_MS = 15_000
 const STARTUP_BOT_CONCURRENCY = 4
 const PREPARE_CONCURRENCY = 4
 const MOUNT_CONCURRENCY = 4
+const DEFAULT_CATALOG_BUDGET_TOKENS = 3_000
 
 const replaceSecretReferences = (raw, resolveName) =>
   String(raw).replace(SECRET_REFERENCE, (_match, braced, bare) => resolveName(braced ?? bare))
@@ -196,6 +198,7 @@ export function install(rt) {
   const loaded = new Map()
   const pendingDrops = new Map()
   const frozenCatalogs = new Map()
+  const pendingCatalogDeltas = new Map()
   let statusesCache
   let statusesKey
   let scheduled = null
@@ -1509,6 +1512,7 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
+        pendingCatalogDeltas.delete(sessionId)
       }
     }
     for (const agent of activeStalledAgents) {
@@ -2045,6 +2049,7 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
+        pendingCatalogDeltas.delete(sessionId)
       }
     }
     if (target === undefined) return undefined
@@ -2102,6 +2107,7 @@ export function install(rt) {
     loaded.delete(sessionId)
     pendingDrops.delete(sessionId)
     frozenCatalogs.delete(sessionId)
+    pendingCatalogDeltas.delete(sessionId)
     if (tracked) {
       bumpAgentGeneration(tracked)
       const preparation = preparations.get(tracked)
@@ -2349,23 +2355,97 @@ export function install(rt) {
     if (fingerprint === lastReconcileFingerprint) return
     void scheduleReconcile()
   }
-  const renderCatalog = sessionId => {
+  const catalogBudgetTokens = () => {
+    const raw = rt.config?.featurePacksCatalogBudgetTokens
+    return Number.isInteger(raw) && raw >= 120 ? raw : DEFAULT_CATALOG_BUDGET_TOKENS
+  }
+  const hasCommittedSystemHead = (sessionId, session) => {
+    const target = session ?? agents.get(sessionId)?.deref()?.session
+    const nodes = target?.surface?.nodes
+    if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') return false
+    try {
+      return target.eventAt(nodes[0])?.type === 'system/message'
+    } catch {
+      return false
+    }
+  }
+  const formatPackDeltaNotice = (prevEntries, nextEntries) => {
+    const added = []
+    const removed = []
+    const updated = []
+    for (const [name, summary] of nextEntries) {
+      if (!prevEntries.has(name)) added.push(`${name}: ${summary}`)
+      else if (prevEntries.get(name) !== summary) updated.push(`${name}: ${summary}`)
+    }
+    for (const name of prevEntries.keys()) {
+      if (!nextEntries.has(name)) removed.push(name)
+    }
+    if (added.length === 0 && removed.length === 0 && updated.length === 0) return null
+    const lines = ['[Feature packs updated in this session — prefix catalog stays frozen until next compaction]']
+    if (added.length > 0) lines.push(`- Added (callable via use_pack): ${added.join('; ')}`)
+    if (updated.length > 0) lines.push(`- Updated: ${updated.join('; ')}`)
+    if (removed.length > 0) lines.push(`- Removed: ${removed.join(', ')}`)
+    return lines.join('\n')
+  }
+  const renderCatalogData = sessionId => {
     const bot = botOfSession(sessionId)
-    if (!bot) return ''
-    const lines = [...(bot.packs ?? [])].sort().flatMap(name => {
+    if (!bot) return { text: '', entries: new Map() }
+    const entries = new Map()
+    const rows = [...(bot.packs ?? [])].sort().flatMap(name => {
       const item = own(library(), name)
       if (!item) return []
       const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(item.items ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
-      return [`- ${name}: ${summary}`]
+      entries.set(name, summary)
+      const fullLine = `- ${name}: ${summary}`
+      const shortLine = `- ${name}`
+      return [{
+        name,
+        fullLine,
+        shortLine,
+        fullTokens: estimateTokens(fullLine),
+        shortTokens: estimateTokens(shortLine),
+        collapsed: false,
+      }]
     })
-    return lines.length ? ['# Feature packs', ...lines, 'Call use_pack when a task needs one of these packs.'].join('\n') : ''
+    if (rows.length === 0) return { text: '', entries }
+    const header = '# Feature packs'
+    const footer = 'Call use_pack when a task needs one of these packs.'
+    const overflowFooter = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
+    const budget = catalogBudgetTokens()
+    let totalTokens = estimateTokens(header) + estimateTokens(footer) + rows.reduce((sum, row) => sum + row.fullTokens, 0)
+    let anyCollapsed = false
+    while (totalTokens > budget) {
+      let victim = null
+      let bestSaving = 0
+      for (const row of rows) {
+        if (row.collapsed) continue
+        const saving = row.fullTokens - row.shortTokens
+        if (saving > bestSaving) {
+          bestSaving = saving
+          victim = row
+        }
+      }
+      if (victim === null) break
+      victim.collapsed = true
+      anyCollapsed = true
+      totalTokens -= bestSaving
+    }
+    const text = [
+      header,
+      ...rows.map(row => (row.collapsed ? row.shortLine : row.fullLine)),
+      anyCollapsed ? overflowFooter : footer,
+    ].join('\n')
+    return { text, entries }
   }
   const catalogFor = sessionId => {
     if (!botOfSession(sessionId)) return ''
-    if (frozenCatalogs.has(sessionId)) return frozenCatalogs.get(sessionId)
-    const text = renderCatalog(sessionId)
-    frozenCatalogs.set(sessionId, text)
-    return text
+    const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+    const cached = frozenCatalogs.get(sessionId)
+    if (cached !== undefined && cached.epoch === epoch) return cached.text
+    const data = renderCatalogData(sessionId)
+    frozenCatalogs.set(sessionId, { epoch, text: data.text, entries: data.entries, lastNotified: data.entries })
+    pendingCatalogDeltas.delete(sessionId)
+    return data.text
   }
   ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, text: ({ agent }) => {
     if (agent?.ctx) trackAgent(agent)
@@ -2420,9 +2500,33 @@ export function install(rt) {
   }
   ctx.on('session/event', async function finishFeaturePacks(session, event) {
     if (stopped) return
-    if (event.type !== 'turn/start' && event.type !== 'turn/end') return
     const sessionId = session?.id
-    if (frozenCatalogs.has(sessionId) && frozenCatalogs.get(sessionId) !== renderCatalog(sessionId)) frozenCatalogs.delete(sessionId)
+    if (event.type === 'compaction/summary') {
+      frozenCatalogs.delete(sessionId)
+      pendingCatalogDeltas.delete(sessionId)
+      return
+    }
+    if (event.type !== 'turn/start' && event.type !== 'turn/end') return
+    const cached = frozenCatalogs.get(sessionId)
+    if (cached !== undefined) {
+      const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+      const current = renderCatalogData(sessionId)
+      if (cached.epoch !== epoch || !hasCommittedSystemHead(sessionId, session)) {
+        if (cached.text !== current.text) {
+          frozenCatalogs.delete(sessionId)
+          pendingCatalogDeltas.delete(sessionId)
+        }
+      } else if (cached.text !== current.text) {
+        // Keep node-0 feature-packs byte-identical for the rest of the compaction
+        // window and announce mid-window pack changes after the cached prefix.
+        const delta = formatPackDeltaNotice(cached.lastNotified, current.entries)
+        if (delta !== null) {
+          const prev = pendingCatalogDeltas.get(sessionId)
+          pendingCatalogDeltas.set(sessionId, prev ? `${prev}\n${delta}` : delta)
+          cached.lastNotified = current.entries
+        }
+      }
+    }
     if (event.type !== 'turn/end') return
     const entries = loaded.get(sessionId)
     if (!entries) return
@@ -2444,6 +2548,13 @@ export function install(rt) {
       })
     }
   })
+  rt.consumeFeaturePackDelta = (sessionId) => {
+    if (stopped || typeof sessionId !== 'string' || sessionId === '') return undefined
+    const notice = pendingCatalogDeltas.get(sessionId)
+    if (notice === undefined) return undefined
+    pendingCatalogDeltas.delete(sessionId)
+    return notice
+  }
   // Creation waits for these listeners, so a new Agent's first request already has its
   // tools and skill catalog. agent/pre-step is too late: a step assembles its tools first.
   ctx.on('agent/created', async function prepareCapabilities({ agent, signal }) {
@@ -2512,6 +2623,7 @@ export function install(rt) {
       loaded.clear()
       pendingDrops.clear()
       frozenCatalogs.clear()
+      pendingCatalogDeltas.clear()
       statusesCache = undefined
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }

@@ -10,9 +10,15 @@ import { checkLocalBrowserAvailable } from './browser/executable.js'
 import { mountBrowserPlugin } from './browser/mount.js'
 import { sessionComplete } from './browser/session-model.js'
 import * as refs from './browser/refs.js'
+import * as script from './browser/script.js'
 
+const browserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => tool.name === 'browser_exec')
+export const botBrowserToolDefs = [
+  ...(refs.tools ?? refs.toolDefs ?? []),
+  ...(browserExecDef ? [browserExecDef] : []),
+]
 export const DEFAULT_BROWSER_PLUGIN_ID = 'builtin:bot-browser'
-export const browserPlugins = { 'bot-browser': refs }
+export const browserPlugins = { 'bot-browser': { ...refs, toolDefs: botBrowserToolDefs, tools: botBrowserToolDefs } }
 
 const LEGACY_BROWSER_CONFIG_ALIASES = new Set(['bot-browser', 'refs', 'script', 'task'])
 
@@ -304,8 +310,9 @@ export function install(rt) {
   }))
 
   // Register built-in browser plugins into the unified `browser` slot.
-  // Bot Browser is registered first as the default built-in browser control plugin.
-  const botBrowserDefs = refs.tools ?? refs.toolDefs ?? []
+  // Bot Browser is registered first as the default built-in browser control plugin,
+  // combining single-step ARIA ref tools with QuickJS-sandboxed `browser_exec` batching.
+  const botBrowserDefs = botBrowserToolDefs
   rt.plugins?.registerBuiltin?.({
     id: DEFAULT_BROWSER_PLUGIN_ID,
     name: BOT_BROWSER_META.name,

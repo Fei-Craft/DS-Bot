@@ -2186,3 +2186,60 @@ test('list_capabilities races hung skill discovery against timeout and outer Abo
   for (let i = 0; i < 4; i += 1) await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(rejections, [])
 })
+
+test('feature catalog freezes across a committed compaction window, emits trailing delta notices, and bounds large catalogs', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt, ctx } = env
+  let epoch = 0
+  rt.contextRuntime = { epochOf: () => epoch }
+
+  const committedSession = {
+    id: 'chief',
+    surface: { nodes: [0] },
+    eventAt: seq => (seq === 0 ? { type: 'system/message' } : undefined),
+  }
+  const render = () => ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: committedSession } })
+  const finish = ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  assert.ok(finish && typeof rt.consumeFeaturePackDelta === 'function')
+
+  await rt.capabilitySave(mcp('alpha'), { ui: true })
+  await rt.capabilitySave(mcp('beta'), { ui: true })
+  rt.state.bots.chief.packs = ['alpha']
+
+  const initial = render()
+  assert.match(initial, /- alpha: Echo service/)
+
+  // Mid-window pack change on a committed session keeps node-0 byte-identical and
+  // exposes the update once via consumeFeaturePackDelta (injected in time-context pre-step).
+  rt.state.bots.chief.packs = ['alpha', 'beta']
+  await finish(committedSession, { type: 'turn/end' })
+  assert.equal(render(), initial, 'committed session must keep feature-packs byte-identical within epoch')
+
+  const delta1 = rt.consumeFeaturePackDelta('chief')
+  assert.match(delta1, /Added.*beta/)
+
+  // No duplicate notice on subsequent turns without further changes.
+  assert.equal(rt.consumeFeaturePackDelta('chief'), undefined)
+
+  // Compaction / epoch advance unfreezes and refreshes node-0 catalog cleanly.
+  epoch = 1
+  await finish(committedSession, { type: 'compaction/summary' })
+  const refreshed = render()
+  assert.match(refreshed, /- alpha: Echo service/)
+  assert.match(refreshed, /- beta: Echo service/)
+
+  // Large catalogs enforce token budget while keeping every pack name discoverable.
+  rt.config.featurePacksCatalogBudgetTokens = 140
+  const many = []
+  for (let i = 0; i < 20; i += 1) {
+    const name = `pack-${String(i).padStart(2, '0')}`
+    await rt.capabilitySave({ name, kind: 'skill', content: 'body', description: `Detailed description ${'w'.repeat(90)}` }, { ui: true })
+    many.push(name)
+  }
+  rt.state.bots.chief.packs = many
+  epoch = 2
+  const budgeted = render()
+  for (const name of many) assert.ok(budgeted.includes(`- ${name}`), `every pack name (${name}) must remain listed`)
+  assert.match(budgeted, /list_capabilities for full descriptions/)
+})

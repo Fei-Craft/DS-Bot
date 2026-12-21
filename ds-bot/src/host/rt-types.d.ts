@@ -412,6 +412,10 @@ export interface HostRuntime {
   connectorsView: any
   /** @owner src/host/bot-tasks.js */
   consumeEmptyTaskWake: any
+  /** @owner src/host/capabilities.js */
+  consumeFeaturePackDelta: any
+  /** @owner src/host/tool-search.js */
+  consumeToolSearchNotice: any
   /** @owner src/host/context-runtime.js */
   contextRuntime: any
   /** @owner src/host/coordination-db.js */
@@ -938,6 +942,8 @@ export interface HostRuntime {
   isTaskSettling: any
   /** @owner src/host/store.js */
   isTeamSession: any
+  /** @owner src/host/tool-search.js */
+  isToolSearchActive: any
   /** @owner src/host/models.js */
   isUsable: any
   /** @owner src/host/bot-tasks.js */

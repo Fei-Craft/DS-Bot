@@ -535,7 +535,7 @@ test('Bot Browser is mounted by default; readonly config disables interactive to
   assert.equal(ctx.calls.includes('effect ds-bot: browser plugin'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_open'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_click'), true)
-  assert.equal(rt.teamTools.some(d => d.name === 'browser_exec'), false)
+  assert.equal(rt.teamTools.some(d => d.name === 'browser_exec'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_task'), false)
 
   const ro = start({ browserPlugin: false })
