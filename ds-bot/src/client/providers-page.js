@@ -226,25 +226,34 @@ function nextModel(bot, entries, roster) {
 // Bot moves to the model desiredModel() picks; without a usable model it fails. A
 // local-agent Bot keeps its own model and is listed only so it is not warned about.
 export function fallbacksFor(provider, draft, roster) {
+  const beforeEntries = Array.isArray(roster?.models) ? roster.models : []
   const entries = catalogAfterSave(provider, draft, roster)
   const removed = new Set()
   for (const row of draft.rows) {
     if (row.existing && !row.selected) removed.add(row.model.ref ?? `${provider.id}/${row.id}`)
   }
+  const providerPrefix = `${provider.id}/`
+  const keyEdited = draft.keyEdited === true
   const seen = new Set()
   const switching = []
   const failed = []
   const local = []
   for (const bot of roster?.bots ?? []) {
-    if (seen.has(bot.id) || (!removed.has(bot.model) && !removed.has(bot.appliedModel))) continue
+    const keyAffected = keyEdited && (bot.model?.startsWith(providerPrefix) || bot.appliedModel?.startsWith(providerPrefix))
+    if (seen.has(bot.id) || (!removed.has(bot.model) && !removed.has(bot.appliedModel) && !keyAffected)) continue
     seen.add(bot.id)
     if (isLocalBot(bot)) { local.push(bot); continue }
     const target = nextModel(bot, entries, roster)
     if (target === undefined) failed.push(bot)
     else {
       // Compare with the route the Bot is currently using. If an applied fallback
-      // was removed, comparing against the fixed pin would hide that switch.
-      const current = bot.appliedModel ?? bot.model
+      // was removed, comparing against the fixed pin would hide that switch. For
+      // key-only edits, compare the before/after desired routes because appliedModel
+      // is the last route, not necessarily the route currently selected by the host.
+      const beforeTarget = nextModel(bot, beforeEntries, roster)
+      const current = removed.has(bot.appliedModel)
+        ? bot.appliedModel
+        : beforeTarget?.ref ?? bot.appliedModel ?? bot.model
       if (target.ref !== current) {
         switching.push({ ...bot, target, crossProvider: routeOf(target.ref) !== provider.id })
       }
