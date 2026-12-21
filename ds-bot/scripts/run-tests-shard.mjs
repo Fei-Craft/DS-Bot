@@ -1,7 +1,7 @@
 // Deterministic, size-balanced sharded runner for ds-bot unit tests.
 // Usage: node scripts/run-tests-shard.mjs --shard <index>/<total> [--concurrency <n>] [--timeout <ms>] [--retries <n>] [--list] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -161,7 +161,14 @@ export function parseCliArgs(argv, env = process.env) {
 }
 
 function normalizePathKey(filePath, cwd) {
-  const abs = resolve(cwd, filePath)
+  // The child reporter can spell a symlinked working directory by its
+  // physical path. Keep full file identity and the original CLI arguments.
+  let abs = resolve(cwd, filePath)
+  try {
+    abs = realpathSync.native(abs)
+  } catch {
+    // A test can remove its own file. Only an exact path can match then.
+  }
   return process.platform === 'win32' ? abs.toLowerCase() : abs
 }
 
