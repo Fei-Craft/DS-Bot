@@ -186,7 +186,7 @@ const until = async (check, ms = 3000) => {
 const text = message => (message.content ?? []).map(block => block.text ?? '').join('\n')
 
 test('installed Bot template variants preview, preserve later edits and block runs after removal', async t => {
-  const host = start()
+  const host = start({ presets: [...ROSTER, { id: 'writer', name: 'Writer' }] })
   t.after(host.stop)
   const model = 'test/model'
   Object.assign(host.ctx.llm, {
@@ -291,6 +291,25 @@ test('installed Bot template variants preview, preserve later edits and block ru
     await ok('update-bot', { id: plain.id, templateChoice: choice(view) })
     assert.equal(bot.botTemplate.agentPreset, 'research')
     assert.equal(bot.agentPreset, undefined)
+    bot.model = model
+    assert.equal(await host.rt.applyBotPreset(bot), true)
+    await until(() => host.chatOf(bot.id) !== plain.id)
+    assert.equal(host.headers.get(host.chatOf(bot.id)), 'research')
+  })
+  await t.test('a template overrides a saved local pick once the Bot returns to a model', async () => {
+    const saved = await ok('create-bot', { name: 'Author', agentPreset: 'writer', templateChoice: null })
+    const bot = host.rt.botOf(saved.id)
+    bot.model = 'local-codex-cli/default'
+    await ok('update-bot', { id: bot.id, templateChoice: choice(await inspect('preset_only', bot.id)) })
+    assert.equal(bot.agentPreset, 'writer')
+    assert.equal(await host.rt.applyBotPreset(bot), false)
+    bot.model = model
+    assert.equal(await host.rt.applyBotPreset(bot), true)
+    await until(() => host.chatOf(bot.id) !== saved.id)
+    const current = host.chatOf(bot.id)
+    assert.equal(host.headers.get(current), 'research')
+    assert.equal(await host.rt.applyBotPreset(bot), false)
+    assert.equal(host.chatOf(bot.id), current)
   })
   const copied = await ok('duplicate-bot', { id: 'chief' })
   assert.equal(copied.instructions, 'My later instructions.')

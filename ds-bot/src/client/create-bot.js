@@ -24,6 +24,19 @@ const randomLook = (avoid = {}) => {
   return { shape: pick(shapes), color: pick(colors) }
 }
 
+function needsConfirmation(previous, next, replace) {
+  if (next.problems.length || next.revision !== previous.revision || next.generation !== previous.generation ||
+      JSON.stringify(next.recommendations) !== JSON.stringify(previous.recommendations)) return true
+  if (next.model !== previous.model || next.preset !== previous.preset) return true
+  if (next.model && next.model !== next.modelBefore && next.modelBefore !== previous.modelBefore) return true
+  if (next.preset && next.preset !== next.presetBefore && next.presetBefore !== previous.presetBefore) return true
+  return next.diff.some(row => {
+    const before = previous.diff.find(item => item.field === row.field)
+    return row.candidate !== before?.candidate || ((!row.keep || replace.includes(row.field)) &&
+      row.current !== row.candidate && row.current !== before.current)
+  })
+}
+
 // The new-Bot form: look, identity, workspace, then engine and model. Nothing exists until Create.
 // `inline` drops the pane's header for a form shown inside Settings.
 export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false }) {
@@ -65,7 +78,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const problem = nameProblem(finalName)
   const defaultTemplate = roster.prefs?.defaultBotTemplate
   const needsTemplateReview = Boolean(defaultTemplate && actions.botTemplates) && template === undefined
-  const blocked = busy || clash || Boolean(problem) || (local && chosen === '') || needsTemplateReview
+  const blocked = busy || Boolean(template?.pending) || clash || Boolean(problem) || (local && chosen === '') || needsTemplateReview
   const runFolder = task => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure))
     return false
@@ -78,8 +91,13 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
       if (template) {
         const { role, instructions, model, agentPreset, workDir } = payload
-        const { review } = await actions.previewBotTemplate({ key: template.key, form: { role, instructions, model, agentPreset, workDir } })
-        payload.templateChoice = { ...template.choice, review }
+        const view = await actions.previewBotTemplate({ key: template.key, form: { role, instructions, model, agentPreset, workDir } })
+        if (needsConfirmation(template.view, view, template.choice.replace)) {
+          setTemplate({ ...template, pending: view })
+          setBusy(false)
+          return
+        }
+        payload.templateChoice = { ...template.choice, review: view.review }
       } else if (template === null || (defaultTemplate && !actions.botTemplates)) payload.templateChoice = null
       const bot = await actions.createBot(payload)
       onCreated(bot)
@@ -136,7 +154,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     h('div', { className: 'bt-create-section' },
       h(BotTemplatePicker, { actions, defaultKey: defaultTemplate, selected: template, disabled: busy,
         form: { role, instructions, model: chosen, agentPreset: local ? undefined : pickedPreset, workDir: workDir || undefined },
-        onConfirm: (choice, title) => setTemplate({ key: choice.key, title, choice }), onClear: () => setTemplate(null),
+        onConfirm: (choice, title, view) => setTemplate({ key: choice.key, title, choice, view }),
+        onCancelReview: () => setTemplate({ ...template, pending: null }), onClear: () => setTemplate(null),
       }),
       needsTemplateReview ? h('span', { className: 'bt-note' }, t('Review the default Bot template or continue without it.')) : null,
       h('div', { className: 'bt-create-row' },

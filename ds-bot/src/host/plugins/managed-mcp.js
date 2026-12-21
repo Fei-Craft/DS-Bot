@@ -89,7 +89,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       controller.signal.throwIfAborted()
       const resolved = await store.resolveComponent(request.component, signal)
       if (!resolved) throw denied()
-      const config = await resolveManagedMcp(resolved, dataDirectory)
+      const config = await resolveManagedMcp(resolved, dataDirectory, request.target)
       const target = await targetOf(config)
       const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
       if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw denied()

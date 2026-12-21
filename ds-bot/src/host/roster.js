@@ -9,7 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
-import { assertBotTemplate, confirmBotTemplate } from './bot-templates.js'
+import { assertBotTemplate, confirmBotTemplate, modelPresetOf } from './bot-templates.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -444,7 +444,8 @@ export function install(rt) {
   // false when the pick is gone, broken, or incompatible, so a part is never made on it.
   async function botPresetOf(bot) {
     if (rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true) return undefined
-    const wanted = typeof bot?.agentPreset === 'string' && bot.agentPreset !== '' ? bot.agentPreset : undefined
+    const pick = modelPresetOf(bot)
+    const wanted = typeof pick === 'string' && pick !== '' ? pick : undefined
     const resolved = wanted !== undefined
       ? await presetUsability(wanted, await agentPresetRows())
       : await effectivePreset(undefined)

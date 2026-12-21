@@ -17,7 +17,8 @@ const { outputFiles } = await build({
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
-const slots = []
+let slots = []
+let previewSlots = []
 let idx = 0
 let concrete = null
 let props = {}
@@ -25,6 +26,14 @@ const expand = (node) => {
   if (node === null || node === undefined || node === false || node === true) return node
   if (Array.isArray(node)) return node.map(expand)
   if (typeof node !== 'object') return node
+  // Opening a preview must not reuse the hooks of the form controls below it.
+  if (node.type?.name === 'TemplatePreview') {
+    const parent = slots
+    const index = idx
+    slots = previewSlots
+    idx = 0
+    try { return expand(node.type(node.props)) } finally { slots = parent; idx = index }
+  }
   if (typeof node.type === 'function') return expand(node.type(node.props))
   return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
 }
@@ -51,6 +60,7 @@ const react = {
     return { type, props: { ...p, children } }
   },
   Fragment: 'fragment',
+  useId: () => 'preview',
   useCallback: fn => fn,
   useMemo: make => make(),
   useEffect() {}, useLayoutEffect() {},
@@ -97,6 +107,7 @@ const button = text => collect(n => n.type === 'button' && flatten(n).join('') =
 const render = (roster, extra = {}, name = 'CreateBot') => {
   component = name
   slots.length = 0
+  previewSlots = []
   props = { roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions: {}, onBack() {}, onCreated() {}, ...extra }
   rerender()
 }
@@ -126,14 +137,45 @@ test('a creation surface without template actions explicitly skips the configure
   assert.ok(button('Continue without template'))
 })
 
+const reviewer = { key: 'reviewer', title: 'Reviewer', diff: [], recommendations: [], problems: [] }
+
+test('Create shows a changed model override and waits for confirmation', async () => {
+  const created = []
+  render({ models: MODELS, prefs: { defaultBotTemplate: reviewer.key } }, { actions: {
+    botTemplates: async () => ({ items: [] }),
+    previewBotTemplate: async ({ form }) => ({ ...reviewer, model: 'ds/flash', modelBefore: form.model, review: form.model }),
+    createBot: async value => { created.push(value) },
+  } })
+  await button('Browse templates').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  await button('Apply template').props.onClick()
+  modelMenuProps.onPick('ds/pro')
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 0)
+  assert.ok(flatten(concrete).includes('ds/pro → ds/flash'))
+  await button('Cancel').props.onClick()
+  assert.equal(created.length, 0)
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 0)
+  assert.ok(flatten(concrete).includes('ds/pro → ds/flash'))
+  assert.equal(button('Create').props.disabled, true)
+  await button('Apply template').props.onClick()
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 1)
+  assert.equal(created[0].templateChoice.review, 'ds/pro')
+})
+
 test('Create refreshes the template review after edits and preserves replacement choices', async () => {
   let payload
   render({ models: MODELS }, { actions: {
     botTemplates: async () => ({ items: [] }),
-    previewBotTemplate: async ({ key, form }) => ({ review: `${key}/${form.model}/${form.role}` }),
+    previewBotTemplate: async ({ key, form }) => ({ ...reviewer, review: `${key}/${form.model}/${form.role}` }),
     createBot: async value => { payload = value },
   } })
-  templatePickerProps.onConfirm({ key: 'reviewer', review: 'old', replace: ['instructions'] }, 'Reviewer')
+  templatePickerProps.onConfirm({ key: 'reviewer', review: 'old', replace: ['instructions'] }, 'Reviewer', reviewer)
   collect(n => n.type === 'input' && n.props['aria-label'] === 'Label')[0].props.onChange({ target: { value: ' Lead ' } })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))

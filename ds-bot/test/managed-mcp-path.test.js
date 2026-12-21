@@ -49,7 +49,7 @@ test('managed Windows shims follow PATHEXT and preserve literal arguments', { sk
   for (const ext of ['cmd', 'bat']) {
     await writeFile(join(home, `demo.${ext}`), '@node "%~dp0argv.cjs" %*\r\n')
     process.env.PATHEXT = `.${ext};.EXE`
-    const args = ['two words', 'a&b', '', '--flag']
+    const args = ['two words', 'a&b', '', 'C:\\', '--flag', 'folder name\\\\', 'last']
     const { command, batch, env, cwd } = await resolve('demo', args)
     assert.equal(command.toLowerCase(), join(home, `demo.${ext}`).toLowerCase())
     const output = execFileSync(batch.command, batch.args, { cwd, env, windowsVerbatimArguments: true, encoding: 'utf8' })

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import * as client from '@deepseek-ai/dsh-mcp-client'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
@@ -101,6 +101,11 @@ test('real DSH stdio handles separate arguments, private environment, resources 
   `
   const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script, 'arg with spaces &'] },
     ['tools/list', 'tools/call:echo', 'resources/list', 'resources/read:file:///ok'])
+  // A late PATH discovery must not replace the Node binary approved above.
+  const previous = process.env.PATH
+  t.after(() => { process.env.PATH = previous })
+  await writeFile(join(f.root, process.platform === 'win32' ? 'node.exe' : 'node'), '', { mode: 0o755 })
+  process.env.PATH = f.root + delimiter + previous
   const handle = await f.open()
   assert.deepEqual((await handle.listTools()).map(tool => tool.name), ['echo'])
   assert.equal((await handle.listResources()).resources[0].uri, 'file:///ok')
@@ -219,6 +224,23 @@ test('late approval cannot run a tool after the managed generation changes', asy
   } })
   await assert.rejects(handle.call('echo', {}))
   assert.equal(requests.some(r => r.method === 'tools/call'), false)
+})
+
+test('an approved executable still needs its original contents after PATH changes', async t => {
+  const bin = await mkdtemp(join(await realpath(tmpdir()), 'managed-bin-'))
+  const previous = process.env.PATH
+  t.after(async () => {
+    process.env.PATH = previous
+    await rm(bin, { recursive: true, force: true })
+  })
+  const file = join(bin, process.platform === 'win32' ? 'fixture-tool.exe' : 'fixture-tool')
+  await writeFile(file, 'original', { mode: 0o755 })
+  process.env.PATH = bin + delimiter + previous
+  const f = await fixture(t, { type: 'stdio', command: 'fixture-tool' })
+  process.env.PATH = previous + delimiter + bin
+  await writeFile(file, 'changed')
+  await assert.rejects(f.open(), /Managed MCP/)
+  assert.equal(f.reads.length, 0)
 })
 
 test('a substituted executable target or modified package cannot start a process', async t => {

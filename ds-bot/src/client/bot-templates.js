@@ -2,8 +2,8 @@ import { createElement as h, useRef, useState } from 'react'
 import { hostText, t } from './i18n.js'
 import { DeepView, DeepViewActions, SelectMenu, SettingRow, StatusAlert, Switch } from './ui/index.js'
 
-export function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm }) {
-  const [replace, setReplace] = useState([])
+export function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm, initialReplace = [] }) {
+  const [replace, setReplace] = useState(initialReplace)
   const row = (label, value, key = label) => h(SettingRow, { key, label, stack: true }, value)
   const text = value => h('span', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, value || '—')
   const status = item => item.status === 'selected' ? t('Enabled')
@@ -31,7 +31,7 @@ export function TemplatePreview({ view, settings = false, busy, onCancel, onConf
     ] }))
 }
 
-export function BotTemplatePicker({ actions, botId, form, current, selected, defaultKey, settings = false, disabled, onConfirm, onClear }) {
+export function BotTemplatePicker({ actions, botId, form, current, selected, defaultKey, settings = false, disabled, onConfirm, onClear, onCancelReview }) {
   const [items, setItems] = useState(null)
   const [view, setView] = useState(null)
   const [pending, setPending] = useState(null)
@@ -73,7 +73,7 @@ export function BotTemplatePicker({ actions, botId, form, current, selected, def
     setPending('commit')
     setError('')
     try {
-      await (choice === null ? onClear() : onConfirm(choice, name))
+      await (choice === null ? onClear() : onConfirm(choice, name, selected?.pending ?? view))
       dismiss()
     } catch (failure) {
       setError(hostText(failure.message))
@@ -81,6 +81,10 @@ export function BotTemplatePicker({ actions, botId, form, current, selected, def
     }
   }
   if (!actions.botTemplates) return null
+  if (selected?.pending) return h(TemplatePreview, {
+    key: selected.pending.review, view: selected.pending, initialReplace: selected.choice.replace,
+    busy, onCancel: onCancelReview, onConfirm: commit,
+  })
   const chosen = selected ?? current
   const activeDefault = selected !== null && defaultKey
   return h('div', { className: 'bt-field' },

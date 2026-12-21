@@ -94,6 +94,9 @@ const capabilityLibrary = (rt, items) => Object.fromEntries(
 
 const effectiveModelOf = bot => bot.model ?? bot.appliedModel
 
+// A local CLI keeps the saved pick, but the template takes precedence back on a model.
+export const modelPresetOf = bot => bot?.botTemplate?.agentPreset ?? bot?.agentPreset
+
 export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   const { definition, record } = await readTemplate(rt, key, signal)
   const current = bot ?? form ?? {}

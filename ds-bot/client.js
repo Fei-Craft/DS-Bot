@@ -76441,8 +76441,8 @@ function BotConnectors({ bot, roster, actions, run: run2, Card, disabled = false
 // src/client/bot-templates.js
 var import_react57 = require("react");
 init_i18n();
-function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm }) {
-  const [replace, setReplace] = (0, import_react57.useState)([]);
+function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm, initialReplace = [] }) {
+  const [replace, setReplace] = (0, import_react57.useState)(initialReplace);
   const row = (label, value, key = label) => (0, import_react57.createElement)(SettingRow, { key, label, stack: true }, value);
   const text = (value) => (0, import_react57.createElement)("span", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, value || "—");
   const status = (item) => item.status === "selected" ? t("Enabled") : item.status === "available" ? t("Installed") : item.status === "not-authorized" ? t("Not authorized") : item.status === "not-selected" ? t("Not enabled") : t("Unavailable");
@@ -76483,7 +76483,7 @@ function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm }) 
     ] })
   );
 }
-function BotTemplatePicker({ actions, botId, form, current: current2, selected, defaultKey, settings = false, disabled, onConfirm, onClear }) {
+function BotTemplatePicker({ actions, botId, form, current: current2, selected, defaultKey, settings = false, disabled, onConfirm, onClear, onCancelReview }) {
   const [items, setItems] = (0, import_react57.useState)(null);
   const [view, setView] = (0, import_react57.useState)(null);
   const [pending, setPending] = (0, import_react57.useState)(null);
@@ -76531,7 +76531,7 @@ function BotTemplatePicker({ actions, botId, form, current: current2, selected, 
     setPending("commit");
     setError("");
     try {
-      await (choice === null ? onClear() : onConfirm(choice, name));
+      await (choice === null ? onClear() : onConfirm(choice, name, selected?.pending ?? view));
       dismiss();
     } catch (failure) {
       setError(hostText(failure.message));
@@ -76539,6 +76539,14 @@ function BotTemplatePicker({ actions, botId, form, current: current2, selected, 
     }
   };
   if (!actions.botTemplates) return null;
+  if (selected?.pending) return (0, import_react57.createElement)(TemplatePreview, {
+    key: selected.pending.review,
+    view: selected.pending,
+    initialReplace: selected.choice.replace,
+    busy,
+    onCancel: onCancelReview,
+    onConfirm: commit
+  });
   const chosen = selected ?? current2;
   const activeDefault = selected !== null && defaultKey;
   return (0, import_react57.createElement)(
@@ -92221,6 +92229,16 @@ var randomLook = (avoid = {}) => {
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
   return { shape: pick(shapes), color: pick(colors) };
 };
+function needsConfirmation(previous, next, replace) {
+  if (next.problems.length || next.revision !== previous.revision || next.generation !== previous.generation || JSON.stringify(next.recommendations) !== JSON.stringify(previous.recommendations)) return true;
+  if (next.model !== previous.model || next.preset !== previous.preset) return true;
+  if (next.model && next.model !== next.modelBefore && next.modelBefore !== previous.modelBefore) return true;
+  if (next.preset && next.preset !== next.presetBefore && next.presetBefore !== previous.presetBefore) return true;
+  return next.diff.some((row) => {
+    const before = previous.diff.find((item) => item.field === row.field);
+    return row.candidate !== before?.candidate || (!row.keep || replace.includes(row.field)) && row.current !== row.candidate && row.current !== before.current;
+  });
+}
 function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false }) {
   const [look, setLook] = (0, import_react85.useState)(() => randomLook());
   const [image, setImage] = (0, import_react85.useState)(null);
@@ -92260,7 +92278,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const problem2 = nameProblem(finalName);
   const defaultTemplate = roster.prefs?.defaultBotTemplate;
   const needsTemplateReview = Boolean(defaultTemplate && actions.botTemplates) && template === void 0;
-  const blocked = busy || clash || Boolean(problem2) || local && chosen === "" || needsTemplateReview;
+  const blocked = busy || Boolean(template?.pending) || clash || Boolean(problem2) || local && chosen === "" || needsTemplateReview;
   const runFolder = (task) => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure));
     return false;
@@ -92273,8 +92291,13 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
       if (template) {
         const { role: role2, instructions: instructions2, model: model2, agentPreset: agentPreset2, workDir: workDir2 } = payload;
-        const { review } = await actions.previewBotTemplate({ key: template.key, form: { role: role2, instructions: instructions2, model: model2, agentPreset: agentPreset2, workDir: workDir2 } });
-        payload.templateChoice = { ...template.choice, review };
+        const view = await actions.previewBotTemplate({ key: template.key, form: { role: role2, instructions: instructions2, model: model2, agentPreset: agentPreset2, workDir: workDir2 } });
+        if (needsConfirmation(template.view, view, template.choice.replace)) {
+          setTemplate({ ...template, pending: view });
+          setBusy(false);
+          return;
+        }
+        payload.templateChoice = { ...template.choice, review: view.review };
       } else if (template === null || defaultTemplate && !actions.botTemplates) payload.templateChoice = null;
       const bot = await actions.createBot(payload);
       onCreated(bot);
@@ -92370,7 +92393,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         selected: template,
         disabled: busy,
         form: { role, instructions, model: chosen, agentPreset: local ? void 0 : pickedPreset, workDir: workDir || void 0 },
-        onConfirm: (choice, title) => setTemplate({ key: choice.key, title, choice }),
+        onConfirm: (choice, title, view) => setTemplate({ key: choice.key, title, choice, view }),
+        onCancelReview: () => setTemplate({ ...template, pending: null }),
         onClear: () => setTemplate(null)
       }),
       needsTemplateReview ? (0, import_react85.createElement)("span", { className: "bt-note" }, t("Review the default Bot template or continue without it.")) : null,

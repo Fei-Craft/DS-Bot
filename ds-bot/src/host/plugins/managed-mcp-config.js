@@ -41,14 +41,15 @@ function batchLaunch(path, args) {
   // cmd expands percent variables even inside quotes. Keep each argument quoted through the shim.
   const line = [path, ...args].map(value => {
     if (/["%!\r\n]/u.test(value)) throw new Error('Unsafe MCP batch argument')
-    return `"${value}"`
+    // A native argv parser consumes pairs of backslashes before a closing quote.
+    return `"${value.replace(/\\+$/u, '$&$&')}"`
   }).join(' ')
   const command = process.env.ComSpec || join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
   if (!isAbsolute(command)) throw new Error('Invalid MCP command interpreter')
   return { command, args: ['/d', '/v:off', '/s', '/c', `"${line}"`] }
 }
 
-async function executable(root, command, searchPath) {
+async function executable(root, command, searchPath, approvedPath) {
   // Preview admits only safe ./ paths present in the snapshot or a bare name.
   const windows = process.platform === 'win32'
   if (command.startsWith('./')) {
@@ -66,6 +67,8 @@ async function executable(root, command, searchPath) {
     for (const suffix of suffixes) {
       try {
         const path = await realpath(join(dir, command + suffix))
+        // Login shell discovery can insert another executable ahead of a live grant.
+        if (approvedPath !== undefined && path !== approvedPath) continue
         if (windows && !windowsExecutable.test(extname(path))) continue
         await access(path, constants.X_OK)
         if ((await stat(path)).isFile()) return path
@@ -75,7 +78,7 @@ async function executable(root, command, searchPath) {
   throw new Error('MCP executable unavailable')
 }
 
-export async function resolveManagedMcp({ component, directory, revision }, dataDirectory) {
+export async function resolveManagedMcp({ component, directory, revision }, dataDirectory, approvedTarget) {
   if (component.type !== 'mcp') throw new Error('Expected MCP component')
   let server
   const preview = await previewPluginDirectory(directory, undefined, (id, entry) => {
@@ -97,7 +100,8 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   const cwd = server.cwd ?? './'
   const working = await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
   const { value: searchPath } = childPathEntry()
-  const command = await executable(root, server.command, searchPath)
+  const approvedPath = approvedTarget === undefined ? undefined : JSON.parse(approvedTarget)[0]
+  const command = await executable(root, server.command, searchPath, approvedPath)
   const args = (server.args ?? []).map(expand)
   // DSH merges its parent environment first. Shadow every other ambient name, including unknown ones.
   const env = Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key, inherited.test(key) ? value : '']))
