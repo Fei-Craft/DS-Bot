@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1500,7 +1500,13 @@ test('bundle fallback with setBundleEnabled flipping enabled=true preserves rest
   const pluginManager = {
     async listPlugins() { return [] },
     async listBundles() {
-      return [{ name: '@deepseek-ai/dsh-experimental-automation-bundle', enabled: bundleEnabled }]
+      return [{
+        name: '@deepseek-ai/dsh-experimental-automation-bundle',
+        enabled: bundleEnabled,
+        official: true,
+        availability: 'installation',
+        installed: true,
+      }]
     },
     async setBundleEnabled(name, next) {
       bundleCalls.push([name, next])
@@ -2460,5 +2466,61 @@ test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or has
     assert.equal(res.error?.code, 'bot/refused')
     assert.match(res.error?.message ?? '', /kill list/i)
     assert.deepEqual(bundleCalls, [], 'schedule-enable must NEVER call setBundleEnabled for a hash-killed bundle')
+  }
+
+  // Case C (R4-P1-1): shared DSH host (ownWindow: false) enabling an unmanaged non-host-trusted
+  // out-of-band official profile bundle with a symlink escape must fail closed before setBundleEnabled.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p1-1-sched-gate-'))
+    const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p1-1-outside-'))
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p1-1-profile-'))
+    const pkgDir = join(profileDir, 'node_modules', ...pkg.split('/'))
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'dsh-shared-profile', dependencies: { [pkg]: '0.2.1' } }))
+    writeFileSync(join(outsideDir, 'secret.txt'), 'secret')
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.1' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const ok = true\n')
+    symlinkSync(join(outsideDir, 'secret.txt'), join(pkgDir, 'escape.txt'))
+    const bundleCalls = []
+    const pluginManager = {
+      async listPlugins() { return [] },
+      async listBundles() {
+        return [{
+          name: pkg,
+          version: '0.2.1',
+          source: `${pkg}@0.2.1`,
+          availability: 'profile',
+          installed: true,
+          enabled: false,
+          removable: true,
+          official: true,
+        }]
+      },
+      async setBundleEnabled(name, next) {
+        bundleCalls.push([name, next])
+        return { changed: true, application: 'applied' }
+      },
+    }
+    const ctx = fakeContext({
+      services: {
+        pluginManager,
+        profileContext: { name: 'dsh-shared', dir: profileDir, installAnchor: join(profileDir, 'package.json') },
+      },
+    })
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+    createRuntime(ctx, { home, ownWindow: false, pluginFetch: async () => { throw new Error('offline in test') } })
+    const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    const res = await call('schedule-enable')
+    assert.equal(res.ok, false, 'unmanaged out-of-band official profile bundle with symlink escape must be refused in shared DSH host')
+    assert.equal(res.error?.code, 'bot/refused')
+    assert.deepEqual(bundleCalls, [], 'schedule-enable must NEVER call setBundleEnabled when directory verification fails')
   }
 })

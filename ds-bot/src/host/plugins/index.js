@@ -3431,6 +3431,15 @@ function oversizedConsentMessage(hashError) {
               if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
                 enforcementDisabled.delete(bundle.name)
                 clearBlockedStatusForKeys(matchedKeys)
+                if (res.application === 'restart-required') {
+                  pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+                } else {
+                  pendingRestartPackages.delete(bundle.name)
+                }
+              } else if (res?.application === 'failed' || res?.application === 'cancelled') {
+                // Quarantine after a definitive refusal so future reconciles do not
+                // spin forever against a persistent pre-write failure.
+                enforcementDisabled.delete(bundle.name)
               }
               await refreshBundles()
             } catch (reenableError) {
@@ -3624,6 +3633,13 @@ function oversizedConsentMessage(hashError) {
             if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
               enforcementDisabled.delete(bundle.name)
               clearBlockedStatusForKeys(keysToClear)
+              if (res.application === 'restart-required') {
+                pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              } else {
+                pendingRestartPackages.delete(bundle.name)
+              }
+            } else if (res?.application === 'failed' || res?.application === 'cancelled') {
+              enforcementDisabled.delete(bundle.name)
             }
             await refreshBundles()
             if (stopped) return
@@ -3703,15 +3719,21 @@ function oversizedConsentMessage(hashError) {
     return false
   }
 
-  async function disableDshSlotBundle(pkgName, { entry = null, excludeSlot = null, saveStore = false, warnOnStartup = false, forceManaged = false, trackReconcileWrite = false } = {}) {
+  async function disableDshSlotBundle(pkgName, { entry = null, excludeSlot = null, saveStore = false, warnOnStartup = false, forceManaged = false, allowHostTrustedRemovable = false, trackReconcileWrite = false } = {}) {
     if (!pkgName || stopped || isReadOnly()) return false
     const pm = pluginManager()
     if (!pm || typeof pm.setBundleEnabled !== 'function') return false
     const catalogEntries = peekCatalog().entries
     const bundle = cachedBundles.get(pkgName)
     if (!bundle || !bundle.enabled) return false
-    if (isSystemBundle(bundle, catalogEntries) || bundle.name === RESERVED_CUA_BUNDLE || isHostTrustedBundle(bundle)) return false
-    if (!forceManaged && !isDsBotManagedBundle(bundle, catalogEntries)) return false
+    if (isSystemBundle(bundle, catalogEntries) || bundle.name === RESERVED_CUA_BUNDLE) return false
+    const hostTrusted = isHostTrustedBundle(bundle)
+    if (hostTrusted) {
+      if (!allowHostTrustedRemovable || isInstallationShippedBundle(bundle) || bundle.removable === false) return false
+      if (!forceManaged && !hasVerifiedOfficialProvenance(bundle)) return false
+    } else if (!forceManaged && !isDsBotManagedBundle(bundle, catalogEntries)) {
+      return false
+    }
     if (isPackageNeededByActiveUse(pkgName, { excludeSlot, catalogEntries })) return false
 
     const pending = pendingRestartPackages.get(pkgName)
@@ -3815,7 +3837,7 @@ function oversizedConsentMessage(hashError) {
     // Switching away from a previously enforcement-stopped bundle clears its recovery
     // marker so approving it later never re-enables it behind the new slot selection.
     enforcementDisabled.delete(prevPkg)
-    await disableDshSlotBundle(prevPkg, { entry: prevEntry, excludeSlot: slot, saveStore: false })
+    await disableDshSlotBundle(prevPkg, { entry: prevEntry, excludeSlot: slot, saveStore: false, allowHostTrustedRemovable: true })
   }
 
   // Disable any slot-bound DSH bundle that is still enabled in DSH even though another
@@ -4640,12 +4662,20 @@ function oversizedConsentMessage(hashError) {
   //     holding that lock (#4026), and
   // (3) a failure does not kick off an infinite self-retry loop (while preserving any
   //     overlapping `withHostMutation` self-heal).
+  // Reasons that `dsh-plugin-manager`'s `setBundleEnabled` emits synchronously when our
+  // own `withReconcilePmMutation` call settles inside `package.json.lock` (real DSH emits
+  // `{ reason: 'bundle' }` unconditionally on every settled `change()`, including
+  // `failed`/`cancelled`/`changed: false`). Non-bundle reasons (`install`/`update`/
+  // `remove`/`plugin`/etc.) during a lock wait are always genuine external changes.
+  const SELF_BUNDLE_PM_REASONS = new Set(['bundle', 'enable', 'disable'])
+
   function pmMutationEmitsChange(res) {
     if (!res || typeof res !== 'object') return false
-    if (res.changed === false) return false
     return res.application === 'applied'
       || res.application === 'overridden'
       || res.application === 'restart-required'
+      || res.application === 'failed'
+      || res.application === 'cancelled'
   }
 
   async function withReconcilePmMutation(fn) {
@@ -5417,6 +5447,7 @@ function oversizedConsentMessage(hashError) {
         excludeSlot: remappedOldEntry?.slot ?? desiredSlot ?? null,
         saveStore: false,
         forceManaged: true,
+        allowHostTrustedRemovable: true,
       })
       if (!pendingRestartPackages.has(remappedOldPkg)) {
         delete store.knownPrefixes[remappedOldPkg]
@@ -5435,6 +5466,7 @@ function oversizedConsentMessage(hashError) {
           excludeSlot: desiredSlot,
           saveStore: false,
           forceManaged: true,
+          allowHostTrustedRemovable: true,
         })
       }
       store.slots[desiredSlot] = activeTargetId
@@ -5442,9 +5474,12 @@ function oversizedConsentMessage(hashError) {
     }
     const currentProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
     const installUntrusted = await installedFromUntrustedRegistry(effectiveRegistry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })
+    // Never promote a no-op install (`changed: false`) into `trustedOfficialBundles`:
+    // pnpm may report attempted `registries` even when the existing bytes on disk were
+    // left untouched, which would launder pre-existing out-of-band code into host trust.
     const installVerifiedDownload = !installUntrusted
       && (result?.application === 'applied' || result?.application === 'overridden' || result?.application === 'restart-required')
-      && (result?.changed !== false || (Array.isArray(result?.registries) && result.registries.length > 0))
+      && result?.changed !== false
     if (installUntrusted) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, true)
     } else if (installVerifiedDownload) {
@@ -5922,7 +5957,8 @@ function oversizedConsentMessage(hashError) {
       }
       if (res?.restore) {
         const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
-        const restoreDownloaded = Array.isArray(res.restore.registries) && res.restore.registries.length > 0
+        const restoreDownloaded = res.restore.changed !== false
+          && Array.isArray(res.restore.registries) && res.restore.registries.length > 0
         if (restoreDownloaded) {
           try {
             const restoreUntrusted = await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })
@@ -6000,7 +6036,7 @@ function oversizedConsentMessage(hashError) {
       const prevManaged = own(store.managedBundles, bundle.name)
       const updateVerifiedDownload = !updateUntrusted
         && (app === 'applied' || app === 'overridden' || app === 'restart-required')
-        && (res?.result?.changed !== false || (Array.isArray(res?.result?.registries) && res.result.registries.length > 0))
+        && res?.result?.changed !== false
       if (updateUntrusted) {
         recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, true)
       } else if (updateVerifiedDownload) {
@@ -6717,10 +6753,15 @@ function oversizedConsentMessage(hashError) {
     return transition
   }
 
-  schedulePmChangedReconcile = () => {
+  schedulePmChangedReconcile = (event) => {
     if (stopped || isReadOnly() || slotsSuspended()) return
     if (pmLockCallInFlight > 0) {
-      pmEventsDuringLock += 1
+      const reason = event && typeof event === 'object' ? event.reason : undefined
+      if (reason === undefined || SELF_BUNDLE_PM_REASONS.has(reason)) {
+        pmEventsDuringLock += 1
+      } else {
+        hostMutationExternalChanged = true
+      }
       return
     }
     if (hostMutationDepth > 0) return
@@ -6911,11 +6952,28 @@ function oversizedConsentMessage(hashError) {
       const nativeId = spec?.descriptor?.id ?? findNativeForPackage(cleanPkg)?.id ?? null
 
       const hostTrusted = isHostTrustedBundle(bundle)
-      const consentGoverned = !hostTrusted && isDsBotManagedBundle(bundle, catalogEntries)
       let gate = null
       let preInputs = null
 
-      if (consentGoverned) {
+      if (hostTrusted) {
+        const check = await evaluateHostTrustedKill(targetId, spec, bundle)
+        if (check.blocked) {
+          runtimeStatus.set(`plugin:${targetId}`, { status: check.blocked.status, error: check.blocked.error })
+          throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
+        }
+        preInputs = check.inputs
+      } else {
+        // Every non-host-trusted activation initiated through DS Bot must pass the full
+        // resolvability, directory-integrity, and consent gate — even when the bundle was
+        // previously unmanaged in a shared DSH host (including out-of-band `official: true`
+        // profile bundles lacking positive DS Bot official-registry provenance).
+        if (!isBundleResolvable(bundle)) {
+          runtimeStatus.set(`plugin:${targetId}`, {
+            status: 'unverifiable',
+            error: `Plugin "${cleanPkg}" is not installed or cannot be verified.`,
+          })
+          throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
+        }
         gate = await activationSecurityCheck(targetId, spec)
         if (gate?.blocked) {
           runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
@@ -6929,31 +6987,6 @@ function oversizedConsentMessage(hashError) {
           contentHash: null,
           hashError: null,
           shippedWithApp: bundle?.availability === 'installation',
-        }
-      } else if (hostTrusted) {
-        const check = await evaluateHostTrustedKill(targetId, spec, bundle)
-        if (check.blocked) {
-          runtimeStatus.set(`plugin:${targetId}`, { status: check.blocked.status, error: check.blocked.error })
-          throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
-        }
-        preInputs = check.inputs
-      } else {
-        preInputs = {
-          kind: spec?.activationKind === 'provider' ? 'provider' : 'dsh',
-          packageName: cleanPkg,
-          nativeId,
-          version: bundle?.version ?? null,
-          contentHash: null,
-          hashError: null,
-          shippedWithApp: bundle?.availability === 'installation',
-        }
-        if (hasHashKillRuleForTarget([targetId, nativeId], cleanPkg)) {
-          const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, {
-            allowOversized: true,
-            packageName: cleanPkg,
-            nativeId,
-          })
-          preInputs = rechecked.inputs
         }
       }
 
@@ -6979,6 +7012,12 @@ function oversizedConsentMessage(hashError) {
           pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
         } else {
           pendingRestartPackages.delete(cleanPkg)
+        }
+        if (!hostTrusted) {
+          const store = pluginStore()
+          markManagedBundle(cleanPkg, bundle)
+          lastSyncSignature = fingerprint(store)
+          await rt.save()
         }
       }
       await refreshBundles()

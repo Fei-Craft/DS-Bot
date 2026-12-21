@@ -7974,4 +7974,228 @@ test('PR4028-P1-2: no-op installPlugin (changed: false, no registries) preserves
     assert.equal(res.ok, true, JSON.stringify(res.error))
     assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'no-op installBundle on pre-existing official bundle without registries must NOT populate trustedOfficialBundles')
   }
+
+  // Case C (R4-P1-2): no-op installBundle / updateBundle with changed: false AND non-empty official registries
+  // must STILL preserve customRegistries taint and NEVER promote pre-existing bytes into trustedOfficialBundles.
+  {
+    const bundle = {
+      name: pkg,
+      version: '0.3.0-rc.1',
+      source: `${pkg}@0.3.0-rc.1`,
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: true,
+    }
+    const fakePm = {
+      async listBundles() { return [{ ...bundle }] },
+      async registries() { return { resolved: 'https://registry.npmjs.org/' } },
+      async installBundle() {
+        return {
+          application: 'applied',
+          changed: false,
+          bundle: pkg,
+          registries: ['https://registry.npmjs.org/'],
+        }
+      },
+      async updateBundle() {
+        return {
+          result: {
+            application: 'applied',
+            changed: false,
+            bundle: pkg,
+            registries: ['https://registry.npmjs.org/'],
+          },
+        }
+      },
+      async setBundleEnabled(name, enabled) {
+        bundle.enabled = enabled
+        return { changed: true, application: 'applied', target: name, enabled }
+      },
+    }
+    const { rt, call, stop } = startRuntime({
+      config: { ownWindow: true },
+      state: {
+        version: 1,
+        plugins: {
+          customRegistries: { [pkg]: true },
+          trustedOfficialBundles: {},
+        },
+      },
+      services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+    })
+    t.after(stop)
+    await rt.load()
+
+    const installRes = await call('plugins-install', { spec: `${pkg}@0.3.0-rc.1`, enableAfterInstall: false })
+    assert.equal(installRes.ok, true, JSON.stringify(installRes.error))
+    assert.equal(rt.state.plugins.customRegistries[pkg], true, 'changed:false install with non-empty registries must preserve customRegistries taint')
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'changed:false install with non-empty registries must NOT promote to trustedOfficialBundles')
+
+    const updateRes = await call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0-rc.1' })
+    assert.equal(updateRes.ok, true, JSON.stringify(updateRes.error))
+    assert.equal(rt.state.plugins.customRegistries[pkg], true, 'changed:false update with non-empty registries must preserve customRegistries taint')
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'changed:false update with non-empty registries must NOT promote to trustedOfficialBundles')
+  }
+})
+
+test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle; auto-re-enable records restart-required; failed self-emit does not loop', async (t) => {
+  // 1. Explicit user slot switch disables a DS Bot-installed removable official slot bundle,
+  //    while passive background reconcile still refuses to disable host-trusted bundles.
+  {
+    const pkg = '@deepseek-ai/dsh-official-browser'
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p2-slot-'))
+    mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+    writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+    t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const bundle = {
+      name: pkg,
+      version: '1.0.0',
+      source: `${pkg}@1.0.0`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: true,
+    }
+    const toggles = []
+    const fakePm = {
+      async listBundles() { return [{ ...bundle }] },
+      async setBundleEnabled(name, enabled) {
+        toggles.push([name, enabled])
+        bundle.enabled = enabled
+        return { changed: true, application: 'applied', target: name, enabled }
+      },
+    }
+    const { rt, call, stop } = startRuntime({
+      config: { ownWindow: false },
+      state: {
+        version: 1,
+        plugins: {
+          slots: { browser: 'official-browser' },
+          slotPackages: { browser: { id: 'official-browser', packageName: pkg } },
+          trustedOfficialBundles: { [pkg]: { version: '1.0.0', source: `${pkg}@1.0.0` } },
+          snapshots: {
+            'official-browser': {
+              id: 'official-browser',
+              name: 'Official Browser',
+              slot: 'browser',
+              kind: 'dsh',
+              install: { packageName: pkg, spec: `${pkg}@1.0.0` },
+            },
+          },
+        },
+      },
+      services: { pluginManager: fakePm, profileContext: { name: 'dsh-shared', dir: profileDir } },
+    })
+    t.after(stop)
+    rt.plugins.registerBuiltin({ id: 'builtin:bot-browser', slot: 'browser', name: 'Bot Browser', mount: () => ({ dispose() {} }) })
+    await rt.load()
+    await rt.plugins.reconcileAll()
+    assert.deepEqual(toggles, [], 'passive reconcile must not disable active official slot bundle')
+
+    const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:bot-browser' })
+    assert.equal(switched.ok, true, JSON.stringify(switched.error))
+    assert.deepEqual(toggles, [[pkg, false]], 'explicit user slot switch must disable removable DS Bot-installed official slot bundle')
+    assert.equal(bundle.enabled, false)
+  }
+
+  // 2. Real dsh-plugin-manager emits { reason: 'bundle' } unconditionally even when returning
+  //    { application: 'failed', changed: false } -> must NOT cause an infinite reconcile loop.
+  {
+    const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p2-fail-loop-'))
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'fail-loop-plugin', version: '1.0.0' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+    t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const bundle = {
+      name: 'fail-loop-plugin',
+      version: '1.0.0',
+      source: `link:${pkgDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }
+    let setCalls = 0
+    const { rt, ctx, stop } = startRuntime({
+      config: { ownWindow: true },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...bundle }] },
+          async setBundleEnabled(name, enabled) {
+            setCalls += 1
+            // Real dsh-plugin-manager emits `plugin-manager/changed` with `{ reason: 'bundle' }`
+            // synchronously inside withFileLock even on `application: 'failed'`.
+            ctx.emit('plugin-manager/changed', { reason: 'bundle' })
+            return { changed: false, application: 'failed', target: name, enabled, error: { code: 'io-error', diagnostic: 'manifest unreadable' } }
+          },
+        },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+    await rt.plugins.reconcileAll()
+    // Trigger drift so enforceBundleGateAlignment tries to disable the bundle and hits deterministic failure.
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+    await rt.plugins.reconcileAll()
+    const callsRightAfter = setCalls
+    assert.equal(callsRightAfter, 1)
+    await new Promise(resolve => setTimeout(resolve, 450))
+    assert.equal(setCalls, callsRightAfter, 'unconditional self-emitted { reason: "bundle" } on failed setBundleEnabled must NOT schedule an infinite reconcile loop')
+  }
+
+  // 3. Auto-re-enable in enforceBundleGateAlignment returning `restart-required` must populate pendingRestartPackages.
+  {
+    const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p2-restart-'))
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'restart-reenable-plugin', version: '1.0.0' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+    t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const bundle = {
+      name: 'restart-reenable-plugin',
+      version: '1.0.0',
+      source: `link:${pkgDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }
+    const { rt, stop } = startRuntime({
+      config: { ownWindow: true },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...bundle }] },
+          async setBundleEnabled(name, enabled) {
+            bundle.enabled = enabled
+            return {
+              changed: true,
+              application: enabled ? 'restart-required' : 'applied',
+              ...(enabled ? { restartReason: 'no-hmr' } : {}),
+              target: name,
+              enabled,
+            }
+          },
+        },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+    await rt.plugins.reconcileAll()
+    // Drift disables the bundle via enforcementDisabled.
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+    await rt.plugins.reconcileAll()
+    assert.equal(bundle.enabled, false)
+    // Reverting bytes back to consented version triggers auto-re-enable returning restart-required.
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+    await rt.plugins.reconcileAll()
+    assert.equal(bundle.enabled, true)
+    const view = await rt.plugins.buildPluginsView()
+    const item = view.plugins.find(p => p.packageName === 'restart-reenable-plugin')
+    assert.equal(item?.status, 'restart-required', 'auto-re-enable restart-required must surface status=restart-required in buildPluginsView')
+  }
 })
