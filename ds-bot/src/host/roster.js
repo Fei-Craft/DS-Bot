@@ -1126,7 +1126,7 @@ export function install(rt) {
     if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
       await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
     }
-    for (const room of renamedRooms) await retitleRoom(room)
+    for (const room of renamedRooms) await retitleRoom(room, { includeMembers: true })
     if (bot.name !== nameBefore) {
       const retitled = new Set(renamedRooms.map(room => room.id))
       for (const room of Object.values(state.rooms)) {
@@ -1609,13 +1609,14 @@ export function install(rt) {
     }
   }
 
-  async function retitleRoom(room) {
+  async function retitleRoom(room, { includeMembers = false } = {}) {
     try {
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
       await ctx.sessionTitle.rename(agent.session, room.name)
     } catch (error) {
       rt.warn('ds-bot: group title for %s not updated: %s', room.name, error)
     }
+    if (!includeMembers) return
     for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) {
       await retitleMemberGroupSession(room, botId, sessionId)
     }
@@ -1633,7 +1634,7 @@ export function install(rt) {
   }
 
   async function followMemberNames(rooms) {
-    for (const room of updateMemberNames(rooms)) await retitleRoom(room)
+    for (const room of updateMemberNames(rooms)) await retitleRoom(room, { includeMembers: true })
   }
 
   function checkMembers(members) {
@@ -1863,7 +1864,7 @@ export function install(rt) {
     }
     if (title !== undefined) {
       changes.push(`renamed it "${title}"`)
-      await retitleRoom(room)
+      await retitleRoom(room, { includeMembers: true })
     }
     if (sectionChange !== undefined) changes.push(sectionChange)
     if (coordStopPromise !== undefined) await coordStopPromise.catch(() => {})

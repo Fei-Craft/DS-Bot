@@ -48,48 +48,10 @@ export function createSwitchWindow(settle) {
   }
 }
 
-// Opens DSH's right-column changes review for a recorded turn. Closing the Bot
-// drawer before navigating keeps the drawer from following into a member's
-// hidden group Session or folding the review column back shut inside the
-// Session-switch protection window (#4432).
-export function createChangesReviewOpener({
-  closePanel,
-  openSession,
-  mainView,
-  openReview,
-  onUnavailable,
-  setTimer = setInterval,
-  clearTimer = clearInterval,
-  intervalMs = 100,
-}) {
-  let timer = 0
-  const cancel = () => {
-    if (timer !== 0) clearTimer(timer)
-    timer = 0
-  }
-  const open = (changes, tries = 60) => {
-    cancel()
-    closePanel?.()
-    openSession(changes.sessionId)
-    let left = tries
-    const finish = (active) => {
-      if (timer === active) timer = 0
-      clearTimer(active)
-    }
-    const active = setTimer(() => {
-      if (mainView() === changes.sessionId) {
-        try {
-          openReview(changes)
-          finish(active)
-          return
-        } catch { /* the Session's column is still mounting */ }
-      }
-      if ((left -= 1) <= 0) {
-        finish(active)
-        onUnavailable?.()
-      }
-    }, intervalMs)
-    timer = active
-  }
-  return { open, cancel }
+// Closes the Bot drawer before switching into a member's hidden group Session for
+// DSH's right-column changes review, so the drawer neither follows into the hidden
+// Session nor folds the review column back shut inside the Session-switch window (#4432).
+export function navigateToChangesReview({ closePanel, openSession }, sessionId) {
+  closePanel?.()
+  openSession(sessionId)
 }

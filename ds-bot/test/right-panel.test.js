@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { columnOpened, createChangesReviewOpener, createSwitchWindow, drawerOpened, rightColumnOpen } from '../src/client/right-panel.js'
+import { columnOpened, createSwitchWindow, drawerOpened, navigateToChangesReview, rightColumnOpen } from '../src/client/right-panel.js'
 import { indexRoster, partForRoster } from '../src/client/team-core/roster.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
@@ -416,39 +416,23 @@ test('DetailsDrawer resolves hidden group member Sessions and archived parts to 
   }
 })
 
-test('createChangesReviewOpener closes the drawer before switching Sessions so the review column is not collapsed in the switch window (#4432)', () => {
+test('navigateToChangesReview closes the drawer before switching Sessions so the review column is not collapsed in the switch window (#4432)', () => {
   const order = []
   let drawerOpen = true
-  let current = 'g-main'
   const settles = []
   const switchWindow = createSwitchWindow(done => settles.push(done))
-  const ticks = []
-  let nextTimerId = 1
-  const cleared = []
-  const opener = createChangesReviewOpener({
+  navigateToChangesReview({
     closePanel: () => {
       order.push('closePanel')
       drawerOpen = false
     },
     openSession: (sid) => {
       order.push(`openSession:${sid}`)
-      current = sid
       switchWindow.moved()
     },
-    mainView: () => current,
-    openReview: (changes) => {
-      order.push(`openReview:${changes.sessionId}:${changes.seq}`)
-      // Inside the 400ms Session-switch window, the right-panel MutationObserver evaluates columnOpened.
-      assert.equal(switchWindow.pending, true)
-      assert.equal(columnOpened(drawerOpen, switchWindow.pending), null)
-    },
-    onUnavailable: () => { order.push('unavailable') },
-    setTimer: (fn) => { const id = nextTimerId++; ticks.push({ id, fn }); return id },
-    clearTimer: (id) => { cleared.push(id) },
-  })
-  opener.open({ sessionId: 'g-member-a', seq: 7, turn: 3 })
+  }, 'g-member-a')
   assert.deepEqual(order, ['closePanel', 'openSession:g-member-a'])
-  ticks[0].fn()
-  assert.deepEqual(order, ['closePanel', 'openSession:g-member-a', 'openReview:g-member-a:7'])
-  assert.deepEqual(cleared, [1])
+  assert.equal(switchWindow.pending, true)
+  // Inside the 400ms Session-switch window, the right-panel MutationObserver evaluates columnOpened.
+  assert.equal(columnOpened(drawerOpen, switchWindow.pending), null)
 })

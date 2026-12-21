@@ -127581,47 +127581,9 @@ function createSwitchWindow(settle) {
     }
   };
 }
-function createChangesReviewOpener({
-  closePanel,
-  openSession,
-  mainView,
-  openReview,
-  onUnavailable,
-  setTimer = setInterval,
-  clearTimer = clearInterval,
-  intervalMs = 100
-}) {
-  let timer3 = 0;
-  const cancel = () => {
-    if (timer3 !== 0) clearTimer(timer3);
-    timer3 = 0;
-  };
-  const open = (changes, tries = 60) => {
-    cancel();
-    closePanel?.();
-    openSession(changes.sessionId);
-    let left = tries;
-    const finish = (active2) => {
-      if (timer3 === active2) timer3 = 0;
-      clearTimer(active2);
-    };
-    const active = setTimer(() => {
-      if (mainView() === changes.sessionId) {
-        try {
-          openReview(changes);
-          finish(active);
-          return;
-        } catch {
-        }
-      }
-      if ((left -= 1) <= 0) {
-        finish(active);
-        onUnavailable?.();
-      }
-    }, intervalMs);
-    timer3 = active;
-  };
-  return { open, cancel };
+function navigateToChangesReview({ closePanel, openSession }, sessionId) {
+  closePanel?.();
+  openSession(sessionId);
 }
 
 // src/client/user-text-rule.js
@@ -129316,15 +129278,36 @@ ${rules.join("\n")}` : rules.join("\n");
     clearEarlierJump();
     earlierMounted.clear();
   }, "ds-bot: message jump");
-  const changesReview = createChangesReviewOpener({
-    closePanel: () => actions.closePanel(),
-    openSession: (id) => actions.openSession(id),
-    mainView: () => mainView(),
-    openReview: (changes) => openReview(changes),
-    onUnavailable: () => actions.notice(t("This window cannot open the change review"))
-  });
-  ctx.effect(() => changesReview.cancel, "ds-bot: changes review");
-  const openChangesReview = (changes, tries = 60) => changesReview.open(changes, tries);
+  let changesReviewTimer = 0;
+  const cancelChangesReview = () => {
+    if (changesReviewTimer !== 0) clearInterval(changesReviewTimer);
+    changesReviewTimer = 0;
+  };
+  ctx.effect(() => cancelChangesReview, "ds-bot: changes review");
+  const openChangesReview = (changes, tries = 60) => {
+    cancelChangesReview();
+    navigateToChangesReview(actions, changes.sessionId);
+    let left = tries;
+    const finish = (timer4) => {
+      if (changesReviewTimer === timer4) changesReviewTimer = 0;
+      clearInterval(timer4);
+    };
+    const timer3 = setInterval(() => {
+      if (mainView() === changes.sessionId) {
+        try {
+          openReview(changes);
+          finish(timer3);
+          return;
+        } catch {
+        }
+      }
+      if ((left -= 1) <= 0) {
+        finish(timer3);
+        actions.notice(t("This window cannot open the change review"));
+      }
+    }, 100);
+    changesReviewTimer = timer3;
+  };
   const after = (promise) => promise.then(async (value) => {
     await pull().catch(() => {
     });
