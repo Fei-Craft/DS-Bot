@@ -17,7 +17,7 @@ const adapters = { feishu, dingtalk }
 const POLICY_DENIAL = 'Access denied due to platform policy. Untrusted gateway response.'
 const POLICY_ERROR = 'Feishu denied long-connection discovery under its platform policy. Contact Feishu support if the problem persists.'
 
-function fixture(t, name, { autoOpen = true, constructFailures = 0, pauseHandshake = false, gatewayRefusals = 0, hang = [], onMessage } = {}) {
+function fixture(t, name, { autoOpen = true, constructFailures = 0, pauseHandshake = false, gatewayRefusals = 0, hang = [], onMessage, onAction } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 })
   const sockets = []
   const statuses = []
@@ -88,7 +88,7 @@ function fixture(t, name, { autoOpen = true, constructFailures = 0, pauseHandsha
   const handle = adapters[name].connect(FIELDS, environment, {
     onStatus: status => statuses.push(status),
     onMessage: async message => { messages.push(message); await onMessage?.(message) },
-    onAction() {},
+    onAction: action => onAction?.(action),
   })
   t.after(() => handle.stop())
   return {
@@ -348,6 +348,39 @@ function feishuMessage(id, chat = 'fixture-chat') {
   Object.assign(payload.event.message, { message_id: id, chat_id: chat })
   return encodeFrame({ ...frame, payload: Buffer.from(JSON.stringify(payload)) })
 }
+
+test('Feishu retries an ACKed card with its event ID and never replays an unkeyed click (#3619)', async t => {
+  const frame = id => encodeFrame({
+    method: 1, headers: [{ key: 'type', value: 'event' }],
+    payload: Buffer.from(JSON.stringify({
+      header: { event_type: 'card.action.trigger', event_id: id },
+      event: {
+        operator: { open_id: 'u1' }, action: { value: { v: 'q:one:0' } },
+        context: { open_chat_id: 'fixture-chat', open_message_id: 'same-card' },
+      },
+    })),
+  })
+  const attempts = []
+  const failures = [{ durable: false }, { code: 'SESSION_QUERY_ABORTED' }]
+  const fake = fixture(t, 'feishu', {
+    onAction(action) {
+      attempts.push(action.id)
+      if (!action.id || failures.length) throw Object.assign(new Error('retry'), failures.shift() ?? { durable: false })
+    },
+    onMessage(message) { attempts.push(message.messageId) },
+  })
+  await fake.settle()
+  const socket = fake.sockets[0]
+  const before = socket.sent.length
+  socket.receive(frame('click-1'))
+  socket.receive(frame(undefined))
+  socket.receive(feishuMessage('later'))
+  assert.equal(socket.sent.length - before, 3)
+  await fake.settle()
+  await fake.advance(250)
+  await fake.advance(500)
+  assert.deepEqual(attempts, ['click-1', 'click-1', 'click-1', undefined, 'later'])
+})
 
 test('Feishu retries an ACKed admission in its chat without reordering or blocking another chat (#3619)', async t => {
   const failures = [{ code: 'SESSION_QUERY_ABORTED' }, { durable: false }]

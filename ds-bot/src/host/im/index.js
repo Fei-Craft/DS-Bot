@@ -2221,6 +2221,9 @@ export function install(rt) {
   // must await that attempt and inherit its failure instead of being treated as
   // either a fresh message or a confirmed one.
   const inboundInFlight = new Map()
+  // The Feishu adapter retries the same prepared object in its chat queue.
+  // Receipts are session-local. Never share them across accounts or parts.
+  const preparedUploads = new WeakMap()
   // Session log corruption can never heal by redelivering the same message:
   // mark it permanent so a polling adapter acks the poisoned update instead of
   // re-reading it forever and blocking every message behind it.
@@ -2588,14 +2591,21 @@ export function install(rt) {
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-        const env = await envFor(conn)
-        for (const file of msg.files ?? []) {
-          try {
-            const receiptId = await env.uploadFile(uploadTo, file)
-            content.push({ type: 'file', receiptId })
-          } catch {
-            await sendText(conn, msg.chat, text('noFile'))
+        if (msg.files?.length) {
+          let prepared = preparedUploads.get(msg)
+          if (!prepared || prepared.inboundKey !== inboundKey || prepared.uploadTo !== uploadTo) {
+            const env = await envFor(conn)
+            prepared = { inboundKey, uploadTo, receipts: [] }
+            for (const file of msg.files) {
+              try {
+                prepared.receipts.push(await env.uploadFile(uploadTo, file))
+              } catch {
+                await sendText(conn, msg.chat, text('noFile'))
+              }
+            }
+            if (inboundKey !== '') preparedUploads.set(msg, prepared)
           }
+          for (const receiptId of prepared.receipts) content.push({ type: 'file', receiptId })
         }
         if (content.length === 0) {
           releaseInboundSeen()

@@ -212,17 +212,17 @@ export default {
     const inboundKey = payload => String(payload?.event?.context?.open_chat_id ?? payload?.event?.message?.chat_id ?? '')
 
     // The socket already ACKed this event. Keep its place in the chat queue
-    // while the host rechecks the same receipt, without replaying downloads,
-    // card callbacks or outbound sends. A missing key would mint a new prompt.
-    const deliverMessage = async (message) => {
+    // while the host rechecks the same receipt. A click needs its event ID:
+    // multiple distinct answers can share the same card message ID.
+    const deliver = async (event, id, handle) => {
       let retriedScan = false
       for (let attempt = 0; !stopped; attempt += 1) {
         try {
-          await handlers.onMessage(message)
+          await handle(event)
           return
         } catch (error) {
           if (stopped || error?.stopped || error?.staleRunner || error?.permanent) throw error
-          if (!message.messageId.trim() || !message.chat.key.trim() || attempt >= MAX_ADMISSION_RETRIES) throw error
+          if (!id?.trim() || !event.chat.key.trim() || attempt >= MAX_ADMISSION_RETRIES) throw error
           if (error?.code === 'SESSION_QUERY_ABORTED') {
             // A single scan can already take the full history deadline.
             if (retriedScan) throw error
@@ -291,24 +291,28 @@ export default {
         }
         const sender = event.sender?.sender_id?.open_id ?? event.sender?.user_id ?? ''
         if (stopped) return
-        await deliverMessage({
+        const incoming = {
           chat: { key: String(message.chat_id ?? ''), kind: direct ? 'direct' : 'group', title: String(message.chat_id ?? '') },
           sender: { id: String(sender), name: String(sender) },
           text, images, files,
           mentioned, messageId: String(message.message_id ?? ''),
-        })
+        }
+        await deliver(incoming, incoming.messageId, handlers.onMessage)
       }
       if (type === 'card' || payload.header?.event_type === 'card.action.trigger') {
         const event = payload.event ?? {}
         const action = event.action ?? event.actions?.[0] ?? {}
         const data = action.value ?? action.action_data?.value ?? action.action_data ?? {}
         if (stopped) return
-        await handlers.onAction({
+        const id = typeof payload.header?.event_id === 'string' ? payload.header.event_id.trim() : ''
+        const click = {
+          ...(id ? { id } : {}),
           chat: { key: String(event.context?.open_chat_id ?? event.message?.chat_id ?? ''), kind: 'direct', title: '' },
           sender: { id: String(event.operator?.open_id ?? event.user_id ?? ''), name: '' },
           data: String(typeof data === 'object' ? (data.v ?? JSON.stringify(data)) : data),
           messageId: String(event.message_id ?? event.context?.open_message_id ?? ''),
-        })
+        }
+        await deliver(click, id, handlers.onAction)
       }
     }
 

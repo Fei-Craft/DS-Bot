@@ -1578,6 +1578,41 @@ test('host: an IM delivery without a platform ID never scans cold receipts for i
   assert.ok(!reads.includes('b'))
 })
 
+test('host: retrying the same prepared IM event reuses receipts and reports a failed upload once (#3619)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  const uploads = []
+  const get = s.ctx.get?.bind(s.ctx)
+  s.ctx.get = key => key === 'fileUploads' ? {
+    async uploadStream({ name }) {
+      uploads.push(name)
+      if (name === 'bad.txt') throw new Error('upload refused')
+      return { receiptId: 'receipt-1' }
+    },
+  } : get?.(key)
+  const prepared = {
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' }, sender: { id: 'u1', name: 'U1' },
+    messageId: 'prepared-1', text: 'Read this',
+    files: ['ok.txt', 'bad.txt'].map(name => ({ name, data: Buffer.from('abc') })),
+  }
+  const send = s.rt.sendUser
+  const attempts = []
+  s.rt.sendUser = args => {
+    attempts.push(args.content)
+    if (attempts.length === 1) throw Object.assign(new Error('cold scan'), { code: 'SESSION_QUERY_ABORTED' })
+    return send(args)
+  }
+  await assert.rejects(s.fake.handlers.onMessage(prepared), { code: 'SESSION_QUERY_ABORTED' })
+  await s.fake.handlers.onMessage(prepared)
+  assert.deepEqual(uploads, ['ok.txt', 'bad.txt'])
+  assert.equal(s.fake.sent.length, 1)
+  assert.equal(attempts.length, 2)
+  assert.deepEqual(attempts[1], attempts[0])
+  assert.deepEqual(attempts[1].at(-1), { type: 'file', receiptId: 'receipt-1' })
+  assert.equal(s.prompts.length, 1)
+})
+
 test('host: the final IM send checks former bindings without reading unrelated sessions (#3619)', async t => {
   const s = await start()
   t.after(s.stop)
