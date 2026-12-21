@@ -124,6 +124,7 @@ export function FolderMenu({
   onCommit,
   wide = false,
   disabled = false,
+  portalRef,
 }) {
   const committedSel = normalizeSelection(value, extraDirs)
   const allowMultiple = multiple && !team && typeof onCommit === 'function'
@@ -365,7 +366,8 @@ export function FolderMenu({
     const isMulti = multiRef.current
     activeRef.current = false
     close()
-    void run(Promise.resolve(actions.folderPick()).then((path) => {
+    const invoke = typeof run === 'function' ? run : task => Promise.resolve(task).catch(() => {})
+    void invoke(Promise.resolve(actions.folderPick()).then((path) => {
       if (allowMultiple && isMulti) {
         const next = path ? applyFolderOp(base, { type: 'addMany', paths: [path], teamPath: tp }) : base
         if (path) rememberEntries([path])
@@ -643,7 +645,7 @@ export function FolderMenu({
     h(Caret)),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': team ? t('Team workspace') : t('Working folder'), style: shownPlace, 'data-leaving': leaving || undefined },
       shownView,
-      problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), document.body) : null)
+      problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), portalRef?.current ?? document.body) : null)
 }
 
 // Unified working-folder picker for a Bot or group: a single fixed-height control that
@@ -660,6 +662,7 @@ export function WorkingFolders({
   run,
   onChange,
   disabled = false,
+  portalRef,
 }) {
   const serverSel = normalizeSelection(workDir, extraDirs)
   const serverKey = selectionKey(serverSel)
@@ -739,6 +742,7 @@ export function WorkingFolders({
         actions,
         run,
         disabled,
+        portalRef,
         onCommit: commit,
       }
     : {
@@ -749,6 +753,7 @@ export function WorkingFolders({
         actions,
         run,
         disabled,
+        portalRef,
         onPick: path => onChangeRef.current({ workDir: path }),
       }
 
