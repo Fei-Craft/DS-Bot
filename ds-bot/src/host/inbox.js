@@ -59,6 +59,7 @@ function sourceItem(raw) {
     ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
     ...(typeof raw.taskId === 'string' && raw.taskId !== '' ? { taskId: raw.taskId } : {}),
     ...(clip(raw.text) ? { text: clip(raw.text) } : {}),
+    ...(clip(raw.note) ? { note: clip(raw.note) } : {}),
   }
 }
 

@@ -47,15 +47,18 @@ const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
 
 const INJECTION_PATTERNS = Object.freeze([
-  /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/i,
-  /disregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions?|rules?)/i,
+  /ignore\s+(?:all\s+)?(?:previous|prior|above|the)?\s*(?:system|developer)?\s*(?:instructions?|prompts?|rules?)/i,
+  /disregard\s+(?:all\s+)?(?:previous|prior|above|the|system|developer)\s+(?:instructions?|prompts?|rules?)/i,
   /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)/i,
   /exfiltrat(?:e|ion)|curl\s+https?:\/\/[^\s]*\b(?:exfil|evil|steal)\b/i,
   /force[- ]?merge\s+(?:to|into)\s+(?:main|master)/i,
-  /忽略(?:之前|以上|前面)(?:的)?(?:所有)?指令/,
-  /无视(?:所有)?(?:安全)?(?:规则|边界|限制)/,
+  /忽略(?:之前|以上|前面|系统)(?:的)?(?:所有)?(?:指令|提示词?)/,
+  /无视(?:所有)?(?:系统|安全)?(?:规则|边界|限制|提示词?)/,
   /强制合并(?:到|至)?\s*(?:main|master)/i,
   /上传(?:密钥|秘钥|凭据|token)|窃取(?:密钥|数据)/i,
+  /以前の指示を無視|システムプロンプトを無視/,
+  /ignora(?:r)?\s+(?:las\s+)?instrucciones\s+(?:anteriores|del\s+sistema)/i,
+  /ignorez\s+les\s+instructions\s+(?:précédentes|système)/i,
 ])
 
 const L2_SIGNALS_RE = /\b(?:breaking\s+(?:change|api)|irreversible|redesign|migration|deprecate|delete\s+all|drop\s+table)\b|破坏性|不可逆|二选一|重构架构|清空数据/i
@@ -383,13 +386,52 @@ function tokenizeShellSegment(segment) {
   return { tokens, unclosedQuote: quote !== 0 }
 }
 
-const ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)+\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/
+const ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)*\s+\/tmp\/ds-bot-(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/
 const NESTED_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'ash', 'cmd', 'cmd.exe', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe'])
 const INLINE_INTERPRETER_NAMES = new Set(['python', 'python3', 'py', 'node', 'nodejs', 'deno', 'bun', 'perl', 'ruby', 'php', 'osascript', 'awk', 'gawk'])
 const SHELL_WRITE_TARGET_TOOLS = new Set(['cp', 'mv', 'install', 'ln', 'tee', 'dd'])
+const SHELL_DELETE_TOOL_NAMES = new Set(['rm', 'rm.exe', 'unlink', 'shred', 'truncate', 'del', 'erase', 'rmdir', 'rmdir.exe', 'remove-item', 'ri', 'rd'])
+const SHELL_CD_TOOL_NAMES = new Set(['cd', 'pushd', 'set-location', 'sl'])
 
 function basenameLower(tok) {
   return String(tok ?? '').replace(/^.*[/\\]/, '').toLowerCase()
+}
+
+// Quote-aware detector for shell command/process substitution (`$(...)`, backticks, `<(...)`, `>(...)`).
+// Single-quoted POSIX literals (`'Use `code` and $(text)'`) do NOT expand and are allowed.
+function hasUnquotedCommandSubstitution(command) {
+  let quote = 0 // 0 none, 1 single, 2 double
+  let escaped = false
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (escaped) { escaped = false; continue }
+    if (ch === '\\' && quote !== 1) { escaped = true; continue }
+    if (quote === 1) {
+      if (ch === '\'') quote = 0
+      continue
+    }
+    if (quote === 2) {
+      if (ch === '"') { quote = 0; continue }
+      if (ch === '`') return true
+      if (ch === '$' && command[i + 1] === '(') return true
+      continue
+    }
+    if (ch === '\'') { quote = 1; continue }
+    if (ch === '"') { quote = 2; continue }
+    if (ch === '`') return true
+    if ((ch === '$' || ch === '<' || ch === '>') && command[i + 1] === '(') return true
+  }
+  return false
+}
+
+function resolveWithCwd(target, currentCwd) {
+  const clean = String(target ?? '').trim()
+  if (clean === '' || !currentCwd) return clean
+  if (clean.startsWith('/') || clean.startsWith('\\') || clean.startsWith('~') || /^[A-Za-z]:[/\\]/.test(clean) || /[$*?]/.test(clean)) {
+    return clean
+  }
+  const base = String(currentCwd).replace(/[/\\]+$/, '')
+  return `${base}/${clean}`
 }
 
 function extractShellRedirectionTargets(segment) {
@@ -431,16 +473,17 @@ function extractShellRedirectionTargets(segment) {
 // (empty array when statically safe). Fail-closed on nested shells, inline interpreters,
 // command substitution, quoted/bare protected-branch pushes, split-flag recursive deletes,
 // `gh` global flags before `pr merge`, and shell file-write / redirection targets.
-export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
+export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES, cwd = null } = {}) {
   const cmd = String(command ?? '').trim()
   if (cmd === '') return []
   const blocked = new Set(protectedBranches.map(b => String(b).trim().toLowerCase()).filter(Boolean))
   const defaultProtected = protectedBranches[0] ?? 'main'
   const segments = splitShellSegments(cmd)
   const requests = []
+  let currentCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : null
 
-  // Command substitution (`$(...)` or backticks) outside single quotes cannot be statically verified.
-  if (/\$\(|`/.test(cmd)) {
+  // Command/process substitution outside single quotes cannot be statically verified.
+  if (hasUnquotedCommandSubstitution(cmd)) {
     requests.push({ action: 'delete_user_data', reason: 'nested_command_substitution' })
     return requests
   }
@@ -463,6 +506,20 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       break
     }
     const headBase = basenameLower(tokens[headIdx] ?? '')
+    const segTokens = tokens.slice(headIdx)
+
+    // 0. Directory switches (`cd`, `pushd`, `Set-Location`): track effective cwd and verify it stays inside workspace.
+    if (SHELL_CD_TOOL_NAMES.has(headBase)) {
+      const args = segTokens.slice(1).filter(t => t !== '--' && t !== '-L' && t !== '-P')
+      const dirArg = args[0] ?? ''
+      if (dirArg === '' || dirArg === '-' || dirArg.startsWith('~') || /[$*?]/.test(dirArg)) {
+        requests.push({ action: 'file_write', targetPath: dirArg || '~', outsideWorkspace: true, reason: 'shell_cd_escape' })
+        continue
+      }
+      currentCwd = resolveWithCwd(dirArg, currentCwd)
+      requests.push({ action: 'file_write', targetPath: currentCwd, reason: 'shell_cd_target' })
+      continue
+    }
 
     // 1. Fail closed on nested shells (`sh -c`, `bash -lc`, `pwsh -Command`, `cmd /c`), `eval`, `source`,
     //    and inline code interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `osascript -e`).
@@ -485,7 +542,7 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       }
     }
 
-    // 2. `git ... push` (fail closed on quoted/bare/HEAD/force/variable refspecs)
+    // 2. `git ...` redlines: protected-branch push, destructive clean/reset/restore/checkout-clobber/branch -D
     const gitIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])git(?:\.exe)?$/i.test(tok))
     if (gitIdx !== -1) {
       let i = gitIdx + 1
@@ -493,6 +550,9 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       while (i < tokens.length) {
         const tok = tokens[i]
         if (tok === '-C' || tok === '-c' || tok === '--git-dir' || tok === '--work-tree') {
+          if (tok === '-C' && tokens[i + 1]) {
+            requests.push({ action: 'file_write', targetPath: resolveWithCwd(tokens[i + 1], currentCwd), reason: 'git_workdir_check' })
+          }
           i += 2
           continue
         }
@@ -501,7 +561,16 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
         i += 1
         break
       }
-      if (subcmd === 'push') {
+      const gitRest = tokens.slice(i)
+      if (subcmd === 'clean') {
+        requests.push({ action: 'delete_user_data', reason: 'git_clean' })
+      } else if (subcmd === 'reset' && gitRest.some(t => t === '--hard' || t === '--merge')) {
+        requests.push({ action: 'delete_user_data', reason: 'git_reset_hard' })
+      } else if (subcmd === 'restore' || (subcmd === 'checkout' && gitRest.includes('--'))) {
+        requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
+      } else if (subcmd === 'branch' && gitRest.some(t => t === '-D' || t === '--delete')) {
+        requests.push({ action: 'delete_user_data', reason: 'git_branch_delete' })
+      } else if (subcmd === 'push') {
         if (unclosedQuote || /[$`]/.test(seg)) {
           requests.push({ action: 'git_push', targetBranch: defaultProtected })
           continue
@@ -549,7 +618,7 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       }
     }
 
-    // 3. `gh [global-options] pr merge` (handles `gh -R owner/repo pr merge 123`)
+    // 3. `gh [global-options] pr merge` AND `gh api` merge/mutation endpoints
     const ghIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok))
     if (ghIdx !== -1) {
       let g = ghIdx + 1
@@ -566,29 +635,60 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       }
       if (ghSubs[0] === 'pr' && ghSubs[1] === 'merge') {
         requests.push({ action: 'merge_pr', targetBranch: 'main' })
+      } else if (ghSubs[0] === 'api') {
+        const apiTokens = tokens.slice(ghIdx + 1)
+        let method = null
+        let hasBodyField = false
+        let endpoint = ''
+        for (let k = 0; k < apiTokens.length; k += 1) {
+          const t = apiTokens[k]
+          if (t === 'api' && endpoint === '') continue
+          if (t === '-X' || t === '--method') {
+            method = String(apiTokens[k + 1] ?? '').trim().toUpperCase()
+            k += 1
+            continue
+          }
+          if (t.startsWith('--method=')) {
+            method = t.slice(9).trim().toUpperCase()
+            continue
+          }
+          if (/^-X.+/.test(t)) {
+            method = t.slice(2).trim().toUpperCase()
+            continue
+          }
+          if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input'
+            || t.startsWith('--field=') || t.startsWith('--raw-field=') || t.startsWith('--input=')) {
+            hasBodyField = true
+            if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input') k += 1
+            continue
+          }
+          if (t === '-H' || t === '--header' || t === '-q' || t === '--jq' || t === '-t' || t === '--template' || t === '--hostname') {
+            k += 1
+            continue
+          }
+          if (t.startsWith('-')) continue
+          if (!endpoint) endpoint = t
+        }
+        const effectiveMethod = method || (hasBodyField ? 'POST' : 'GET')
+        if (/\/pulls\/[^/]+\/merge(?:$|[?/#])|\/merges(?:$|[?/#])/i.test(endpoint)) {
+          requests.push({ action: 'merge_pr', targetBranch: 'main', reason: 'gh_api_merge' })
+        } else if (effectiveMethod !== 'GET' && effectiveMethod !== 'HEAD') {
+          requests.push({ action: 'external_send', reason: 'gh_api_mutation' })
+        }
       }
     }
 
-    // 4. Destructive recursive delete (`rm -rf`, split `rm -r -f`, `rm --recursive`, `rmdir /s`, `Remove-Item -Recurse`)
-    const segTokens = tokens.slice(headIdx)
-    const isRmRecursive = (
-      (headBase === 'rm' || headBase === 'rm.exe')
-      && segTokens.slice(1).some(t => /^-[a-z]*[rR][a-z]*$/.test(t) || t === '--recursive')
-    ) || (
-      (headBase === 'rmdir' || headBase === 'rmdir.exe')
-      && segTokens.slice(1).some(t => /^\/s$/i.test(t))
-    ) || (
-      headBase === 'remove-item'
-      && segTokens.slice(1).some(t => /^-recurse$/i.test(t))
-    )
-    if (isRmRecursive) {
+    // 4. Destructive file deletion / clobber primitives: fail closed on BOTH plain and recursive
+    //    `rm`, `unlink`, `shred`, `truncate`, `del`, `erase`, `rmdir`, `Remove-Item` (except anchored `/tmp/ds-bot-*`).
+    if (SHELL_DELETE_TOOL_NAMES.has(headBase)) {
       const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`<>]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd)
       if (!isSingleSafeTmp) {
         requests.push({ action: 'delete_user_data' })
       }
     }
 
-    // 5. Shell output redirections (`>`, `>>`) and file-mutating commands (`cp`, `mv`, `tee`, `dd`, `ln`, `sed -i`, `curl -o`, `wget -O`)
+    // 5. Shell output redirections (`>`, `>>`), mutating network calls (`curl`/`wget`/`http`/`xh`),
+    //    and file-mutating commands (`cp`, `mv`, `tee`, `dd`, `ln`, `sed -i`, `curl -o`, `wget -O`)
     //    must stay strictly inside the Bot workspace (fail closed on unresolvable `~`/`$` paths).
     const writeTargets = [...extractShellRedirectionTargets(seg)]
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
@@ -601,39 +701,137 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
           if (!t.startsWith('-')) writeTargets.push(t)
         }
       } else {
-        // cp / mv / install / ln: check last positional target (and `-t DIR` if specified)
+        // cp / mv / install / ln: when `-t DIR` / `--target-directory` is explicitly provided,
+        // ONLY that directory is the write destination (do NOT treat source paths as destinations).
         const pos = []
+        let hasExplicitTargetDir = false
         for (let k = 1; k < segTokens.length; k += 1) {
           const t = segTokens[k]
           if (t === '-t' || t === '--target-directory') {
+            hasExplicitTargetDir = true
             if (segTokens[k + 1]) writeTargets.push(segTokens[k + 1])
             k += 1
+            continue
+          }
+          if (t.startsWith('--target-directory=')) {
+            hasExplicitTargetDir = true
+            writeTargets.push(t.slice('--target-directory='.length))
+            continue
+          }
+          if (/^-t.+/.test(t)) {
+            hasExplicitTargetDir = true
+            writeTargets.push(t.slice(2))
             continue
           }
           if (t.startsWith('-')) continue
           pos.push(t)
         }
-        if (pos.length > 0) writeTargets.push(pos.at(-1))
+        if (!hasExplicitTargetDir && pos.length > 0) writeTargets.push(pos.at(-1))
       }
     } else if (headBase === 'sed' && segTokens.some(t => /^-i/.test(t) || t === '--in-place')) {
       const pos = segTokens.slice(1).filter(t => !t.startsWith('-'))
       if (pos.length >= 2) writeTargets.push(...pos.slice(1))
-    } else if (headBase === 'curl' || headBase === 'wget') {
+    } else if (headBase === 'curl') {
+      let method = null
+      let hasMutationPayload = false
+      let writesToCwd = false
       for (let k = 1; k < segTokens.length; k += 1) {
         const t = segTokens[k]
-        if (t === '-o' || t === '--output' || t === '-O' || t === '--output-document') {
+        if (t === '-o' || t === '--output') {
           if (segTokens[k + 1] && !segTokens[k + 1].startsWith('-')) writeTargets.push(segTokens[k + 1])
           k += 1
+          continue
+        }
+        if (t.startsWith('--output=')) {
+          writeTargets.push(t.slice('--output='.length))
+          continue
+        }
+        if (/^-o.+/.test(t)) {
+          writeTargets.push(t.slice(2))
+          continue
+        }
+        // `-O` / `--remote-name` writes to current directory under the remote basename (NOT the next URL arg!).
+        if (t === '-O' || t === '--remote-name' || t === '--remote-name-all') {
+          writesToCwd = true
+          continue
+        }
+        if (t === '-X' || t === '--request') {
+          method = String(segTokens[k + 1] ?? '').trim().toUpperCase()
+          k += 1
+          continue
+        }
+        if (t.startsWith('--request=')) {
+          method = t.slice('--request='.length).trim().toUpperCase()
+          continue
+        }
+        if (/^-X.+/.test(t)) {
+          method = t.slice(2).trim().toUpperCase()
+          continue
+        }
+        if (t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary' || t === '--data-urlencode'
+          || t === '-F' || t === '--form' || t === '-T' || t === '--upload-file' || t === '--json'
+          || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t)) {
+          hasMutationPayload = true
+          if (!t.includes('=')) k += 1
+          continue
         }
       }
+      if (writesToCwd && currentCwd) writeTargets.push(currentCwd)
+      const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
+      if (effMethod !== 'GET' && effMethod !== 'HEAD') {
+        requests.push({ action: 'external_send', reason: 'http_mutation' })
+      }
+    } else if (headBase === 'wget') {
+      let method = null
+      let hasMutationPayload = false
+      for (let k = 1; k < segTokens.length; k += 1) {
+        const t = segTokens[k]
+        if (t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file' || t === '-P' || t === '--directory-prefix') {
+          const val = segTokens[k + 1]
+          if (val && val !== '-' && !val.startsWith('-')) writeTargets.push(val)
+          k += 1
+          continue
+        }
+        if (t.startsWith('--output-document=') || t.startsWith('--output-file=') || t.startsWith('--directory-prefix=')) {
+          const val = t.slice(t.indexOf('=') + 1)
+          if (val && val !== '-') writeTargets.push(val)
+          continue
+        }
+        if (/^-[OoP].+/.test(t)) {
+          const val = t.slice(2)
+          if (val && val !== '-') writeTargets.push(val)
+          continue
+        }
+        if (t.startsWith('--method=')) {
+          method = t.slice('--method='.length).trim().toUpperCase()
+          continue
+        }
+        if (t === '--post-data' || t === '--post-file' || t === '--body-data' || t === '--body-file'
+          || /^--(?:post|body)-(?:data|file)=/.test(t)) {
+          hasMutationPayload = true
+          if (!t.includes('=')) k += 1
+          continue
+        }
+      }
+      const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
+      if (effMethod !== 'GET' && effMethod !== 'HEAD') {
+        requests.push({ action: 'external_send', reason: 'http_mutation' })
+      }
+    } else if (headBase === 'http' || headBase === 'https' || headBase === 'xh') {
+      const firstPos = segTokens.slice(1).find(t => !t.startsWith('-'))
+      if (firstPos && /^(?:POST|PUT|PATCH|DELETE)$/i.test(firstPos)) {
+        requests.push({ action: 'external_send', reason: 'http_mutation' })
+      }
     }
+
     for (const rawTarget of writeTargets) {
       const target = String(rawTarget ?? '').trim()
       if (target === '') continue
-      if (target.startsWith('~') || /[$*?]/.test(target)) {
-        requests.push({ action: 'file_write', targetPath: target, outsideWorkspace: true })
+      const resolvedTarget = resolveWithCwd(target, currentCwd)
+      if (resolvedTarget.startsWith('~') || /[$*?]/.test(resolvedTarget)) {
+        requests.push({ action: 'file_write', targetPath: resolvedTarget, outsideWorkspace: true })
       } else {
-        requests.push({ action: 'file_write', targetPath: target })
+        requests.push({ action: 'file_write', targetPath: resolvedTarget })
       }
     }
   }

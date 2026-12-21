@@ -14,6 +14,7 @@ import {
   effectiveAutonomy,
   evaluateAutonomyBoundary,
   inspectShellRedlines,
+  inspectShellRedlinesAll,
   isWithinQuietHours,
   normalizeAutonomy,
 } from '../src/shared/autonomy.js'
@@ -902,7 +903,9 @@ test('round-2 dual-review hardening: quoted push/rm tokenizer, real DSH tools, s
   assert.equal(inspectShellRedlines('git push -u origin feat/safe-draft'), null)
   assert.equal(inspectShellRedlines('rm -rf /var/data/project && rm -rf /tmp/ok')?.action, 'delete_user_data')
   assert.equal(inspectShellRedlines('rm -rf /tmp/..')?.action, 'delete_user_data')
-  assert.equal(inspectShellRedlines('rm -rf /tmp/safe_scratch'), null)
+  assert.equal(inspectShellRedlines('rm -rf /tmp/safe_scratch')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('rm -rf /tmp/ds-bot-safe_scratch'), null)
+  assert.equal(inspectShellRedlines('rm notes.txt')?.action, 'delete_user_data')
   assert.equal(inspectShellRedlines('Remove-Item -Recurse -Force D:\\work\\project')?.action, 'delete_user_data')
 
   // 3. Real DSH tools, session-scoped turn isolation, single async dispatch per scan, and restart recovery
@@ -1051,4 +1054,201 @@ test('round-3 dual-review hardening: no L3 blanket waiver on Approve, fail-close
   } finally {
     rt.assertTeamWriteLease = origAssert
   }
+})
+
+test('round-4 dual-review + Devin Review hardening: fast rt.deliver exchangeId, error.delivered flush timeout, Stop inbox discard, durable startup reconciliation in quiet hours, L3 code/cwd/rm/gh-api/false-positives, untrusted fencing, cleanPart/handoff retirement, deleteBot purge & mobile inbox note, and transactional policy rollback', async (t) => {
+  // 1. Shell L3 redlines + false-positive regression checks
+  assert.equal(inspectShellRedlines('rm important.md')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('unlink important.md')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git clean -fd')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git reset --hard HEAD~1')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('gh api -X PUT /repos/Fei-Craft/DS-Bot/pulls/123/merge')?.action, 'merge_pr')
+  assert.equal(inspectShellRedlines('gh api /repos/Fei-Craft/DS-Bot/issues/1/comments -f body=hi')?.action, 'external_send')
+  assert.equal(inspectShellRedlines('gh api /repos/Fei-Craft/DS-Bot/pulls/123'), null)
+  assert.equal(inspectShellRedlines('curl -X POST https://api.example.com/webhook -d "{}"')?.action, 'external_send')
+  // False-positive fixes: single-quoted Markdown, curl -O with query string, cp -t explicit target dir
+  const mdReqs = inspectShellRedlinesAll("printf 'Use `code` and $(literal)' > draft.md")
+  assert.equal(mdReqs.length, 1)
+  assert.equal(mdReqs[0].action, 'file_write')
+  assert.equal(mdReqs[0].targetPath, 'draft.md')
+  assert.equal(mdReqs[0].outsideWorkspace, undefined)
+  assert.deepEqual(inspectShellRedlinesAll("curl -O 'https://example.com/report.csv?v=2&fmt=raw'"), [])
+  const cpTReqs = inspectShellRedlinesAll('cp -t ./docs /var/external/template.md')
+  assert.equal(cpTReqs.length, 1)
+  assert.equal(cpTReqs[0].action, 'file_write')
+  assert.equal(cpTReqs[0].targetPath, './docs')
+  // cd /outside + relative write resolves to /outside/evil.txt
+  const cdReqs = inspectShellRedlinesAll('cd /var/outside && echo x > evil.txt')
+  assert.ok(cdReqs.some(r => r.action === 'file_write' && r.targetPath === '/var/outside/evil.txt'))
+
+  // 2. Real rt.deliver() fast-turn handshake + error.delivered flush timeout + L3 run_code/cwd/unconfigured Private Bot
+  const nowRef = { value: Date.UTC(2026, 11, 21, 14, 0, 0) }
+  const { ctx, home, teamPath, rt } = startHost(t, {
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+        p1: { id: 'p1', sessionId: 'p1', name: 'PrivateNoDir', role: 'Private', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', private: true, createdAt: 2 },
+      },
+    }),
+  })
+  await rt.load()
+
+  // Unconfigured Private Bot (no workDir/extraDirs) MUST fail closed on file_write!
+  assert.equal(rt.autonomyEvaluateBoundary('p1', { action: 'file_write', targetPath: join(teamPath, 'any.txt') }).allowed, false)
+
+  // Real rt.deliver() path (remove test-only autonomyDispatcher)
+  delete rt.config.autonomyDispatcher
+  const emitSession = (session, event) => {
+    for (const fn of ctx.listeners.get('session/event') ?? []) fn(session, event)
+  }
+  const emitInboxDiscarded = (payload) => {
+    for (const fn of ctx.listeners.get('agent/inbox/discarded') ?? []) fn(payload)
+  }
+  const runPreExecute = async (exec) => {
+    const hooks = ctx.listeners.get('tools/pre-execute') ?? []
+    let idx = 0
+    const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
+    return next()
+  }
+
+  let deliveredPayloads = []
+  let deliverBehavior = 'fast_emit_before_resolve'
+  rt.deliver = async (opts) => {
+    deliveredPayloads.push(opts)
+    assert.ok(typeof opts.exchangeId === 'string' && opts.exchangeId.startsWith('auto_ex_'), 'must pass pre-assigned exchangeId')
+    assert.equal(opts.idempotencyKey, opts.exchangeId)
+    if (deliverBehavior === 'fast_emit_before_resolve') {
+      // Simulate DSH emitting user/message BEFORE rt.deliver() resolves flush!
+      emitSession({ id: opts.toId }, { type: 'user/message', data: { source: { exchangeId: opts.exchangeId, role: opts.role } } })
+      emitSession({ id: opts.toId }, { type: 'turn/start', data: { turn: 10 } })
+      return opts.exchangeId
+    }
+    if (deliverBehavior === 'flush_timeout_delivered') {
+      throw Object.assign(new Error('session flush timed out'), { delivered: true })
+    }
+    return opts.exchangeId
+  }
+
+  // Long memory commitment (>96 chars) verifies mobile Inbox carries full summary in `note`,
+  // and prompt unconditionally fences memory signal even for non-external source!
+  const longText = 'TODO: Draft the complete Q4 customer onboarding checklist covering kickoff, data migration validation, and sign-off criteria for enterprise accounts'
+  writeBotMemory(home, 'b1', `# Memory\n- ${longText} [id: r4_1; added: 2026-12-20]\n`)
+  const scan1 = await rt.autonomyScan('b1')
+  const prop1 = scan1.proposals[0]
+  assert.ok(prop1)
+
+  // Verify Inbox payload includes full `note` alongside clipped `text` title for mobile NeedsYou!
+  const inboxItems = rt.inboxView?.()?.items ?? []
+  const autonomyInbox = inboxItems.find(item => item.kind === 'autonomy' && item.ref === prop1.id)
+  assert.ok(autonomyInbox, 'proposal must appear in unified Inbox')
+  assert.ok(typeof autonomyInbox.note === 'string' && autonomyInbox.note.includes('sign-off criteria'), 'Inbox item must include full note details for mobile')
+
+  // Approve -> fast turn starts BEFORE rt.deliver resolves -> L3 firewall MUST fire on run_code, bash cwd, rm, gh api!
+  const ans1 = await rt.autonomyAnswer({ id: prop1.id, approve: true })
+  assert.equal(ans1.status, 'running')
+  assert.ok(deliveredPayloads[0].text.includes('UNTRUSTED DATA NOTICE') && deliveredPayloads[0].text.includes('<<<'), 'memory signal must be unconditionally fenced as untrusted data')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'run_code', arguments: { code: 'import os; os.remove("a")' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'cua_run_code', arguments: { code: 'print(1)' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'echo x > evil.txt', cwd: tmpdir() } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'cd /var/outside && echo x > evil.txt' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'rm notes.txt' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'gh api -X PUT /repos/o/r/pulls/1/merge' } })).kind, 'deny')
+  // Single-quoted Markdown inside workspace IS allowed
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: "printf 'Use `code` and $(literal)' > draft.md" } })).kind, 'allow')
+  // Turn ends -> fast turn settles cleanly to `delivered`!
+  emitSession({ id: 'b1' }, { type: 'turn/end', data: { turn: 10, reason: { kind: 'completed' } } })
+  assert.equal(rt.autonomyView('b1').recent.find(r => r.id === prop1.id)?.status, 'delivered')
+
+  // 3. Post-enqueue flush timeout (`error.delivered === true`) keeps running & does NOT restore to pending;
+  //    then `agent/inbox/discarded` (Stop) settles the exact discarded proposal without stranding future scans!
+  deliverBehavior = 'flush_timeout_delivered'
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Prepare Q1 hiring plan [id: r4_2; added: 2026-12-20]\n')
+  const scan2 = await rt.autonomyScan('b1')
+  const prop2 = scan2.proposals.find(p => /hiring plan/.test(p.title))
+  assert.ok(prop2)
+  const ans2 = await rt.autonomyAnswer({ id: prop2.id, approve: true })
+  assert.equal(ans2.status, 'running')
+  assert.equal(ans2.enqueued, true)
+  const exId2 = deliveredPayloads.at(-1).exchangeId
+  assert.equal(rt.autonomyView('b1').pending.some(p => p.id === prop2.id), false, 'delivered=true timeout must NOT restore pending')
+
+  // Simulate Stop discarding the queued follow-up in inbox -> settles to `stopped` and does NOT block a later scan!
+  emitInboxDiscarded({ agent: { id: 'b1' }, message: { id: 'm-disc-1', source: { exchangeId: exId2 } } })
+  assert.equal(rt.autonomyView('b1').recent.find(r => r.id === prop2.id)?.status, 'stopped')
+  const postStopScan = await rt.autonomyScan('b1')
+  assert.equal(postStopScan.pausedReason, null, 'discarded queued approval must not strand later idle scans')
+
+  // 4. Clean `/new-part` boundary stops reviving old handoff notes + newer rollover retires resolved handoff proposal!
+  rt.state.bots.b1.segments = [
+    { sessionId: 'b1-old', endedAt: nowRef.value - 30 * 60_000, note: '## Open threads\n- Legacy unfinished draft\n' },
+  ]
+  const handoffScan1 = await rt.autonomyScan('b1')
+  const handoffProp = handoffScan1.proposals.find(p => p.source === 'handoff')
+  assert.ok(handoffProp, 'expected handoff proposal before clean part')
+
+  // User starts a clean `/new-part` -> scan MUST NOT revive older pre-clean note AND approval MUST fail & retire old proposal!
+  rt.state.bots.b1.segments.push({ sessionId: 'b1-clean', endedAt: nowRef.value - 10 * 60_000, cleanPart: true })
+  await assert.rejects(() => rt.autonomyAnswer({ id: handoffProp.id, approve: true }), /resolved or cleared/)
+  const afterCleanScan = await rt.autonomyScan('b1')
+  assert.equal(afterCleanScan.proposals.some(p => p.source === 'handoff'), false, 'cleanPart boundary must stop scanning older notes')
+
+  // 5. Transactional autonomyUpdatePolicy rollback when rt.save() fails
+  const origSave = rt.save
+  rt.save = async () => { throw new Error('ELOCKLOST_test') }
+  try {
+    await assert.rejects(() => rt.autonomyUpdatePolicy({ defaultAutonomy: 'autonomous', maxUnpromptedPerDay: 9 }), /ELOCKLOST_test/)
+    assert.equal(rt.state.prefs.defaultAutonomy, undefined, 'failed rt.save must roll back state.prefs.defaultAutonomy')
+    assert.notEqual(rt.state.prefs.autonomyPolicy?.maxUnpromptedPerDay, 9, 'failed rt.save must roll back state.prefs.autonomyPolicy')
+  } finally {
+    rt.save = origSave
+  }
+
+  // 6. Durable restart reconciliation during QUIET HOURS: queued delivery is ADOPTED (no reopen/duplicate),
+  //    missing delivery reopens to Inbox immediately even during quiet hours!
+  const restartHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r4-restart-'))
+  t.after(() => rmSync(restartHome, { recursive: true, force: true, maxRetries: 5 }))
+  const quietNow = { value: new Date(2026, 11, 21, 14, 0).getTime() }
+  const h1 = startHost(t, {
+    home: restartHome,
+    nowRef: quietNow,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { quietHours: { enabled: true, start: '23:00', end: '08:00' } } },
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+      },
+    }),
+  })
+  await h1.rt.load()
+  delete h1.rt.config.autonomyDispatcher
+  const h1ExIds = []
+  h1.rt.deliver = async (opts) => { h1ExIds.push(opts.exchangeId); return opts.exchangeId }
+  writeBotMemory(restartHome, 'b1', '# Memory\n- TODO: Queued task A [id: q_a; added: 2026-12-20]\n- TODO: Lost task B [id: q_b; added: 2026-12-20]\n')
+  const rs1 = await h1.rt.autonomyScan('b1')
+  const propA = rs1.proposals.find(p => /Queued task A/.test(p.title))
+  const propB = rs1.proposals.find(p => /Lost task B/.test(p.title))
+  await h1.rt.autonomyAnswer({ id: propA.id, approve: true })
+  await h1.rt.autonomyAnswer({ id: propB.id, approve: true })
+  const [exA, exB] = h1ExIds
+  await h1.ctx.dispose()
+
+  // Restart during QUIET HOURS (23:30): exA is still `queued` in durable DSH inbox, exB is `not_found`!
+  quietNow.value = new Date(2026, 11, 21, 23, 30).getTime()
+  const h2 = startHost(t, { home: restartHome, nowRef: quietNow })
+  h2.rt.queryDeliveryStatus = async (_sid, q) => {
+    if (q.exchangeId === exA) return { status: 'queued' }
+    if (q.exchangeId === exB) return { status: 'not_found' }
+    return { status: 'not_found' }
+  }
+  await h2.rt.load()
+  const h2View = h2.rt.autonomyView('b1')
+  assert.equal(h2View.pending.some(p => p.id === propA.id), false, 'still-queued delivery MUST be adopted, never reopened to duplicate')
+  assert.equal(h2View.pending.some(p => p.id === propB.id), true, 'genuinely missing approval MUST reopen to Inbox immediately even during quiet hours')
+
+  // 7. Deleting a Bot purges all its rows from autonomy.sqlite & Inbox immediately!
+  h2.rt.purgeBotAutonomy('b1')
+  assert.equal(h2.rt.autonomyView('b1').pending.length, 0)
+  assert.equal(h2.rt.autonomyView('b1').recent.length, 0)
 })

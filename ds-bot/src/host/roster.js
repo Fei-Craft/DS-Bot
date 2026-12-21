@@ -2286,6 +2286,7 @@ export function install(rt) {
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
+        rt.purgeBotAutonomy?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
         // The shared capability list is the user's and keeps its items; only a
         // still-unapproved local MCP this Bot alone asked for leaves with it.

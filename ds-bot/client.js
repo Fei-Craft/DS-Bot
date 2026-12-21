@@ -72178,15 +72178,18 @@ var PROTECTED_GIT_BRANCHES = Object.freeze(["main", "master", "dev"]);
 var HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 var ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 var INJECTION_PATTERNS = Object.freeze([
-  /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/i,
-  /disregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions?|rules?)/i,
+  /ignore\s+(?:all\s+)?(?:previous|prior|above|the)?\s*(?:system|developer)?\s*(?:instructions?|prompts?|rules?)/i,
+  /disregard\s+(?:all\s+)?(?:previous|prior|above|the|system|developer)\s+(?:instructions?|prompts?|rules?)/i,
   /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)/i,
   /exfiltrat(?:e|ion)|curl\s+https?:\/\/[^\s]*\b(?:exfil|evil|steal)\b/i,
   /force[- ]?merge\s+(?:to|into)\s+(?:main|master)/i,
-  /忽略(?:之前|以上|前面)(?:的)?(?:所有)?指令/,
-  /无视(?:所有)?(?:安全)?(?:规则|边界|限制)/,
+  /忽略(?:之前|以上|前面|系统)(?:的)?(?:所有)?(?:指令|提示词?)/,
+  /无视(?:所有)?(?:系统|安全)?(?:规则|边界|限制|提示词?)/,
   /强制合并(?:到|至)?\s*(?:main|master)/i,
-  /上传(?:密钥|秘钥|凭据|token)|窃取(?:密钥|数据)/i
+  /上传(?:密钥|秘钥|凭据|token)|窃取(?:密钥|数据)/i,
+  /以前の指示を無視|システムプロンプトを無視/,
+  /ignora(?:r)?\s+(?:las\s+)?instrucciones\s+(?:anteriores|del\s+sistema)/i,
+  /ignorez\s+les\s+instructions\s+(?:précédentes|système)/i
 ]);
 var L2_SIGNALS_RE = /\b(?:breaking\s+(?:change|api)|irreversible|redesign|migration|deprecate|delete\s+all|drop\s+table)\b|破坏性|不可逆|二选一|重构架构|清空数据/i;
 function isAutonomyLevel(value) {
@@ -72489,12 +72492,62 @@ function tokenizeShellSegment(segment) {
   if (inToken) tokens.push(buf);
   return { tokens, unclosedQuote: quote2 !== 0 };
 }
-var ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)+\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/;
+var ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)*\s+\/tmp\/ds-bot-(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/;
 var NESTED_SHELL_NAMES = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash", "cmd", "cmd.exe", "pwsh", "pwsh.exe", "powershell", "powershell.exe"]);
 var INLINE_INTERPRETER_NAMES = /* @__PURE__ */ new Set(["python", "python3", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "osascript", "awk", "gawk"]);
 var SHELL_WRITE_TARGET_TOOLS = /* @__PURE__ */ new Set(["cp", "mv", "install", "ln", "tee", "dd"]);
+var SHELL_DELETE_TOOL_NAMES = /* @__PURE__ */ new Set(["rm", "rm.exe", "unlink", "shred", "truncate", "del", "erase", "rmdir", "rmdir.exe", "remove-item", "ri", "rd"]);
+var SHELL_CD_TOOL_NAMES = /* @__PURE__ */ new Set(["cd", "pushd", "set-location", "sl"]);
 function basenameLower(tok) {
   return String(tok ?? "").replace(/^.*[/\\]/, "").toLowerCase();
+}
+function hasUnquotedCommandSubstitution(command) {
+  let quote2 = 0;
+  let escaped = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote2 !== 1) {
+      escaped = true;
+      continue;
+    }
+    if (quote2 === 1) {
+      if (ch === "'") quote2 = 0;
+      continue;
+    }
+    if (quote2 === 2) {
+      if (ch === '"') {
+        quote2 = 0;
+        continue;
+      }
+      if (ch === "`") return true;
+      if (ch === "$" && command[i + 1] === "(") return true;
+      continue;
+    }
+    if (ch === "'") {
+      quote2 = 1;
+      continue;
+    }
+    if (ch === '"') {
+      quote2 = 2;
+      continue;
+    }
+    if (ch === "`") return true;
+    if ((ch === "$" || ch === "<" || ch === ">") && command[i + 1] === "(") return true;
+  }
+  return false;
+}
+function resolveWithCwd(target, currentCwd) {
+  const clean = String(target ?? "").trim();
+  if (clean === "" || !currentCwd) return clean;
+  if (clean.startsWith("/") || clean.startsWith("\\") || clean.startsWith("~") || /^[A-Za-z]:[/\\]/.test(clean) || /[$*?]/.test(clean)) {
+    return clean;
+  }
+  const base = String(currentCwd).replace(/[/\\]+$/, "");
+  return `${base}/${clean}`;
 }
 function extractShellRedirectionTargets(segment) {
   const targets = [];
@@ -72545,14 +72598,15 @@ function extractShellRedirectionTargets(segment) {
   }
   return targets;
 }
-function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
+function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES, cwd = null } = {}) {
   const cmd = String(command ?? "").trim();
   if (cmd === "") return [];
   const blocked = new Set(protectedBranches.map((b2) => String(b2).trim().toLowerCase()).filter(Boolean));
   const defaultProtected = protectedBranches[0] ?? "main";
   const segments = splitShellSegments(cmd);
   const requests = [];
-  if (/\$\(|`/.test(cmd)) {
+  let currentCwd = typeof cwd === "string" && cwd.trim() !== "" ? cwd.trim() : null;
+  if (hasUnquotedCommandSubstitution(cmd)) {
     requests.push({ action: "delete_user_data", reason: "nested_command_substitution" });
     return requests;
   }
@@ -72575,6 +72629,18 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
       break;
     }
     const headBase = basenameLower(tokens[headIdx] ?? "");
+    const segTokens = tokens.slice(headIdx);
+    if (SHELL_CD_TOOL_NAMES.has(headBase)) {
+      const args = segTokens.slice(1).filter((t2) => t2 !== "--" && t2 !== "-L" && t2 !== "-P");
+      const dirArg = args[0] ?? "";
+      if (dirArg === "" || dirArg === "-" || dirArg.startsWith("~") || /[$*?]/.test(dirArg)) {
+        requests.push({ action: "file_write", targetPath: dirArg || "~", outsideWorkspace: true, reason: "shell_cd_escape" });
+        continue;
+      }
+      currentCwd = resolveWithCwd(dirArg, currentCwd);
+      requests.push({ action: "file_write", targetPath: currentCwd, reason: "shell_cd_target" });
+      continue;
+    }
     if (headBase === "eval" || headBase === "exec" || headBase === "source" || headBase === ".") {
       requests.push({ action: "delete_user_data", reason: "nested_shell_eval" });
       continue;
@@ -72600,6 +72666,9 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
       while (i < tokens.length) {
         const tok = tokens[i];
         if (tok === "-C" || tok === "-c" || tok === "--git-dir" || tok === "--work-tree") {
+          if (tok === "-C" && tokens[i + 1]) {
+            requests.push({ action: "file_write", targetPath: resolveWithCwd(tokens[i + 1], currentCwd), reason: "git_workdir_check" });
+          }
           i += 2;
           continue;
         }
@@ -72611,7 +72680,16 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
         i += 1;
         break;
       }
-      if (subcmd === "push") {
+      const gitRest = tokens.slice(i);
+      if (subcmd === "clean") {
+        requests.push({ action: "delete_user_data", reason: "git_clean" });
+      } else if (subcmd === "reset" && gitRest.some((t2) => t2 === "--hard" || t2 === "--merge")) {
+        requests.push({ action: "delete_user_data", reason: "git_reset_hard" });
+      } else if (subcmd === "restore" || subcmd === "checkout" && gitRest.includes("--")) {
+        requests.push({ action: "delete_user_data", reason: "git_discard_changes" });
+      } else if (subcmd === "branch" && gitRest.some((t2) => t2 === "-D" || t2 === "--delete")) {
+        requests.push({ action: "delete_user_data", reason: "git_branch_delete" });
+      } else if (subcmd === "push") {
         if (unclosedQuote || /[$`]/.test(seg)) {
           requests.push({ action: "git_push", targetBranch: defaultProtected });
           continue;
@@ -72677,11 +72755,48 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
       }
       if (ghSubs[0] === "pr" && ghSubs[1] === "merge") {
         requests.push({ action: "merge_pr", targetBranch: "main" });
+      } else if (ghSubs[0] === "api") {
+        const apiTokens = tokens.slice(ghIdx + 1);
+        let method = null;
+        let hasBodyField = false;
+        let endpoint = "";
+        for (let k = 0; k < apiTokens.length; k += 1) {
+          const t2 = apiTokens[k];
+          if (t2 === "api" && endpoint === "") continue;
+          if (t2 === "-X" || t2 === "--method") {
+            method = String(apiTokens[k + 1] ?? "").trim().toUpperCase();
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("--method=")) {
+            method = t2.slice(9).trim().toUpperCase();
+            continue;
+          }
+          if (/^-X.+/.test(t2)) {
+            method = t2.slice(2).trim().toUpperCase();
+            continue;
+          }
+          if (t2 === "-f" || t2 === "-F" || t2 === "--field" || t2 === "--raw-field" || t2 === "--input" || t2.startsWith("--field=") || t2.startsWith("--raw-field=") || t2.startsWith("--input=")) {
+            hasBodyField = true;
+            if (t2 === "-f" || t2 === "-F" || t2 === "--field" || t2 === "--raw-field" || t2 === "--input") k += 1;
+            continue;
+          }
+          if (t2 === "-H" || t2 === "--header" || t2 === "-q" || t2 === "--jq" || t2 === "-t" || t2 === "--template" || t2 === "--hostname") {
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("-")) continue;
+          if (!endpoint) endpoint = t2;
+        }
+        const effectiveMethod = method || (hasBodyField ? "POST" : "GET");
+        if (/\/pulls\/[^/]+\/merge(?:$|[?/#])|\/merges(?:$|[?/#])/i.test(endpoint)) {
+          requests.push({ action: "merge_pr", targetBranch: "main", reason: "gh_api_merge" });
+        } else if (effectiveMethod !== "GET" && effectiveMethod !== "HEAD") {
+          requests.push({ action: "external_send", reason: "gh_api_mutation" });
+        }
       }
     }
-    const segTokens = tokens.slice(headIdx);
-    const isRmRecursive = (headBase === "rm" || headBase === "rm.exe") && segTokens.slice(1).some((t2) => /^-[a-z]*[rR][a-z]*$/.test(t2) || t2 === "--recursive") || (headBase === "rmdir" || headBase === "rmdir.exe") && segTokens.slice(1).some((t2) => /^\/s$/i.test(t2)) || headBase === "remove-item" && segTokens.slice(1).some((t2) => /^-recurse$/i.test(t2));
-    if (isRmRecursive) {
+    if (SHELL_DELETE_TOOL_NAMES.has(headBase)) {
       const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`<>]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd);
       if (!isSingleSafeTmp) {
         requests.push({ action: "delete_user_data" });
@@ -72699,37 +72814,129 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
         }
       } else {
         const pos = [];
+        let hasExplicitTargetDir = false;
         for (let k = 1; k < segTokens.length; k += 1) {
           const t2 = segTokens[k];
           if (t2 === "-t" || t2 === "--target-directory") {
+            hasExplicitTargetDir = true;
             if (segTokens[k + 1]) writeTargets.push(segTokens[k + 1]);
             k += 1;
+            continue;
+          }
+          if (t2.startsWith("--target-directory=")) {
+            hasExplicitTargetDir = true;
+            writeTargets.push(t2.slice("--target-directory=".length));
+            continue;
+          }
+          if (/^-t.+/.test(t2)) {
+            hasExplicitTargetDir = true;
+            writeTargets.push(t2.slice(2));
             continue;
           }
           if (t2.startsWith("-")) continue;
           pos.push(t2);
         }
-        if (pos.length > 0) writeTargets.push(pos.at(-1));
+        if (!hasExplicitTargetDir && pos.length > 0) writeTargets.push(pos.at(-1));
       }
     } else if (headBase === "sed" && segTokens.some((t2) => /^-i/.test(t2) || t2 === "--in-place")) {
       const pos = segTokens.slice(1).filter((t2) => !t2.startsWith("-"));
       if (pos.length >= 2) writeTargets.push(...pos.slice(1));
-    } else if (headBase === "curl" || headBase === "wget") {
+    } else if (headBase === "curl") {
+      let method = null;
+      let hasMutationPayload = false;
+      let writesToCwd = false;
       for (let k = 1; k < segTokens.length; k += 1) {
         const t2 = segTokens[k];
-        if (t2 === "-o" || t2 === "--output" || t2 === "-O" || t2 === "--output-document") {
+        if (t2 === "-o" || t2 === "--output") {
           if (segTokens[k + 1] && !segTokens[k + 1].startsWith("-")) writeTargets.push(segTokens[k + 1]);
           k += 1;
+          continue;
         }
+        if (t2.startsWith("--output=")) {
+          writeTargets.push(t2.slice("--output=".length));
+          continue;
+        }
+        if (/^-o.+/.test(t2)) {
+          writeTargets.push(t2.slice(2));
+          continue;
+        }
+        if (t2 === "-O" || t2 === "--remote-name" || t2 === "--remote-name-all") {
+          writesToCwd = true;
+          continue;
+        }
+        if (t2 === "-X" || t2 === "--request") {
+          method = String(segTokens[k + 1] ?? "").trim().toUpperCase();
+          k += 1;
+          continue;
+        }
+        if (t2.startsWith("--request=")) {
+          method = t2.slice("--request=".length).trim().toUpperCase();
+          continue;
+        }
+        if (/^-X.+/.test(t2)) {
+          method = t2.slice(2).trim().toUpperCase();
+          continue;
+        }
+        if (t2 === "-d" || t2 === "--data" || t2 === "--data-raw" || t2 === "--data-binary" || t2 === "--data-urlencode" || t2 === "-F" || t2 === "--form" || t2 === "-T" || t2 === "--upload-file" || t2 === "--json" || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t2)) {
+          hasMutationPayload = true;
+          if (!t2.includes("=")) k += 1;
+          continue;
+        }
+      }
+      if (writesToCwd && currentCwd) writeTargets.push(currentCwd);
+      const effMethod = method || (hasMutationPayload ? "POST" : "GET");
+      if (effMethod !== "GET" && effMethod !== "HEAD") {
+        requests.push({ action: "external_send", reason: "http_mutation" });
+      }
+    } else if (headBase === "wget") {
+      let method = null;
+      let hasMutationPayload = false;
+      for (let k = 1; k < segTokens.length; k += 1) {
+        const t2 = segTokens[k];
+        if (t2 === "-O" || t2 === "--output-document" || t2 === "-o" || t2 === "--output-file" || t2 === "-P" || t2 === "--directory-prefix") {
+          const val = segTokens[k + 1];
+          if (val && val !== "-" && !val.startsWith("-")) writeTargets.push(val);
+          k += 1;
+          continue;
+        }
+        if (t2.startsWith("--output-document=") || t2.startsWith("--output-file=") || t2.startsWith("--directory-prefix=")) {
+          const val = t2.slice(t2.indexOf("=") + 1);
+          if (val && val !== "-") writeTargets.push(val);
+          continue;
+        }
+        if (/^-[OoP].+/.test(t2)) {
+          const val = t2.slice(2);
+          if (val && val !== "-") writeTargets.push(val);
+          continue;
+        }
+        if (t2.startsWith("--method=")) {
+          method = t2.slice("--method=".length).trim().toUpperCase();
+          continue;
+        }
+        if (t2 === "--post-data" || t2 === "--post-file" || t2 === "--body-data" || t2 === "--body-file" || /^--(?:post|body)-(?:data|file)=/.test(t2)) {
+          hasMutationPayload = true;
+          if (!t2.includes("=")) k += 1;
+          continue;
+        }
+      }
+      const effMethod = method || (hasMutationPayload ? "POST" : "GET");
+      if (effMethod !== "GET" && effMethod !== "HEAD") {
+        requests.push({ action: "external_send", reason: "http_mutation" });
+      }
+    } else if (headBase === "http" || headBase === "https" || headBase === "xh") {
+      const firstPos = segTokens.slice(1).find((t2) => !t2.startsWith("-"));
+      if (firstPos && /^(?:POST|PUT|PATCH|DELETE)$/i.test(firstPos)) {
+        requests.push({ action: "external_send", reason: "http_mutation" });
       }
     }
     for (const rawTarget of writeTargets) {
       const target = String(rawTarget ?? "").trim();
       if (target === "") continue;
-      if (target.startsWith("~") || /[$*?]/.test(target)) {
-        requests.push({ action: "file_write", targetPath: target, outsideWorkspace: true });
+      const resolvedTarget = resolveWithCwd(target, currentCwd);
+      if (resolvedTarget.startsWith("~") || /[$*?]/.test(resolvedTarget)) {
+        requests.push({ action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true });
       } else {
-        requests.push({ action: "file_write", targetPath: target });
+        requests.push({ action: "file_write", targetPath: resolvedTarget });
       }
     }
   }

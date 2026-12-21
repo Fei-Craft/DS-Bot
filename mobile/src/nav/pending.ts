@@ -20,6 +20,7 @@ export interface PendingItem {
   surface?: string
   inboxOnly?: boolean
   summary: string
+  note?: string
 }
 
 export interface UnreadReply {
@@ -75,6 +76,7 @@ function fromInbox(team: TeamState, items: InboxItem[]): PendingItem[] {
         ...(item.surface !== undefined ? { surface: item.surface } : {}),
         ...(inboxOnly ? { inboxOnly: true } : {}),
         summary: inboxSummary(item, t, (id: string) => names.get(id)),
+        ...(typeof item.note === 'string' && item.note.trim() !== '' ? { note: item.note } : {}),
       }
     })
 }

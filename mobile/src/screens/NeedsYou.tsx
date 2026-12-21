@@ -379,10 +379,14 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
     case 'autonomy': {
       if (!row.ref) return fallback
       const refId = row.ref
+      const detailText = typeof row.note === 'string' && row.note.trim() !== '' && row.note.trim() !== row.summary.trim()
+        ? row.note.trim()
+        : null
       if (!canCallEndpoint('autonomy-answer', Platform.OS)) {
         return (
           <View style={styles.bodyStack}>
             <Text style={[styles.cardTitle, { color: p.ink }]}>{row.summary}</Text>
+            {detailText ? <Text style={[typeScale.small, { color: p.ink2, marginTop: 2 }]}>{detailText}</Text> : null}
             <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{t('Answer on the computer.')}</Text>
           </View>
         )
@@ -391,6 +395,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{row.summary}</Text>
+          {detailText ? <Text style={[typeScale.small, { color: p.ink2, marginTop: 2 }]}>{detailText}</Text> : null}
           <View style={styles.actionRow}>
             <Pressable
               accessibilityRole="button"

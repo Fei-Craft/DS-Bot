@@ -1352,6 +1352,8 @@ export interface HostRuntime {
   publishFeed: any
   /** @owner src/host/feed.js */
   publishLocalFeed: any
+  /** @owner src/host/autonomy.js */
+  purgeBotAutonomy: any
   /** @owner src/host/secrets.js */
   purgeGroupTombstones: any
   /** @owner src/host/secrets.js */
@@ -1392,6 +1394,8 @@ export interface HostRuntime {
   recallToolOutput: any
   /** @owner src/host/api/runs.js */
   reconcileApiRuns: any
+  /** @owner src/host/autonomy.js */
+  reconcileAutonomyStartup: any
   /** @owner src/host/capabilities.js */
   reconcileCapabilities: any
   /** @owner src/host/bot-tasks.js */

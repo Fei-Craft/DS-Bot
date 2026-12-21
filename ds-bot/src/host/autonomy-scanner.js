@@ -42,7 +42,7 @@ const SECTION_OPEN_THREADS_RE = /^##\s*(?:Open threads|未完成(?:事项)?|待�
 const BULLET_REMAINS_RE = /^[-*•]\s*(?:What remains|待处理|未完成|剩余(?:工作|事项)?)\s*[:：]\s*(.*)$/i
 const NONE_THREAD_RE = /^[-*•]?\s*(?:\(?\s*(?:none|nothing|n\/a)\s*\)?\.?|无|暂无|没有|已全部完成)[。.]?$/i
 const MAX_SCAN_DIR_ENTRIES = 120
-const MAX_SIGNAL_SUMMARY = 360
+const MAX_SIGNAL_SUMMARY = 300
 
 export function sha256Short(value, length = 16) {
   return createHash('sha256')
@@ -315,6 +315,7 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
           by: meta.by ?? null,
         },
         targetPaths: [],
+        untrusted: true,
       })
     }
   }
@@ -334,13 +335,25 @@ export async function scanBotHandoffThreads({
 }) {
   const segments = Array.isArray(bot?.segments) ? bot.segments : []
   let targetSeg = null
+  let hitCleanBoundary = false
+  let cleanMarkerKey = 'clean'
   for (let i = segments.length - 1; i >= 0; i -= 1) {
     const seg = segments[i]
-    if (!seg || typeof seg !== 'object' || seg.cleanPart === true) continue
+    if (!seg || typeof seg !== 'object') continue
+    // Clean `/new-part` boundary: STOP here so older pre-clean handoff notes are never revived.
+    if (seg.cleanPart === true) {
+      hitCleanBoundary = true
+      cleanMarkerKey = `clean:${seg.sessionId ?? i}:${Number.isFinite(seg.endedAt) ? Math.trunc(seg.endedAt) : 0}`
+      break
+    }
     if (seg.hasNote === true || typeof seg.note === 'string') {
       targetSeg = seg
       break
     }
+  }
+
+  if (hitCleanBoundary) {
+    return { signals: [], quarantined: [], mtimeKey: cleanMarkerKey, readable: true, authoritative: true, cleanBoundary: true }
   }
 
   let latestPart = targetSeg?.sessionId ?? null
@@ -350,14 +363,14 @@ export async function scanBotHandoffThreads({
   if (targetSeg && latestPart) {
     const endedAt = Number.isFinite(targetSeg.endedAt) ? targetSeg.endedAt : null
     if (endedAt !== null && nowMs - endedAt < idleThresholdMs) {
-      return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(endedAt)}`, readable: true }
+      return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(endedAt)}`, readable: true, authoritative: false }
     }
     if (typeof readSegmentNoteAsync === 'function') {
       try {
         const note = await readSegmentNoteAsync(targetSeg)
         if (typeof note === 'string') raw = note
       } catch {
-        return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
+        return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
       }
     } else if (typeof targetSeg.note === 'string') {
       raw = targetSeg.note
@@ -366,18 +379,18 @@ export async function scanBotHandoffThreads({
       const st = safeStat(mdPath)
       if (st?.isFile()) {
         if (endedAt === null && nowMs - st.mtimeMs < idleThresholdMs) {
-          return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true }
+          return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true, authoritative: false }
         }
-        try { raw = readFileSync(mdPath, 'utf8') } catch { return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false } }
+        try { raw = readFileSync(mdPath, 'utf8') } catch { return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false } }
       }
     }
-    if (raw.trim() === '') return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    if (raw.trim() === '') return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: false }
     mtimeKey = `seg:${latestPart}:${endedAt ?? 0}:${sha256Short(raw, 10)}`
   } else {
-    // Fallback for legacy / direct segment-notes file lookups
+    // Fallback for legacy / direct segment-notes file lookups (only when no cleanPart boundary occurred)
     const parts = Array.isArray(bot?.parts) && bot.parts.length > 0 ? bot.parts : [bot?.sessionId ?? bot?.id].filter(Boolean)
     latestPart = parts.at(-1)
-    if (!latestPart) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    if (!latestPart) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: false }
     const candidates = [
       join(home, 'segment-notes', segmentNoteFile(latestPart)),
       join(home, 'segment-notes', `${latestPart}.txt`),
@@ -388,14 +401,14 @@ export async function scanBotHandoffThreads({
       const s = safeStat(candidate)
       if (s?.isFile()) { foundPath = candidate; st = s; break }
     }
-    if (!foundPath || !st) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    if (!foundPath || !st) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: false }
     if (nowMs - st.mtimeMs < idleThresholdMs) {
-      return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true }
+      return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true, authoritative: false }
     }
     try {
       raw = readFileSync(foundPath, 'utf8')
     } catch {
-      return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
+      return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
     }
     mtimeKey = `${st.size}:${Math.trunc(st.mtimeMs)}`
   }
@@ -450,10 +463,11 @@ export async function scanBotHandoffThreads({
         partId: latestPart,
       },
       targetPaths: [],
+      untrusted: true,
     })
   }
 
-  return { signals, quarantined, mtimeKey, readable: true }
+  return { signals, quarantined, mtimeKey, readable: true, authoritative: true }
 }
 
 // Normalizes and filters signals from host-registered external sources (e.g. Watch,
@@ -519,7 +533,8 @@ export function filterExternalSignals(rawSignals = [], { botId }) {
         ? raw.provenance
         : { kind: String(raw.source ?? 'external'), ref: raw.ref ?? raw.id ?? null },
       targetPaths: Array.isArray(raw.targetPaths) ? raw.targetPaths.filter(p => typeof p === 'string' && p.trim() !== '') : [],
-      untrusted: raw.untrusted === true,
+      // All scanner-ingested signals are unconditionally treated as untrusted data.
+      untrusted: true,
     })
   }
 

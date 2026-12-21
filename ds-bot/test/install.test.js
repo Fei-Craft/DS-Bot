@@ -236,6 +236,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: inbox',
     'on tools/pre-execute',
     'on session/event',
+    'on agent/inbox/discarded',
     'on agent/error',
     'effect ds-bot: built-in autonomy',
     'on llm/stream',
