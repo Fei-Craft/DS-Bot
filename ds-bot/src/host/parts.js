@@ -797,9 +797,10 @@ export function install(rt) {
   const adoptedEngines = new Set()
   // Sessions DS Bot itself is condensing right now.
   const condensing = new Set()
-  // Bots whose claimed step input was just put back by a pre-step abort; the abort
-  // already restored it, so an idle STEER_CUT redrive must not wake it again.
-  const restoredPreStepAgents = new Set()
+  // Bots whose claimed step input was just put back by a pre-step abort; maps each
+  // Bot session id to the restored message ids so an idle STEER_CUT skips redrive
+  // only when no other waking message is queued, and never leaks or goes stale.
+  const restoredPreStepAgents = new Map()
   // AbortControllers for opportunistic idle compactions (`compactNow` / `condenseLocal`)
   // so arriving user input cancels maintenance immediately instead of sitting in `next-turn`
   // while `agent.status === 'idle'`.
@@ -2707,7 +2708,7 @@ export function install(rt) {
   // verbatim exchanges and tool activity. True when the part ended up below its target
   // line, false when it did not (it then moves on), undefined when a turn got in first.
   async function condense(agent, lines, { inTurn, signal, outcome }) {
-    if (localPart(agent.session)) return condenseLocal(agent, lines, signal)
+    if (localPart(agent.session)) return condenseLocal(agent, lines, { inTurn, signal })
     const engine = engineOf(agent)
     const before = tokensOf(agent.session)
     const sessionId = agent.session.id
@@ -2770,7 +2771,7 @@ export function install(rt) {
         const idleSignal = AbortSignal.any([idleAbort.signal, withDeadline(signal, NOTE_TIMEOUT_MS)])
         result = await engine.compactNow(agent, idleSignal)
       }
-      if (!inTurn && signal?.aborted) return undefined
+      if (!inTurn && (signal?.aborted || idleAbort?.signal.aborted)) return undefined
       if (result === null) return false
     } catch (error) {
       if (!inTurn && (signal?.aborted || idleAbort?.signal.aborted || error?.code === 'busy' || error?.code === 'cancelled')) return undefined
@@ -2800,12 +2801,12 @@ export function install(rt) {
   // and the part is checked again once it grew. A CLI that reports its size only with
   // its next turn leaves the part marked, and that check moves it on if it is still
   // past the line.
-  async function condenseLocal(agent, lines, signal) {
+  async function condenseLocal(agent, lines, { inTurn = false, signal } = {}) {
     const before = sizeOf(agent.session)
     const epochBefore = contextRuntime.epochOf(agent.id)
     const sessionId = agent.session.id
     let idleAbort
-    if (signal === undefined) {
+    if (!inTurn) {
       if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return undefined
       idleAbort = new AbortController()
       idleCompactions.set(sessionId, idleAbort)
@@ -2833,7 +2834,7 @@ export function install(rt) {
       }
       cliCompactions.set(agent.id, rt.localAgentContext?.(agent.id)?.compactions ?? 0)
     }
-    if (requested?.aborted || signal?.aborted) return undefined
+    if (requested?.aborted || signal?.aborted || idleAbort?.signal.aborted) return undefined
     if (result === 'unsupported') {
       partBase.set(agent.id, before ?? 0)
       return before !== undefined && before >= lines.hard ? false : undefined
@@ -5273,6 +5274,13 @@ export function install(rt) {
               }
             }
           }
+          if (flushed && job.unloaded !== true && job.kept !== true && !isStalledSwitchingEntry(agent.id)) {
+            if (job.cancelCause?.kind === 'user' || (job.cancelCause?.kind === 'hook' && job.cancelCause.reason === 'ds-bot/stopped')) {
+              rt.reconcileScheduler?.({ reason: 'part_switch_cancelled' })
+            } else {
+              rt.scanPendingDirectContinuations?.()
+            }
+          }
           return
         }
         release()
@@ -5617,10 +5625,14 @@ export function install(rt) {
     const carryBudget = !resetBudget && !isCleanupOnlySwitching(prev)
     const prevSince = carryBudget && Number.isFinite(prev?.since) ? prev.since : undefined
     const prevAttempts = carryBudget && Number.isInteger(prev?.attempts) && prev.attempts > 0 ? prev.attempts : undefined
+    const prevFreshId = typeof prev?.freshId === 'string' && prev.freshId !== '' && prev.freshId !== agent.id
+      ? prev.freshId
+      : undefined
     if (!carryBudget) switchFailures.delete(agent.id)
     job.switching = state.switching[agent.id] = {
       botId: job.botId,
       ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+      ...(prevFreshId !== undefined ? { freshId: prevFreshId } : {}),
       ...(job.contentBlocked ? { contentBlocked: true } : {}),
       ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
       since: resetBudget ? Date.now() : (prevSince ?? job.since),
@@ -6531,7 +6543,13 @@ export function install(rt) {
   // DSH claims this batch before pre-step and throws on abort without putting it back.
   async function restoreAbortedStep({ agent, messages }) {
     if (Array.isArray(messages) && messages.length > 0) {
-      if (agent?.id !== undefined) restoredPreStepAgents.add(agent.id)
+      if (agent?.id !== undefined && rt.isBotSession(agent.id)) {
+        const ids = restoredPreStepAgents.get(agent.id) ?? new Set()
+        for (const message of messages) {
+          if (message?.id !== undefined) ids.add(message.id)
+        }
+        restoredPreStepAgents.set(agent.id, ids)
+      }
       restore(agent, messages, (error, message) => {
         if (!unloaded(error)) rt.warn('ds-bot: restoring aborted step input %s on part %s failed: %s', message.id, agent.id, error)
       })
@@ -6668,6 +6686,7 @@ export function install(rt) {
     await rt.load()
     const { agent, signal } = payload
     if (signal?.aborted) return restoreAbortedStep(payload)
+    restoredPreStepAgents.delete(agent.id)
     const passThrough = async () => {
       try {
         return await next()
@@ -7641,6 +7660,7 @@ export function install(rt) {
   })
 
   ctx.on('agent/status', ({ agent, status }) => {
+    if (status !== 'idle') restoredPreStepAgents.delete(agent.id)
     if (status === 'idle') {
       inFlightRouteEpoch.delete(agent.id)
       rt.retireSettledTasksAfterIdle?.(agent.id)
@@ -7656,7 +7676,8 @@ export function install(rt) {
     if (status === 'idle' && rt.isBotSession(agent.id)) {
       releaseRescued(agent)
       const end = lastTurnEnd(agent)
-      const restoredPreStep = restoredPreStepAgents.delete(agent.id)
+      const restoredPreStepIds = restoredPreStepAgents.get(agent.id)
+      restoredPreStepAgents.delete(agent.id)
       releaseToolHistoryRecovery(agent, end)
       if (end?.data?.reason?.kind === 'error') {
         checking.get(agent.id)?.controller.abort()
@@ -7665,18 +7686,19 @@ export function install(rt) {
           .catch(error => rt.warn('ds-bot: waking queued input in %s after a failed turn failed: %s', agent.id, error))
       } else if (end?.data?.reason?.kind === 'aborted') {
         checking.get(agent.id)?.controller.abort()
-        if (!restoredPreStep && end.data.reason.reason?.kind === 'hook'
+        if (end.data.reason.reason?.kind === 'hook'
           && end.data.reason.reason.reason === STEER_CUT) {
           // A STEER_CUT abort is always meant to hand off to the steered/queued input;
-          // if its latched wake was missed, re-drive remaining inbox once the old driver settles
-          // (note: wake() sends waking items as next-turn turns, preferring progress over stranding),
-          // and fall through to preset/context checks if nothing remained to wake.
+          // skip redrive only when every pending wakeup was just restored by this
+          // pre-step abort, and never fall back to automatic preset/context switches.
           void Promise.resolve().then(() => {
             if (agent.status !== 'idle' || lastTurnEnd(agent) !== end) return
-            if (redriveInbox(agent)) return
-            return followPreset(agent).then(() => {
-              if (agent.status === 'idle') return checkContext(agent)
-            })
+            const pendingWakeups = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
+            if (restoredPreStepIds !== undefined
+              && pendingWakeups.every(item => item?.id !== undefined && restoredPreStepIds.has(item.id))) {
+              return
+            }
+            redriveInbox(agent)
           }).catch(error => rt.warn('ds-bot: waking queued input in %s after steer cut failed: %s', agent.id, error))
         }
       } else {
@@ -9860,6 +9882,7 @@ export function install(rt) {
     clearTimeout(engineWakes.get(sessionId))
     engineWakes.delete(sessionId)
     autoSwitchChains.delete(sessionId)
+    restoredPreStepAgents.delete(sessionId)
     switchFailures.delete(sessionId)
     if (Object.values(state.partSwitchOrphans ?? {}).includes(sessionId)) {
       void retirePartSwitchOrphans(sessionId).catch(error => rt.warn('ds-bot: orphan cleanup for part %s failed: %s', sessionId, error))

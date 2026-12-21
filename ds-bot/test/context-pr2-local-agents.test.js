@@ -12,6 +12,7 @@ import { format } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { LlmError } from '@deepseek-ai/dsh-llm'
+import { STEER_CUT } from '../src/host/constants.js'
 import { buildReplayPack } from '../src/host/context-pack.js'
 import { isClockSource, isContextOnlyMessage, isContextOnlySource } from '../src/host/context-messages.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -692,6 +693,153 @@ for (const phase of ['steward', 'compact', 'model compact', 'note', 'native note
     assert.deepEqual(parts.followed, [])
   })
 }
+
+test('local CLI idle compaction registers idleCompactions and aborts when new user input arrives (#3385)', { timeout: 2000 }, async () => {
+  const call = blockedCall()
+  const parts = makePartsHarness({ decision: 'compact' })
+  parts.rt.localAgentCompact = (_id, signal) => call.run(signal)
+  parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+  const signal = await call.started
+  assert.equal(parts.rt.isCompactingPart('s1'), true)
+  parts.ctx.emit('agent/inbox/inserted', { agent: parts.agent, message: user('u-new', 'new prompt') })
+  assert.equal(signal.aborted, true)
+  assert.equal(parts.rt.cancelIdleCompaction('s1'), false, 'already aborted by arriving input')
+  await setImmediate()
+  assert.equal(parts.rt.isCheckingContext('s1'), false)
+  assert.equal(parts.rt.isSwitchingPart('s1'), false)
+  assert.equal(parts.bot.sessionId, 's1')
+  assert.deepEqual(parts.notes, [])
+  assert.deepEqual(parts.warnings, [])
+})
+
+test('model-side idle condense returning null after idleAbort does not fall through to a switch (#3385)', { timeout: 2000 }, async () => {
+  const started = Promise.withResolvers()
+  const services = {
+    tokenMeter: { measure: () => ({ totalTokens: 190_000 }) },
+    compaction: {
+      compactNow: async (_agent, signal) => {
+        started.resolve(signal)
+        await new Promise((resolve) => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener('abort', resolve, { once: true })
+        })
+        return null
+      },
+      compactIfNeeded() {},
+      summarize() {},
+    },
+  }
+  const parts = makePartsHarness({ local: false, services })
+  parts.rt.assembleLlm = async () => ({ finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: '{"action":"compact","reason":"test"}' }] })
+  parts.ctx.emit('agent/created', { agent: parts.agent })
+  parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+  const signal = await started.promise
+  parts.ctx.emit('agent/inbox/inserted', { agent: parts.agent, message: user('u-new', 'interrupt') })
+  assert.equal(signal.aborted, true)
+  await setImmediate()
+  assert.equal(parts.rt.isCheckingContext('s1'), false)
+  assert.equal(parts.rt.isSwitchingPart('s1'), false)
+  assert.equal(parts.bot.sessionId, 's1')
+  assert.deepEqual(parts.notes, [])
+  assert.deepEqual(parts.warnings, [])
+})
+
+test('STEER_CUT abort with empty inbox and mismatched agentPreset does not trigger followPreset switch (#3385)', async () => {
+  const parts = makePartsHarness({
+    local: false,
+    lastEnd: { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: STEER_CUT } } } },
+  })
+  let presetChecks = 0
+  parts.bot.agentPreset = 'research'
+  parts.rt.botPresetOf = async () => { presetChecks += 1; return { id: 'research', usable: true } }
+  parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(presetChecks, 0)
+  assert.equal(parts.rt.isSwitchingPart('s1'), false)
+  assert.equal(parts.bot.sessionId, 's1')
+  assert.deepEqual(parts.rt.state.switching, {})
+})
+
+function attachInboxSendSpy(agent) {
+  const sends = []
+  agent.inbox.remove = (msg) => {
+    for (const lane of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
+      const idx = lane.indexOf(msg)
+      if (idx !== -1) lane.splice(idx, 1)
+    }
+  }
+  agent.send = (msg, target, wake) => {
+    sends.push({ msg, target, wake })
+    const lane = target === 'next-step' ? agent.inbox.nextStep : agent.inbox.nextTurn
+    lane.push(msg)
+  }
+  return sends
+}
+
+test('restoredPreStepAgents ignores non-Bot sessions and clears on next step or status transitions (#3385)', async () => {
+  const steerCutEnd = { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: STEER_CUT } } } }
+
+  // 1. Non-Bot session pre-step abort must not record into restoredPreStepAgents.
+  {
+    const parts = makePartsHarness({ local: false, lastEnd: steerCutEnd })
+    const sends = attachInboxSendSpy(parts.agent)
+    let isBot = false
+    parts.rt.isBotSession = id => isBot && ['s1', 's2'].includes(id)
+    const preStep = parts.ctx.listeners.get('agent/pre-step')[0]
+    const msg = user('m-classic', 'classic abort')
+    await preStep({ agent: parts.agent, step: 1, messages: [msg], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
+    isBot = true
+    parts.agent.inbox.nextTurn.splice(0, parts.agent.inbox.nextTurn.length, msg)
+    parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+    await setImmediate()
+    assert.equal(sends.length, 1)
+    assert.equal(sends[0].msg.id, 'm-classic')
+  }
+
+  // 2. Bot pre-step abort followed by next turn (either non-aborted pre-step or running status) clears stale ids.
+  for (const transition of ['pre-step', 'running']) {
+    const parts = makePartsHarness({ local: false, lastEnd: steerCutEnd })
+    const sends = attachInboxSendSpy(parts.agent)
+    const preStep = parts.ctx.listeners.get('agent/pre-step')[0]
+    const msg = user('m-pre', 'steered')
+    await preStep({ agent: parts.agent, step: 1, messages: [msg], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
+    if (transition === 'pre-step') {
+      await preStep({ agent: parts.agent, step: 1, messages: [], signal: AbortSignal.timeout(1000) }, () => ({ kind: 'enter', messages: [] }))
+    } else {
+      parts.ctx.emit('agent/status', { agent: parts.agent, status: 'running' })
+    }
+    parts.agent.inbox.nextTurn.splice(0, parts.agent.inbox.nextTurn.length, msg)
+    parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+    await setImmediate()
+    assert.equal(sends.length, 1, `stale marker cleared on ${transition}`)
+    assert.equal(sends[0].msg.id, 'm-pre')
+  }
+
+  // 3. Same-turn pre-step abort skips redrive when only restored ids remain, but wakes if another message is queued.
+  {
+    const skipped = makePartsHarness({ local: false, lastEnd: steerCutEnd })
+    const skippedSends = attachInboxSendSpy(skipped.agent)
+    const preStep = skipped.ctx.listeners.get('agent/pre-step')[0]
+    const restored = user('m-restored', 'restored only')
+    await preStep({ agent: skipped.agent, step: 1, messages: [restored], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
+    skipped.agent.inbox.nextTurn.splice(0, skipped.agent.inbox.nextTurn.length, restored)
+    skipped.ctx.emit('agent/status', { agent: skipped.agent, status: 'idle' })
+    await setImmediate()
+    assert.equal(skippedSends.length, 0)
+
+    const woken = makePartsHarness({ local: false, lastEnd: steerCutEnd })
+    const wokenSends = attachInboxSendSpy(woken.agent)
+    const wokenPreStep = woken.ctx.listeners.get('agent/pre-step')[0]
+    const first = user('m-restored', 'restored')
+    const extra = user('m-extra', 'new wakeup')
+    await wokenPreStep({ agent: woken.agent, step: 1, messages: [first], signal: AbortSignal.abort() }, () => assert.fail('aborted'))
+    woken.agent.inbox.nextTurn.splice(0, woken.agent.inbox.nextTurn.length, first, extra)
+    woken.ctx.emit('agent/status', { agent: woken.agent, status: 'idle' })
+    await setImmediate()
+    assert.deepEqual(wokenSends.map(entry => entry.msg.id).sort(), ['m-extra', 'm-restored'])
+  }
+})
 
 test('Stop before commit archives the unused fresh session and keeps claimed and queued input on the old part', async () => {
   const parts = makePartsHarness()

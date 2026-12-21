@@ -863,23 +863,37 @@ for (const continuation of [false, true]) {
       return save(...args)
     }
     const move = holdPartCreation(rt, t)
+    // Capture the real coordination send in the pre-switch TOCTOU window (before
+    // #3770's isSwitchingPart gate blocks fresh dispatch) so the claimed delivery
+    // genuinely joins the idle switch at agent/pre-step.
+    const origSend = agent.send.bind(agent)
+    let deferredSend
+    agent.send = (...sendArgs) => {
+      if (deferredSend === undefined) {
+        deferredSend = () => origSend(...sendArgs)
+        return
+      }
+      return origSend(...sendArgs)
+    }
+    const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', sessionId: agent.id, ...(continuation ? { status: 'waiting' } : {}) })
+    if (continuation) {
+      assert.equal((await rt.sendDirectContinuation({
+        sessionId: agent.id, workId: work.workId,
+        coordWaitTarget: 'question:join-switch',
+        content: [{ type: 'text', text: 'Continue the build' }],
+        source: { kind: REPLY_KIND },
+      })).sent, true)
+    } else {
+      rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'Inspect the build', payload: { role: 'request', text: 'Inspect the build' }, wake: true })
+      await rt.kickScheduler({ workId: work.workId, throwOnError: true })
+    }
+    assert.ok(deferredSend !== undefined, 'captured coordination send before switch registered')
     const switching = rt.recoverNewPart('m1', agent.id, { manual: true, clean: true }).catch(error => error)
     try {
       await Promise.race([registered.promise, switching.then(error => assert.fail(String(error)))])
-      const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', sessionId: agent.id, ...(continuation ? { status: 'waiting' } : {}) })
       const job = [...rt.switchJobs()][0]
       assert.equal(job.preStep, false)
-      if (continuation) {
-        assert.equal((await rt.sendDirectContinuation({
-          sessionId: agent.id, workId: work.workId,
-          coordWaitTarget: 'question:join-switch',
-          content: [{ type: 'text', text: 'Continue the build' }],
-          source: { kind: REPLY_KIND },
-        })).sent, true)
-      } else {
-        rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'Inspect the build', payload: { role: 'request', text: 'Inspect the build' }, wake: true })
-        await rt.kickScheduler({ workId: work.workId, throwOnError: true })
-      }
+      deferredSend()
       assert.equal(await waitFor(() => job.turn === 1), true)
       await agent.whenIdle()
       releaseSave.resolve()
@@ -894,6 +908,7 @@ for (const continuation of [false, true]) {
       assert.equal(rt.hasActiveWorkClaim(work.workId), false)
       assert.equal(calls.filter(call => call.kind === 'turn').length, 0)
     } finally {
+      agent.send = origSend
       rt.cancelPartSwitch(agent.id)
       releaseSave.resolve()
       move.release()
@@ -1100,18 +1115,30 @@ test('real DSH R7 a late switch cancellation leaves the new coordination claim a
     assert.equal(await rt.stopChat('m1'), true)
     move.release()
     await flush.entered
-    assert.equal((await rt.sendDirectContinuation({
+    // Under #3770, direct continuation is held while the cancelling switch still owns
+    // the session, then pumped automatically once cancellation cleanup completes.
+    assert.deepEqual(await rt.sendDirectContinuation({
       workId: work.workId, sessionId: agent.id, coordWaitTarget: 'question:new-work',
       content: [{ type: 'text', text: 'Continue the new work' }], source: { kind: REPLY_KIND },
-    })).sent, true)
-    assert.equal(await waitFor(() => calls.some(call => call.kind === 'turn'), 1_000), true)
-    const turn = rt.live.get(agent.id)
-    assert.equal(turn?.info?.coordWorkId, work.workId)
-    assert.equal(rt.hasActiveWorkClaim(work.workId, turn.info.coordClaimToken), true)
+    }), { sent: false, held: true, status: 'part_switching' })
+    const events = []
+    const notify = rt.notifyTurnLifecycle
+    rt.notifyTurnLifecycle = event => { events.push(event); return notify(event) }
     flush.release()
     assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
-    assert.equal(rt.hasActiveWorkClaim(work.workId, turn.info.coordClaimToken), true)
+    assert.equal(await waitFor(() => calls.some(call => call.kind === 'turn'), 2_000), true)
+    const activeSid = rt.chatOf('m1')
+    const turn = rt.live.get(activeSid)
+    const claimToken = turn?.info?.coordClaimToken
+    assert.equal(turn?.info?.coordWorkId, work.workId)
+    assert.equal(rt.hasActiveWorkClaim(work.workId, claimToken), true)
     assert.equal(rt.coordDb.getWork(work.workId)?.status, 'running')
+    assert.deepEqual(events.filter(event => event.type === 'turn/aborted' && event.info?.coordWorkId === work.workId), [])
+    assert.equal(await rt.stopChat('m1'), true, 'new work remains active and stoppable after old switch cleanup')
+    assert.equal(await waitFor(() => rt.coordDb.getWork(work.workId)?.status === 'stopped'), true)
+    assert.equal(rt.hasActiveWorkClaim(work.workId, claimToken), false)
+    assert.deepEqual(events.filter(event => event.type === 'turn/aborted' && event.info?.coordWorkId === work.workId).map(event => event.cancelCause), ['user'])
+    rt.notifyTurnLifecycle = notify
   } finally {
     answer.resolve()
     move.release()
