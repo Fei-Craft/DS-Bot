@@ -1045,7 +1045,7 @@ export class AccountManager {
     let cmdArgs = args
     if (run.adapter.loginFlow.pty === true && typeof run.ptyPython === 'string' && run.ptyPython !== '') {
       cmd = run.ptyPython
-      cmdArgs = ['-c', POSIX_PTY_BRIDGE, executable, ...args]
+      cmdArgs = ['-I', '-c', POSIX_PTY_BRIDGE, executable, ...args]
       run.usesPty = true
     }
     let child

@@ -1006,6 +1006,7 @@ export function install(rt) {
   const notifyStoreSync = () => {
     rt.refreshCoordDb?.()
     rt.onStoreSync?.()
+    rt.onLocalAgentsStoreSync?.()
     rt.syncDeepseekTools?.()
     rt.onApiStoreSync?.()
     void rt.onPluginsStoreSync?.()

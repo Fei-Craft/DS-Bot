@@ -2290,6 +2290,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.engine.forget?.(sessionId)
           live.engineSession = undefined
           live.started = false
+          live.dispatched = false
           live.forkFallbackRetry = true
           live.applyForkFallback = true
           live.contextDirty = false
@@ -2591,7 +2592,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (typeof this.deps.resolveQuotaRoute !== 'function') return undefined
     for (;;) {
       signal?.throwIfAborted()
-      if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !this.isRouteParked(requestedRoute)) {
+      const waitPrimaryGateFirst = !ephemeral || this.deps.isConfigGated?.(requestedRoute) === true
+      if (waitPrimaryGateFirst
+        && requestedRoute !== undefined
+        && !exclude.has(requestedRoute)
+        && this.hasRouteGate(requestedRoute)
+        && !this.isRouteParked(requestedRoute)) {
         await this.waitAnyGate([requestedRoute], signal)
         continue
       }
@@ -3871,6 +3877,21 @@ export class LocalAgentAdapter extends LlmAdapter {
             if (turnId !== undefined) live.turnTag = turnId
             if (hadFlushed || hadForkMeta) {
               this.persistLiveRecord(live)
+            }
+          } else if (live.spec.kind === 'claude') {
+            if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
+            live.dispatched = true
+            // Do not clear forkFallbackContext while a `--fork-session` attempt
+            // is still awaiting confirmation (it may reject `--fork-session`
+            // after stdin write and need the fallback for its fresh retry).
+            if (live.forkFrom !== true && live.engineSession?.dead !== true) {
+              const hadForkMeta = live.forkedRoute === true || live.applyForkFallback === true || live.forkFallbackContext !== undefined
+              if (hadForkMeta) {
+                live.forkedRoute = false
+                live.applyForkFallback = false
+                live.forkFallbackContext = undefined
+                this.persistLiveRecord(live)
+              }
             }
           }
         })
@@ -5298,6 +5319,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (mcpError?.[MCP_ROUTE_CLOSED] === true) checkPreOpen()
       throw mcpError
     }
+    const abortSignal = signal?.aborted ? signal : (options.signal?.aborted ? options.signal : undefined)
+    if (abortSignal !== undefined) {
+      if (!live.dead && live.engineSession === undefined && live.openPromise === undefined && (live.openAttempts?.size ?? 0) === 0) live.scheduleIdle?.()
+      abortSignal.throwIfAborted()
+    }
     checkPreOpen()
     if (mcp !== undefined && !hadMcpBefore && live.claimedMcpMeta === undefined && live.mcp === mcp) {
       live.unattachedFreshMcp = mcp
@@ -5468,6 +5494,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.recordDiscoveredModels(live.route, discovered, { cwd: live.cwd, liveModel: live.engineSession.liveModel })
         }
         live.started = true
+        live.dispatched = false
         const session = this.startEventPump(live)
         if (live.spec.kind === 'claude' && instructions !== undefined) live.promptHash = promptHash
         else if (live.spec.kind === 'codex' && (freshCli || resumeDropped) && instructions !== undefined) live.promptHash = promptHash
@@ -5487,7 +5514,10 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.cliSessionId = id
             live.forkFrom = false
             live.forkedRoute = false
-            if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+            if (live.dispatched === true || live.applyForkFallback !== true) {
+              live.applyForkFallback = false
+              live.forkFallbackContext = undefined
+            }
             this.persistLiveRecord(live, { cliSessionId: id, cwd, model: options.model })
           })
         }
@@ -5902,11 +5932,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.deps.boundRouteFor?.(sid) !== boundRoute
       || this.deps.boundModelFor?.(sid) !== boundModel
     )
-    if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !this.isRouteParked(requestedRoute)) {
+    const shouldPreWaitRequestedGate = requestedRoute !== undefined
+      && !tried.has(requestedRoute)
+      && this.hasRouteGate(requestedRoute)
+      && !this.isRouteParked(requestedRoute)
+      && (this.deps.isConfigGated?.(requestedRoute) === true || typeof this.deps.resolveQuotaRoute !== 'function')
+    if (shouldPreWaitRequestedGate) {
       await this.waitAnyGate([requestedRoute], signal)
       signal?.throwIfAborted()
       if (reboundChanged()) {
-        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+        return await this.ask(sessionId, { system, prompt, promptForRoute, signal, kind, retryCliFlags })
       }
     }
     const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
@@ -5925,12 +5960,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         })
       } catch (resolveErr) {
         if (!signal?.aborted && reboundChanged()) {
-          return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+          return await this.ask(sessionId, { system, prompt, promptForRoute, signal, kind, retryCliFlags })
         }
         throw resolveErr
       }
       if (reboundChanged()) {
-        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+        return await this.ask(sessionId, { system, prompt, promptForRoute, signal, kind, retryCliFlags })
       }
       if (resolution?.route) route = resolution.route
     }
@@ -5973,7 +6008,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       const gates = []
       if (route !== undefined && this.hasRouteGate(route)) gates.push(route)
-      if (bCheck !== undefined && bCheck !== route && this.hasRouteGate(bCheck)) gates.push(bCheck)
+      const waitBoundGate = bCheck !== undefined
+        && bCheck !== route
+        && this.hasRouteGate(bCheck)
+        && (named === undefined || this.deps.isConfigGated?.(bCheck) === true)
+      if (waitBoundGate) gates.push(bCheck)
       const closing = route === undefined ? undefined : this.closingRoutes.get(route)
       if (gates.length === 0 && closing === undefined) break
       if (gates.length > 0) await this.waitAnyGate(gates, signal)
@@ -6087,6 +6126,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             )
             throw policyError
           }
+          const boundGateBlocks = this.hasRouteGate(boundNow) && (named === undefined || this.deps.isConfigGated?.(boundNow) === true)
           if (invalidatedNow
             || configChangedNow
             || specNow === undefined
@@ -6094,7 +6134,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             || specNow.autoFailover === false
             || boundSpecNow.autoFailover === false
             || this.hasRouteGate(route)
-            || this.hasRouteGate(boundNow)) {
+            || boundGateBlocks) {
             const nextTried = new Set(tried)
             if (specNow === undefined || specNow.enabled === false || specNow.autoFailover === false) nextTried.add(route)
             policyReroute = nextTried

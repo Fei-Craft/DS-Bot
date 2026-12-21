@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { install } from '../src/host/local-agents/index.js'
-import { defaultProfileDir, engineOf, validateGlobalConfig, validateProfile } from '../src/host/local-agents/engines.js'
+import { defaultProfileDir, engineOf, validateGlobalConfig, validateProfile, validateProfileEnv } from '../src/host/local-agents/engines.js'
 import { QuotaFailoverPool } from '../src/host/local-agents/failover.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
@@ -361,7 +361,13 @@ test('autoFailover: false enforces bidirectional opt-out and manual order govern
 test('team endpoints local-agents and local-agent-global-update do not expose computer-only paths or identity metadata', async (t) => {
   const { rt } = makeHost(t)
   await rt.localAgentsEndpoint('local-agents', {})
-  await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const addedLocal = await rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    name: 'Work',
+    env: { HTTP_PROXY: 'http://user:secret@proxy.local:8080' },
+  })
+  assert.equal(addedLocal.env.HTTP_PROXY, 'http://user:secret@proxy.local:8080')
+  assert.equal(typeof addedLocal.configDir, 'string')
   // Load rich computer-only view first so any caches are warm.
   await rt.localAgentsEndpoint('local-agent-accounts', {})
 
@@ -375,6 +381,52 @@ test('team endpoints local-agents and local-agent-global-update do not expose co
     assert.equal('accountLabel' in row, false)
     assert.equal('plan' in row, false)
   }
+
+  // Paired remote devices calling TEAM_ENDPOINTS must never receive plaintext profile env or local config directories.
+  const remoteList = await rt.localAgentsEndpoint('local-agents', {}, { remote: true })
+  assert.equal(remoteList.profiles.length, 1)
+  assert.equal('env' in remoteList.profiles[0], false)
+  assert.equal('configDir' in remoteList.profiles[0], false)
+  assert.equal('customConfigDir' in remoteList.profiles[0], false)
+  assert.equal(remoteList.profiles[0].envCount, 1)
+
+  const remoteRefreshed = await rt.localAgentsEndpoint('local-agent-refresh', {}, { remote: true })
+  assert.equal('env' in remoteRefreshed.profiles[0], false)
+  assert.equal('configDir' in remoteRefreshed.profiles[0], false)
+  assert.equal('customConfigDir' in remoteRefreshed.profiles[0], false)
+  assert.equal(remoteRefreshed.profiles[0].envCount, 1)
+
+  const remoteAdded = await rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    name: 'Personal',
+    env: { CUSTOM_SECRET_TOKEN: 's3cr3t' },
+  }, { remote: true })
+  assert.equal('env' in remoteAdded, false)
+  assert.equal('configDir' in remoteAdded, false)
+  assert.equal('customConfigDir' in remoteAdded, false)
+  assert.equal(remoteAdded.envCount, 1)
+
+  const remoteUpdated = await rt.localAgentsEndpoint('local-agent-profile-update', {
+    route: remoteAdded.route,
+    name: 'Personal Renamed',
+  }, { remote: true })
+  assert.equal('env' in remoteUpdated, false)
+  assert.equal('configDir' in remoteUpdated, false)
+  assert.equal('customConfigDir' in remoteUpdated, false)
+  assert.equal(remoteUpdated.envCount, 1)
+
+  const remoteReordered = await rt.localAgentsEndpoint('local-agent-profile-reorder', {
+    baseRoute: 'local-codex-cli',
+    id: remoteAdded.id,
+    delta: -1,
+  }, { remote: true })
+  for (const row of remoteReordered) {
+    assert.equal('env' in row, false)
+    assert.equal('configDir' in row, false)
+    assert.equal('customConfigDir' in row, false)
+    assert.equal(row.envCount, 1)
+  }
+
   const updated = await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', name: 'Desk' })
   assert.deepEqual(Object.keys(updated).sort(), ['alias', 'autoFailover', 'displayName', 'enabled', 'route'])
 })
@@ -6844,7 +6896,7 @@ test('empty write lease is rejected and lock loss via onStoreSync cancels active
   const started = await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
   assert.ok(started.state === 'starting' || started.state === 'waiting')
   currentLease = undefined
-  rt.onStoreSync?.()
+  rt.onLocalAgentsStoreSync?.()
   for (let i = 0; i < 40; i += 1) {
     const st = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
     if (st.state === 'cancelled') break
@@ -9106,4 +9158,129 @@ test('real CodexEngine falls back from missing thread/resume to thread/start wit
     return null
   })()
   assert.equal(err?.code, 'LOCAL_AGENT_SESSION_LOST', 'established session with missing thread must still escalate to LOCAL_AGENT_SESSION_LOST')
+})
+
+test('profile env rejects Python/shell/runtime injection vars and POSIX PTY bridge spawns Python with -I (Dual-Review P1-1)', async (t) => {
+  for (const key of ['PYTHONPATH', 'pythonpath', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONUSERBASE', 'NODE_PATH', 'BASH_ENV', 'ENV', 'CDPATH', 'ZDOTDIR', 'PERL5OPT', 'RUBYOPT']) {
+    assert.throws(
+      () => validateProfileEnv({ [key]: '/tmp/evil' }),
+      /cannot be overridden in a profile/,
+      `${key} must be rejected by validateProfileEnv`,
+    )
+  }
+
+  if (process.platform === 'win32') return
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  let spawnedCmd = null
+  let spawnedArgs = null
+  const manager = new AccountManager({
+    home: mkdtempSync(join(tmpdir(), 'dsb-pty-iso-')),
+    findExecutable: cmd => (cmd === 'devin' ? '/fake/bin/devin' : (cmd === 'python3' ? '/usr/bin/python3' : undefined)),
+    executableForBase: baseRoute => (baseRoute === 'local-devin-cli' ? '/fake/bin/devin' : undefined),
+    specForRoute: () => ({ id: 'devin-cli', route: 'local-devin-cli', name: 'Devin CLI', command: 'devin', env: {} }),
+    spawnCommand: (cmd, args) => {
+      spawnedCmd = cmd
+      spawnedArgs = args
+      const child = Object.assign(new EventEmitter(), {
+        pid: 999999,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill() {},
+      })
+      queueMicrotask(() => {
+        child.emit('exit', 0, null)
+        child.emit('close', 0, null)
+      })
+      return child
+    },
+    probeSignIn: async () => true,
+    gateRoute: () => () => {},
+    closeRoute: async () => {},
+    clearRouteSessions: async () => {},
+    onAuthChanged: () => {},
+  })
+  t.after(async () => { await manager.dispose() })
+  await manager.beginLogin('local-devin-cli')
+  assert.equal(spawnedCmd, '/usr/bin/python3')
+  assert.equal(spawnedArgs?.[0], '-I', 'POSIX PTY bridge must launch python3 in isolated mode (-I)')
+  assert.equal(spawnedArgs?.[1], '-c')
+})
+
+test('external state adoption refreshes catalog when global alias or profile name changes without dropping CLI sessions (Dual-Review P2-1)', async (t) => {
+  const { rt } = makeHost(t)
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+
+  rt.state.localAgents.sessions['s-alias'] = { route: 'local-codex-cli', cliSessionId: 'cli-global-1', cwd: '/tmp' }
+  rt.state.localAgents.sessions['s-prof'] = { route: work.route, cliSessionId: 'cli-work-1', cwd: '/tmp' }
+
+  const adoptListeners = []
+  let catalogCalls = 0
+  // Wire adoption hook via a fresh host that captures onAdopted and catalog calls.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-adopt-rename-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const r of routes) registered.add(r)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const r of next) registered.add(r) },
+      })
+    },
+  })
+  const state = {
+    bots: {},
+    rooms: {},
+    agents: {},
+    localAgents: {
+      globals: {},
+      profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }],
+      custom: [],
+      sessions: {
+        's-global': { route: 'local-codex-cli', cliSessionId: 'cli-g-1', cwd: '/tmp' },
+        's-profile': { route: 'local-codex-cli@work', cliSessionId: 'cli-w-1', cwd: '/tmp' },
+      },
+      windows: {},
+      retiredProfiles: [],
+    },
+  }
+  const rt2 = {
+    ctx,
+    home,
+    state,
+    load: async () => state,
+    save: async () => {},
+    warn: () => {},
+    catalog: async () => { catalogCalls += 1 },
+    onAdopted: (fn) => { adoptListeners.push(fn); return () => {} },
+  }
+  install(rt2, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt2.localAgentsEndpoint('local-agents', {})
+  catalogCalls = 0
+
+  // 1) Adopt global alias rename -> catalog({ fresh: true }) runs, CLI session stays intact.
+  state.localAgents.globals['local-codex-cli'] = { name: 'Studio' }
+  for (const fn of adoptListeners) fn()
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(catalogCalls, 1, 'adopting global alias rename must refresh catalog')
+  assert.equal(state.localAgents.sessions['s-global']?.cliSessionId, 'cli-g-1', 'alias rename must not drop CLI session')
+
+  // 2) Adopt profile name rename -> catalog({ fresh: true }) runs, CLI session stays intact.
+  state.localAgents.profiles[0] = { id: 'work', baseRoute: 'local-codex-cli', name: 'Work Renamed' }
+  for (const fn of adoptListeners) fn()
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(catalogCalls, 2, 'adopting profile name rename must refresh catalog')
+  assert.equal(state.localAgents.sessions['s-profile']?.cliSessionId, 'cli-w-1', 'profile rename must not drop CLI session')
 })

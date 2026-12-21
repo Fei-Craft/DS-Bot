@@ -458,12 +458,12 @@ export function install(rt, {
     return [...disabled]
   }
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
-  async function freshList({ forceSignIn = false, forceVersion = forceSignIn } = {}) {
+  async function freshList({ forceSignIn = false, forceVersion = forceSignIn, remote = false } = {}) {
     await Promise.all([probeVersions({ force: forceVersion }), probeSignIns({ force: forceSignIn })])
     return {
       available: supported(),
       detected: detected(),
-      profiles: profilesView(),
+      profiles: profilesView({ remote }),
       custom: customView(),
       disabledRoutes: disabledRoutes(),
     }
@@ -633,6 +633,7 @@ export function install(rt, {
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     isRouteParked,
+    isConfigGated: route => hasConfigGate(route),
     resolveQuotaRoute: (requestedRoute, opts = {}) => {
       if (!isRouteEnabled(requestedRoute)) {
         return {
@@ -888,9 +889,13 @@ export function install(rt, {
     const signatures = new Map()
     const globals = globalsMap()
     for (const route of Object.keys(ENGINES)) {
+      const alias = typeof globals[route]?.name === 'string' && globals[route].name.trim() !== ''
+        ? globals[route].name.trim()
+        : null
       signatures.set(route, {
         identitySig: JSON.stringify({ kind: 'global' }),
         enabled: globals[route]?.enabled !== false,
+        displayName: alias,
         profileDir: null,
       })
     }
@@ -906,6 +911,7 @@ export function install(rt, {
           env: envEntries,
         }),
         enabled: profile.enabled !== false,
+        displayName: typeof profile.name === 'string' ? profile.name.trim() : null,
         profileDir: spec?.profileDir ?? null,
       })
     }
@@ -975,12 +981,10 @@ export function install(rt, {
   const offSecretsChanged = rt.onSecretsChanged?.(() => {
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
   })
-  const prevOnStoreSync = rt.onStoreSync
   const onLocalAgentsStoreSync = () => {
-    prevOnStoreSync?.()
     if (!disposed) manager?.cancelStaleLeaseLogins?.()
   }
-  rt.onStoreSync = onLocalAgentsStoreSync
+  rt.onLocalAgentsStoreSync = onLocalAgentsStoreSync
   let staleFlushTimer
   let staleFlushInFlight = false
   const schedulePendingStaleFlush = (delayMs = 0) => {
@@ -1101,6 +1105,7 @@ export function install(rt, {
       const next = nextSignatures.get(route)
       const identityChanged = (prev?.identitySig !== next?.identitySig) || (profileProbes.has(route) && next === undefined)
       const enabledChanged = !identityChanged && prev !== undefined && next !== undefined && prev.enabled !== next.enabled
+      const displayChanged = !identityChanged && !enabledChanged && prev !== undefined && next !== undefined && prev.displayName !== next.displayName
       const profileDirChanged = prev !== undefined && next !== undefined && prev.profileDir !== next.profileDir
       if (profileDirChanged) {
         const prevSessions = prevSessionsByRoute.get(route)
@@ -1131,6 +1136,8 @@ export function install(rt, {
         bumpRouteConfigGen(route)
         clearSignInProbeOnly(route)
         quotaProbes.invalidate(route, { dropLastGood: false })
+      } else if (displayChanged) {
+        routesChangedOnAdopt = true
       }
     }
     if (pendingStaleAdoptedSessions.size > 0) {
@@ -1167,7 +1174,7 @@ export function install(rt, {
     disposed = true
     clearTimeout(staleFlushTimer)
     staleFlushTimer = undefined
-    if (rt.onStoreSync === onLocalAgentsStoreSync) rt.onStoreSync = prevOnStoreSync
+    if (rt.onLocalAgentsStoreSync === onLocalAgentsStoreSync) delete rt.onLocalAgentsStoreSync
     offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
@@ -1371,7 +1378,7 @@ export function install(rt, {
       configGen: routeConfigGen.get(entry.route) ?? 0,
     }
   })
-  const profileViewOf = (profile) => {
+  const profileViewOf = (profile, { remote = false } = {}) => {
     const route = profileRoute(profile.baseRoute, profile.id)
     const baseFound = found.get(profile.baseRoute)
     const spec = engineSpecOf(route, [], [profile], { home: rt.home, globals: globalsMap() })
@@ -1380,15 +1387,20 @@ export function install(rt, {
     const autoFailover = profile.autoFailover !== false
     const available = Boolean(baseFound && (registeredRoutes.has(route) || !enabled))
     const quota = quotaProbes.peek(route)
+    const envKeys = Object.keys(profile.env ?? {})
     return {
       id: profile.id,
       baseRoute: profile.baseRoute,
       route,
       name: profile.name,
       displayName: spec?.name ?? `${ENGINES[profile.baseRoute]?.name ?? profile.baseRoute} (${profile.name})`,
-      configDir: spec?.profileDir ?? profile.configDir ?? null,
-      customConfigDir: profile.configDir ?? null,
-      env: profile.env ?? {},
+      ...(remote
+        ? { envCount: envKeys.length }
+        : {
+            configDir: spec?.profileDir ?? profile.configDir ?? null,
+            customConfigDir: profile.configDir ?? null,
+            env: profile.env ?? {},
+          }),
       enabled,
       autoFailover,
       available,
@@ -1402,9 +1414,9 @@ export function install(rt, {
       configGen: routeConfigGen.get(route) ?? 0,
     }
   }
-  const profilesView = () => visibleProfiles()
+  const profilesView = ({ remote = false } = {}) => visibleProfiles()
     .filter(profile => ENGINES[profile?.baseRoute] !== undefined && isValidProfileId(profile?.id))
-    .map(profileViewOf)
+    .map(profile => profileViewOf(profile, { remote }))
   const customView = () => store().custom.map(agent => ({ ...agent, route: customRoute(agent.id), available: registeredRoutes.has(customRoute(agent.id)) }))
 
   const findProfile = (body) => {
@@ -1578,14 +1590,14 @@ export function install(rt, {
     switch (endpoint) {
       case 'local-agents': {
         await scan()
-        return freshList()
+        return freshList({ remote })
       }
       case 'local-agent-refresh': {
         adapter.dropModelCache()
         manager.clearIdentityCache()
         await scan({ force: true })
         await rt.catalog?.({ fresh: true })
-        const list = await freshList({ forceSignIn: true, forceVersion: true })
+        const list = await freshList({ forceSignIn: true, forceVersion: true, remote })
         for (const agent of list.detected) {
           // Quota probe invalidation and runtime cooldown clearing are computer-only;
           // a paired remote device refreshing CLI status must not wipe cached quota
@@ -1806,7 +1818,7 @@ export function install(rt, {
           if (clean.enabled !== false && profileProbes.get(addedRoute)?.signedIn !== false) {
             unblockSameEngineBots(addedRoute, { includeQuota: true, includeSignIn: true, includeDisabled: true })
           }
-          return profileViewOf(clean)
+          return profileViewOf(clean, { remote })
         })
       case 'local-agent-profile-update':
         return withConfigLock(async () => {
@@ -2012,7 +2024,7 @@ export function install(rt, {
               })
             }
           }
-          return profileViewOf(entry)
+          return profileViewOf(entry, { remote })
         })
       case 'local-agent-profile-remove':
         return withConfigLock(async () => {
@@ -2135,7 +2147,7 @@ export function install(rt, {
             releaseConfigGate()
             release()
           }
-          return profilesView()
+          return profilesView({ remote })
         })
       case 'local-agent-profile-reorder':
         return withConfigLock(async () => {
@@ -2151,7 +2163,7 @@ export function install(rt, {
             const index = matching.findIndex(profile => profile.id === moveId)
             if (index === -1) throw invalid(`Unknown profile ID "${moveId}"`)
             const target = Math.max(0, Math.min(matching.length - 1, index + delta))
-            if (target === index) return profilesView()
+            if (target === index) return profilesView({ remote })
             ordered = [...matching]
             const [moved] = ordered.splice(index, 1)
             ordered.splice(target, 0, moved)
@@ -2196,7 +2208,7 @@ export function install(rt, {
             assertWriteLease(leaseState)
             applyOrder(ordered)
           }
-          return profilesView()
+          return profilesView({ remote })
         })
       case 'local-agent-global-update':
         return withConfigLock(async () => {

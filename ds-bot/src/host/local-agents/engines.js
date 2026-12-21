@@ -16,7 +16,8 @@ export const PROFILE_SEPARATOR = '@'
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const BLOCKED_PROFILE_ENV = new Set([
-  'PATH', 'NODE_OPTIONS', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'PATH', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'BASH_ENV', 'ENV', 'CDPATH', 'ZDOTDIR', 'PERL5OPT', 'RUBYOPT',
   'ACP_BACKEND', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
   'CLAUDE_CODE_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY', 'ELECTRON_RUN_AS_NODE',
   // GROK_AUTH_PATH points Grok at one file anywhere on disk; inside an isolated
@@ -24,7 +25,7 @@ const BLOCKED_PROFILE_ENV = new Set([
   // decides where a profile's auth.json lives.
   'GROK_AUTH_PATH',
 ])
-const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', 'DEEPSEEK_', 'DYLD_']
+const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', 'DEEPSEEK_', 'DYLD_', 'PYTHON']
 
 // `args` run verbatim (no shell). `env` merges over the sanitized environment.
 // `signedIn` checks a CLI status command, a credential file (in the home
