@@ -238,21 +238,24 @@ export default {
       }
     }
 
-    const photoScore = item => (
-      typeof item?.file_size === 'number' && item.file_size > 0
-        ? item.file_size
-        : (Number(item?.width) || 0) * (Number(item?.height) || 0)
-    )
+    const photoArea = item => (Number(item?.width) || 0) * (Number(item?.height) || 0)
+    const photoBytes = item => (typeof item?.file_size === 'number' && item.file_size > 0 ? item.file_size : 0)
+    const isBetterPhoto = (candidate, current) => {
+      const candArea = photoArea(candidate)
+      const currArea = photoArea(current)
+      if (candArea !== currArea) return candArea > currArea
+      return photoBytes(candidate) >= photoBytes(current)
+    }
 
     const fileBlocks = async (message) => {
       const images = []
       const files = []
       const notes = []
       const photoItems = Array.isArray(message.photo) ? message.photo.filter(item => item !== null && typeof item === 'object') : []
-      // Prefer the largest file_size, falling back to width*height and breaking
-      // ties toward the later entry (Telegram orders photo sizes smallest→largest).
+      // Prefer the largest pixel area, breaking ties by file_size and then the
+      // later entry (Telegram orders photo sizes smallest→largest).
       const photo = photoItems.length > 0
-        ? photoItems.reduce((a, b) => (photoScore(b) >= photoScore(a) ? b : a))
+        ? photoItems.reduce((a, b) => (isBetterPhoto(b, a) ? b : a))
         : undefined
       if (photo?.file_id !== undefined) {
         const got = await fetchMedia(photo, 'photo')
@@ -311,12 +314,15 @@ export default {
           : (Array.isArray(message.caption_entities) ? message.caption_entities : [])
         const reply = realReplyOf(message)
         const selfLower = selfName.toLowerCase()
-        const rawLower = raw.toLowerCase()
+        const selfHandle = selfLower.startsWith('@') ? selfLower.slice(1) : selfLower
+        const escapedHandle = selfHandle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const selfMentionRe = escapedHandle !== '' ? new RegExp(`(?<![\\w.@])@${escapedHandle}(?![\\w-]|\\.\\w)`, 'i') : undefined
+        const selfCommandRe = escapedHandle !== '' ? new RegExp(`^/\\w+@${escapedHandle}(?![\\w-]|\\.\\w)`, 'i') : undefined
         const mentioned = kind === 'group' && (
-          (selfLower !== '' && rawLower.includes(selfLower))
+          (selfMentionRe !== undefined && selfMentionRe.test(raw))
           || (selfLower !== '' && entities.some(entity => entity?.type === 'mention' && raw.slice(entity.offset, entity.offset + entity.length).toLowerCase() === selfLower))
-          || (reply?.from?.is_bot === true && selfLower !== '' && String(reply?.from?.username ?? '').toLowerCase() === selfLower.slice(1))
-          || (selfLower !== '' && /^\/\w+@/.test(raw) && rawLower.includes(selfLower))
+          || (reply?.from?.is_bot === true && selfHandle !== '' && String(reply?.from?.username ?? '').toLowerCase() === selfHandle)
+          || (selfCommandRe !== undefined && selfCommandRe.test(raw))
         )
         // The host drops a group message that does not address the Bot, so its
         // media is never fetched: a download that keeps failing would otherwise

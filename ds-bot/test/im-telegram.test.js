@@ -1402,11 +1402,34 @@ test('Telegram photo selection prefers largest dimensions without file_size, sni
       message_id: 3,
       chat: { id: 5, type: 'private' },
       from: { id: 9, first_name: 'Ann' },
-      photo: [{ file_id: 'bad-img', width: 200, height: 200 }],
+      photo: [
+        // 320x320 missing file_size (102400 pixels) must NOT beat 800x800 with 65KB file_size.
+        { file_id: 'small-no-size', width: 320, height: 320 },
+        { file_id: 'bad-img', width: 800, height: 800, file_size: 65000 },
+      ],
+    },
+  })
+  // Group messages mentioning @fakebot_helper or /cmd@fakebot_helper must NOT match @fakebot.
+  api.updates.push({
+    update_id: 4,
+    message: {
+      message_id: 4,
+      chat: { id: -200, type: 'supergroup', title: 'Ops' },
+      from: { id: 9, first_name: 'Ann' },
+      text: 'ask @fakebot_helper or /status@fakebot_helper or mail user@fakebot.com',
+    },
+  })
+  api.updates.push({
+    update_id: 5,
+    message: {
+      message_id: 5,
+      chat: { id: -200, type: 'supergroup', title: 'Ops' },
+      from: { id: 9, first_name: 'Ann' },
+      text: 'Thanks, @fakebot.',
     },
   })
 
-  await until(() => got.length === 2)
+  await until(() => got.length === 4)
   assert.equal(got[0].mentioned, true)
   assert.equal(got[0].text, 'check')
   assert.equal(got[0].images.length, 1)
@@ -1414,7 +1437,9 @@ test('Telegram photo selection prefers largest dimensions without file_size, sni
   assert.ok(api.calls.some(c => c.method === 'getFile' && c.params.file_id === 'large-dims'))
   assert.equal(got[1].images.length, 0, 'non-image bytes never poison images[]')
   assert.equal(got[1].files.length, 1, 'unsupported image downgrades to files[]')
-  assert.equal(got[1].files[0].name, 'bad-img.bin')
+  assert.equal(got[1].files[0].name, 'bad-img.bin', 'higher pixel area beats smaller variant lacking file_size')
+  assert.equal(got[2].mentioned, false, 'prefix-colliding @fakebot_helper and email must not trigger mention')
+  assert.equal(got[3].mentioned, true, 'sentence-ending @fakebot. still triggers mention')
 
   // "message is not modified" 400 on edit is a benign no-op.
   await handle.edit({ key: '5', kind: 'direct' }, 77, { text: 'same' })
