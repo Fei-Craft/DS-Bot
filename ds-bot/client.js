@@ -116620,7 +116620,7 @@ function createCascadeLiveSession({
   let awaitingNewAttempt = false;
   let activeAttemptId = null;
   let silencedAttemptId = null;
-  const retiredAttemptIds = /* @__PURE__ */ new Set();
+  const retiredAttempts = /* @__PURE__ */ new Map();
   let activeMessageSeq = null;
   let silencedMessageSeq = null;
   let silencedCoverText = "";
@@ -116635,12 +116635,13 @@ function createCascadeLiveSession({
   let sawRunning = false;
   const vad = createAdaptiveVad();
   const splitter = createSentenceSplitter({ limit: 800, minChars: 4 });
-  const retireAttempt = (id) => {
+  const retireAttempt = (id, cover = "") => {
     if (id === null || id === void 0) return;
-    retiredAttemptIds.add(id);
-    if (retiredAttemptIds.size > 32) {
-      const oldest = retiredAttemptIds.values().next().value;
-      if (oldest !== void 0) retiredAttemptIds.delete(oldest);
+    const prev = retiredAttempts.get(id) || "";
+    retiredAttempts.set(id, cover || prev);
+    if (retiredAttempts.size > 32) {
+      const oldest = retiredAttempts.keys().next().value;
+      if (oldest !== void 0) retiredAttempts.delete(oldest);
     }
   };
   const emitPhase = (next) => {
@@ -116654,11 +116655,11 @@ function createCascadeLiveSession({
     prev?.stop();
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true;
+      const covered = plainSpeakableText(lastStreamRaw);
       if (activeAttemptId !== null) {
         silencedAttemptId = activeAttemptId;
-        retireAttempt(activeAttemptId);
+        retireAttempt(activeAttemptId, covered);
       }
-      const covered = plainSpeakableText(lastStreamRaw);
       if (covered) silencedCoverText = covered;
     }
     if (silenceCurrent && activeMessageSeq !== null) {
@@ -116765,7 +116766,7 @@ function createCascadeLiveSession({
     emitPhase("speaking");
     q2.enqueue(next);
     void q2.finish().then((outcome) => {
-      if (!active) return;
+      if (!active || outcome === "aborted" || speechQueue !== q2) return;
       if (outcome === "failed") onNote?.("Couldn't read the reply");
       if (phase === "speaking") emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
       flushAnnouncement();
@@ -116796,14 +116797,14 @@ function createCascadeLiveSession({
     if (priorInFlight) {
       replySilenced = true;
       silencedAttemptId = priorAttempt;
-      retireAttempt(priorAttempt);
+      retireAttempt(priorAttempt, priorCover);
       silencedCoverText = priorCover;
       awaitingNewAttempt = true;
       activeReplyTurn = false;
     } else {
       replySilenced = false;
       silencedAttemptId = priorCover ? priorAttempt : null;
-      if (priorCover) retireAttempt(priorAttempt);
+      if (priorCover) retireAttempt(priorAttempt, priorCover);
       silencedCoverText = priorCover;
       awaitingNewAttempt = false;
       activeAttemptId = null;
@@ -116833,18 +116834,15 @@ function createCascadeLiveSession({
     if (!active || !data || data.sessionId !== sessionId) return;
     if (event === "stream") {
       const incomingId = data.attemptId ?? null;
-      if (incomingId !== null && retiredAttemptIds.has(incomingId)) {
-        const ownsActiveState = activeAttemptId === incomingId || activeAttemptId === null;
+      if (incomingId !== null && retiredAttempts.has(incomingId)) {
         if (data.phase === void 0 && data.text) {
-          if (ownsActiveState) {
-            const covered = plainSpeakableText(String(data.text));
-            if (covered) silencedCoverText = covered;
-          }
+          const covered = plainSpeakableText(String(data.text));
+          if (covered) retiredAttempts.set(incomingId, covered);
         } else if (data.phase === "end") {
           if (activeAttemptId === incomingId) {
             streamInFlight = false;
             const covered = plainSpeakableText(lastStreamRaw);
-            if (covered) silencedCoverText = covered;
+            if (covered) retiredAttempts.set(incomingId, covered);
           }
           if (awaitingNewAttempt && silencedAttemptId === incomingId) {
             awaitingNewAttempt = false;
@@ -116863,12 +116861,11 @@ function createCascadeLiveSession({
           return;
         }
         if (activeAttemptId !== null && activeAttemptId !== incomingId) {
-          retireAttempt(activeAttemptId);
+          retireAttempt(activeAttemptId, plainSpeakableText(lastStreamRaw));
           stopPlayback();
         }
         replySilenced = false;
         silencedAttemptId = null;
-        silencedMessageSeq = null;
         silencedCoverText = "";
         awaitingNewAttempt = false;
         turnTtsFailed = false;
@@ -116913,12 +116910,11 @@ function createCascadeLiveSession({
       }
       if (data.attemptId !== void 0 && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || activeAttemptId !== null && data.attemptId !== activeAttemptId)) {
         if (activeAttemptId !== null && activeAttemptId !== data.attemptId) {
-          retireAttempt(activeAttemptId);
+          retireAttempt(activeAttemptId, plainSpeakableText(lastStreamRaw));
           stopPlayback();
         }
         replySilenced = false;
         silencedAttemptId = null;
-        silencedMessageSeq = null;
         silencedCoverText = "";
         awaitingNewAttempt = false;
         turnTtsFailed = false;
@@ -116953,11 +116949,37 @@ function createCascadeLiveSession({
     if (event === "message" && data.item?.kind === "bot") {
       const text = typeof data.item.text === "string" ? data.item.text : "";
       const msgSeq = Number.isInteger(data.item.seq) ? data.item.seq : null;
-      streamInFlight = false;
-      lastStreamRaw = "";
       if (silencedMessageSeq !== null && msgSeq === silencedMessageSeq) {
         return;
       }
+      const cleanPreview = text && !SILENT_SENTINEL.test(text) ? plainSpeakableText(text) : "";
+      if (cleanPreview) {
+        for (const [retiredId, retiredCover] of retiredAttempts) {
+          if (retiredCover && (retiredCover.includes(cleanPreview) || cleanPreview.startsWith(retiredCover))) {
+            if (msgSeq !== null) silencedMessageSeq = msgSeq;
+            retiredAttempts.delete(retiredId);
+            if (silencedAttemptId === retiredId) {
+              replySilenced = false;
+              awaitingNewAttempt = false;
+              silencedAttemptId = null;
+              silencedCoverText = "";
+              if (activeAttemptId === retiredId) {
+                streamInFlight = false;
+                lastStreamRaw = "";
+                activeAttemptId = null;
+                activeReplyTurn = false;
+                splitter.reset();
+              }
+              if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) {
+                emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+              }
+            }
+            return;
+          }
+        }
+      }
+      streamInFlight = false;
+      lastStreamRaw = "";
       if (awaitingNewAttempt) {
         awaitingNewAttempt = false;
         replySilenced = false;
@@ -117050,8 +117072,8 @@ function createCascadeLiveSession({
         splitter.reset();
       }
       const settleQueue = (q2) => {
-        void q2.finish().then(() => {
-          if (!active) return;
+        void q2.finish().then((outcome) => {
+          if (!active || outcome === "aborted" || speechQueue !== q2) return;
           if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
             emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
           }
@@ -117240,7 +117262,7 @@ function createCascadeLiveSession({
     streamInFlight = false;
     activeAttemptId = null;
     silencedAttemptId = null;
-    retiredAttemptIds.clear();
+    retiredAttempts.clear();
     activeMessageSeq = null;
     silencedMessageSeq = null;
     silencedCoverText = "";

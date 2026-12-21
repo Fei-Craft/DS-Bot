@@ -1887,9 +1887,12 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', phase: 'start' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', text: 'Plan B step one. ' })
     await tick()
-    // Late chunk and end from retired Turn A must NOT reset Turn B or poison silencedCoverText!
+    // Late chunk, end, AND late settled message from retired Turn A arriving while Turn B is
+    // actively streaming MUST all be swallowed without touching Turn B's splitter or speaking Turn A!
     emit('stream', { sessionId: 'b1', attemptId: 'att-A', text: 'Old alpha. Old beta done. Old gamma.' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-A', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 84, block: 0, text: 'Old alpha. Old beta done. Old gamma.' } })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 84, block: 1, text: 'Old extra block.' } })
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', text: 'Plan B step one. Plan B step two.' })
     emit('stream', { sessionId: 'b1', attemptId: 'att-B', phase: 'end' })
     await tick()
@@ -1935,6 +1938,38 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 90, block: 1, text: 'Non-stream block one.' } })
     await tick()
     assert.equal(spoken.length, beforeNonStream + 1)
+
+    // 3. Aborted speechQueue's finish() callback MUST NOT clobber newer 'thinking' phase after submitSpoken!
+    const phasesAfterAbort = []
+    let sendResolve
+    const s2Listeners = new Set()
+    const recs2 = []
+    globalThis.window = {
+      SpeechRecognition: class FakeRec2 {
+        constructor() { recs2.push(this) }
+        start() {} stop() {} abort() {}
+      },
+    }
+    const s2 = createCascadeLiveSession({
+      sessionId: 'b2',
+      actions: {
+        send: () => new Promise(r => { sendResolve = r }),
+        synthesizeSpeech: async () => clip(),
+        watchStream: (_sid, fn) => { s2Listeners.add(fn); return () => s2Listeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+      onState: p => phasesAfterAbort.push(p),
+    })
+    await s2.start()
+    for (const fn of s2Listeners) fn('message', { sessionId: 'b2', item: { kind: 'bot', seq: 1, text: 'Speaking old reply.' } })
+    await tick()
+    // User speaks a new follow-up while q1 is speaking -> stopPlayback aborts q1 and submitSpoken enters 'thinking'.
+    recs2[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'New question' } }] })
+    await tick()
+    assert.equal(phasesAfterAbort.at(-1), 'thinking')
+    sendResolve?.()
+    s2.stop()
     session.stop()
   } finally {
     globalThis.window = prevWin

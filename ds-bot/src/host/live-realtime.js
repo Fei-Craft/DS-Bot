@@ -269,8 +269,49 @@ function buildRealtimeInstructions(rt, sessionId) {
   ].join(' ')
 }
 
+const MAX_RESPONSE_BYTES = 256 * 1024
+
+async function readBoundedText(response, maxBytes = MAX_RESPONSE_BYTES) {
+  const reader = response?.body?.getReader?.()
+  if (!reader) {
+    const text = typeof response?.text === 'function' ? await response.text() : ''
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw refused('Upstream Realtime response exceeded maximum allowed size')
+    }
+    return text
+  }
+  const chunks = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {})
+        throw refused('Upstream Realtime response exceeded maximum allowed size')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    try { reader.releaseLock() } catch {}
+  }
+  return Buffer.concat(chunks.map(c => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8')
+}
+
+async function readBoundedJson(response, maxBytes = MAX_RESPONSE_BYTES) {
+  if (!response?.body?.getReader && typeof response?.json === 'function' && typeof response?.text !== 'function') {
+    return response.json().catch(() => null)
+  }
+  const text = await readBoundedText(response, maxBytes)
+  try { return JSON.parse(text) } catch { return null }
+}
+
 export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
   const { ctx } = rt
+  const lifetime = new AbortController()
+  ctx?.effect?.(() => () => lifetime.abort(), 'live-realtime:fetch')
 
   return {
     'live-realtime-status': {
@@ -301,7 +342,9 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
         }
         const instructions = buildRealtimeInstructions(rt, sessionId)
         const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS)
-        const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+        const signals = [lifetime.signal, timeout]
+        if (signal) signals.push(signal)
+        const reqSignal = AbortSignal.any(signals)
 
         if (provider === 'openai') {
           const model = typeof body?.model === 'string' && body.model.trim() !== '' ? body.model.trim() : DEFAULT_OPENAI_MODEL
@@ -317,9 +360,10 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
             redirect: 'error',
           })
           if (!response.ok) {
+            void response.body?.cancel?.().catch(() => {})
             throw refused(`OpenAI Realtime session creation failed (HTTP ${response.status})`)
           }
-          const json = await response.json().catch(() => null)
+          const json = await readBoundedJson(response)
           const token = json?.client_secret?.value
           if (typeof token !== 'string' || token === '') {
             throw refused('OpenAI Realtime returned no ephemeral session token')
@@ -340,9 +384,10 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
               redirect: 'error',
             })
             if (!sdpRes.ok) {
+              void sdpRes.body?.cancel?.().catch(() => {})
               throw refused(`OpenAI Realtime SDP exchange failed (HTTP ${sdpRes.status})`)
             }
-            const answerSdp = await sdpRes.text()
+            const answerSdp = await readBoundedText(sdpRes)
             if (!answerSdp) {
               throw refused('OpenAI Realtime returned an empty SDP answer')
             }
@@ -381,9 +426,10 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
           redirect: 'error',
         })
         if (!response.ok) {
+          void response.body?.cancel?.().catch(() => {})
           throw refused(`Gemini Live token creation failed (HTTP ${response.status})`)
         }
-        const json = await response.json().catch(() => null)
+        const json = await readBoundedJson(response)
         const token = typeof json?.name === 'string' ? json.name : (typeof json?.token === 'string' ? json.token : '')
         if (!token) {
           throw refused('Gemini Live returned no ephemeral auth token')
