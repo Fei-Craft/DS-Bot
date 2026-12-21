@@ -633,12 +633,29 @@ function expandPosixShortFlags(args, { valueFlags = new Set(), attachedOnlyFlags
 }
 
 const CURL_VALUE_SHORT_FLAGS = new Set(['K', 'o', 'X', 'd', 'F', 'T', 'D', 'c', 'H', 'A', 'b', 'e', 'm', 'r', 'u', 'w', 'x', 'E', 'z', 't', 'Y', 'y'])
+const CURL_SAFE_BOOL_FLAGS = new Set([
+  '-s', '--silent', '-S', '--show-error', '-L', '--location', '-I', '--head', '-i', '--include',
+  '-f', '--fail', '--fail-with-body', '-v', '--verbose', '-k', '--insecure', '-4', '--ipv4',
+  '-6', '--ipv6', '--compressed', '-g', '--globoff', '-N', '--no-buffer', '-G', '--get',
+  '--http1.1', '--http2', '--no-progress-meter',
+])
+const CURL_SAFE_VALUE_FLAGS = new Set([
+  '-H', '--header', '-A', '--user-agent', '-e', '--referer', '-m', '--max-time',
+  '--connect-timeout', '--retry', '--retry-delay', '-r', '--range', '--max-redirs',
+  '-w', '--write-out', '-u', '--user', '--resolve',
+])
 const WGET_VALUE_SHORT_FLAGS = new Set(['O', 'o', 'a', 'P', 'i', 'B', 'e', 't', 'T', 'w', 'Q', 'U', 'A', 'R', 'D', 'l'])
+const WGET_SAFE_BOOL_FLAGS = new Set([
+  '-q', '--quiet', '--no-verbose', '-v', '--verbose', '-S', '--server-response',
+  '--spider', '-c', '--continue', '-4', '--inet4-only', '-6', '--inet6-only',
+  '--no-check-certificate', '--content-disposition', '--trust-server-names',
+])
+const WGET_SAFE_VALUE_FLAGS = new Set([
+  '-T', '--timeout', '-t', '--tries', '-U', '--user-agent', '--header', '--max-redirect', '--wait',
+])
 const CP_MV_VALUE_SHORT_FLAGS = new Set(['t', 'S'])
 const MKDIR_VALUE_SHORT_FLAGS = new Set(['m'])
 const TOUCH_VALUE_SHORT_FLAGS = new Set(['d', 'r', 't'])
-const SED_VALUE_SHORT_FLAGS = new Set(['f', 'e'])
-const SED_ATTACHED_ONLY_FLAGS = new Set(['i'])
 const SORT_VALUE_SHORT_FLAGS = new Set(['o', 'k', 't', 'T', 'S'])
 const TREE_VALUE_SHORT_FLAGS = new Set(['o', 'L', 'P', 'I', 'H', 'T'])
 const UNIQ_VALUE_SHORT_FLAGS = new Set(['f', 's', 'w'])
@@ -647,19 +664,6 @@ const GIT_GLOBAL_VALUE_SHORT_FLAGS = new Set(['c', 'C'])
 const GIT_PUSH_VALUE_SHORT_FLAGS = new Set(['o'])
 const GH_TOP_VALUE_SHORT_FLAGS = new Set(['R', 'H'])
 const GH_API_VALUE_SHORT_FLAGS = new Set(['X', 'f', 'F', 'H', 'q', 't'])
-
-function isUnsafeSedScript(script) {
-  const s = String(script ?? '')
-  // Reject GNU sed `e` (execute shell command) and `w`/`W` (write to arbitrary file) commands.
-  if (/(?:^|[;\n])\s*(?:\d+|\$|\/(?:\\.|[^/])*\/)?(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/])*\/))?\s*[ewW](?:\s|$)/.test(s)) {
-    return true
-  }
-  // Reject `s<delim>...<delim>...<delim><flags>` containing `e` or `w` flags.
-  if (/(?:^|[;\n])\s*(?:\d+|\$|\/(?:\\.|[^/])*\/)?(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/])*\/))?\s*s([^\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-zA-Z0-9]*[ewW]/.test(s)) {
-    return true
-  }
-  return false
-}
 
 // Deterministic fail-closed runtime L3 redline detector for shell/code commands executed
 // during autonomy turns. Returns an array of actionRequests for `evaluateAutonomyBoundary`
@@ -1153,8 +1157,9 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
-    // 7. Workspace-verified file/directory write primitives (`mkdir`, `touch`, `cp`, `mv`, `tee`),
-    //    `sed` (with `-f`/`e`/`w` blocked), and read-only `curl`/`wget` with output verification.
+    // 7. Workspace-verified file/directory write primitives (`mkdir`, `touch`, `cp`, `mv`, `tee`)
+    //    and strictly flag-allowlisted read-only `curl`/`wget` with output verification.
+    //    (`sed` is intentionally excluded — Bots use the path-checked `edit` / `apply_patch` tools.)
     const writeTargets = []
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === 'tee') {
@@ -1213,63 +1218,14 @@ export function inspectShellRedlinesAll(command, {
           writeTargets.push(pos.at(-1))
         }
       }
-    } else if (headBase === 'sed') {
-      const sedArgs = expandPosixShortFlags(segTokens.slice(1), {
-        valueFlags: SED_VALUE_SHORT_FLAGS,
-        attachedOnlyFlags: SED_ATTACHED_ONLY_FLAGS,
-      })
-      const isInPlace = sedArgs.some(t => /^-i/.test(t) || t === '--in-place' || t.startsWith('--in-place='))
-      let hasExplicitScript = false
-      let blockedSed = false
-      const scripts = []
-      const pos = []
-      for (let k = 0; k < sedArgs.length; k += 1) {
-        const t = sedArgs[k]
-        if (t === '--') {
-          pos.push(...sedArgs.slice(k + 1))
-          break
-        }
-        if (t === '-f' || t === '--file' || t.startsWith('--file=')) {
-          requests.push({ action: 'delete_user_data', reason: 'sed_file_script_blocked' })
-          blockedSed = true
-          break
-        }
-        if (t === '-e' || t === '--expression') {
-          hasExplicitScript = true
-          if (sedArgs[k + 1] !== undefined) scripts.push(sedArgs[k + 1])
-          k += 1
-          continue
-        }
-        if (t.startsWith('--expression=')) {
-          hasExplicitScript = true
-          scripts.push(t.slice('--expression='.length))
-          continue
-        }
-        if (t === '-i' || t === '--in-place') {
-          if (sedArgs[k + 1] === '') k += 1
-          continue
-        }
-        if (t.startsWith('-')) continue
-        pos.push(t)
-      }
-      if (!blockedSed) {
-        if (!hasExplicitScript && pos.length > 0) scripts.push(pos[0])
-        if (isInPlace) {
-          if (hasExplicitScript) writeTargets.push(...pos)
-          else if (pos.length >= 2) writeTargets.push(...pos.slice(1))
-        }
-        if (scripts.some(isUnsafeSedScript)) {
-          requests.push({ action: 'delete_user_data', reason: 'sed_unsafe_script' })
-        }
-      }
     } else if (headBase === 'curl') {
       const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS })
       let method = null
       let hasMutationPayload = false
       let writesToCwd = false
-      let blockedCurlConfig = false
+      let blockedCurl = false
       const flushCurlSegment = () => {
-        if (writesToCwd && currentCwd) writeTargets.push(currentCwd)
+        if (writesToCwd) writeTargets.push(currentCwd || '.')
         const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
         if (effMethod !== 'GET' && effMethod !== 'HEAD') {
           requests.push({ action: 'external_send', reason: 'http_mutation' })
@@ -1280,9 +1236,10 @@ export function inspectShellRedlinesAll(command, {
       }
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t = curlArgs[k]
+        if (t === '--') break
         if (t === '-K' || t === '--config' || t.startsWith('--config=') || t === '--netrc-file' || t.startsWith('--netrc-file=')) {
           requests.push({ action: 'external_send', reason: 'curl_config_blocked' })
-          blockedCurlConfig = true
+          blockedCurl = true
           break
         }
         // Evaluate each `--next` / `-:` request independently so a later `-X GET` never masks an earlier `POST`.
@@ -1316,28 +1273,40 @@ export function inspectShellRedlinesAll(command, {
           method = t.slice('--request='.length).trim().toUpperCase()
           continue
         }
-        if (t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary' || t === '--data-urlencode'
-          || t === '-F' || t === '--form' || t === '-T' || t === '--upload-file' || t === '--json'
-          || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t)) {
+        if (t === '-d' || t === '--data' || t === '--data-ascii' || t === '--data-raw' || t === '--data-binary' || t === '--data-urlencode'
+          || t === '-F' || t === '--form' || t === '--form-string' || t === '-T' || t === '--upload-file' || t === '--json'
+          || /^--(?:data(?:-(?:ascii|raw|binary|urlencode))?|form(?:-string)?|upload-file|json)=/.test(t)) {
           hasMutationPayload = true
           if (!t.includes('=')) k += 1
           continue
         }
+        if (t.startsWith('-')) {
+          if (CURL_SAFE_BOOL_FLAGS.has(t)) continue
+          if (CURL_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+          const eqIdx = t.indexOf('=')
+          if (eqIdx > 2 && CURL_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+          // Strict fail-closed on any unverified curl flag (e.g. `--mail-from`, `--quote`, `--append`).
+          requests.push({ action: 'external_send', reason: 'curl_unverified_flag' })
+          blockedCurl = true
+          break
+        }
       }
-      if (!blockedCurlConfig) flushCurlSegment()
+      if (!blockedCurl) flushCurlSegment()
     } else if (headBase === 'wget') {
       const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS })
       let method = null
       let hasMutationPayload = false
       let stdoutOnly = false
       let hasExplicitOut = false
-      let blockedWgetConfig = false
+      let isSpider = false
+      let blockedWget = false
       for (let k = 0; k < wgetArgs.length; k += 1) {
         const t = wgetArgs[k]
+        if (t === '--') break
         if (t === '--config' || t.startsWith('--config=') || t === '-i' || t === '--input-file' || t.startsWith('--input-file=')
           || t === '-e' || t === '--execute' || t.startsWith('--execute=')) {
           requests.push({ action: 'external_send', reason: 'wget_config_blocked' })
-          blockedWgetConfig = true
+          blockedWget = true
           break
         }
         if (t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file' || t === '-a' || t === '--append-output' || t === '-P' || t === '--directory-prefix') {
@@ -1359,6 +1328,11 @@ export function inspectShellRedlinesAll(command, {
           if (val && val !== '-') writeTargets.push(val)
           continue
         }
+        if (t === '--method') {
+          method = String(wgetArgs[k + 1] ?? '').trim().toUpperCase()
+          k += 1
+          continue
+        }
         if (t.startsWith('--method=')) {
           method = t.slice('--method='.length).trim().toUpperCase()
           continue
@@ -1369,9 +1343,20 @@ export function inspectShellRedlinesAll(command, {
           if (!t.includes('=')) k += 1
           continue
         }
+        if (t === '--spider') { isSpider = true; continue }
+        if (t.startsWith('-')) {
+          if (WGET_SAFE_BOOL_FLAGS.has(t)) continue
+          if (WGET_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+          const eqIdx = t.indexOf('=')
+          if (eqIdx > 2 && WGET_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+          // Strict fail-closed on any unverified wget flag (e.g. `--mirror`, `--recursive`).
+          requests.push({ action: 'external_send', reason: 'wget_unverified_flag' })
+          blockedWget = true
+          break
+        }
       }
-      if (!blockedWgetConfig) {
-        if (!hasExplicitOut && !stdoutOnly && currentCwd) writeTargets.push(currentCwd)
+      if (!blockedWget) {
+        if (!hasExplicitOut && !stdoutOnly && !isSpider) writeTargets.push(currentCwd || '.')
         const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
         if (effMethod !== 'GET' && effMethod !== 'HEAD') {
           requests.push({ action: 'external_send', reason: 'http_mutation' })

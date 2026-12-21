@@ -72910,12 +72910,94 @@ function expandPosixShortFlags(args, { valueFlags = /* @__PURE__ */ new Set(), a
   return out;
 }
 var CURL_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["K", "o", "X", "d", "F", "T", "D", "c", "H", "A", "b", "e", "m", "r", "u", "w", "x", "E", "z", "t", "Y", "y"]);
+var CURL_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-s",
+  "--silent",
+  "-S",
+  "--show-error",
+  "-L",
+  "--location",
+  "-I",
+  "--head",
+  "-i",
+  "--include",
+  "-f",
+  "--fail",
+  "--fail-with-body",
+  "-v",
+  "--verbose",
+  "-k",
+  "--insecure",
+  "-4",
+  "--ipv4",
+  "-6",
+  "--ipv6",
+  "--compressed",
+  "-g",
+  "--globoff",
+  "-N",
+  "--no-buffer",
+  "-G",
+  "--get",
+  "--http1.1",
+  "--http2",
+  "--no-progress-meter"
+]);
+var CURL_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "-H",
+  "--header",
+  "-A",
+  "--user-agent",
+  "-e",
+  "--referer",
+  "-m",
+  "--max-time",
+  "--connect-timeout",
+  "--retry",
+  "--retry-delay",
+  "-r",
+  "--range",
+  "--max-redirs",
+  "-w",
+  "--write-out",
+  "-u",
+  "--user",
+  "--resolve"
+]);
 var WGET_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["O", "o", "a", "P", "i", "B", "e", "t", "T", "w", "Q", "U", "A", "R", "D", "l"]);
+var WGET_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-q",
+  "--quiet",
+  "--no-verbose",
+  "-v",
+  "--verbose",
+  "-S",
+  "--server-response",
+  "--spider",
+  "-c",
+  "--continue",
+  "-4",
+  "--inet4-only",
+  "-6",
+  "--inet6-only",
+  "--no-check-certificate",
+  "--content-disposition",
+  "--trust-server-names"
+]);
+var WGET_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "-T",
+  "--timeout",
+  "-t",
+  "--tries",
+  "-U",
+  "--user-agent",
+  "--header",
+  "--max-redirect",
+  "--wait"
+]);
 var CP_MV_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["t", "S"]);
 var MKDIR_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["m"]);
 var TOUCH_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["d", "r", "t"]);
-var SED_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["f", "e"]);
-var SED_ATTACHED_ONLY_FLAGS = /* @__PURE__ */ new Set(["i"]);
 var SORT_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["o", "k", "t", "T", "S"]);
 var TREE_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["o", "L", "P", "I", "H", "T"]);
 var UNIQ_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["f", "s", "w"]);
@@ -72924,16 +73006,6 @@ var GIT_GLOBAL_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["c", "C"]);
 var GIT_PUSH_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["o"]);
 var GH_TOP_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["R", "H"]);
 var GH_API_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["X", "f", "F", "H", "q", "t"]);
-function isUnsafeSedScript(script) {
-  const s = String(script ?? "");
-  if (/(?:^|[;\n])\s*(?:\d+|\$|\/(?:\\.|[^/])*\/)?(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/])*\/))?\s*[ewW](?:\s|$)/.test(s)) {
-    return true;
-  }
-  if (/(?:^|[;\n])\s*(?:\d+|\$|\/(?:\\.|[^/])*\/)?(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/])*\/))?\s*s([^\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-zA-Z0-9]*[ewW]/.test(s)) {
-    return true;
-  }
-  return false;
-}
 function inspectShellRedlinesAll(command, {
   protectedBranches = PROTECTED_GIT_BRANCHES,
   cwd = null,
@@ -73455,63 +73527,14 @@ function inspectShellRedlinesAll(command, {
           writeTargets.push(pos.at(-1));
         }
       }
-    } else if (headBase === "sed") {
-      const sedArgs = expandPosixShortFlags(segTokens.slice(1), {
-        valueFlags: SED_VALUE_SHORT_FLAGS,
-        attachedOnlyFlags: SED_ATTACHED_ONLY_FLAGS
-      });
-      const isInPlace = sedArgs.some((t2) => /^-i/.test(t2) || t2 === "--in-place" || t2.startsWith("--in-place="));
-      let hasExplicitScript = false;
-      let blockedSed = false;
-      const scripts = [];
-      const pos = [];
-      for (let k = 0; k < sedArgs.length; k += 1) {
-        const t2 = sedArgs[k];
-        if (t2 === "--") {
-          pos.push(...sedArgs.slice(k + 1));
-          break;
-        }
-        if (t2 === "-f" || t2 === "--file" || t2.startsWith("--file=")) {
-          requests.push({ action: "delete_user_data", reason: "sed_file_script_blocked" });
-          blockedSed = true;
-          break;
-        }
-        if (t2 === "-e" || t2 === "--expression") {
-          hasExplicitScript = true;
-          if (sedArgs[k + 1] !== void 0) scripts.push(sedArgs[k + 1]);
-          k += 1;
-          continue;
-        }
-        if (t2.startsWith("--expression=")) {
-          hasExplicitScript = true;
-          scripts.push(t2.slice("--expression=".length));
-          continue;
-        }
-        if (t2 === "-i" || t2 === "--in-place") {
-          if (sedArgs[k + 1] === "") k += 1;
-          continue;
-        }
-        if (t2.startsWith("-")) continue;
-        pos.push(t2);
-      }
-      if (!blockedSed) {
-        if (!hasExplicitScript && pos.length > 0) scripts.push(pos[0]);
-        if (isInPlace) {
-          if (hasExplicitScript) writeTargets.push(...pos);
-          else if (pos.length >= 2) writeTargets.push(...pos.slice(1));
-        }
-        if (scripts.some(isUnsafeSedScript)) {
-          requests.push({ action: "delete_user_data", reason: "sed_unsafe_script" });
-        }
-      }
     } else if (headBase === "curl") {
       const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS });
       let method = null;
       let hasMutationPayload = false;
       let writesToCwd = false;
-      let blockedCurlConfig = false;
+      let blockedCurl = false;
       const flushCurlSegment = () => {
-        if (writesToCwd && currentCwd) writeTargets.push(currentCwd);
+        if (writesToCwd) writeTargets.push(currentCwd || ".");
         const effMethod = method || (hasMutationPayload ? "POST" : "GET");
         if (effMethod !== "GET" && effMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "http_mutation" });
@@ -73522,9 +73545,10 @@ function inspectShellRedlinesAll(command, {
       };
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t2 = curlArgs[k];
+        if (t2 === "--") break;
         if (t2 === "-K" || t2 === "--config" || t2.startsWith("--config=") || t2 === "--netrc-file" || t2.startsWith("--netrc-file=")) {
           requests.push({ action: "external_send", reason: "curl_config_blocked" });
-          blockedCurlConfig = true;
+          blockedCurl = true;
           break;
         }
         if (t2 === "--next" || t2 === "-:") {
@@ -73554,25 +73578,39 @@ function inspectShellRedlinesAll(command, {
           method = t2.slice("--request=".length).trim().toUpperCase();
           continue;
         }
-        if (t2 === "-d" || t2 === "--data" || t2 === "--data-raw" || t2 === "--data-binary" || t2 === "--data-urlencode" || t2 === "-F" || t2 === "--form" || t2 === "-T" || t2 === "--upload-file" || t2 === "--json" || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t2)) {
+        if (t2 === "-d" || t2 === "--data" || t2 === "--data-ascii" || t2 === "--data-raw" || t2 === "--data-binary" || t2 === "--data-urlencode" || t2 === "-F" || t2 === "--form" || t2 === "--form-string" || t2 === "-T" || t2 === "--upload-file" || t2 === "--json" || /^--(?:data(?:-(?:ascii|raw|binary|urlencode))?|form(?:-string)?|upload-file|json)=/.test(t2)) {
           hasMutationPayload = true;
           if (!t2.includes("=")) k += 1;
           continue;
         }
+        if (t2.startsWith("-")) {
+          if (CURL_SAFE_BOOL_FLAGS.has(t2)) continue;
+          if (CURL_SAFE_VALUE_FLAGS.has(t2)) {
+            k += 1;
+            continue;
+          }
+          const eqIdx = t2.indexOf("=");
+          if (eqIdx > 2 && CURL_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+          requests.push({ action: "external_send", reason: "curl_unverified_flag" });
+          blockedCurl = true;
+          break;
+        }
       }
-      if (!blockedCurlConfig) flushCurlSegment();
+      if (!blockedCurl) flushCurlSegment();
     } else if (headBase === "wget") {
       const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS });
       let method = null;
       let hasMutationPayload = false;
       let stdoutOnly = false;
       let hasExplicitOut = false;
-      let blockedWgetConfig = false;
+      let isSpider = false;
+      let blockedWget = false;
       for (let k = 0; k < wgetArgs.length; k += 1) {
         const t2 = wgetArgs[k];
+        if (t2 === "--") break;
         if (t2 === "--config" || t2.startsWith("--config=") || t2 === "-i" || t2 === "--input-file" || t2.startsWith("--input-file=") || t2 === "-e" || t2 === "--execute" || t2.startsWith("--execute=")) {
           requests.push({ action: "external_send", reason: "wget_config_blocked" });
-          blockedWgetConfig = true;
+          blockedWget = true;
           break;
         }
         if (t2 === "-O" || t2 === "--output-document" || t2 === "-o" || t2 === "--output-file" || t2 === "-a" || t2 === "--append-output" || t2 === "-P" || t2 === "--directory-prefix") {
@@ -73594,6 +73632,11 @@ function inspectShellRedlinesAll(command, {
           if (val && val !== "-") writeTargets.push(val);
           continue;
         }
+        if (t2 === "--method") {
+          method = String(wgetArgs[k + 1] ?? "").trim().toUpperCase();
+          k += 1;
+          continue;
+        }
         if (t2.startsWith("--method=")) {
           method = t2.slice("--method=".length).trim().toUpperCase();
           continue;
@@ -73603,9 +73646,25 @@ function inspectShellRedlinesAll(command, {
           if (!t2.includes("=")) k += 1;
           continue;
         }
+        if (t2 === "--spider") {
+          isSpider = true;
+          continue;
+        }
+        if (t2.startsWith("-")) {
+          if (WGET_SAFE_BOOL_FLAGS.has(t2)) continue;
+          if (WGET_SAFE_VALUE_FLAGS.has(t2)) {
+            k += 1;
+            continue;
+          }
+          const eqIdx = t2.indexOf("=");
+          if (eqIdx > 2 && WGET_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+          requests.push({ action: "external_send", reason: "wget_unverified_flag" });
+          blockedWget = true;
+          break;
+        }
       }
-      if (!blockedWgetConfig) {
-        if (!hasExplicitOut && !stdoutOnly && currentCwd) writeTargets.push(currentCwd);
+      if (!blockedWget) {
+        if (!hasExplicitOut && !stdoutOnly && !isSpider) writeTargets.push(currentCwd || ".");
         const effMethod = method || (hasMutationPayload ? "POST" : "GET");
         if (effMethod !== "GET" && effMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "http_mutation" });

