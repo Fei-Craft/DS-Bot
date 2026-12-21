@@ -1517,7 +1517,9 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   const tokenB = vars022.get('ds_bot_connector_scope')(sharedAsyncCtx)
   sharedAsyncCtx.toolSet.view(dsh022Agent)
   const snapA = dsh022Rt.claimLazyMcpSnapshot(sharedAsyncCtx, tokenA)
+  const staleMiss = dsh022Rt.claimLazyMcpSnapshot(sharedAsyncCtx, 'lazy:stale-missing')
   const snapB = dsh022Rt.claimLazyMcpSnapshot(sharedAsyncCtx, tokenB)
+  assert.equal(staleMiss, undefined, 'stale/missing explicit slotToken never steals another concurrent assembly slot')
   assert.deepEqual(snapA?.mcpTools?.map(tool => tool.name), ['mcp__github__ping'], 'Assembly A claims its own tokenA snapshot')
   assert.deepEqual(snapB?.mcpTools?.map(tool => tool.name), ['mcp__linear__only'], 'Assembly B claims its own tokenB snapshot')
 

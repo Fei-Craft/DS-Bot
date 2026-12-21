@@ -496,11 +496,19 @@ export function install(rt) {
   // keeping non-folded / denied tools strictly blocked by the filtered `toolSet`.
   const foldedMcpByToolSet = new WeakMap()
 
+  const resolveSlotOf = (slotOrContext) => {
+    if (!slotOrContext || typeof slotOrContext !== 'object') return undefined
+    if (Object.hasOwn(slotOrContext, 'snapshot') && Object.hasOwn(slotOrContext, 'claimed')) {
+      return slotOrContext
+    }
+    return assemblySlots.get(slotOrContext)
+  }
+
   const attachFoldedMcpToToolStep = (toolStep, slotOrContext) => {
     if (!toolStep || typeof toolStep !== 'object') return
-    const isSlot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
-    if (isSlot && slotOrContext.claimed) return
-    const snapshot = isSlot ? slotOrContext.snapshot : undefined
+    const slot = resolveSlotOf(slotOrContext)
+    if (slot?.claimed) return
+    const snapshot = slot?.snapshot
     if (snapshot?.active === true && Array.isArray(snapshot.mcpTools)) {
       foldedMcpByToolStep.set(toolStep, new Map(snapshot.mcpTools.map(tool => [tool.name, tool])))
     } else {
@@ -510,9 +518,9 @@ export function install(rt) {
 
   const attachFoldedMcpToToolSet = (filteredToolSet, slotOrContext, originalToolSet) => {
     if (!filteredToolSet || typeof filteredToolSet !== 'object') return
-    const isSlot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
-    if (isSlot && slotOrContext.claimed) return
-    const snapshot = isSlot ? slotOrContext.snapshot : undefined
+    const slot = resolveSlotOf(slotOrContext)
+    if (slot?.claimed) return
+    const snapshot = slot?.snapshot
     if (snapshot?.active === true && Array.isArray(snapshot.mcpTools)) {
       foldedMcpByToolSet.set(filteredToolSet, {
         originalToolSet,
@@ -817,8 +825,11 @@ export function install(rt) {
 
   const claimLazyMcpSnapshot = (assembleContext, slotToken) => {
     let slot
-    if (typeof slotToken === 'string' && slotsByToken.has(slotToken)) {
+    if (typeof slotToken === 'string') {
+      // Explicit per-assembly variable token: never fall back to `assemblySlots`
+      // on a miss, so an expired/empty token cannot steal a concurrent assembly's slot.
       slot = slotsByToken.get(slotToken)
+      if (slot === undefined) return undefined
       slotsByToken.delete(slotToken)
       if (assembleContext && typeof assembleContext === 'object' && assemblySlots.get(assembleContext) === slot) {
         assemblySlots.delete(assembleContext)
