@@ -3543,3 +3543,410 @@ test('recordDirectDeliveryAttempt excludes kind=note rows when stamping waking b
   assert.equal(rows.find(r => r.seq === noteB.seq)?.dshIdempotencyKey, null, 'unscoped note B must NOT receive waking batch dsh_idempotency_key')
   assert.equal(rows.find(r => r.seq === wakingReq.seq)?.dshIdempotencyKey, 'wake-batch-key-1', 'waking request must still receive waking batch dsh_idempotency_key')
 })
+
+test('exactSeq delivery rotated via rotateDeliveryKey never falls back to ackInboxWaking in reconcileDeliveryStatus', (t) => {
+  const { db, path: dbPath } = makeDb(t)
+
+  // Case 1: seq=1 raised last_delivered_seq=1 without being consumed; seq=2 is delivered via exactSeq=2,
+  // then rotated via rotateDeliveryKey, then reconciled after crash.
+  const work = db.createWork({ workId: 'w-exact-rotate', botId: 'botA', kind: 'task', sessionId: 'sess-exact-rotate' }).work
+  const msg1 = db.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'plain 1', wake: true }).message
+  assert.equal(msg1.seq, 1)
+  const claim1 = db.claimReady({ workId: work.workId })
+  db.beginDeliveryAttempt({ workId: work.workId, claimToken: claim1.claimToken, throughSeq: 1, sessionId: 'sess-exact-rotate' })
+  db.reconcileDeliveryStatus({ workId: work.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+  assert.equal(db.getWork(work.workId).lastDeliveredSeq, 1)
+  assert.equal(db.getWork(work.workId).lastConsumedSeq, 0)
+
+  const msg2 = db.receiveMessage({
+    workId: work.workId,
+    kind: 'request',
+    bodyPreview: 'secret receipt',
+    payload: { role: 'secret', callId: 'call-1', text: 'secret granted' },
+    wake: true,
+  }).message
+  assert.equal(msg2.seq, 2)
+
+  const claim2 = db.claimReady({ workId: work.workId })
+  const { deliveryKey: key1 } = db.beginDeliveryAttempt({
+    workId: work.workId,
+    claimToken: claim2.claimToken,
+    throughSeq: 0,
+    exactSeq: 2,
+    sessionId: 'sess-exact-rotate',
+  })
+  assert.equal(db.listInbox(work.workId).find(r => r.seq === 2)?.dshIdempotencyKey, key1)
+
+  const rotated = db.rotateDeliveryKey({
+    workId: work.workId,
+    claimToken: claim2.claimToken,
+    expectedDeliveryKey: key1,
+    nextDeliveryKey: 'coord:w-exact-rotate:rotated-key2',
+  })
+  assert.equal(rotated.rotated, true)
+  assert.equal(
+    db.listInbox(work.workId).find(r => r.seq === 2)?.dshIdempotencyKey,
+    'coord:w-exact-rotate:rotated-key2',
+    'rotateDeliveryKey must sync inbox.dsh_idempotency_key for activeDelivery.exactSeq',
+  )
+
+  const rec1 = db.reconcileDeliveryStatus({
+    workId: work.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'coord:w-exact-rotate:rotated-key2' },
+    autoSettle: true,
+  })
+  assert.equal(rec1.action, 'requeue', 'work with unread seq=1 must requeue rather than settle')
+  const rows1 = db.listInbox(work.workId)
+  assert.notEqual(rows1.find(r => r.seq === 2)?.readAt, null, 'exactSeq=2 must be acknowledged')
+  assert.equal(rows1.find(r => r.seq === 1)?.readAt, null, 'unconsumed plain seq=1 must remain unread')
+  assert.equal(db.getWork(work.workId).lastConsumedSeq, 0, 'last_consumed_seq must stay 0 while seq=1 is unread')
+
+  // Case 2: activeDelivery.exactSeq matches deliveryKey even when inbox.dsh_idempotency_key is stale/missing
+  // (e.g. crash recovery on a DB written before rotateDeliveryKey synced inbox rows).
+  const work2 = db.createWork({ workId: 'w-exact-stale-key', botId: 'botA', kind: 'task', sessionId: 'sess-exact-stale' }).work
+  db.receiveMessage({ workId: work2.workId, kind: 'request', bodyPreview: 'plain 1', wake: true })
+  const c2a = db.claimReady({ workId: work2.workId })
+  db.beginDeliveryAttempt({ workId: work2.workId, claimToken: c2a.claimToken, throughSeq: 1, sessionId: 'sess-exact-stale' })
+  db.reconcileDeliveryStatus({ workId: work2.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+  db.receiveMessage({
+    workId: work2.workId,
+    kind: 'request',
+    bodyPreview: 'secret receipt 2',
+    payload: { role: 'secret', callId: 'call-2', text: 'secret granted' },
+    wake: true,
+  })
+  const c2b = db.claimReady({ workId: work2.workId })
+  const { deliveryKey: key2 } = db.beginDeliveryAttempt({
+    workId: work2.workId,
+    claimToken: c2b.claimToken,
+    throughSeq: 0,
+    exactSeq: 2,
+    sessionId: 'sess-exact-stale',
+  })
+  // Simulate pre-fix rotated key where inbox.dsh_idempotency_key still holds the old key.
+  const rawDb = new DatabaseSync(dbPath)
+  try {
+    rawDb.prepare('UPDATE inbox SET dsh_idempotency_key = ? WHERE work_id = ? AND seq = 2').run('stale-old-key', work2.workId)
+  } finally {
+    rawDb.close()
+  }
+  const rec2 = db.reconcileDeliveryStatus({
+    workId: work2.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: key2 },
+    autoSettle: true,
+  })
+  assert.equal(rec2.action, 'requeue')
+  const rows2 = db.listInbox(work2.workId)
+  assert.notEqual(rows2.find(r => r.seq === 2)?.readAt, null, 'resolvedExactSeq from activeDelivery must ack seq=2')
+  assert.equal(rows2.find(r => r.seq === 1)?.readAt, null, 'must never fall back to ackInboxWaking(last_delivered_seq=1)')
+  assert.equal(db.getWork(work2.workId).lastConsumedSeq, 0)
+
+  // Case 3: explicit deliveryStatus.exactSeq with no keyed row match must ack only exactSeq and never sweep seq<=bound.
+  const work3 = db.createWork({ workId: 'w-exact-explicit', botId: 'botA', kind: 'task', sessionId: 'sess-exact-explicit' }).work
+  db.receiveMessage({ workId: work3.workId, kind: 'request', bodyPreview: 'plain 1', wake: true })
+  const c3a = db.claimReady({ workId: work3.workId })
+  db.beginDeliveryAttempt({ workId: work3.workId, claimToken: c3a.claimToken, throughSeq: 1, sessionId: 'sess-exact-explicit' })
+  db.reconcileDeliveryStatus({ workId: work3.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+  db.receiveMessage({
+    workId: work3.workId,
+    kind: 'request',
+    bodyPreview: 'secret receipt 3',
+    payload: { role: 'secret', callId: 'call-3', text: 'secret granted' },
+    wake: true,
+  })
+  const c3b = db.claimReady({ workId: work3.workId })
+  db.beginDeliveryAttempt({
+    workId: work3.workId,
+    claimToken: c3b.claimToken,
+    throughSeq: 0,
+    exactSeq: 2,
+    sessionId: 'sess-exact-explicit',
+  })
+  const rec3 = db.reconcileDeliveryStatus({
+    workId: work3.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'coord:unmatched-explicit-key', exactSeq: 2 },
+    autoSettle: true,
+  })
+  assert.equal(rec3.action, 'requeue')
+  const rows3 = db.listInbox(work3.workId)
+  assert.notEqual(rows3.find(r => r.seq === 2)?.readAt, null, 'explicit deliveryStatus.exactSeq=2 must be acknowledged')
+  assert.equal(rows3.find(r => r.seq === 1)?.readAt, null, 'explicit deliveryStatus.exactSeq must never ack seq=1')
+  assert.equal(db.getWork(work3.workId).lastConsumedSeq, 0)
+})
+
+test('partial active-status indexes are created idempotently on fresh and existing v4 DBs without bumping user_version', (t) => {
+  const dir = tempDir('dsb-partial-idx-mig-')
+  const dbPath = join(dir, 'coordination.sqlite')
+
+  const first = openCoordinationDb({ home: dir })
+  const listPartialIndexes = (rawConn) => rawConn.prepare(
+    "SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN ('idx_works_active_status', 'idx_calls_open_status') ORDER BY name ASC",
+  ).all().map(row => row.name)
+
+  const raw1 = new DatabaseSync(dbPath)
+  try {
+    assert.equal(raw1.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION)
+    assert.deepEqual(listPartialIndexes(raw1), ['idx_calls_open_status', 'idx_works_active_status'])
+  } finally {
+    raw1.close()
+  }
+  first.close()
+
+  // Simulate a pre-existing v4 database created before these partial indexes existed.
+  const rawDrop = new DatabaseSync(dbPath)
+  try {
+    rawDrop.exec('DROP INDEX idx_works_active_status; DROP INDEX idx_calls_open_status;')
+    assert.equal(rawDrop.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION)
+    assert.deepEqual(listPartialIndexes(rawDrop), [])
+  } finally {
+    rawDrop.close()
+  }
+
+  // Keep a concurrent readonly v4 connection open across the additive migration.
+  const ro = openCoordinationDb({ home: dir, readonly: true })
+  t.after(() => ro.close())
+  assert.equal(ro.schemaVersion(), SCHEMA_VERSION)
+  assert.deepEqual(ro.listWorks({ activeOnly: true }), [])
+
+  const upgraded = openCoordinationDb({ home: dir })
+  t.after(() => upgraded.close())
+  assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION)
+
+  const raw2 = new DatabaseSync(dbPath)
+  t.after(() => raw2.close())
+  assert.equal(raw2.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION)
+  assert.deepEqual(listPartialIndexes(raw2), ['idx_calls_open_status', 'idx_works_active_status'])
+  // Readonly client remains healthy after the additive index creation.
+  assert.deepEqual(ro.listWorks({ activeOnly: true }), [])
+})
+
+test('reconciliation queries use partial active-status indexes and never full-scan works, calls, or api_run_id autoindex', (t) => {
+  const { db, path: dbPath } = makeDb(t)
+  const raw = new DatabaseSync(dbPath)
+  t.after(() => raw.close())
+
+  // Seed historical terminal rows alongside a handful of active rows (no ANALYZE).
+  raw.exec('BEGIN IMMEDIATE')
+  const insertWork = raw.prepare(`
+    INSERT INTO works (
+      work_id, bot_id, kind, logical_address, status, priority, revision,
+      root_work_id, created_at, updated_at, finished_at
+    ) VALUES (?, ?, 'task', ?, ?, 'background', 1, ?, ?, ?, ?)
+  `)
+  const insertCall = raw.prepare(`
+    INSERT INTO calls (
+      call_id, parent_work_id, child_work_id, caller_bot_id, callee_bot_id,
+      return_address, status, delivery_status, created_at, updated_at, settled_at, delivered_at
+    ) VALUES (?, ?, ?, 'botA', 'botB', 'foreground:botA', ?, ?, ?, ?, ?, ?)
+  `)
+  const terminalStatuses = ['done', 'failed', 'stopped']
+  for (let i = 0; i < 600; i++) {
+    const wid = `hist-work-${i}`
+    const st = terminalStatuses[i % 3]
+    const ts = 1_700_000_000_000 + i
+    insertWork.run(wid, `bot-${i % 4}`, `task:${wid}`, st, wid, ts, ts, ts)
+  }
+  for (let i = 0; i < 600; i++) {
+    const cid = `hist-call-${i}`
+    const st = terminalStatuses[i % 3]
+    const ts = 1_700_000_000_000 + i
+    insertCall.run(cid, `hist-work-${i}`, `hist-work-${(i + 1) % 600}`, st, 'delivered', ts, ts, ts, ts)
+  }
+  const activeFixtures = [
+    ['active-running', 'running', 1_700_010_000_050],
+    ['active-waiting-a', 'waiting', 1_700_010_000_040],
+    ['active-waiting-b', 'waiting', 1_700_010_000_040],
+    ['active-idle', 'idle', 1_700_010_000_030],
+    ['active-queued', 'queued', 1_700_010_000_020],
+  ]
+  for (const [wid, st, ts] of activeFixtures) {
+    insertWork.run(wid, 'botA', `task:${wid}`, st, wid, ts, ts, null)
+  }
+  insertCall.run('open-call-1', 'active-waiting-a', 'active-running', 'open', 'pending', 1_700_010_000_060, 1_700_010_000_060, null, null)
+  raw.exec('COMMIT')
+
+  // Verify behavioral parity and ordering (`updated_at DESC, work_id ASC`) on listWorks.
+  assert.deepEqual(
+    db.listWorks({ status: 'running', limit: null }).map(w => w.workId),
+    ['active-running'],
+  )
+  assert.deepEqual(
+    db.listWorks({ statuses: ['waiting', 'idle'], limit: null }).map(w => w.workId),
+    ['active-waiting-a', 'active-waiting-b', 'active-idle'],
+  )
+  assert.deepEqual(
+    db.listWorks({ activeOnly: true, limit: 200 }).map(w => w.workId),
+    ['active-running', 'active-waiting-a', 'active-waiting-b', 'active-idle', 'active-queued'],
+  )
+  assert.equal(db.listWorks({ status: 'done', limit: 10 }).length, 10)
+  assert.ok(
+    db.listWorks({ statuses: ['running', 'done'], limit: 10 }).some(w => w.status === 'done'),
+    'mixed terminal+active statuses must still return terminal rows',
+  )
+
+  const explain = (sql, args = []) => raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => String(row.detail ?? '')).join(' | ')
+  const assertNoFullScanOrAutoindex = (label, plan) => {
+    assert.ok(
+      !/\bSCAN\s+(?:works|w|ch)\b(?!\s+USING\s+(?:COVERING\s+)?INDEX\s+idx_works_active_status)/i.test(plan),
+      `${label} must not full-scan works: ${plan}`,
+    )
+    assert.ok(
+      !/\bSCAN\s+(?:calls|c)\b(?!\s+USING\s+(?:COVERING\s+)?INDEX\s+idx_calls_open_status)/i.test(plan),
+      `${label} must not full-scan calls: ${plan}`,
+    )
+    assert.ok(
+      !/sqlite_autoindex_works_3/i.test(plan),
+      `${label} must not use api_run_id autoindex: ${plan}`,
+    )
+  }
+
+  const worksIndexQueries = [
+    ['listWorks(running)', "SELECT * FROM works WHERE status = ? AND status NOT IN ('done', 'failed', 'stopped') ORDER BY updated_at DESC, work_id ASC", ['running']],
+    ['listWorks(waiting,idle)', "SELECT * FROM works WHERE status IN (?, ?) AND status NOT IN ('done', 'failed', 'stopped') ORDER BY updated_at DESC, work_id ASC", ['waiting', 'idle']],
+    ['listWorks(activeOnly)', "SELECT * FROM works WHERE status NOT IN ('done', 'failed', 'stopped') ORDER BY updated_at DESC, work_id ASC LIMIT ?", [200]],
+    ['hasRuntimeReconcileCandidates', `
+      SELECT 1 WHERE
+        EXISTS (SELECT 1 FROM waits WHERE status = 'open')
+        OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
+        OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting') AND status NOT IN ('done', 'failed', 'stopped'))
+        OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
+    `, []],
+    ['strandedChildren', `
+      SELECT w.* FROM works w
+      WHERE w.status = 'idle'
+        AND w.status NOT IN ('done', 'failed', 'stopped')
+        AND w.kind <> 'foreground'
+        AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
+        AND +w.api_run_id IS NULL
+        AND COALESCE(w.origin_kind, '') <> 'request_dedup'
+        AND (w.last_consumed_seq > 0 OR w.delivery_attempt > 0)
+        AND w.active_delivery_key IS NULL
+        AND EXISTS (SELECT 1 FROM calls c WHERE c.child_work_id = w.work_id AND c.status = 'open')
+        AND NOT EXISTS (SELECT 1 FROM calls oc WHERE oc.parent_work_id = w.work_id AND oc.status = 'open')
+        AND NOT EXISTS (SELECT 1 FROM works ch WHERE ch.parent_work_id = w.work_id AND ch.status NOT IN ('done', 'failed', 'stopped'))
+        AND NOT EXISTS (SELECT 1 FROM waits wt WHERE wt.work_id = w.work_id AND wt.status = 'open')
+        AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.work_id = w.work_id AND i.read_at IS NULL AND i.kind <> 'note')
+        AND NOT EXISTS (SELECT 1 FROM ready r WHERE r.work_id = w.work_id)
+    `, []],
+    ['missingReady', `
+      SELECT w.* FROM works w
+      WHERE w.status = 'queued'
+        AND w.status NOT IN ('done', 'failed', 'stopped')
+        AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
+        AND +w.api_run_id IS NULL
+        AND COALESCE(w.origin_kind, '') <> 'request_dedup'
+        AND NOT EXISTS (SELECT 1 FROM ready r WHERE r.work_id = w.work_id)
+    `, []],
+    ['starved', `
+      SELECT w.* FROM works w
+      WHERE w.status = 'waiting'
+        AND w.status NOT IN ('done', 'failed', 'stopped')
+        AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
+        AND +w.api_run_id IS NULL
+        AND COALESCE(w.origin_kind, '') <> 'request_dedup'
+        AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
+    `, []],
+    ['unblockedUnread', `
+      SELECT w.* FROM works w
+      WHERE w.status IN ('idle', 'waiting')
+        AND w.status NOT IN ('done', 'failed', 'stopped')
+        AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
+        AND +w.api_run_id IS NULL
+        AND COALESCE(w.origin_kind, '') <> 'request_dedup'
+        AND w.active_delivery_key IS NULL
+        AND EXISTS (
+          SELECT 1 FROM inbox i
+          WHERE i.work_id = w.work_id
+            AND i.read_at IS NULL
+            AND i.kind <> 'note'
+        )
+    `, []],
+    ['cancelActiveWorksStaleRequiredCallWaits', `
+      UPDATE waits
+      SET status = 'cancelled', resolution_json = json_object('reason', 'target_work_unavailable', 'targetWorkId', target_work_id),
+          updated_at = ?, resolved_at = ?
+      WHERE work_id IN (SELECT work_id FROM works WHERE status NOT IN ('done', 'failed', 'stopped'))
+        AND status = 'open' AND required = 1 AND kind = 'call'
+        AND target_work_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM works AS child
+          WHERE child.work_id = waits.target_work_id AND child.status NOT IN ('done', 'failed', 'stopped')
+        )
+    `, [1, 1]],
+    ['cancelActiveWorksOrphanedCallWaits', `
+      UPDATE waits
+      SET status = 'cancelled', resolution_json = json_object('reason', 'call_target_unavailable', 'targetId', target_id, 'targetWorkId', target_work_id),
+          updated_at = ?, resolved_at = ?
+      WHERE work_id IN (SELECT work_id FROM works WHERE status NOT IN ('done', 'failed', 'stopped'))
+        AND status = 'open' AND kind = 'call'
+        AND target_work_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM works AS child
+          WHERE child.work_id = waits.target_work_id AND child.status NOT IN ('done', 'failed', 'stopped')
+        )
+    `, [1, 1]],
+    ['listActiveWorksStaleAskWaits', `
+      SELECT w.*, target.status AS target_status
+      FROM waits w
+      LEFT JOIN works target ON target.work_id = w.target_work_id
+      WHERE w.work_id IN (SELECT work_id FROM works WHERE status NOT IN ('done', 'failed', 'stopped'))
+        AND w.status = 'open' AND w.kind = 'ask'
+        AND w.target_work_id IS NOT NULL
+        AND (target.work_id IS NULL OR target.status IN ('done', 'failed', 'stopped'))
+    `, []],
+    ['cancelActiveWorksStaleAskWaits', `
+      UPDATE waits
+      SET status = 'cancelled', resolution_json = json_object('reason', 'ask_target_unavailable', 'targetWorkId', target_work_id),
+          updated_at = ?, resolved_at = ?
+      WHERE work_id IN (SELECT work_id FROM works WHERE status NOT IN ('done', 'failed', 'stopped'))
+        AND status = 'open' AND kind = 'ask'
+        AND target_work_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM works AS target
+          WHERE target.work_id = waits.target_work_id AND target.status NOT IN ('done', 'failed', 'stopped')
+        )
+    `, [1, 1]],
+  ]
+  for (const [label, sql, args] of worksIndexQueries) {
+    const plan = explain(sql, args)
+    assertNoFullScanOrAutoindex(label, plan)
+    assert.ok(
+      /idx_works_active_status/i.test(plan),
+      `${label} must use idx_works_active_status: ${plan}`,
+    )
+  }
+
+  const callsIndexQueries = [
+    ['hasRuntimeReconcileCandidates(calls)', `
+      SELECT 1 WHERE
+        EXISTS (SELECT 1 FROM waits WHERE status = 'open')
+        OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
+        OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting') AND status NOT IN ('done', 'failed', 'stopped'))
+        OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
+    `, []],
+    ['archiveOrphanedOpenCalls', `
+      UPDATE calls
+      SET status = COALESCE(
+            (SELECT child.status FROM works AS child WHERE child.work_id = calls.child_work_id AND child.status IN ('done', 'failed', 'stopped')),
+            'stopped'
+          ),
+          delivery_status = 'archived',
+          updated_at = ?,
+          settled_at = COALESCE(settled_at, ?)
+      WHERE status = 'open'
+        AND NOT EXISTS (
+          SELECT 1 FROM works AS child
+          WHERE child.work_id = calls.child_work_id AND child.status NOT IN ('done', 'failed', 'stopped')
+        )
+    `, [1, 1]],
+  ]
+  for (const [label, sql, args] of callsIndexQueries) {
+    const plan = explain(sql, args)
+    assertNoFullScanOrAutoindex(label, plan)
+    assert.ok(
+      /idx_calls_open_status/i.test(plan),
+      `${label} must use idx_calls_open_status: ${plan}`,
+    )
+  }
+})
+

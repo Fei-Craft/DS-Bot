@@ -96,7 +96,7 @@ const IPC = {
   reloadActive: 'ds-bot:reload-active', reloadActiveReply: 'ds-bot:reload-active-reply',
   reloadTeam: 'ds-bot:reload-team', reloadTeamReply: 'ds-bot:reload-team-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
-  startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  startDrag: 'ds-bot:start-drag', copyText: 'ds-bot:copy-text', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
@@ -235,6 +235,8 @@ function isActiveCustomProxyAuth(authInfo) {
 
 /** Match active custom proxy credentials with a 2 s retry guard so bad credentials cannot loop. */
 function resolveProxyLogin(details, authInfo) {
+  const bridgeCreds = proxyBridge?.answerLogin(authInfo)
+  if (bridgeCreds) return bridgeCreds
   if (!isActiveCustomProxyAuth(authInfo)) return null
   const key = `${authInfo.host}:${String(authInfo.port)}:${details?.url ?? ''}`
   const now = Date.now()
@@ -261,6 +263,14 @@ async function applySessionProxy(ses) {
 // environment and $DSH_HOME/.env in `system` mode, and SOCKS proxies with credentials, which
 // Chromium's own `system` and `fixed_servers` modes do not.
 const updaterSessionProxy = config => proxyBridge?.sessionProxy() ?? config
+const guestSessionProxy = config => proxyBridge?.guestSessionProxy() ?? config
+
+async function applyGuestSessionProxy(ses) {
+  if (!ses?.setProxy) return
+  const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
+  proxyChromiumAuth = auth
+  await ses.setProxy(guestSessionProxy(config))
+}
 
 async function applyProxyToAllSessions() {
   const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
@@ -273,7 +283,9 @@ async function applyProxyToAllSessions() {
     Promise.resolve(session.defaultSession?.setProxy?.(config)),
     Promise.resolve(updaterSession?.setProxy?.(updaterSessionProxy(config)))
       .then(() => updaterSession?.closeAllConnections?.()),
-    browserGuests ? browserGuests.applyProxy(ses => ses?.setProxy?.(config)) : Promise.resolve(),
+    browserGuests
+      ? browserGuests.applyProxy(ses => Promise.resolve(ses?.setProxy?.(guestSessionProxy(config))).then(() => ses?.closeAllConnections?.()))
+      : Promise.resolve(),
   ])
 }
 // The Host's loopback origin, which the window loads.
@@ -814,7 +826,7 @@ async function loadModules() {
     session,
     origin: () => origin,
     devTools: !app.isPackaged,
-    configureSession: applySessionProxy,
+    configureSession: applyGuestSessionProxy,
     onProxyLogin: resolveProxyLogin,
   })
   botViews = new BotViews({
@@ -1894,6 +1906,15 @@ function handleIpc() {
       const icon = nativeImage.createFromPath(iconFile).resize({ width: 24, height: 24 })
       event.sender.startDrag({ file: resolved.target, icon })
     }).catch(() => {})
+  })
+  ipcMain.handle(IPC.copyText, async (event, text) => {
+    assertWindow(event)
+    if (typeof text !== 'string' || text.length === 0 || text.length > 65536) return { ok: false, error: 'invalid-text' }
+    if (typeof clipboard.writeText === 'function') {
+      clipboard.writeText(text)
+      return { ok: true }
+    }
+    return { ok: false, error: 'unsupported-clipboard' }
   })
   ipcMain.handle(IPC.copyImage, async (event, base64) => {
     assertWindow(event)

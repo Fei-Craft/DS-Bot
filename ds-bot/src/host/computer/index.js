@@ -11,6 +11,7 @@ import { LEGACY_EXECUTABLES, LEGACY_NAME } from '../legacy.mjs'
 import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED } from './catalog.js'
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
+import { createTargetIconResolver } from './target-icons.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { output, toolNamesOf } from '../tools.js'
 
@@ -232,6 +233,31 @@ export function install(rt) {
   const SHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
   const SHOT_MIMES_MAX = 200
   const CURSOR_WAIT_MS = 8_000
+  const targetIcons = createTargetIconResolver({
+    lookupKnownApp: (name) => {
+      const wanted = normName(name)
+      for (const ask of pendingAsks.values()) {
+        if (normName(ask.appName) === wanted) {
+          return { icon: ask.icon, path: ask.app?.path ?? ask.app?.executablePath }
+        }
+      }
+      for (const map of sessionApps.values()) {
+        for (const app of map.values()) {
+          if (normName(app?.name) === wanted) {
+            return { icon: app.icon, path: app.path ?? app.executablePath }
+          }
+        }
+      }
+      for (const bot of Object.values(state.bots ?? {})) {
+        for (const grant of Object.values(bot?.computer?.apps ?? {})) {
+          if (isGrantObject(grant) && normName(grant.name) === wanted) {
+            return { path: grant.path ?? grant.executablePath }
+          }
+        }
+      }
+      return null
+    },
+  })
   const recordShotMime = (id, mime) => {
     if (id === undefined || id === null) return
     shotMimes.delete(id)
@@ -3365,11 +3391,11 @@ export function install(rt) {
     const settled = outcome === 'done' ? 'done' : 'skipped'
     try {
       const sessionId = rt.chatOf(botId)
-      await rt.ensureCapabilities?.(sessionId)
+      await rt.ensureCapabilities?.(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
       agent.followup(createUserMessage({
         content: [{ type: 'text', text: handoffReplyText(hold, settled) }],
-        source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, outcome: 'answered' },
+        source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, ...(typeof hold.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}), outcome: 'answered' },
       }))
       await ctx.sessions.flush(agent.session)
     } catch (error) {
@@ -3399,6 +3425,7 @@ export function install(rt) {
       at: Number.isFinite(hold?.at) ? hold.at : Date.now(),
       ...(fromBot ? { fromBot: true } : {}),
       ...(hold?.callId !== undefined ? { callId: hold.callId } : {}),
+      ...(typeof hold?.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}),
     })
     rt.inboxChanged?.()
     return true
@@ -3410,7 +3437,7 @@ export function install(rt) {
     ctl.waitingFor = undefined
     rt.inboxChanged?.()
     const sessionId = rt.chatOf(botId)
-    await rt.ensureCapabilities?.(sessionId)
+    await rt.ensureCapabilities?.(sessionId, { visible: true })
     const agent = await rt.resolveAgent(sessionId)
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: HANDBACK_TEXT }],
@@ -3442,12 +3469,14 @@ export function install(rt) {
       if (!enabled() || pendingGlobalDisableCount > 0 || effectiveLevelOf(bot) === 'off') return 'Computer use is off for you.'
       if (rt.taskOwners?.has(sessionId)) return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       const callId = rt.chatOwners.get(sessionId) === bot.id && typeof exec.callId === 'string' ? exec.callId : undefined
+      const rootCallId = callId !== undefined && typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? exec.rootCallId : undefined
       holds.set(bot.id, {
         id: randomUUID(),
         by: 'bot', fromBot: true, surface: 'computer',
         reason: HANDOFF_REASONS.includes(args.reason) ? args.reason : 'other',
         note: String(args.note ?? '').slice(0, 500),
         ...(callId !== undefined ? { callId } : {}),
+        ...(rootCallId !== undefined ? { rootCallId } : {}),
         at: Date.now(),
       })
       const ctl = controlOf(bot.id)
@@ -3955,6 +3984,11 @@ export function install(rt) {
         const mime = SHOT_MIMES.has(shotMimes.get(id)) ? shotMimes.get(id) : 'image/png'
         return { dataUrl: `data:${mime};base64,${Buffer.concat(chunks).toString('base64')}` }
       }
+      case 'target-icon': {
+        const kind = body.kind === 'site' ? 'site' : (body.kind === 'app' ? 'app' : '')
+        if (kind === '') return null
+        return targetIcons.resolve(kind, String(body.target ?? ''))
+      }
       case 'app-answer':
         return answerAppAccess(body.id, body.answer)
       case 'hold-answer': {
@@ -4015,21 +4049,23 @@ export function install(rt) {
   // A member whose turn waits on the app-access card shows 'waiting for approval'
   // in its group, the same as a DSH approval does; cancelling that Session denies
   // its pending asks so removed members or retired group Sessions never leave stale cards.
-  const baseWaits = rt.waitsForApproval
-  rt.waitsForApproval = (sessionId) => baseWaits?.(sessionId) === true
-    || [...pendingAsks.values()].some(ask => ask.sessionId === sessionId)
-  const baseCancel = rt.cancelApprovals
-  rt.cancelApprovals = (sessionId, turn) => {
-    const cancelled = baseCancel?.(sessionId, turn) === true
-    let denied = false
-    for (const ask of [...pendingAsks.values()]) {
-      if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
-        ask.resolve('deny', { cancelled: true })
-        denied = true
+  const offApprovalSource = rt.registerApprovalSource?.({
+    waitsForApproval: (sessionId) => [...pendingAsks.values()].some(ask => ask.sessionId === sessionId),
+    cancelApprovals: (sessionId, turnOrOptions) => {
+      const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
+      const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
+      if (scopedIds !== undefined && scopedIds.size === 0) return false
+      let denied = false
+      for (const [id, ask] of [...pendingAsks.entries()]) {
+        if (scopedIds !== undefined && !scopedIds.has(id)) continue
+        if (ask.sessionId === sessionId && (turn === undefined || ask.activityTurn === turn)) {
+          ask.resolve('deny', { cancelled: true })
+          denied = true
+        }
       }
-    }
-    return cancelled || denied
-  }
+      return denied
+    },
+  })
 
   rt.isComputerBusy = (botId, sessionId) => {
     if (typeof sessionId === 'string' && sessionId !== '') {
@@ -4133,6 +4169,7 @@ export function install(rt) {
     offSaved?.()
     offArchived?.()
     offBotDelete?.()
+    offApprovalSource?.()
     leases.dispose()
     rt.closeComputerWaiters()
     for (const { resolve } of pendingAsks.values()) resolve('deny')
