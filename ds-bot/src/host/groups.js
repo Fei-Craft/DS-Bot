@@ -10078,14 +10078,18 @@ export function install(rt) {
     const member = rt.botOf(botId)
     if (room === undefined || member === undefined) return false
     const target = scope ?? snapshotMemberStopScope(room, botId)
-    // Killing a job can emit job/settled before the member's stopped line is saved.
-    if (target.jobsRunning) enterLate(roomId)
+    // Stopping a member can clear a settled job's queued tool-jobs notice before the
+    // one-shot job/settled microtask gets to re-check the report. Keep the late window
+    // open for every waking stop and settle again after cleanup; both operations are
+    // reference-counted/idempotent and this also covers queued notices not present in
+    // the running-jobs snapshot.
+    if (wake) enterLate(roomId)
     try {
       return await stopMemberTarget(room, member, target, wake, scope)
     } finally {
-      if (target.jobsRunning) {
+      if (wake) {
         leaveLate(roomId)
-        if (wake) void settleRoomReports(roomId).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+        void settleRoomReports(roomId).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
       }
     }
   }
