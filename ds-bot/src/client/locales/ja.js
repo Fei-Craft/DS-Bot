@@ -3956,6 +3956,10 @@ export const JA = {
 }
 
 export const HOST_ERRORS_JA = [
+  [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, 'plugin.json の不明なフィールドを無視しました$1'],
+  [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, '無効なスキルをスキップしました$1'],
+  [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, '無効な MCP サーバーをスキップしました$1'],
+  [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, '未対応の SSE サーバーをスキップしました$1'],
   [/^No model is available yet\. Add one in Settings\.$/, '使えるモデルがまだありません。設定で追加してください。'],
   [/^The request contains a secret$/, 'シークレットが含まれているため、モデルには送っていません。'],
   [/^The request contains a saved secret$/, '保存済みのシークレットが含まれているため、モデルには送っていません。'],

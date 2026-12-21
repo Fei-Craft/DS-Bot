@@ -6,6 +6,7 @@ const string = value => typeof value === 'string'
 const strings = value => Array.isArray(value) && value.every(string)
 const fields = (value, allowed) => Object.keys(value).every(key => allowed.includes(key))
 const extensions = value => record(value) && Object.values(value).every(record)
+const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
 function decode(bytes) {
   try {
@@ -29,12 +30,12 @@ function label(key) {
 
 function manifest(bytes, diagnostics) {
   const root = json(bytes)
-  if (!record(root)) throw new Error('Missing or invalid plugin.json')
+  if (!record(root)) throw invalid('Missing or invalid plugin.json')
   const schemaVersion = ['1.0.0', '1.1.0'].find(v => root.$schema === schema(v, 'plugin'))
-  if (!schemaVersion) throw new Error('Unsupported plugin.json schema')
+  if (!schemaVersion) throw invalid('Unsupported plugin.json schema')
   const { name, version = '' } = root
   if (!string(name) || name.length > 64 || !/^[a-z0-9]/u.test(name) || /[^a-z0-9.-]|[.-]$|--|\.\./u.test(name)) {
-    throw new Error('Invalid plugin name')
+    throw invalid('Invalid plugin name')
   }
   const metadata = ['version', 'description', 'homepage', 'repository', 'license']
   if (schemaVersion === '1.1.0') metadata.push('displayName', 'privacyPolicyUrl', 'termsOfServiceUrl')
@@ -46,7 +47,7 @@ function manifest(bytes, diagnostics) {
     if (key === '$schema' || key === 'name') continue
     const validate = validators.get(key)
     if (!validate) diagnostics.push('Ignored unknown plugin.json field' + label(key))
-    else if (!validate(value)) throw new Error('Invalid plugin.json field ' + key)
+    else if (!validate(value)) throw invalid('Invalid plugin.json field ' + key)
   }
   return { name, version, schemaVersion }
 }
@@ -67,14 +68,19 @@ export function parsePluginSkill(id, bytes) {
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
-    block = /^[|>][-+]?$/u.test(raw) ? key : null
-    let value = raw.replace(/\s+#.*$/u, '').trim()
+    block = null
+    let value = raw.trim()
     if (/^['"]/u.test(value)) {
-      if (value.length < 2 || value.at(-1) !== value[0]) return false
-      value = value.slice(1, -1)
-    } else if (['user-invocable', 'disable-model-invocation'].includes(key)) {
-      if (!['true', 'false'].includes(value)) return false
-    } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+      const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(value)
+      if (!quoted) return false
+      value = quoted[1].slice(1, -1)
+    } else {
+      value = value.replace(/\s+#.*$/u, '').trim()
+      if (['user-invocable', 'disable-model-invocation'].includes(key)) {
+        if (!['true', 'false'].includes(value)) return false
+      } else if (/^[|>][-+]?$/u.test(value)) block = key
+      else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+    }
     values.set(key, block ? '' : value)
   }
   const description = values.get('description')?.trim()

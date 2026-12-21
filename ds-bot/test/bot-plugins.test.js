@@ -76,7 +76,8 @@ test('local Agent Plugins preview returns a summary without accessing execution 
   network.mock.resetCalls()
   const forbidden = () => { throw new Error('unexpected side effect') }
   const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
-    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden)]
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden),
+    t.mock.method(rt, 'noteFailure', forbidden)]
   const before = JSON.stringify(rt.state.plugins)
   const result = await call('plugins-preview', { path })
   assert.equal(result.ok, true, result.error?.message)
@@ -86,6 +87,8 @@ test('local Agent Plugins preview returns a summary without accessing execution 
   assert.equal(JSON.stringify(rt.state.plugins), before)
   const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
   assert.equal(remote.error.code, 'bot/refused')
+  const invalid = await call('plugins-preview', { path: join(path, 'missing') })
+  assert.equal(invalid.error.code, 'bot/invalid')
   for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
   t.mock.restoreAll()
 })

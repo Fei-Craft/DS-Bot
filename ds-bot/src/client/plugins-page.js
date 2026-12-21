@@ -5,8 +5,8 @@
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderMenu } from './folder-menu.js'
-import { DeepViewFields } from './ui/deep-view-blocks.js'
-import { DeepViewActions, StatusAlert } from './ui/index.js'
+import { DeepViewActions, DeepViewFields } from './ui/deep-view-blocks.js'
+import { StatusAlert } from './ui/controls.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -675,6 +675,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const disabled = readOnly || busy || !view
+  // Leave folder creation out: this picker only previews existing directories.
   const pickerActions = useMemo(() => ({
     folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
   }), [actions.folders, actions.folderList, actions.folderPick])

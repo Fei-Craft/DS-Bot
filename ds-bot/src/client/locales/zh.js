@@ -3474,6 +3474,10 @@ export const ZH = {
 // Host errors stay English, since Bots read them too; they are translated where the
 // interface shows them. Static ones go through ZH, these carry names or numbers.
 export const HOST_ERRORS = [
+  [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, '已忽略 plugin.json 中的未知字段$1'],
+  [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, '已跳过无效技能$1'],
+  [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, '已跳过无效的 MCP 服务$1'],
+  [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, '已跳过不受支持的 SSE 服务$1'],
   [/^No model is available yet\. Add one in Settings\.$/, '还没有可用的模型，请在设置里添加。'],
   [/^The request contains a secret$/, '这句话里有密钥，没有发给模型。'],
   [/^The request contains a saved secret$/, '这句话里有已保存的密钥，没有发给模型。'],
