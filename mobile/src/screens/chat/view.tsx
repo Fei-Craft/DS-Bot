@@ -12,7 +12,7 @@ import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
-import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
+import { clearDrafts, useDrafts, usePersistentState, viewDraftKey } from './draft-state.ts'
 import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
 import { settledFormFieldValue, settledViewValues, type SettledViewAnswer } from './settled.ts'
 
@@ -61,8 +61,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, settledAnswer,
   unframed?: boolean
   onSettled?: () => void
 }) {
-  const identity = id ?? draftId
-  const draftKey = identity === undefined ? undefined : `view:${sessionId}:${identity}`
+  const draftKey = viewDraftKey(sessionId, { id }, draftId)
   const drafts = useDrafts()
   const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => {
     const defaults = collectInputs(root)

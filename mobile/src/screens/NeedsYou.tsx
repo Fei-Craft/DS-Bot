@@ -38,7 +38,7 @@ import {
   learningTitle,
   secretTitle,
 } from './chat/pending-cards.tsx'
-import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
+import { DraftProvider, keepDrafts, viewDraftIdentity, viewDraftKey, type Drafts } from './chat/draft-state.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { cleanPreview } from './chat/settled.ts'
 import { ViewBlueprintBody } from './chat/view.tsx'
@@ -275,7 +275,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           {view.title ? <Text style={[styles.cardTitle, { color: p.ink }]}>{view.title}</Text> : null}
-          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} root={view.view} p={p} onSettled={onSettled} />
+          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} draftId={viewDraftIdentity(view)} root={view.view} p={p} onSettled={onSettled} />
         </View>
       )
     }
@@ -441,10 +441,13 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
 
   const items = useMemo(() => pendingItemsOf(team), [team])
   const questionDraftSig = Object.entries(team?.questions ?? {}).map(([sid, q]) => `${sid}:${q.id}`).join()
-  const viewDraftSig = Object.entries(team?.views ?? {}).map(([sid, v]) => `${sid}:${v.id ?? ''}`).join()
+  const viewDraftKeys = Object.entries(team?.views ?? {})
+    .map(([sid, v]) => viewDraftKey(sid, v))
+    .filter((key): key is string => key !== undefined)
+  const viewDraftSig = viewDraftKeys.join()
   useEffect(() => {
     keepDrafts(drafts, 'question:', Object.entries(team?.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`))
-    keepDrafts(drafts, 'view:', Object.entries(team?.views ?? {}).map(([sid, v]) => `view:${sid}:${v.id ?? ''}`))
+    keepDrafts(drafts, 'view:', viewDraftKeys)
   }, [drafts, questionDraftSig, viewDraftSig])
   const gone = useLeaving(items)
   const visible = useMemo(() => {

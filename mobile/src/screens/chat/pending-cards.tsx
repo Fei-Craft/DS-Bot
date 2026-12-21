@@ -9,7 +9,7 @@ import { cardFailureReasonText, t } from '../../ui/i18n.ts'
 import { DeepViewBadge, DeepViewButton, DeepViewCard, DeepViewMetaChip } from '../../ui/DeepViewCard.tsx'
 import { MONO, radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import type { LearningProposal } from './learning.ts'
-import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
+import { clearDrafts, useDrafts, usePersistentState, viewDraftIdentity } from './draft-state.ts'
 import { useSensitiveWipe } from './sensitive-wipe.ts'
 import { ViewCard } from './view.tsx'
 import type { TailCardSpec } from './tail-model.ts'
@@ -633,7 +633,16 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
       )
     case 'view':
       return (
-        <ViewCard sessionId={spec.sessionId} id={spec.view.id} title={spec.view.title} root={spec.view.view} p={p} indent={indent} onSettled={onViewSettled} />
+        <ViewCard
+          sessionId={spec.sessionId}
+          id={spec.view.id}
+          draftId={viewDraftIdentity(spec.view)}
+          title={spec.view.title}
+          root={spec.view.view}
+          p={p}
+          indent={indent}
+          onSettled={onViewSettled}
+        />
       )
     case 'view-jump':
       return (

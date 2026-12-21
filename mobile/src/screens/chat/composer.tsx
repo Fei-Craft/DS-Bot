@@ -1,11 +1,11 @@
 import * as Haptics from 'expo-haptics'
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react'
 import { ActivityIndicator, Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { Bot, CapabilityItem, Room } from '../../connection.ts'
 import { pickFiles, pickImages, prepareWebFiles } from '../../team/attachment-picker'
 import { useTeam } from '../../team/context.tsx'
-import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
+import { formatBytes, type PickedAttachment } from '../../team/upload.ts'
 import { noteInput } from '../../ui/avatar/host.ts'
 import { isZh, t } from '../../ui/i18n.ts'
 import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, PeopleIcon, PlusIcon, StopIcon } from '../../ui/icons.tsx'
@@ -27,7 +27,16 @@ import {
   type ComposerTrigger,
   type LocalSlashAction,
 } from './composer-picker.ts'
-import { checkDocumentCount } from './documents.ts'
+import {
+  draftAttachmentsOf,
+  enqueueDraftAttachments,
+  removeDraftAttachment,
+  retryDraftAttachment,
+  subscribeDraftAttachments,
+  takeDraftAttachments,
+  type DraftAttachment,
+  type DraftAttachmentHandle,
+} from './draft-attachments.ts'
 import {
   acquireSideSubmitLock,
   clearDraftTextIfUnchanged,
@@ -39,28 +48,10 @@ import {
   type DraftSnapshot,
 } from './draft-text.ts'
 
-export interface DraftAttachmentHandle {
-  uploadId?: string
-  stagedId?: string
-  abort?: AbortController
-  promise?: Promise<UploadedStage>
-}
-
-export interface DraftAttachment {
-  item: PickedAttachment
-  status: 'queued' | 'uploading' | 'ready' | 'error'
-  progress: number
-  stagedId?: string
-  uploadId?: string
-  error?: string
-  promise?: Promise<UploadedStage>
-  abort?: AbortController
-  handle: DraftAttachmentHandle
-}
+export type { DraftAttachment, DraftAttachmentHandle }
 
 const DEFAULT_MAX_IMAGE_BYTES = 16 * 1024 * 1024
 const DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024
-const MAX_CONCURRENT_PRE_UPLOADS = 2
 
 // The composer card: min height 44, radius 22 (18 when multi-line), level-1
 // shadow; send is a 36px accent circle. While the Bot runs and the draft is
@@ -128,7 +119,9 @@ export function Composer({
   const caretRef = useRef(caret)
   const draftVersionRef = useRef(initialDraft.version)
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | undefined>(undefined)
-  const [attachments, setAttachments] = useState<DraftAttachment[]>([])
+  const subscribeAttachments = useCallback((listener: () => void) => subscribeDraftAttachments(chatKey, listener), [chatKey])
+  const getAttachments = useCallback(() => draftAttachmentsOf(chatKey), [chatKey])
+  const attachments = useSyncExternalStore(subscribeAttachments, getAttachments)
   const [preparing, setPreparing] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -137,10 +130,6 @@ export function Composer({
   const enterReleasePendingRef = useRef(false)
   const [awaitEnterRelease, setAwaitEnterRelease] = useState(false)
   const mountedRef = useRef(true)
-  const attachmentsRef = useRef<DraftAttachment[]>([])
-  const activeUploadsRef = useRef(0)
-  const pendingQueueRef = useRef<string[]>([])
-  const transferredIdsRef = useRef(new Set<string>())
 
   const insets = useSafeAreaInsets()
   const bottom = Math.max(insets.bottom, 10)
@@ -148,80 +137,14 @@ export function Composer({
   const draft = text.trim()
   const ready = (draft !== '' || attachments.length > 0) && !preparing
 
-  // Abort and clean up any unsent draft attachments on unmount.
+  // Track mount state for async picker/command callbacks without aborting staged
+  // attachments on chat switch — the external attachment store owns their lifecycle.
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      pendingQueueRef.current = []
-      for (const entry of attachmentsRef.current) {
-        if (transferredIdsRef.current.has(entry.item.id)) continue
-        entry.handle.abort?.abort()
-        const uploadId = entry.handle.uploadId ?? entry.uploadId
-        const stagedId = entry.handle.stagedId ?? entry.stagedId
-        if (uploadId || stagedId) {
-          void abortStagedAttachment(call, { uploadId, id: stagedId })
-        }
-        entry.item.cleanup?.()
-      }
-      attachmentsRef.current = []
     }
-  }, [call])
-
-  const commitAttachments = useCallback((next: DraftAttachment[]) => {
-    attachmentsRef.current = next
-    if (mountedRef.current) setAttachments(next)
   }, [])
-
-  const patchAttachment = useCallback((id: string, patch: Partial<DraftAttachment>) => {
-    const next = attachmentsRef.current.map(entry => (entry.item.id === id ? { ...entry, ...patch } : entry))
-    commitAttachments(next)
-  }, [commitAttachments])
-
-  const pumpUploads = useCallback(() => {
-    if (!mountedRef.current) return
-    while (activeUploadsRef.current < MAX_CONCURRENT_PRE_UPLOADS && pendingQueueRef.current.length > 0) {
-      const nextId = pendingQueueRef.current.shift()!
-      const entry = attachmentsRef.current.find(a => a.item.id === nextId)
-      if (entry === undefined || entry.status !== 'queued') continue
-
-      activeUploadsRef.current += 1
-      const abort = new AbortController()
-      const handle = entry.handle
-      handle.abort = abort
-      handle.uploadId = undefined
-      const promise = uploadAttachment(entry.item, {
-        call,
-        callBinary,
-        canChunkUpload,
-        signal: abort.signal,
-        onUploadId: (uploadId) => {
-          handle.uploadId = uploadId
-          patchAttachment(nextId, { uploadId })
-        },
-        onProgress: (loaded, total) => {
-          const pct = total > 0 ? Math.min(1, loaded / total) : 1
-          patchAttachment(nextId, { progress: pct })
-        },
-      })
-      handle.promise = promise
-      patchAttachment(nextId, { status: 'uploading', progress: 0.02, abort, promise, error: undefined })
-
-      void promise.then((staged) => {
-        handle.stagedId = staged.id
-        handle.uploadId = undefined
-        patchAttachment(nextId, { status: 'ready', progress: 1, stagedId: staged.id, uploadId: undefined })
-      }, (failure) => {
-        handle.uploadId = undefined
-        if (abort.signal.aborted) return
-        const msg = failure instanceof Error ? failure.message : String(failure)
-        patchAttachment(nextId, { status: 'error', error: msg, uploadId: undefined })
-      }).finally(() => {
-        activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1)
-        if (mountedRef.current) pumpUploads()
-      })
-    }
-  }, [call, callBinary, canChunkUpload, patchAttachment])
 
   const enqueueItems = useCallback((items: PickedAttachment[]) => {
     if (items.length === 0) return
@@ -229,43 +152,18 @@ export function Composer({
       for (const item of items) item.cleanup?.()
       return
     }
-    const accepted: DraftAttachment[] = []
-    let firstError: string | null = null
-    // The host only keeps 20 staged files per device at once; a larger pick fails as a batch.
-    try {
-      checkDocumentCount(attachmentsRef.current.filter(entry => entry.item.kind === 'file').length
-        + items.filter(item => item.kind === 'file').length)
-    } catch (failure) {
-      firstError = t(failure instanceof Error ? failure.message : String(failure))
-    }
-    for (const item of items) {
-      if (item.kind === 'image' && !canAttachImages) {
-        item.cleanup?.()
-        continue
-      }
-      if (item.kind === 'file' && !canAttachFiles) {
-        item.cleanup?.()
-        continue
-      }
-      if (firstError !== null && item.kind === 'file') {
-        item.cleanup?.()
-        continue
-      }
-      const limit = item.kind === 'image' ? maxImageBytes : maxFileBytes
-      if (item.size > limit) {
-        firstError ??= `${item.name}: max ${formatBytes(limit)}`
-        item.cleanup?.()
-        continue
-      }
-      accepted.push({ item, status: 'queued', progress: 0, handle: {} })
-      pendingQueueRef.current.push(item.id)
-    }
-    if (firstError !== null) setPickError(firstError)
-    if (accepted.length > 0) {
-      commitAttachments([...attachmentsRef.current, ...accepted])
-      queueMicrotask(pumpUploads)
-    }
-  }, [canAttachFiles, canAttachImages, commitAttachments, maxFileBytes, maxImageBytes, pumpUploads])
+    const { error } = enqueueDraftAttachments(chatKey, items, {
+      call,
+      callBinary,
+      canChunkUpload,
+      canAttachImages,
+      canAttachFiles,
+      maxImageBytes,
+      maxFileBytes,
+      translate: t,
+    })
+    if (error !== null) setPickError(error)
+  }, [call, callBinary, canAttachFiles, canAttachImages, canChunkUpload, chatKey, maxFileBytes, maxImageBytes])
 
   // Web remote: clipboard paste (Cmd/Ctrl+V screenshots & files) and drag-and-drop.
   useEffect(() => {
@@ -478,31 +376,20 @@ export function Composer({
   }, [pendingSelection])
 
   const removeAttachment = (entry: DraftAttachment) => {
-    entry.handle.abort?.abort()
-    pendingQueueRef.current = pendingQueueRef.current.filter(id => id !== entry.item.id)
-    const uploadId = entry.handle.uploadId ?? entry.uploadId
-    const stagedId = entry.handle.stagedId ?? entry.stagedId
-    if (uploadId || stagedId) {
-      void abortStagedAttachment(call, { uploadId, id: stagedId })
-    }
-    entry.item.cleanup?.()
-    commitAttachments(attachmentsRef.current.filter(a => a.item.id !== entry.item.id))
+    removeDraftAttachment(chatKey, entry.item.id, call)
   }
 
   const retryAttachment = (entry: DraftAttachment) => {
-    if (entry.status !== 'error') return
-    patchAttachment(entry.item.id, { status: 'queued', progress: 0, error: undefined })
-    pendingQueueRef.current.push(entry.item.id)
-    queueMicrotask(pumpUploads)
+    retryDraftAttachment(chatKey, entry.item.id, { call, callBinary, canChunkUpload })
   }
 
   // The message shows in the chat at once; the composer is free for the next one.
   const send = () => {
     const currentText = textRef.current
     const currentDraft = currentText.trim()
-    const sending = attachmentsRef.current
-    if ((currentDraft === '' && sending.length === 0) || preparing) return
-    const command = onCommand?.(currentDraft, sending.length) ?? 'none'
+    const currentAttachments = draftAttachmentsOf(chatKey)
+    if ((currentDraft === '' && currentAttachments.length === 0) || preparing) return
+    const command = onCommand?.(currentDraft, currentAttachments.length) ?? 'none'
     if (command === 'kept') return
     if (command !== 'none') {
       // The draft stays until the host accepts the command, and only if it was not edited meanwhile.
@@ -522,7 +409,7 @@ export function Composer({
         room,
         bots,
         capabilities,
-        hasAttachments: sending.length > 0,
+        hasAttachments: currentAttachments.length > 0,
         canSide,
         canSchedules,
         canDetails,
@@ -585,12 +472,10 @@ export function Composer({
       }
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
-    for (const entry of sending) transferredIdsRef.current.add(entry.item.id)
-    pendingQueueRef.current = []
+    const sending = takeDraftAttachments(chatKey)
     setPickError(null)
     setMenuOpen(false)
     changeText('', 0)
-    commitAttachments([])
     void onSend(currentDraft, sending)
   }
 

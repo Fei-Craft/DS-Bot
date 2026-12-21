@@ -1,9 +1,76 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 
-// Interactive cards live in virtualized chat rows. Their unfinished input is kept in
-// memory, one store per open chat, so a row unmounted while the user scrolls does not
-// lose it. Leaving the chat or switching computers drops the store.
+// Interactive cards live in virtualized chat rows, and ChatView remounts on every
+// chat switch. Non-sensitive card drafts live in an external bounded LRU store keyed
+// by chatKey so unfinished input survives scrolling and switching chats, while host
+// switches and sign-out clear the store. Secrets never enter this store.
 export type Drafts = Map<string, unknown>
+
+export const CARD_DRAFTS_KEPT = 16
+
+const chatDrafts = new Map<string, Drafts>()
+
+export function hostIdOfChatKey(chatKey: string): string {
+  const match = chatKey.match(/^(.*?):(?:bot|room|agent):/)
+  if (match !== null) return match[1]
+  const colon = chatKey.indexOf(':')
+  return colon >= 0 ? chatKey.slice(0, colon) : ''
+}
+
+export function draftsForChat(chatKey: string, limit = CARD_DRAFTS_KEPT): Drafts {
+  const existing = chatDrafts.get(chatKey)
+  if (existing !== undefined) {
+    chatDrafts.delete(chatKey)
+    chatDrafts.set(chatKey, existing)
+    return existing
+  }
+  const next: Drafts = new Map()
+  chatDrafts.set(chatKey, next)
+  const cap = Math.max(1, limit)
+  while (chatDrafts.size > cap) {
+    const oldest = chatDrafts.keys().next().value
+    if (oldest === undefined) break
+    chatDrafts.delete(oldest)
+  }
+  return next
+}
+
+export function hasChatDrafts(chatKey: string): boolean {
+  return chatDrafts.has(chatKey)
+}
+
+export function clearHostDrafts(hostId: string): void {
+  for (const [key, map] of [...chatDrafts.entries()]) {
+    if (hostIdOfChatKey(key) === hostId) {
+      map.clear()
+      chatDrafts.delete(key)
+    }
+  }
+}
+
+export function clearAllChatDrafts(): void {
+  for (const map of chatDrafts.values()) map.clear()
+  chatDrafts.clear()
+}
+
+export function viewDraftIdentity(
+  view?: { id?: string; callId?: string } | null,
+  rowKey?: string,
+): string | undefined {
+  const id = view?.id !== undefined && view.id !== '' ? view.id : undefined
+  const callId = view?.callId !== undefined && view.callId !== '' ? view.callId : undefined
+  const fallback = rowKey !== undefined && rowKey !== '' ? rowKey : undefined
+  return id ?? callId ?? fallback
+}
+
+export function viewDraftKey(
+  sessionId: string,
+  view?: { id?: string; callId?: string } | null,
+  rowKey?: string,
+): string | undefined {
+  const identity = viewDraftIdentity(view, rowKey)
+  return identity === undefined ? undefined : `view:${sessionId}:${identity}`
+}
 
 const DraftContext = createContext<Drafts | null>(null)
 export const DraftProvider = DraftContext.Provider

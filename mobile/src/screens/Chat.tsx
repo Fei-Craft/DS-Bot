@@ -28,7 +28,7 @@ import { PendingTailCard } from './chat/pending-cards.tsx'
 import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
-import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
+import { DraftProvider, draftsForChat, keepDrafts, viewDraftKey, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
@@ -375,9 +375,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const streamStore = useMemo(() => streamingStoreFor(sessionId), [sessionId])
   const streamActive = useSyncExternalStore(streamStore.subscribeActive, streamStore.getActive)
 
-  // The in-memory draft store of this chat's interactive cards (questions and view
-  // inputs) and the wipe registry of its secret fields: both die with the chat.
-  const drafts = useMemo<Drafts>(() => new Map(), [chatKey])
+  // Non-sensitive interactive card drafts (questions and view inputs) live in a
+  // bounded external per-chat store so switching chats preserves unfinished answers.
+  // Secret fields stay in an instance-local wipe registry that clears on every exit.
+  const drafts = useMemo<Drafts>(() => draftsForChat(chatKey), [chatKey])
   const wipeRegistry = useMemo(createSensitiveWipeRegistry, [chatKey])
   useEffect(() => () => wipeRegistry.wipeAll(), [wipeRegistry])
   // A dropped link or a move to background wipes every typed-but-unsent secret at once.
@@ -968,11 +969,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [tailSpecs])
 
   // The draft of an answered or withdrawn card goes with it; what is still open stays.
+  const waitingViewKeys = useMemo(() => {
+    const keys: string[] = []
+    for (const entry of inlineViews) {
+      const key = viewDraftKey(entry.sessionId, entry.view, entry.rowKey)
+      if (key !== undefined) keys.push(key)
+    }
+    for (const entry of tailViews) {
+      const key = viewDraftKey(entry.sessionId, entry.view)
+      if (key !== undefined) keys.push(key)
+    }
+    return keys
+  }, [inlineViews, tailViews])
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
-  const viewsSig = shownViews.map(v => `${v.sessionId}:${v.view.id ?? ''}`).join()
+  const viewsSig = waitingViewKeys.join()
   useEffect(() => {
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
-    keepDrafts(drafts, 'view:', shownViews.map(v => `view:${v.sessionId}:${v.view.id ?? ''}`))
+    keepDrafts(drafts, 'view:', waitingViewKeys)
   }, [drafts, questionsSig, viewsSig])
 
   const rowsRef = useRef(rows)

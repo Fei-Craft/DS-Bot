@@ -5,7 +5,9 @@ import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
 import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
-import { onCloudAuthChange } from './cloud-auth.ts'
+import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
+import { clearAllDraftAttachments, clearHostDraftAttachments } from '../screens/chat/draft-attachments.ts'
+import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { registerHostPushEndpoint, setForegroundLinkDialing, setForegroundLinkOnline, syncBackgroundConnectionSubtitle, syncPushEndpointWithHost, unregisterHostPushEndpoint } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord } from './notifications.ts'
@@ -70,11 +72,28 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
   }), [computer.hostDeviceId, computer.name])
-  useEffect(() => () => {
-    setForegroundLinkDialing(computer.hostDeviceId, false)
-    setForegroundLinkOnline(computer.hostDeviceId, false)
+  const callRef = useRef<((endpoint: string, payload?: unknown) => Promise<unknown>) | undefined>(undefined)
+  // Registered before useTeamLink so switching computers or unmounting aborts staged
+  // attachments on the previous host before its link tears down.
+  useEffect(() => {
+    const hostId = computer.hostDeviceId
+    return () => {
+      clearHostDraftAttachments(hostId, callRef.current)
+      clearHostDrafts(hostId)
+      setForegroundLinkDialing(hostId, false)
+      setForegroundLinkOnline(hostId, false)
+    }
   }, [computer.hostDeviceId])
+  useEffect(() => onCloudAuthChange(() => {
+    void loadCloudSession().then(session => {
+      if (session !== null) return
+      clearHostDraftAttachments(computer.hostDeviceId, callRef.current)
+      clearAllDraftAttachments()
+      clearAllChatDrafts()
+    }).catch(() => {})
+  }), [computer.hostDeviceId])
   const link = useTeamLink(computer, identity, hooks)
+  callRef.current = link.call
   useEffect(() => {
     if (Platform.OS !== 'android') return
     return onUnifiedPushEvent(event => {
