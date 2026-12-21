@@ -688,12 +688,11 @@ export const Composer = memo(function Composer({
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
   const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
-  const isRoomChat = Boolean(roster.roomsById?.[sessionId])
-  const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
-  const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
-  const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
   const chatInfo = chatOfSession(roster, sessionId)
   const chatId = chatInfo?.id ?? null
+  const isRoomChat = Boolean(roster.roomsById?.[chatId])
+  const isBotDm = Boolean(roster.byId?.[chatId]) && !isRoomChat
+  const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isBotDm && !isRoomChat)
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
   const chatKey = chatId ?? sessionId
   const screenShareBlocked = isAgentChat || isSubagent || disabled || conversationCovered
@@ -3253,7 +3252,7 @@ export const Composer = memo(function Composer({
       controller: screenShare,
       snapshot: screenShareState,
       roster,
-      sessionId,
+      chatId,
     }) : null,
     isAgentChat ? h(ClassicSessionFeedbackDialog, {
       open: sessionFeedbackOpen,

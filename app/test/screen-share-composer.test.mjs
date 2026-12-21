@@ -92,7 +92,9 @@ const react = {
   Component: MiniComponent,
   Fragment: 'fragment',
   Suspense: 'suspense',
-  lazy: () => function LazyStub() { return null },
+  lazy: () => function LazyStub(props) {
+    return props.controller && props.snapshot?.confirming ? ScreenSharePickerDialog(props) : null
+  },
   memo: fn => fn,
   createContext: value => ({ _v: value, Provider: ({ children }) => children }),
   useContext: ctx => ctx?._v,
@@ -394,7 +396,7 @@ test('browser preflight discloses per-message capture and retains the dialog dur
   const roster = makeRoster()
   roster.byId.b1.model = 'text-only'
   roster.models = [{ ref: 'text-only', input: ['text'] }]
-  const props = { controller, roster, sessionId: 'b1', snapshot: { confirming: true } }
+  const props = { controller, roster, chatId: 'b1', snapshot: { confirming: true } }
   const inst = mount(ScreenSharePickerDialog, props)
   const tree = inst.render()
   assert.match(textOf(tree), /Each time you send a message/)
@@ -415,8 +417,41 @@ test('browser permission errors use browser guidance and Electron picker warning
   const denied = inst.render({ ...props, snapshot: { ...props.snapshot, permission: 'denied' } })
   assert.match(all(denied, n => n.type === 'screen-share-dialog')[0].props.title, /permission is blocked/)
   assert.doesNotMatch(textOf(denied), /System Settings/)
-  const electron = inst.render({ ...props, snapshot: { pick: { requestId: 'first', sources: [] }, permission: 'restricted' } })
+  const electron = inst.render({ ...props, snapshot: { pick: { requestId: 'first', sources: [] }, permission: 'restricted', macOS: true } })
   assert.match(textOf(electron), /System Settings/)
+})
+
+test('only confirmed macOS denial shows System Settings guidance on Electron failure', () => {
+  for (const [macOS, permission, blocked] of [
+    [true, 'denied', true], [true, 'restricted', true], [true, 'granted', false],
+    [true, 'unknown', false], [true, null, false], [false, 'denied', false],
+  ]) {
+    const tree = mount(ScreenSharePickerDialog, { snapshot: { error: 'permission', macOS, permission } }).render()
+    const dialog = all(tree, n => n.type === 'screen-share-dialog')[0]
+    assert.match(dialog.props.title, blocked ? /permission is blocked/ : /failed/)
+    assert.equal(textOf(tree).includes('System Settings'), blocked)
+  }
+})
+
+test('the composer keeps the Bot picker and its model warning after a part rollover', () => {
+  const { ss, screenShare } = makeState()
+  const roster = makeRoster()
+  roster.byId.b1.sessionId = 'part-2'
+  roster.byId.b1.model = 'text-only'
+  roster.models = [{ ref: 'text-only', input: ['text'] }]
+  let context
+  screenShare.setContext = next => { context = next }
+  const tree = mount(Composer, {
+    ...makeProps(ss, screenShare),
+    sessionId: 'part-2',
+    useRoster: select => select(roster),
+    screenShareState: { supported: true, confirming: true },
+  }).render()
+  assert.equal(context.chatId, 'b1')
+  assert.equal(context.sessionId, 'part-2')
+  assert.equal(context.blocked, false)
+  assert.match(textOf(tree), /This screen is shared with Chief/)
+  assert.match(textOf(tree), /current model does not accept images/)
 })
 
 test('the six screen-share dedupe rules are guarded in the send path', () => {

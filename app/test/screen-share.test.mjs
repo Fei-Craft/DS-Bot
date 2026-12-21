@@ -74,7 +74,11 @@ function harness({ sources = [], timeoutMs = 30_000, permission = 'granted' } = 
     videoRequested: true, audioRequested: false, userGesture: true,
     ...overrides,
   })
-  const dispatch = (overrides = {}) => handler(request(overrides), (value) => callbacks.push(value))
+  const dispatch = (overrides = {}) => {
+    const id = bridge.prepare()
+    handler(request(overrides), (value) => callbacks.push(value))
+    return id
+  }
   return { bridge, session, win, contents, sent, callbacks, getSourcesCalls, permissionCalls, request, dispatch }
 }
 
@@ -83,7 +87,7 @@ test('a valid request lists sources with temporary ids and grants only the chose
   const window = source('window:42:0', 'Editor — project')
   const h = harness({ sources: [screen, window] })
   assert.equal(typeof h.session.displayMediaHandler, 'function')
-  h.dispatch()
+  const id = h.dispatch()
   assert.equal(h.callbacks.length, 0, 'the request waits for the user')
   await flush()
 
@@ -93,6 +97,7 @@ test('a valid request lists sources with temporary ids and grants only the chose
   const [channel, payload] = h.sent[0]
   assert.equal(channel, SCREEN_SHARE_CHANNELS.pick)
   assert.equal(typeof payload.requestId, 'string')
+  assert.equal(payload.requestId, id)
   assert.ok(payload.requestId.length > 0)
   assert.equal(payload.sources.length, 2)
   assert.deepEqual(payload.sources.map(({ name, kind, thumbnail }) => ({ name, kind, thumbnail })), [
@@ -132,6 +137,20 @@ test('cancel and timeout settle a request once with no source', async () => {
   assert.deepEqual(timed.callbacks, [{}])
   assert.equal(timed.bridge.cancel(timed.sent[0][1].requestId), false, 'a timed-out request cannot settle again')
   assert.equal(timed.callbacks.length, 1)
+})
+
+test('empty or missing native thumbnails leave the source selectable without an image', async () => {
+  const empty = source('window:42:0', 'Minimized')
+  empty.thumbnail = { isEmpty: () => true, toDataURL: () => 'data:image/png;base64,AA==' }
+  const unencoded = source('window:43:0', 'Unavailable', 'data:image/png;base64,')
+  const missing = { id: 'window:44:0', name: 'No preview' }
+  const h = harness({ sources: [empty, unencoded, missing] })
+  h.dispatch()
+  await flush()
+  const { requestId, sources } = h.sent[0][1]
+  assert.deepEqual(sources.map(item => item.thumbnail), ['', '', ''])
+  assert.equal(h.bridge.choose(requestId, sources[0].id), true)
+  assert.deepEqual(h.callbacks, [{ video: empty }])
 })
 
 test('the picker timeout starts only after the source list is sent', async () => {
@@ -183,7 +202,7 @@ test('a newer trusted request settles the pending one and takes over', async () 
   h.dispatch()
   await flush()
   const first = h.sent[0][1]
-  h.session.displayMediaHandler(h.request(), (value) => h.callbacks.push(value))
+  h.dispatch()
   assert.deepEqual(h.callbacks, [{}], 'the older pending request is settled empty')
   await flush()
   assert.equal(h.sent.length, 2)
@@ -193,6 +212,24 @@ test('a newer trusted request settles the pending one and takes over', async () 
   assert.equal(h.bridge.choose(second.requestId, second.sources[0].id), true)
   assert.equal(h.callbacks.length, 2)
   assert.deepEqual(h.callbacks[1], { video: screen })
+})
+
+test('cancelling a prepared request prevents a pick during slow enumeration', async () => {
+  let releaseSources
+  const h = harness({ sources: () => new Promise(resolve => { releaseSources = resolve }) })
+  h.session.displayMediaHandler(h.request(), value => h.callbacks.push(value))
+  assert.deepEqual(h.callbacks, [{}], 'unprepared display capture is denied')
+  const prepared = h.bridge.prepare()
+  assert.equal(h.bridge.cancel(prepared), true)
+  h.session.displayMediaHandler(h.request(), value => h.callbacks.push(value))
+  assert.deepEqual(h.callbacks, [{}, {}], 'cancellation before the native handler consumes the preparation')
+  const id = h.dispatch()
+  await flush()
+  assert.equal(h.bridge.cancel(id), true)
+  releaseSources([source('screen:0:0', 'Old screen')])
+  await flush()
+  assert.deepEqual(h.sent, [])
+  assert.deepEqual(h.callbacks, [{}, {}, {}])
 })
 
 test('a source id never offered by the request is refused and the picker stays open', async () => {
@@ -274,6 +311,7 @@ test('the preload bridge exposes the pick listener and answers only through the 
   const ipc = new EventEmitter()
   const invoked = []
   ipc.invoke = async (...args) => { invoked.push(args); return true }
+  ipc.sendSync = (...args) => { invoked.push(args); return 'r1' }
   ipc.send = () => {}
   let exposed
   const fakeElectron = {
@@ -298,6 +336,8 @@ test('the preload bridge exposes the pick listener and answers only through the 
   }
 
   assert.ok(exposed && exposed.screenShare && typeof exposed.screenShare.onPick === 'function')
+  assert.equal(exposed.screenShare.prepare(), 'r1')
+  assert.equal(exposed.screenShare.platform, process.platform)
   const seen = []
   const off = exposed.screenShare.onPick(pick => seen.push(pick))
   ipc.emit('ds-bot:screen-share-pick', {}, {
@@ -318,6 +358,7 @@ test('the preload bridge exposes the pick listener and answers only through the 
   await exposed.screenShare.cancel('r1')
   await exposed.screenShare.permission()
   assert.deepEqual(invoked, [
+    ['ds-bot:screen-share-prepare'],
     ['ds-bot:screen-share-choose', 'r1', 's1'],
     ['ds-bot:screen-share-cancel', 'r1'],
     ['ds-bot:screen-share-permission'],

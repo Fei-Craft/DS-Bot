@@ -812,6 +812,8 @@ function screenShareBridge() {
     }
   })
   return {
+    prepare: () => ipcRenderer.sendSync('ds-bot:screen-share-prepare'),
+    platform: process.platform,
     onPick(listener) {
       if (typeof listener !== 'function') return () => {}
       listeners.add(listener)

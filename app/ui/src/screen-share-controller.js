@@ -17,13 +17,13 @@ export const SCREEN_SHARE_PHASES = Object.freeze({
 // shell, where the entry stays hidden).
 export function screenShareModeOf(env = globalThis) {
   const bridge = env?.dsBotApp?.screenShare
-  if (bridge && typeof bridge.onPick === 'function' && typeof bridge.choose === 'function' && typeof bridge.cancel === 'function') return 'electron'
+  if (bridge && typeof bridge.prepare === 'function' && typeof bridge.onPick === 'function' && typeof bridge.choose === 'function' && typeof bridge.cancel === 'function') return 'electron'
   const mediaDevices = env?.navigator?.mediaDevices
   if (mediaDevices && typeof mediaDevices.getDisplayMedia === 'function' && env?.isSecureContext !== false) return 'browser'
   return null
 }
 
-const idleSnapshot = supported => Object.freeze({
+const idleSnapshot = (supported, macOS) => Object.freeze({
   phase: SCREEN_SHARE_PHASES.IDLE,
   chatId: null,
   sessionId: null,
@@ -35,17 +35,21 @@ const idleSnapshot = supported => Object.freeze({
   permission: null,
   error: null,
   supported,
+  macOS,
 })
 
 export function createScreenShareController({ env = globalThis, timeoutMs = 30_000 } = {}) {
   const mode = screenShareModeOf(env)
-  let snapshot = idleSnapshot(mode !== null)
+  let snapshot = idleSnapshot(mode !== null, mode === 'electron' && env.dsBotApp.screenShare.platform === 'darwin')
   const listeners = new Set()
   let stream = null
   let video = null
   let generation = 0
   let pickTimer = null
   let pending = null
+  // Electron doesn't expose renderer constraints in its display-media callback. Keep
+  // a stopped native request from overlapping the next request and lending it a pick.
+  let electronRequest = null
   let context = { chatId: null, sessionId: null, blocked: true }
   let disposed = false
   let offPick = null
@@ -169,10 +173,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   const begin = ({ chatId = context.chatId, sessionId = context.sessionId } = {}) => {
     if (disposed || mode === null || context.blocked || chatId == null || sessionId == null
       || chatId !== context.chatId || sessionId !== context.sessionId) return false
-    if (pending !== null) return false
+    if (pending !== null || electronRequest !== null) return false
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     const gen = ++generation
-    pending = { gen, source: null }
+    pending = { gen, requestId: null, source: null }
     // While switching, the published generation keeps describing the stream that is still
     // live; adoptStream publishes the new one. Publishing it here would bind the preview to
     // the old stream and hide a stream swap from a frame capture that is already running.
@@ -197,12 +201,24 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     if (pending?.gen !== gen || disposed || context.blocked) return false
     let request
     try {
+      if (mode === 'electron') {
+        // Register before invoking capture without yielding the click's user activation.
+        const requestId = env.dsBotApp.screenShare.prepare()
+        if (typeof requestId !== 'string' || requestId === '') {
+          failPick(gen)
+          return true
+        }
+        pending.requestId = requestId
+      }
       request = env.navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
     } catch (error) {
+      if (pending.requestId !== null) cancelRequest(pending.requestId)
       failPick(gen, error)
       return true
     }
+    if (mode === 'electron') electronRequest = gen
     Promise.resolve(request).then((next) => {
+      if (electronRequest === gen) electronRequest = null
       if (disposed || generation !== gen || pending?.gen !== gen || pending.cancelled === true) {
         if (pending?.gen === gen) {
           pending = null
@@ -216,7 +232,11 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       pending = null
       clearPickTimer()
       adoptStream(next, gen, sourceName, sourceKind)
-    }, (error) => failPick(gen, error))
+    }, (error) => {
+      if (electronRequest === gen) electronRequest = null
+      if (pending?.gen === gen && pending.requestId !== null) cancelRequest(pending.requestId)
+      failPick(gen, error)
+    })
     return true
   }
 
@@ -230,7 +250,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   const onPick = (payload) => {
     if (disposed) return
     if (payload === null || typeof payload !== 'object' || typeof payload.requestId !== 'string') return
-    if (pending === null) {
+    if (pending?.requestId !== payload.requestId || pending.cancelled) {
       cancelRequest(payload.requestId)
       return
     }
@@ -256,7 +276,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
     if (pending !== request || snapshot.pick !== pick) return ok === true && snapshot.generation === request.gen && stream !== null
     if (ok !== true) {
-      request.source = null
+      cancelRequest(requestId)
+      failPick(request.gen)
       return false
     }
     clearPickTimer()
@@ -303,10 +324,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   const stop = () => {
     if (snapshot.phase === SCREEN_SHARE_PHASES.IDLE && snapshot.pick === null && snapshot.error === null && pending === null) return false
     generation += 1
+    const requestId = pending?.requestId
     pending = null
     clearPickTimer()
-    const pick = snapshot.pick
-    if (pick !== null) cancelRequest(pick.requestId)
+    if (requestId != null) cancelRequest(requestId)
     const previous = stream
     stream = null
     releaseStream(previous)

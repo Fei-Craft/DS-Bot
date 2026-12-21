@@ -44,6 +44,7 @@ function electronEnv() {
   const env = {
     dsBotApp: {
       screenShare: {
+        prepare() { return `r${state.media.length + 1}` },
         onPick(listener) { state.listener = listener; return () => { state.listener = null } },
         choose(requestId, sourceId) { state.chosen.push([requestId, sourceId]); return Promise.resolve(true) },
         cancel(requestId) { state.cancelled.push(requestId); return Promise.resolve(true) },
@@ -83,7 +84,7 @@ test('screenShareModeOf: electron bridge, browser fallback, otherwise hidden', (
     isSecureContext: false,
   }), null)
   assert.equal(screenShareModeOf({
-    dsBotApp: { screenShare: { onPick() {}, choose() {}, cancel() {} } },
+    dsBotApp: { screenShare: { prepare() {}, onPick() {}, choose() {}, cancel() {} } },
   }), 'electron')
 })
 
@@ -176,7 +177,7 @@ test('cancel pick, timeout auto-close and permission error stay safe', async () 
   // A real denial (without cancel) shows the permission guidance and records the bridge state.
   state.permission = 'denied'
   controller.begin({ chatId: 'b1', sessionId: 's1' })
-  pickEvent(state, 'r-deny')
+  pickEvent(state, 'r2')
   state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
   await flush()
   assert.equal(controller.getSnapshot().phase, 'idle')
@@ -187,9 +188,9 @@ test('cancel pick, timeout auto-close and permission error stay safe', async () 
   assert.equal(controller.getSnapshot().error, null)
 
   controller.begin({ chatId: 'b1', sessionId: 's1' })
-  pickEvent(state, 'r2')
+  pickEvent(state, 'r3')
   await waitFor(() => controller.getSnapshot().pick === null, 'the picker timeout')
-  assert.ok(state.cancelled.includes('r2'))
+  assert.ok(state.cancelled.includes('r3'))
   state.reject(Object.assign(new Error('timeout'), { name: 'AbortError' }))
   await flush()
   assert.equal(controller.getSnapshot().phase, 'idle')
@@ -418,10 +419,38 @@ test('a late pick event after its context is gone is cancelled in the main proce
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
   assert.equal(controller.getSnapshot().phase, 'idle')
-  pickEvent(state, 'r-late')
-  assert.deepEqual(state.cancelled, ['r-late'])
+  pickEvent(state, 'r1')
+  assert.deepEqual(state.cancelled, ['r1', 'r1'])
   assert.equal(controller.getSnapshot().pick, null)
   assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.begin(), false, 'do not overlap native display requests')
+  state.reject(new Error('cancelled'))
+  await flush()
+  assert.equal(controller.begin(), true)
+  pickEvent(state, 'r1')
+  assert.equal(controller.getSnapshot().pick, null, 'an already queued pick cannot attach to the new request')
+  pickEvent(state, 'r2')
+  assert.equal(controller.getSnapshot().pick.requestId, 'r2')
+  controller.dispose()
+})
+
+test('an expired picker closes and can be retried after native capture settles', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
+  controller.begin()
+  pickEvent(state)
+  assert.equal(await controller.choose('r1', 'unoffered'), false)
+  assert.equal(controller.getSnapshot().pick.requestId, 'r1')
+  env.dsBotApp.screenShare.choose = async () => false
+  assert.equal(await controller.choose('r1', 's1'), false)
+  assert.equal(controller.getSnapshot().pick, null)
+  assert.equal(controller.getSnapshot().error, 'failed')
+  state.reject(Object.assign(new Error('expired'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().error, 'failed')
+  assert.equal(controller.begin(), true)
+  controller.dispose()
 })
 
 test('browser fallback reports ambiguous picker rejection and confirmed site denial', async () => {

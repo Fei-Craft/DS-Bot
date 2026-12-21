@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 
 export const SCREEN_SHARE_CHANNELS = {
   pick: 'ds-bot:screen-share-pick',
+  prepare: 'ds-bot:screen-share-prepare',
   choose: 'ds-bot:screen-share-choose',
   cancel: 'ds-bot:screen-share-cancel',
   permission: 'ds-bot:screen-share-permission',
@@ -33,6 +34,7 @@ export function createScreenShare({
 }) {
   const pending = new Map()
   let installed = false
+  let prepared = null
 
   const settle = (record, streams) => {
     if (record.settled) return false
@@ -44,7 +46,14 @@ export function createScreenShare({
   }
 
   const cancelAll = () => {
+    prepared = null
     for (const record of [...pending.values()]) settle(record, {})
+  }
+
+  const prepare = () => {
+    cancelAll()
+    prepared = randomUUID()
+    return prepared
   }
 
   const sameOrigin = (value) => {
@@ -78,8 +87,10 @@ export function createScreenShare({
       const id = randomUUID()
       record.sources.set(id, source)
       let thumbnail = ''
-      try { thumbnail = source.thumbnail?.toDataURL?.() ?? '' } catch { thumbnail = '' }
-      if (typeof thumbnail !== 'string' || thumbnail.length > MAX_THUMBNAIL_LENGTH) thumbnail = ''
+      try {
+        if (!source.thumbnail?.isEmpty?.()) thumbnail = source.thumbnail?.toDataURL?.() ?? ''
+      } catch { thumbnail = '' }
+      if (typeof thumbnail !== 'string' || thumbnail === 'data:image/png;base64,' || thumbnail.length > MAX_THUMBNAIL_LENGTH) thumbnail = ''
       list.push({
         id,
         name: typeof source.name === 'string' ? source.name : '',
@@ -100,13 +111,12 @@ export function createScreenShare({
 
   const onDisplayMediaRequest = (request, callback) => {
     if (typeof callback !== 'function') return
-    if (!trusted(request)) {
+    if (!trusted(request) || prepared === null) {
       try { callback({}) } catch { /* the request is gone already */ }
       return
     }
-    // A newer trusted request from the same team window wins: the old picker is settled first.
-    cancelAll()
-    const record = { id: randomUUID(), callback, sources: new Map(), settled: false, timer: undefined }
+    const record = { id: prepared, callback, sources: new Map(), settled: false, timer: undefined }
+    prepared = null
     pending.set(record.id, record)
     void Promise.resolve()
       .then(() => desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { ...THUMBNAIL_SIZE } }))
@@ -127,6 +137,10 @@ export function createScreenShare({
   }
 
   const cancel = (requestId) => {
+    if (prepared !== null && prepared === requestId) {
+      prepared = null
+      return true
+    }
     const record = pending.get(typeof requestId === 'string' ? requestId : '')
     if (record === undefined) return false
     return settle(record, {})
@@ -167,5 +181,5 @@ export function createScreenShare({
     try { session.setDisplayMediaRequestHandler((_request, callback) => callback({})) } catch { /* the session is gone */ }
   }
 
-  return { install, dispose, watch, choose, cancel, permission, cancelAll }
+  return { install, dispose, watch, prepare, choose, cancel, permission, cancelAll }
 }

@@ -99,7 +99,7 @@ const IPC = {
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
-  screenShareChoose: 'ds-bot:screen-share-choose', screenShareCancel: 'ds-bot:screen-share-cancel', screenSharePermission: 'ds-bot:screen-share-permission',
+  screenSharePrepare: 'ds-bot:screen-share-prepare', screenShareChoose: 'ds-bot:screen-share-choose', screenShareCancel: 'ds-bot:screen-share-cancel', screenSharePermission: 'ds-bot:screen-share-permission',
 }
 // A cookie export larger than this is not a cookie export.
 const IMPORT_FILE_MAX = 32 * 1024 * 1024
@@ -1951,6 +1951,7 @@ function handleIpc() {
     getOrigin: () => origin,
   })
   screenShare.install()
+  ipcMain.on(IPC.screenSharePrepare, (event) => { event.returnValue = fromWindow(event) ? screenShare.prepare() : null })
   ipcMain.handle(IPC.screenShareChoose, (event, requestId, sourceId) => (fromWindow(event) ? screenShare.choose(requestId, sourceId) : false))
   ipcMain.handle(IPC.screenShareCancel, (event, requestId) => (fromWindow(event) ? screenShare.cancel(requestId) : false))
   ipcMain.handle(IPC.screenSharePermission, (event) => (fromWindow(event) ? screenShare.permission() : { state: 'unknown' }))

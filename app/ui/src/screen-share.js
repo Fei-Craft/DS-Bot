@@ -32,7 +32,7 @@ function pickerLists(sources) {
   return { screens, windows }
 }
 
-export function ScreenSharePickerDialog({ controller, snapshot, roster = null, sessionId = null }) {
+export function ScreenSharePickerDialog({ controller, snapshot, roster = null, chatId = null }) {
   const pick = snapshot?.pick ?? null
   const error = snapshot?.error ?? null
   const confirming = snapshot?.confirming === true
@@ -45,14 +45,15 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
   // has already dropped `pick` or `error`.
   const held = useRef(null)
   const mode = confirming ? 'confirm' : pick !== null ? 'pick' : error !== null ? 'error' : null
-  if (mode !== null) held.current = { mode, pick, error, permission: snapshot?.permission }
+  if (mode !== null) held.current = { mode, pick, error, permission: snapshot?.permission, macOS: snapshot?.macOS }
   const [shown, leaving] = useLinger(mode, EXIT_MS)
   const view = shown === null ? null : held.current
   const active = view?.mode === 'pick' ? view.pick : null
   useScrollFade(listRef, { active: active !== null, syncKey: active?.requestId ?? null })
-  const bot = roster?.byId?.[sessionId]
-  const isRoom = Boolean(roster?.roomsById?.[sessionId])
-  const shareName = bot?.name ?? roster?.roomsById?.[sessionId]?.name ?? ''
+  const bot = roster?.byId?.[chatId]
+  const room = roster?.roomsById?.[chatId]
+  const isRoom = Boolean(room)
+  const shareName = bot?.name ?? room?.name ?? ''
   const modelRef = bot?.model ?? bot?.appliedModel
   const modelEntry = (roster?.models ?? []).find(item => item?.ref === modelRef)
   const modelWarning = !isRoom && modelEntry && Array.isArray(modelEntry.input) && !modelEntry.input.includes('image')
@@ -71,6 +72,7 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
   }, [active?.requestId])
 
   if (view === null) return null
+  const macPermissionBlocked = view.macOS && (view.permission === 'denied' || view.permission === 'restricted')
 
   const disclosure = [
     h('p', { key: 'privacy', className: 'dsb-screen-share-privacy' },
@@ -98,7 +100,8 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
 
   if (view.mode === 'error') {
     const browserPermission = view.error === 'browser-permission'
-    const denied = view.error === 'permission' || (browserPermission && view.permission === 'denied')
+    const systemGuide = view.error === 'permission' && macPermissionBlocked
+    const denied = systemGuide || (browserPermission && view.permission === 'denied')
     return h(Dialog, {
       open: true,
       leaving,
@@ -116,7 +119,7 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
     h('div', { className: 'dsb-screen-share-dialog-body' },
       browserPermission
         ? h('p', { className: 'dsb-screen-share-privacy' }, t('If screen sharing is blocked, check your browser site permissions.'))
-        : denied
+        : systemGuide
         ? h('p', { className: 'dsb-screen-share-privacy' }, t('Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.'))
         : null))
   }
@@ -149,7 +152,7 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
   },
   h('div', { className: 'dsb-screen-share-dialog-body' },
     disclosure,
-    snapshot?.permission === 'denied' || snapshot?.permission === 'restricted'
+    macPermissionBlocked
       ? h('div', { className: 'dsb-screen-share-warning', role: 'alert' },
         t('Screen recording permission is blocked'), ' ',
         t('Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.'))
