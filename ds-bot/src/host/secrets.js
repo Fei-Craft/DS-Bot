@@ -14,6 +14,7 @@ import { secretWaitTargetOf, TERMINAL_WORK_STATUSES } from './coordination-db.js
 import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
+import { MAX_VALUE, MIN_VALUE } from './secret-value.js'
 import { resolveSecretProviderConfig, validateSecretProviderConfig } from './secret-providers/contract.js'
 import { withDriverTimeout } from './secret-providers/driver-timeout.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
@@ -28,12 +29,11 @@ export const GROUP_SCHEDULE_LOCKED = 'The vault is locked or unavailable. Open S
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 export const ENV_PREFIX = 'DSH_SECRET_'
 export const ENV_FILE_PREFIX = 'DSH_SECRET_FILE_'
+export { MAX_VALUE, MIN_VALUE }
 // A short value (a PIN, a short password) would also hit ordinary words if it were
 // replaced wherever it appears, so below WHOLE_VALUE it is replaced only where it
 // stands alone: no letter or digit right before or after it.
-export const MIN_VALUE = 4
 export const WHOLE_VALUE = 8
-export const MAX_VALUE = 16384
 const MAX_REQUESTS = 20
 const MAX_EPHEMERAL_REDACTIONS = 256
 export const TRANSIENT_SECRET_TTL_MS = 30_000

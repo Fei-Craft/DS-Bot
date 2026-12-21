@@ -8,6 +8,7 @@
 // - A driver call is raced against a host timeout and the batch abort signal, so a driver
 //   that hangs or ignores AbortSignal never pins its waiters or the group lock.
 
+import { MAX_VALUE, MIN_VALUE } from '../secret-value.js'
 import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS, secretResolutionAbortError as abortError, withDriverTimeout } from './driver-timeout.js'
 
 function configKeyOf(config) {
@@ -275,11 +276,15 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
           batch.settled = true
           for (const item of pending) {
             const raw = resolvedMap.get(item.reference)
+            const value = typeof raw === 'string' ? raw : raw?.ok === true ? raw.value : undefined
             let outcome
-            if (typeof raw === 'string') {
-              outcome = { ok: true, value: raw }
-            } else if (raw && typeof raw === 'object' && raw.ok === true && typeof raw.value === 'string') {
-              outcome = { ok: true, value: raw.value }
+            if (typeof value === 'string') {
+              outcome = value.length <= MAX_VALUE && value.trim().length >= MIN_VALUE && !value.includes('\0')
+                ? { ok: true, value }
+                : {
+                    ok: false,
+                    error: Object.assign(new Error('External secret value does not meet vault requirements.'), { code: 'SECRET_PROVIDER_INVALID_VALUE' }),
+                  }
             } else if (raw && typeof raw === 'object' && raw.ok === false && raw.error) {
               const err = raw.error instanceof Error ? raw.error : new Error(String(raw.error))
               outcome = { ok: false, error: err }

@@ -415,6 +415,39 @@ test('a plugin mount that fails after registering a provider rolls back the regi
   await waitFor(() => !rt.secretStoreStatus().providers.some(entry => entry.kind === 'broken'))
 })
 
+test('invalid provider plaintext is not resolved or injected into a Bot shell', async (t) => {
+  const data = {
+    PIN: '123',
+    EMPTY: { ok: true, value: '' },
+    PADDED: ' 123 ',
+    NUL: { ok: true, value: 'invalid\0value' },
+    LARGE: 'x'.repeat(16385),
+    VALID: { ok: true, value: '  valid-value\n' },
+  }
+  const referenceOf = name => `fakevault://item/${name === 'PIN' ? 'totp' : name}`
+  const values = new Map(Object.entries(data).map(([name, value]) => [referenceOf(name), value]))
+  const secrets = Object.keys(data).map(name => ({
+    name, kind: 'external', providerId: 'fakevault', reference: referenceOf(name), scope: 'all', createdAt: 1, updatedAt: 1,
+  }))
+  const { rt } = makeRuntime(t, { secrets })
+  await rt.load()
+  const { driver } = makeDriver('fakevault', { readBatch: async () => values })
+  t.after(rt.secrets.registerProvider(driver))
+
+  const result = await rt.resolveExternalForBot('m1')
+  assert.equal(result.resolved, 1)
+  assert.equal(result.failed, 5)
+  const env = rt.secretEnvForSession('m1')
+  for (const name of ['PIN', 'EMPTY', 'PADDED', 'NUL', 'LARGE']) {
+    assert.equal(result.errors[name], 'External secret value does not meet vault requirements.')
+    assert.equal(rt.secretValue(name), undefined)
+    assert.equal(`DSH_SECRET_${name}` in env, false)
+    assert.equal(`DSH_SECRET_FILE_${name}` in env, false)
+  }
+  assert.equal(rt.secretValue('VALID'), data.VALID.value)
+  assert.equal(rt.redactSecrets(data.VALID.value), '[secret:VALID]')
+})
+
 test('transient secret values live at most one 30s window, expire files/env, and stay redacted', async (t) => {
   const { rt, call } = makeRuntime(t, {
     secrets: [

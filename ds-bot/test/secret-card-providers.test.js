@@ -615,6 +615,44 @@ test('changing provider config resets stale session status and messages', async 
   assert.equal(findAll(tree, n => textOf(n).includes('Status: ready')).length, 0)
 })
 
+test('an earlier provider status cannot overwrite a newer config or stop its current check', async () => {
+  const { SecretsPage, render, findAll, buttonWithText } = await loadSecretCard()
+  const actions = makeActions({})
+  const checks = []
+  actions.secretProviderStatus = () => new Promise(resolve => { checks.push(resolve) })
+  const fakevault = provider('fakevault', {
+    supportsStatus: true,
+    config: { endpoint: 'https://a.example' },
+    configFields: [{ key: 'endpoint', label: 'Endpoint', type: 'https-url' }],
+  })
+  const props = { roster: { secrets: [], secretStore: { providers: [fakevault] } }, actions, run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  const input = findAll(tree, node => node.type === 'input' && node.props['aria-label'] === 'Endpoint')[0]
+  input.props.onChange({ target: { value: 'https://b.example' } })
+  tree = render(SecretsPage, props)
+  assert.equal(buttonWithText(tree, 'Save').props.disabled, false)
+  buttonWithText(tree, 'Check status').props.onClick()
+  await tick()
+  tree = render(SecretsPage, props)
+  assert.equal(buttonWithText(tree, 'Save').props.disabled, true)
+
+  const nextProps = { ...props, roster: { ...props.roster, secretStore: { providers: [{ ...fakevault, config: { endpoint: 'https://b.example' } }] } } }
+  render(SecretsPage, nextProps)
+  tree = render(SecretsPage, nextProps)
+  buttonWithText(tree, 'Check status').props.onClick()
+  await tick()
+  checks[0]({ state: 'unlocked' })
+  await tick()
+  tree = render(SecretsPage, nextProps)
+  assert.equal(findAll(tree, node => node.props?.['data-state']).length, 0)
+  assert.equal(buttonWithText(tree, 'Checking…').props.disabled, true)
+  checks[1]({ state: 'locked' })
+  await tick()
+  tree = render(SecretsPage, nextProps)
+  assert.equal(findAll(tree, node => node.props?.['data-state'] === 'locked').length, 1)
+  assert.equal(buttonWithText(tree, 'Check status').props.disabled, false)
+})
+
 test('builtin provider config copy is translated while external plugin copy stays raw', async () => {
   const loaded = await loadSecretCard({ withLocales: true })
   const off = loaded.installLocale(makeTestLocale('zh'))

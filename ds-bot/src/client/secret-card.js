@@ -666,13 +666,16 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
   const checkStable = useStableBusyWidth(busy)
+  const sessionRequest = useRef(0)
 
   useEffect(() => {
     setDraft(providerBaseline(fields, provider.config ?? {}))
     setStatus(null)
     setSecret('')
+    setBusy(false)
     setMessage('')
     setFailure('')
+    return () => { sessionRequest.current += 1 }
   }, [savedKey])
 
   const local = inLocalWindow()
@@ -692,7 +695,7 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
   const change = (key, value) => { setDraft(prev => ({ ...prev, [key]: value })); setSavedNotice(false) }
   const dirty = fields.some(field => String(draft[field.key] ?? '') !== String(baseline[field.key] ?? ''))
   const valid = fields.every(field => field.required !== true || String(draft[field.key] ?? '').trim() !== '')
-  const canSave = !readOnly && typeof actions.setPrefs === 'function' && valid && dirty
+  const canSave = !readOnly && !busy && typeof actions.setPrefs === 'function' && valid && dirty
   const save = () => {
     if (!canSave) return
     const config = {}
@@ -700,23 +703,34 @@ function ProviderItem({ provider, actions, run, readOnly = false }) {
     void run(actions.setPrefs({ secretProviders: { [provider.kind]: config } })).then(ok => { if (ok) setSavedNotice(true) })
   }
 
-  const fail = error => setFailure(String(error?.message ?? error))
+  const runSessionRequest = (request, successMessage = '') => {
+    const generation = ++sessionRequest.current
+    setBusy(true); setMessage(''); setFailure('')
+    void Promise.resolve().then(request).then(view => {
+      if (sessionRequest.current !== generation) return
+      setStatus(view ?? null)
+      setMessage(successMessage)
+    }, error => {
+      if (sessionRequest.current !== generation) return
+      setFailure(String(error?.message ?? error))
+    }).finally(() => {
+      if (sessionRequest.current === generation) setBusy(false)
+    })
+  }
   const check = () => {
     if (busy || !canCheck) return
     checkStable.capture()
-    setBusy(true); setMessage(''); setFailure('')
-    void Promise.resolve().then(() => actions.secretProviderStatus(provider.kind)).then(value => setStatus(value ?? null), fail).then(() => setBusy(false))
+    runSessionRequest(() => actions.secretProviderStatus(provider.kind))
   }
   const unlock = () => {
     if (busy || secret === '' || !canUnlock) return
     const value = secret
-    setSecret(''); setBusy(true); setMessage(''); setFailure('')
-    void Promise.resolve().then(() => actions.secretProviderUnlock(provider.kind, value)).then(view => { setStatus(view ?? null); setMessage(t('Unlocked.')) }, fail).then(() => setBusy(false))
+    setSecret('')
+    runSessionRequest(() => actions.secretProviderUnlock(provider.kind, value), t('Unlocked.'))
   }
   const lock = () => {
     if (busy || !canLock) return
-    setBusy(true); setMessage(''); setFailure('')
-    void Promise.resolve().then(() => actions.secretProviderLock(provider.kind)).then(view => { setStatus(view ?? null); setMessage(t('Locked.')) }, fail).then(() => setBusy(false))
+    runSessionRequest(() => actions.secretProviderLock(provider.kind), t('Locked.'))
   }
 
   const titleNode = h('span', { className: 'bt-secret-provider-title' },
