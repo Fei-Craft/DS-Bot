@@ -39,6 +39,9 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
     home,
     // Avoid live network fetches during unit tests unless explicitly injected.
     pluginFetch: config.pluginFetch ?? (async () => { throw new Error('offline in test') }),
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
     ...config,
   })
   const call = async (endpoint, payload) => {

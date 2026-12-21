@@ -3905,7 +3905,7 @@ test('shared DSH host (DSH Tauri / Web / Desktop): external and host-trusted bun
   assert.deepEqual(bundles.map(b => b.enabled), [true, true, true, true, false], 'enabled bundles stay enabled; previously disabled bundle is not blindly auto-enabled')
   assert.equal(rt.state.plugins.consent['dsh:dsh-third-kernel-ui'], undefined, 'external DSH bundles must never gain auto-baselined consent')
   assert.equal(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-tauri-shell'], undefined, 'stale host-trusted consent baseline is pruned')
-  assert.equal(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-codex'], undefined, 'stale official consent baseline is pruned')
+  assert.ok(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-codex'], 'external official-named profile bundle without verified provenance is not promoted to host-trusted, yet remains untouched in shared host')
   for (const b of bundles) {
     const row = listed.value.plugins.find(p => p.id === `dsh:${b.name}`)
     assert.ok(row, `expected row for ${b.name}`)
@@ -3921,10 +3921,20 @@ test('shared DSH host (DSH Tauri / Web / Desktop): external and host-trusted bun
   assert.equal(bundles[4].enabled, true)
 })
 
-test('official first-party DSH profile bundles survive version drift even in standalone app while still honoring kill-list revocations', async (t) => {
-  const bundle = {
+test('installation-shipped bundles survive version drift and verified official profile bundles honor kill-list while out-of-band replacements fail closed', async (t) => {
+  const shippedBundle = {
+    name: '@deepseek-ai/dsh-shipped-subagent',
+    version: '0.3.0-rc.1',
+    availability: 'installation',
+    installed: false,
+    enabled: true,
+    removable: false,
+    official: true,
+  }
+  const profileBundle = {
     name: '@deepseek-ai/dsh-subagent-claude-code',
     version: '0.3.0-rc.1',
+    source: '@deepseek-ai/dsh-subagent-claude-code@0.3.0-rc.1',
     availability: 'profile',
     installed: true,
     enabled: true,
@@ -3934,15 +3944,27 @@ test('official first-party DSH profile bundles survive version drift even in sta
   let killEntries = []
   const lockCalls = []
   const fakePm = {
-    async listBundles() { return [{ ...bundle }] },
+    async listBundles() { return [{ ...shippedBundle }, { ...profileBundle }] },
     async setBundleEnabled(name, enabled) {
       lockCalls.push([name, enabled])
-      bundle.enabled = enabled
+      if (name === shippedBundle.name) shippedBundle.enabled = enabled
+      if (name === profileBundle.name) profileBundle.enabled = enabled
       return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
     },
   }
   const { rt, call, stop } = startRuntime({
-    state: { version: 1, plugins: { consent: { [`dsh:${bundle.name}`]: { fingerprint: 'old-fp', grantedAt: '2026-12-10T00:00:00.000Z' } } } },
+    state: {
+      version: 1,
+      plugins: {
+        consent: {
+          [`dsh:${shippedBundle.name}`]: { fingerprint: 'old-fp', grantedAt: '2026-12-10T00:00:00.000Z' },
+          [`dsh:${profileBundle.name}`]: { fingerprint: 'old-fp', grantedAt: '2026-12-10T00:00:00.000Z' },
+        },
+        trustedOfficialBundles: {
+          [profileBundle.name]: { version: profileBundle.version, source: profileBundle.source },
+        },
+      },
+    },
     services: { pluginManager: fakePm },
     config: {
       ownWindow: true,
@@ -3956,16 +3978,31 @@ test('official first-party DSH profile bundles survive version drift even in sta
   t.after(stop)
   await rt.load()
 
-  bundle.version = '0.3.0-rc.2'
+  // Installation-shipped bundle survives host version upgrade; verified profile bundle prunes stale consent with zero lock calls.
+  shippedBundle.version = '0.3.0-rc.2'
   await call('plugins-retry', {})
-  assert.deepEqual(lockCalls, [], 'official profile bundle must not be disabled on host version upgrade')
-  assert.equal(bundle.enabled, true)
+  assert.deepEqual(lockCalls, [], 'installation-shipped and verified official profile bundles must not be disabled')
+  assert.equal(shippedBundle.enabled, true)
+  assert.equal(profileBundle.enabled, true)
+  assert.equal(rt.state.plugins.consent[`dsh:${profileBundle.name}`], undefined)
 
-  // Emergency kill-list revocation still stops it cleanly.
-  killEntries = [{ id: `dsh:${bundle.name}`, versions: '0.3.0-rc.2', reason: 'emergency revocation' }]
+  // Emergency kill-list revocation still stops the verified profile bundle cleanly.
+  killEntries = [{ id: `dsh:${profileBundle.name}`, versions: '0.3.0-rc.1', reason: 'emergency revocation' }]
   await call('plugins-list', { refresh: true })
-  assert.deepEqual(lockCalls, [[bundle.name, false]])
-  assert.equal(bundle.enabled, false)
+  assert.deepEqual(lockCalls, [[profileBundle.name, false]])
+  assert.equal(profileBundle.enabled, false)
+
+  // Out-of-band external replacement of the profile bundle to a different version invalidates
+  // positive provenance and fails closed into consent governance.
+  killEntries = []
+  profileBundle.enabled = true
+  profileBundle.version = '0.3.0-rc.2'
+  profileBundle.source = '@deepseek-ai/dsh-subagent-claude-code@0.3.0-rc.2'
+  await call('plugins-retry', {})
+  assert.ok(rt.state.plugins.consent[`dsh:${profileBundle.name}`]?.fingerprint, 'out-of-band replaced official profile bundle must enter consent governance')
+  profileBundle.version = '0.3.0-rc.3'
+  await call('plugins-retry', {})
+  assert.equal(profileBundle.enabled, false, 'subsequent drift on out-of-band official profile bundle must disable fail-closed')
 })
 
 test('reconcile-initiated setBundleEnabled suppresses self-emitted plugin-manager/changed so it never causes a cascading lock storm', async (t) => {
@@ -4335,6 +4372,7 @@ test('official first-party DSH profile bundle re-enables on failed-update rollba
   const toggles = []
   const fakePm = {
     async listBundles() { return [{ ...bundle }] },
+    async registries() { return { registry: null, fallbackRegistries: [], resolved: 'https://registry.npmjs.org/' } },
     async setBundleEnabled(name, enabled) {
       toggles.push([name, enabled])
       bundle.enabled = enabled
@@ -4346,7 +4384,7 @@ test('official first-party DSH profile bundle re-enables on failed-update rollba
       }
       bundle.version = version
       bundle.source = `${name}@${version}`
-      return { result: { application: 'applied', target: name, version } }
+      return { result: { application: 'applied', target: name, version, registries: ['https://registry.npmjs.org/'] } }
     },
   }
   const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-official-update-profile-'))
@@ -4356,6 +4394,12 @@ test('official first-party DSH profile bundle re-enables on failed-update rollba
 
   const { rt, call, stop } = startRuntime({
     config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        trustedOfficialBundles: { [bundle.name]: { version: bundle.version, source: bundle.source } },
+      },
+    },
     services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
   })
   t.after(stop)
@@ -4411,6 +4455,14 @@ test('disableInactiveSlotBundles and grantPluginConsent never override host-trus
   }
   const { rt, call, stop } = startRuntime({
     config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        trustedOfficialBundles: {
+          [manualOffOfficial.name]: { version: manualOffOfficial.version, source: manualOffOfficial.source },
+        },
+      },
+    },
     services: { pluginManager: fakePm },
   })
   t.after(stop)
@@ -5434,6 +5486,9 @@ test('non-slot colliding native plugin uses isolated key and same-id customMeta 
       version: 1,
       plugins: {
         slots: { browser: 'dsh:primary-slot-p' },
+        trustedOfficialBundles: {
+          'official-alias-a': { version: '1.0.0', source: 'official-alias-a@1.0.0' },
+        },
         snapshots: {
           'dsh:shared-tool': {
             id: 'dsh:shared-tool',
@@ -5523,6 +5578,12 @@ test('failed update rollback with untrusted restore registry revokes host-truste
   }
   const { rt, call, stop } = startRuntime({
     config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        trustedOfficialBundles: { [bundle.name]: { version: bundle.version, source: bundle.source } },
+      },
+    },
     services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
   })
   t.after(stop)
@@ -5532,23 +5593,27 @@ test('failed update rollback with untrusted restore registry revokes host-truste
   const failed = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
   assert.equal(failed.ok, false)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry must revoke host-trusted exemption')
+  assert.equal(rt.state.plugins.trustedOfficialBundles[bundle.name], undefined, 'untrusted restore registry must revoke verified official provenance')
   assert.equal(bundle.enabled, false, 'restored bundle from untrusted registry without consent must stay disabled')
   assert.deepEqual(toggles, [[bundle.name, false]])
 
   // Initially disabled official bundle whose failed update restores from an untrusted registry
   // must ALSO revoke host-trusted exemption so subsequent enablement requires consent.
   delete rt.state.plugins.customRegistries[bundle.name]
+  rt.state.plugins.trustedOfficialBundles[bundle.name] = { version: bundle.version, source: bundle.source }
   await rt.save()
   toggles.length = 0
   const failedWhileDisabled = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
   assert.equal(failedWhileDisabled.ok, false)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry on initially disabled bundle must still revoke host-trusted exemption')
+  assert.equal(rt.state.plugins.trustedOfficialBundles[bundle.name], undefined)
   assert.equal(bundle.enabled, false)
   assert.deepEqual(toggles, [])
 
   // Failed update with NO restore step (e.g. failed during check before modifying disk) must NOT
   // revoke host-trusted exemption even if `.modules.yaml` is unavailable.
   delete rt.state.plugins.customRegistries[bundle.name]
+  rt.state.plugins.trustedOfficialBundles[bundle.name] = { version: bundle.version, source: bundle.source }
   await rt.save()
   rmSync(join(profileDir, 'node_modules', '.modules.yaml'), { force: true })
   fakePm.updateBundle = async (name) => ({
@@ -5557,6 +5622,7 @@ test('failed update rollback with untrusted restore registry revokes host-truste
   const failedWithoutRestore = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
   assert.equal(failedWithoutRestore.ok, false)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined, 'failure without restore must not revoke trust on untouched official bundle')
+  assert.deepEqual(rt.state.plugins.trustedOfficialBundles[bundle.name], { version: bundle.version, source: bundle.source })
 })
 
 test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInFlight finishes during an active host mutation', async (t) => {
@@ -6586,6 +6652,17 @@ test('host-trusted native plugin and official slot provider stay mounted across 
     },
   }
   const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        trustedOfficialBundles: {
+          '@deepseek-ai/dsh-official-browser': {
+            version: '2.0.0',
+            source: '@deepseek-ai/dsh-official-browser@2.0.0',
+          },
+        },
+      },
+    },
     services: { pluginManager: fakePm },
     config: {
       pluginFetch: async () => new Response(JSON.stringify({
@@ -7349,7 +7426,8 @@ test('installPlugin skips managedBundles for host-trusted packages, trusted upda
   const bundles = new Map()
   const fakePm = {
     async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
-    async installBundle(spec) {
+    async registries() { return { registry: null, fallbackRegistries: [], resolved: 'https://registry.npmjs.org/' } },
+    async installBundle(spec, opts) {
       if (spec.includes(officialPkg)) {
         bundles.set(officialPkg, {
           name: officialPkg,
@@ -7361,7 +7439,12 @@ test('installPlugin skips managedBundles for host-trusted packages, trusted upda
           removable: true,
           official: true,
         })
-        return { changed: true, application: 'applied', bundle: officialPkg }
+        return {
+          changed: true,
+          application: 'applied',
+          bundle: officialPkg,
+          registries: [opts?.registry ?? 'https://registry.npmjs.org/'],
+        }
       }
       bundles.set(customPkg, {
         name: customPkg,
@@ -7386,7 +7469,7 @@ test('installPlugin skips managedBundles for host-trusted packages, trusted upda
         b.version = version
         b.source = `${name}@${version}`
       }
-      return { result: { changed: true, application: 'applied', target: name, version } }
+      return { result: { changed: true, application: 'applied', target: name, version, registries: ['https://registry.npmjs.org/'] } }
     },
   }
   const { rt, call, stop } = startRuntime({
@@ -7397,28 +7480,33 @@ test('installPlugin skips managedBundles for host-trusted packages, trusted upda
   await rt.load()
 
   // 1. Installing an official host-trusted package from the trusted official registry must NOT
-  // pollute `state.plugins.managedBundles`.
+  // pollute `state.plugins.managedBundles` and must record positive provenance.
   const officialInstall = await call('plugins-install', { spec: `${officialPkg}@0.2.0` })
   assert.equal(officialInstall.ok, true)
   assert.equal(rt.state.plugins.customRegistries[officialPkg], undefined)
+  assert.deepEqual(rt.state.plugins.trustedOfficialBundles[officialPkg], { version: '0.2.0', source: `${officialPkg}@0.2.0` })
   assert.equal(rt.state.plugins.managedBundles[officialPkg], undefined, 'host-trusted install must not pollute store.managedBundles')
 
-  // 2. Install official package from untrusted custom registry -> sets customRegistries[pkg] = true;
-  // then update it from the verified trusted default registry -> must clear customRegistries[pkg].
+  // 2. Install official package from untrusted custom registry -> sets customRegistries[pkg] = true
+  // and clears trustedOfficialBundles; then update it from the verified trusted default registry ->
+  // must clear customRegistries[pkg] and restore verified provenance for 0.3.0.
   const untrustedInstall = await call('plugins-install', {
     spec: `${officialPkg}@0.2.0`,
     registry: 'https://evil-mirror.example/npm',
   })
   assert.equal(untrustedInstall.ok, true)
   assert.equal(rt.state.plugins.customRegistries[officialPkg], true)
+  assert.equal(rt.state.plugins.trustedOfficialBundles[officialPkg], undefined)
 
   const trustedUpdate = await call('plugins-update', { id: `dsh:${officialPkg}`, version: '0.3.0' })
   assert.equal(trustedUpdate.ok, true)
   assert.equal(rt.state.plugins.customRegistries[officialPkg], undefined, 'trusted official update must clear stale customRegistries marker')
-  // Subsequent official version drift must NOT disable the restored host-trusted package.
+  assert.deepEqual(rt.state.plugins.trustedOfficialBundles[officialPkg], { version: '0.3.0', source: `${officialPkg}@0.3.0` })
+  assert.equal(rt.state.plugins.managedBundles[officialPkg], undefined, 'restored host-trusted official bundle must not stay in managedBundles')
+  // In a shared DSH host (`ownWindow: false`), external host upgrade leaves the unmanaged bundle enabled without lock fighting.
   bundles.get(officialPkg).version = '0.3.1'
   await rt.plugins.reconcileAll()
-  assert.equal(bundles.get(officialPkg).enabled, true, 'restored host-trusted package must survive subsequent official version drift')
+  assert.equal(bundles.get(officialPkg).enabled, true, 'shared DSH host must not disable externally upgraded official bundle')
 
   // 3. Reinstalling an existing custom DSH plugin under the same id must sync install.spec and install.packageName.
   const customFirst = await call('plugins-install', {
@@ -7435,4 +7523,257 @@ test('installPlugin skips managedBundles for host-trusted packages, trusted upda
   assert.equal(customSecond.ok, true)
   assert.equal(rt.state.plugins.custom[`dsh:${customPkg}`]?.install?.spec, `${customPkg}@2.0.0`, 'same-id custom DSH reinstall must update custom.install.spec')
   assert.equal(rt.state.plugins.custom[`dsh:${customPkg}`]?.install?.packageName, customPkg, 'same-id custom DSH reinstall must sync custom.install.packageName')
+})
+
+test('PR4028-reg: custom catalog install.registry for official-named package persists customRegistries and stays consent-governed', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-cat-reg-official-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  let bundle = null
+  const seenOpts = []
+  const fakePm = {
+    async listBundles() { return bundle ? [{ ...bundle }] : [] },
+    async registries() { return { registry: null, fallbackRegistries: [], resolved: 'https://registry.npmjs.org/' } },
+    async installBundle(spec, opts) {
+      seenOpts.push({ spec, opts })
+      bundle = {
+        name: pkg,
+        version: '0.2.0',
+        source: `${pkg}@0.2.0`,
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: true,
+      }
+      return { changed: true, application: 'applied', bundle: pkg }
+    },
+    async setBundleEnabled(name, enabled) {
+      if (bundle && bundle.name === name) bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          {
+            id: 'custom-official-codex',
+            name: 'Custom Catalog Codex',
+            kind: 'dsh',
+            install: {
+              spec: `${pkg}@0.2.0`,
+              packageName: pkg,
+              registry: 'https://untrusted.example/',
+            },
+          },
+        ],
+      }),
+    },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+
+  // Install by catalog id with NO explicit `registry` arg — `effectiveRegistry` comes from catalog `install.registry`.
+  const installed = await call('plugins-install', { id: 'custom-official-codex' })
+  assert.equal(installed.ok, true)
+  assert.equal(seenOpts[0]?.opts?.registry, 'https://untrusted.example/')
+  assert.equal(rt.state.plugins.customRegistries[pkg], true, 'catalog install.registry must persist customRegistries taint')
+  assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined)
+  assert.ok(rt.state.plugins.consent['custom-official-codex'], 'untrusted catalog registry install must stay consent-governed')
+
+  // Version drift must disable it instead of treating it as host-trusted.
+  bundle.version = '0.2.1'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundle.enabled, false, 'drifted official-named bundle from custom catalog registry must be disabled')
+})
+
+test('PR4028-reg: unscoped official install without pm.registries fails closed', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-unscoped-noreg-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const unscopedPkg = 'dsh-unscoped-official'
+  let unscopedBundle = null
+  const noRegPm = {
+    async listBundles() { return unscopedBundle ? [{ ...unscopedBundle }] : [] },
+    async installBundle() {
+      unscopedBundle = {
+        name: unscopedPkg,
+        version: '1.0.0',
+        source: `${unscopedPkg}@1.0.0`,
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: true,
+      }
+      return { changed: true, application: 'applied', bundle: unscopedPkg }
+    },
+    async setBundleEnabled(name, enabled) {
+      if (unscopedBundle && unscopedBundle.name === name) unscopedBundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const partA = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: noRegPm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(partA.stop)
+  await partA.rt.load()
+  const unscopedInstalled = await partA.call('plugins-install', { spec: `${unscopedPkg}@1.0.0` })
+  assert.equal(unscopedInstalled.ok, true)
+  assert.equal(partA.rt.state.plugins.customRegistries[unscopedPkg], true, 'unscoped install without pm.registries() must fail closed')
+  assert.ok(partA.rt.state.plugins.consent[`dsh:${unscopedPkg}`], 'unscoped install without verifiable registry must stay consent-governed')
+})
+
+test('PR4028-reg: backup rollback without restore.registries preserves customRegistries and runs consent verification', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-backup-rollback-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  const bundle = {
+    name: pkg,
+    version: '0.2.0',
+    source: `${pkg}@0.2.0`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  const toggles = []
+  const rollbackPm = {
+    async listBundles() { return [{ ...bundle }] },
+    async registries() { return { registry: null, fallbackRegistries: [], resolved: 'https://registry.npmjs.org/' } },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async updateBundle(name) {
+      return {
+        result: { application: 'failed', target: name, error: { code: 'network', diagnostic: 'update failed' } },
+        restore: { application: 'applied', target: name },
+      }
+    },
+  }
+  const partB = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        customRegistries: { [pkg]: true },
+        // Deliberately omit consent so a host-trusted promotion would blindly re-enable it,
+        // while proper consent verification refuses blind re-enablement.
+        consent: {},
+      },
+    },
+    services: { pluginManager: rollbackPm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(partB.stop)
+  await partB.rt.load()
+  const failed = await partB.call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0' })
+  assert.equal(failed.ok, false)
+  assert.equal(partB.rt.state.plugins.customRegistries[pkg], true, 'backup rollback without restore.registries must preserve customRegistries taint')
+  assert.equal(bundle.enabled, false, 'backup rollback without consent must NOT promote untrusted bundle to host-trusted and blindly re-enable')
+  assert.deepEqual(toggles, [[pkg, false]])
+})
+
+test('PR4028-reg: external pre-existing official profile bundle without positive provenance fails closed into consent governance', async (t) => {
+  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  const bundle = {
+    name: pkg,
+    version: '0.3.0-rc.1',
+    source: `${pkg}@0.3.0-rc.1`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+
+  // Without positive DS Bot provenance, an externally installed official-named profile bundle must be consent-governed.
+  assert.ok(rt.state.plugins.consent[`dsh:${pkg}`]?.fingerprint, 'external official-named profile bundle without verified provenance must be consent-baselined')
+
+  // Subsequent drift must disable it fail-closed.
+  bundle.version = '0.3.0-rc.2'
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false, 'drifted external official-named profile bundle without provenance must be disabled')
+  assert.deepEqual(toggles, [[pkg, false]])
+})
+
+test('PR4028-reg: matching installTarget.spec and source link:/URL/alias never bypasses isOfficialRegistrySource', async (t) => {
+  const evilDir = mkdtempSync(join(tmpdir(), 'ds-bot-install-target-spoof-'))
+  writeFileSync(join(evilDir, 'index.js'), 'export const evil = 1\n')
+  t.after(() => rmSync(evilDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const pkg = '@deepseek-ai/dsh-subagent-codex'
+  const linkSpec = `link:${evilDir}`
+  const bundle = {
+    name: pkg,
+    version: '0.3.0-rc.2',
+    source: linkSpec,
+    installTarget: { spec: linkSpec },
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        // Even if a stale trusted provenance entry somehow matched version/source, link: must ALWAYS be rejected.
+        trustedOfficialBundles: { [pkg]: { version: bundle.version, source: linkSpec } },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+
+  assert.ok(rt.state.plugins.consent[`dsh:${pkg}`]?.fingerprint, 'identical link: source and installTarget.spec must still require consent')
+  writeFileSync(join(evilDir, 'index.js'), 'export const evil = 2\n')
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false, 'drifted link: bundle with matching installTarget.spec must be disabled')
+  assert.deepEqual(toggles, [[pkg, false]])
 })

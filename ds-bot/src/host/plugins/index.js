@@ -255,23 +255,32 @@ function isInstallationShippedBundle(bundle) {
   return Boolean(bundle && bundle.availability === 'installation' && !bundle.source && bundle.removable !== true)
 }
 
-// Verify that an `official: true` profile bundle actually comes from its own official
-// registry package (or DSH's own computed `installTarget.spec`), never from a local
-// `file:`/`link:`, git/tarball URL, or `npm:` alias spoofed under an official package name.
-function isOfficialRegistrySource(bundle) {
-  if (!bundle?.source) return true
-  const source = String(bundle.source).trim()
-  if (!source) return true
-  if (bundle.installTarget?.spec && source === bundle.installTarget.spec) return true
-  if (/^(?:file|link|git|https?|ssh|npm|workspace|portal|github):/i.test(source)) return false
-  if (source.startsWith('.') || source.startsWith('/') || /^[a-z]:[\\/]/i.test(source)) return false
-  const at = source.startsWith('@') ? source.indexOf('@', 1) : source.indexOf('@')
-  const specPkg = (at === -1 ? source : source.slice(0, at)).trim()
-  if (specPkg !== bundle.name) return false
+// Verify that a spec is a plain npm registry spec for the bundle's own package name,
+// never a local `file:`/`link:`, git/tarball URL, relative/absolute path, or `npm:` alias.
+function isPlainOfficialRegistrySpec(spec, packageName) {
+  const text = String(spec ?? '').trim()
+  if (!text || !packageName) return false
+  if (/^(?:file|link|git|https?|ssh|npm|workspace|portal|github):/i.test(text)) return false
+  if (text.startsWith('.') || text.startsWith('/') || /^[a-z]:[\\/]/i.test(text)) return false
+  const at = text.startsWith('@') ? text.indexOf('@', 1) : text.indexOf('@')
+  const specPkg = (at === -1 ? text : text.slice(0, at)).trim()
+  if (specPkg !== packageName) return false
   if (at === -1) return true
-  const specVersion = source.slice(at + 1).trim()
+  const specVersion = text.slice(at + 1).trim()
   // Reject alias/URL suffixes (`@deepseek-ai/foo@npm:evil@1.0.0`, `@file:...`, `@https://...`).
   if (!specVersion || /[:\\/\s]/.test(specVersion)) return false
+  return true
+}
+
+// Verify that an `official: true` profile bundle actually comes from its own official
+// registry package, validating both `source` and `installTarget.spec` (when present)
+// so a local `file:`/`link:`, git/tarball URL, or `npm:` alias spoofed under an official
+// package name is always rejected even when `source === installTarget.spec`.
+function isOfficialRegistrySource(bundle) {
+  const source = bundle?.source == null ? '' : String(bundle.source).trim()
+  if (source && !isPlainOfficialRegistrySpec(source, bundle?.name)) return false
+  const targetSpec = bundle?.installTarget?.spec == null ? '' : String(bundle.installTarget.spec).trim()
+  if (targetSpec && !isPlainOfficialRegistrySpec(targetSpec, bundle?.name)) return false
   return true
 }
 
@@ -422,6 +431,8 @@ async function installedFromUntrustedRegistry(requestedRegistry, installResult, 
       } else {
         return true
       }
+    } else {
+      return true
     }
   } else if (requested !== null) {
     if (!isTrustedOfficialRegistryUrl(requested)) return true
@@ -429,11 +440,12 @@ async function installedFromUntrustedRegistry(requestedRegistry, installResult, 
     try {
       const info = await pm.registries()
       const effective = info?.registry ?? info?.resolved ?? null
-      if (effective !== null && !isTrustedOfficialRegistryUrl(effective)) return true
-      if (info?.registry === null && info?.resolved === null) return true
+      if (!isTrustedOfficialRegistryUrl(effective)) return true
     } catch {
       return true
     }
+  } else {
+    return true
   }
   // pnpm's scoped `@scope:registry` configuration overrides `--registry` for scoped
   // packages (such as `@deepseek-ai/*`). Verify the scope's effective registry from
@@ -487,7 +499,7 @@ export function install(rt) {
   // The probe is deferred to the first stdio MCP config resolution, which awaits it.
   const pluginStore = () => {
     if (!state.plugins || typeof state.plugins !== 'object' || Array.isArray(state.plugins)) {
-      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {}, consent: {}, managedBundles: {}, customRegistries: {} }
+      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {}, consent: {}, managedBundles: {}, customRegistries: {}, trustedOfficialBundles: {} }
     }
     state.plugins.slots ??= {}
     state.plugins.slotPackages ??= {}
@@ -505,6 +517,9 @@ export function install(rt) {
     }
     if (!state.plugins.customRegistries || typeof state.plugins.customRegistries !== 'object' || Array.isArray(state.plugins.customRegistries)) {
       state.plugins.customRegistries = {}
+    }
+    if (!state.plugins.trustedOfficialBundles || typeof state.plugins.trustedOfficialBundles !== 'object' || Array.isArray(state.plugins.trustedOfficialBundles)) {
+      state.plugins.trustedOfficialBundles = {}
     }
     return state.plugins
   }
@@ -608,12 +623,50 @@ export function install(rt) {
     return !profileName || profileName === 'ds-bot'
   }
 
-  // Host-trusted bundles (installation-shipped or official first-party DSH bundles not
-  // installed from a custom non-default registry) are exempt from third-party consent
-  // fingerprinting and consent-drift disabling, while still honoring emergency kill-list
-  // revocations.
+  function hasVerifiedOfficialProvenance(bundle) {
+    if (!isOfficialDshBundle(bundle)) return false
+    const pkg = bundle.name
+    const store = pluginStore()
+    if (own(store.customRegistries, pkg)) return false
+    const rec = own(store.trustedOfficialBundles, pkg)
+    if (!rec || typeof rec !== 'object') return false
+    const version = typeof bundle.version === 'string' ? bundle.version.trim() : ''
+    if (!version || rec.version !== version) return false
+    const source = bundle.source == null ? null : String(bundle.source).trim() || null
+    if ((rec.source ?? null) !== source) return false
+    return true
+  }
+
+  function recordOfficialRegistryProvenance(store, pkg, bundle, untrusted) {
+    if (!pkg) return
+    if (untrusted) {
+      store.customRegistries[pkg] = true
+      delete store.trustedOfficialBundles[pkg]
+      return
+    }
+    delete store.customRegistries[pkg]
+    if (isOfficialDshBundle(bundle)) {
+      const version = typeof bundle.version === 'string' ? bundle.version.trim() : ''
+      if (version) {
+        const source = bundle.source == null ? null : String(bundle.source).trim() || null
+        store.trustedOfficialBundles[pkg] = { version, source }
+        delete store.managedBundles[pkg]
+      } else {
+        delete store.trustedOfficialBundles[pkg]
+      }
+    } else {
+      delete store.trustedOfficialBundles[pkg]
+    }
+  }
+
+  // Host-trusted bundles — either installation-shipped (`availability: 'installation'`,
+  // no profile `source`, `removable !== true`) or official first-party DSH profile bundles
+  // whose exact installed `{ version, source }` carries positive verified official-registry
+  // provenance recorded by DS Bot (`store.trustedOfficialBundles`) and is not tainted by
+  // `store.customRegistries` — are exempt from third-party consent fingerprinting and
+  // consent-drift disabling, while still honoring emergency kill-list revocations.
   const isHostTrustedBundle = bundle => isInstallationShippedBundle(bundle)
-    || (isOfficialDshBundle(bundle) && !own(pluginStore().customRegistries, bundle?.name))
+    || hasVerifiedOfficialProvenance(bundle)
 
   const coreToolsSnapshot = () => {
     const pluginOwned = new Set()
@@ -5373,12 +5426,9 @@ function oversizedConsentMessage(hashError) {
       store.slotPackages[desiredSlot] = { id: activeTargetId, packageName: actualPkg }
     }
     const currentProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
-    if (await installedFromUntrustedRegistry(registry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })) {
-      store.customRegistries[actualPkg] = true
-    } else {
-      delete store.customRegistries[actualPkg]
-    }
-    markManagedBundle(actualPkg, cachedBundles.get(actualPkg))
+    const installUntrusted = await installedFromUntrustedRegistry(effectiveRegistry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })
+    recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, installUntrusted)
+    markManagedBundle(actualPkg, installedBundleNow)
     lastSyncSignature = fingerprint(store)
     await rt.save()
 
@@ -5747,6 +5797,7 @@ function oversizedConsentMessage(hashError) {
         delete store.managedBundles[removedPkg]
         if (actuallyRemovedFromProfile) {
           delete store.customRegistries[removedPkg]
+          delete store.trustedOfficialBundles[removedPkg]
         }
       }
       if (custom) delete store.custom[targetId]
@@ -5849,24 +5900,30 @@ function oversizedConsentMessage(hashError) {
       }
       if (res?.restore) {
         const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
-        try {
-          const restoreUntrusted = await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })
-          const store = pluginStore()
-          if (restoreUntrusted) {
-            if (store.customRegistries[bundle.name] !== true) {
-              store.customRegistries[bundle.name] = true
+        const restoreDownloaded = Array.isArray(res.restore.registries) && res.restore.registries.length > 0
+        if (restoreDownloaded) {
+          try {
+            const restoreUntrusted = await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })
+            const store = pluginStore()
+            await refreshBundles()
+            const restoredBundleNow = cachedBundles.get(bundle.name) ?? bundle
+            const prevCustom = own(store.customRegistries, bundle.name)
+            const prevTrusted = own(store.trustedOfficialBundles, bundle.name)
+            const prevManaged = own(store.managedBundles, bundle.name)
+            if (restoreUntrusted) {
+              recordOfficialRegistryProvenance(store, bundle.name, restoredBundleNow, true)
+            } else if (res.restore.application === 'applied' || res.restore.application === 'overridden' || res.restore.application === 'restart-required') {
+              recordOfficialRegistryProvenance(store, bundle.name, restoredBundleNow, false)
+            }
+            if (own(store.customRegistries, bundle.name) !== prevCustom
+              || own(store.managedBundles, bundle.name) !== prevManaged
+              || fingerprint(own(store.trustedOfficialBundles, bundle.name)) !== fingerprint(prevTrusted)) {
               lastSyncSignature = fingerprint(store)
               await rt.save()
             }
-          } else if (res.restore.application === 'applied' || res.restore.application === 'overridden' || res.restore.application === 'restart-required') {
-            if (own(store.customRegistries, bundle.name)) {
-              delete store.customRegistries[bundle.name]
-              lastSyncSignature = fingerprint(store)
-              await rt.save()
-            }
+          } catch (regError) {
+            rt.warn?.('ds-bot: could not persist restore registry status for %s: %s', bundle.name, regError?.message ?? regError)
           }
-        } catch (regError) {
-          rt.warn?.('ds-bot: could not persist restore registry status for %s: %s', bundle.name, regError?.message ?? regError)
         }
       }
       // The restore reinstalled the previous version disabled as well; re-enabling it
@@ -5911,19 +5968,25 @@ function oversizedConsentMessage(hashError) {
       pendingRestartPackages.delete(bundle.name)
     }
     await refreshBundles()
+    const updatedBundleNow = cachedBundles.get(bundle.name) ?? bundle
     const updateProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
     const updateUntrusted = await installedFromUntrustedRegistry(null, res?.result, pm, { packageName: bundle.name, profileDir: updateProfileDir })
-    if (updateUntrusted) {
+    {
       const store = pluginStore()
-      if (store.customRegistries[bundle.name] !== true) {
-        store.customRegistries[bundle.name] = true
-        lastSyncSignature = fingerprint(store)
-        await rt.save()
+      const prevCustom = own(store.customRegistries, bundle.name)
+      const prevTrusted = own(store.trustedOfficialBundles, bundle.name)
+      const prevManaged = own(store.managedBundles, bundle.name)
+      const updateVerifiedDownload = !updateUntrusted
+        && (app === 'applied' || app === 'overridden' || app === 'restart-required')
+        && (res?.result?.changed !== false || (Array.isArray(res?.result?.registries) && res.result.registries.length > 0))
+      if (updateUntrusted) {
+        recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, true)
+      } else if (updateVerifiedDownload) {
+        recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, false)
       }
-    } else if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
-      const store = pluginStore()
-      if (own(store.customRegistries, bundle.name)) {
-        delete store.customRegistries[bundle.name]
+      if (own(store.customRegistries, bundle.name) !== prevCustom
+        || own(store.managedBundles, bundle.name) !== prevManaged
+        || fingerprint(own(store.trustedOfficialBundles, bundle.name)) !== fingerprint(prevTrusted)) {
         lastSyncSignature = fingerprint(store)
         await rt.save()
       }
