@@ -646,8 +646,17 @@ const CURL_SAFE_BOOL_FLAGS = new Set([
 const CURL_SAFE_VALUE_FLAGS = new Set([
   '-H', '--header', '-A', '--user-agent', '-e', '--referer', '-m', '--max-time',
   '--connect-timeout', '--retry', '--retry-delay', '-r', '--range', '--max-redirs',
-  '-w', '--write-out', '-u', '--user', '--resolve',
+  '-u', '--user', '--resolve',
 ])
+
+function isAllowedHttpUrlToken(rawUrl) {
+  const s = String(rawUrl ?? '').trim()
+  if (s === '') return false
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(s)
+  if (!m) return true
+  const scheme = m[1].toLowerCase()
+  return scheme === 'http' || scheme === 'https'
+}
 const WGET_VALUE_SHORT_FLAGS = new Set(['O', 'o', 'a', 'P', 'i', 'B', 'e', 't', 'T', 'w', 'Q', 'U', 'A', 'R', 'D', 'l'])
 const WGET_SAFE_BOOL_FLAGS = new Set([
   '-q', '--quiet', '--no-verbose', '-v', '--verbose', '-S', '--server-response',
@@ -1366,6 +1375,11 @@ export function inspectShellRedlinesAll(command, {
       let segmentUrls = []
       let blockedCurl = false
       const flushCurlSegment = () => {
+        for (const u of segmentUrls) {
+          if (!isAllowedHttpUrlToken(u)) {
+            requests.push({ action: 'external_send', reason: 'curl_unsafe_scheme' })
+          }
+        }
         if (writesToCwd) {
           const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : (currentCwd || '.')
           writeTargets.push(destBase)
@@ -1459,10 +1473,27 @@ export function inspectShellRedlinesAll(command, {
         }
         if (t.startsWith('-')) {
           if (CURL_SAFE_BOOL_FLAGS.has(t)) continue
-          if (CURL_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+          if (CURL_SAFE_VALUE_FLAGS.has(t)) {
+            const val = String(curlArgs[k + 1] ?? '').trim()
+            if (val.startsWith('@')) {
+              requests.push({ action: 'external_send', reason: 'curl_file_read_blocked' })
+              blockedCurl = true
+              break
+            }
+            k += 1
+            continue
+          }
           const eqIdx = t.indexOf('=')
-          if (eqIdx > 2 && CURL_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
-          // Strict fail-closed on any unverified curl flag (e.g. `--mail-from`, `--quote`, `--append`).
+          if (eqIdx > 2 && CURL_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) {
+            const val = t.slice(eqIdx + 1).trim()
+            if (val.startsWith('@')) {
+              requests.push({ action: 'external_send', reason: 'curl_file_read_blocked' })
+              blockedCurl = true
+              break
+            }
+            continue
+          }
+          // Strict fail-closed on any unverified curl flag (e.g. `-w`/`--write-out`, `--mail-from`, `--quote`, `--append`).
           requests.push({ action: 'external_send', reason: 'curl_unverified_flag' })
           blockedCurl = true
           break
@@ -1546,6 +1577,11 @@ export function inspectShellRedlinesAll(command, {
         wgetUrls.push(t)
       }
       if (!blockedWget) {
+        for (const u of wgetUrls) {
+          if (!isAllowedHttpUrlToken(u)) {
+            requests.push({ action: 'external_send', reason: 'wget_unsafe_scheme' })
+          }
+        }
         if (!hasExplicitOut && !stdoutOnly && !isSpider) {
           const destBase = dirPrefix ? resolveWithCwd(dirPrefix, currentCwd) : (currentCwd || '.')
           writeTargets.push(destBase)

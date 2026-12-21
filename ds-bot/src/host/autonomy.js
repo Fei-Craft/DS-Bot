@@ -362,35 +362,64 @@ export function install(rt) {
     return activeStartedTurnsForSession(botId, sessionId, activeTurnNo)[0] ?? null
   }
 
-  function reconcileOrphanedQueueEntries(botId, nowMs) {
+  async function reconcileOrphanedQueueEntries(botId, nowMs) {
     const q = activeTurnsByBot.get(botId)
     if (!q || q.length === 0) return
     const activeSid = rt.chatOf?.(botId) ?? rt.botOf(botId)?.sessionId ?? botId
     const busy = Boolean(rt.workView?.()?.[botId])
     const unreadCount = (rt.unreadOf?.(activeSid) ?? []).length
     if (busy || unreadCount > 0) return
-    // If the Bot's own chat is completely idle with no unread messages, evict stale
-    // unstarted/orphaned entries older than 30s AND settle their SQLite `running` rows
-    // so they are never stranded permanently in SQLite. Never evict entries whose
-    // `rt.deliver()` (cold activation / MCP ensureCapabilities) is still in flight!
+    // Snapshot candidates before any async durable delivery status check. Never evict
+    // in-flight `deliver()` entries OR entries whose durable DSH JSONL delivery status is
+    // still `queued`/`running`/`unknown` (e.g. dormant sessions after host restart!), so
+    // `autonomyGate` stays 100% armed until the dormant session actually wakes and finishes.
+    const candidates = [...q].filter(item => item.dispatching !== true && (nowMs - item.startedAt) >= 30_000)
+    if (candidates.length === 0) return
     const evicted = []
-    const kept = []
-    for (const item of q) {
-      if (item.dispatching === true) {
-        kept.push(item)
+    for (const item of candidates) {
+      if (disposed) return
+      const liveQueue = activeTurnsByBot.get(botId)
+      if (!liveQueue || !liveQueue.includes(item)) continue
+      if (typeof item.exchangeId === 'string' && item.exchangeId !== '' && typeof rt.queryDeliveryStatus === 'function') {
+        const delivery = await inspectDurableDeliveryForRow({
+          bot_id: botId,
+          exchange_id: item.exchangeId,
+          session_id: item.sessionId,
+        })
+        if (disposed) return
+        const stillQueued = activeTurnsByBot.get(botId)
+        if (!stillQueued || !stillQueued.includes(item)) continue
+        if (delivery.status === 'queued' || delivery.status === 'running' || delivery.status === 'unknown') {
+          item.startedAt = nowMs
+          continue
+        }
+        if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
+          finalizeActiveTurn(botId, item, { status: 'delivered' })
+          continue
+        }
+        if (delivery.status === 'yielded' || delivery.turnEndKind === 'max-tokens' || delivery.turnEndKind === 'yielded' || delivery.status === 'failed') {
+          finalizeActiveTurn(botId, item, { status: 'failed', error: delivery.turnEndKind ?? delivery.error ?? delivery.status })
+          continue
+        }
+        if (delivery.status === 'aborted' || delivery.status === 'canceled' || delivery.status === 'cancelled') {
+          finalizeActiveTurn(botId, item, { status: 'cancelled', error: 'aborted_before_eviction' })
+          continue
+        }
+      } else if (item.durableAdopted === true) {
+        item.startedAt = nowMs
         continue
       }
-      if (nowMs - item.startedAt >= 30_000) evicted.push(item)
-      else kept.push(item)
+      removeActiveTurn(botId, item.oppId)
+      evicted.push(item)
     }
     if (evicted.length === 0) return
-    if (kept.length === 0) activeTurnsByBot.delete(botId)
-    else activeTurnsByBot.set(botId, kept)
     if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
       try {
         const conn = ensureDb({ write: true })
         const stmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'turn_orphaned', updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
-        for (const item of evicted) stmt.run(nowMs, item.oppId)
+        for (const item of evicted) {
+          if (item.oppId) stmt.run(nowMs, item.oppId)
+        }
         rt.inboxChanged?.()
       } catch {}
     }
@@ -597,7 +626,8 @@ export function install(rt) {
         category: row.category,
         tier,
         approvedByHuman,
-        startedAt: row.updated_at || nowMs,
+        durableAdopted: true,
+        startedAt: nowMs,
       }
 
       if (delivery.status === 'queued' || delivery.status === 'running') {
@@ -1123,7 +1153,7 @@ export function install(rt) {
     if (!entry) return false
     removeActiveTurn(botId, entry.oppId)
     if (entry.exchangeId) rt.forgetDelivery?.(entry.exchangeId)
-    if (disposed) return false
+    if (disposed || !entry.oppId) return false
     const active = entry
     try {
       const conn = ensureDb({ write: true })
@@ -1312,7 +1342,10 @@ export function install(rt) {
     }
 
     // Boundary B3: Human active presence (active turn, queued own-chat messages, recent user message, or pending user card)
-    reconcileOrphanedQueueEntries(bot.id, nowMs)
+    await reconcileOrphanedQueueEntries(bot.id, nowMs)
+    if (isBotGone(bot.id)) {
+      return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    }
     const activeSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
     const ownChatUnread = (rt.unreadOf?.(activeSid) ?? []).length > 0
     const botBusy = Boolean(rt.workView?.()?.[bot.id]) || queueOfBot(bot.id).length > 0 || ownChatUnread
@@ -2079,12 +2112,6 @@ export function install(rt) {
       deliverableKind: row.deliverable_kind,
       untrusted: true,
     }
-    const receipt = signAndStoreReceipt(conn, {
-      botId: bot.id,
-      kind: 'human_approved_admission',
-      fingerprint: row.fingerprint,
-      payload: { id: row.id, title: row.title, category: row.category, approvedAt: nowMs },
-    })
     const prevDeferredReason = row.deferred_reason ?? null
     const prevReceiptId = row.receipt_id ?? null
     const prevDeliveryType = row.delivery_type ?? null
@@ -2093,14 +2120,31 @@ export function install(rt) {
     const exchangeId = `auto_ex_${randomUUID()}`
     const targetSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
     const budgetEventId = `bgt_${randomUUID().slice(0, 12)}`
-    // Atomic claim: guarantees a proposal can only be approved and dispatched ONCE.
-    const claimed = conn.prepare(`
-      UPDATE opportunities
-      SET status = 'running', deferred_reason = NULL, receipt_id = ?, delivery_type = 'human_approved', exchange_id = ?, session_id = ?, updated_at = ?
-      WHERE id = ? AND status = 'pending'
-    `).run(receipt.id, exchangeId, targetSid, nowMs, row.id)
-    if (claimed.changes === 0) {
-      throw stale('This autonomy proposal was already handled.')
+    // Atomic claim + signed receipt in a SINGLE `BEGIN IMMEDIATE` transaction so a concurrent
+    // stale approval NEVER persists an orphaned `human_approved_admission` receipt.
+    let receipt
+    conn.exec('BEGIN IMMEDIATE')
+    try {
+      const claimed = conn.prepare(`
+        UPDATE opportunities
+        SET status = 'running', deferred_reason = NULL, delivery_type = 'human_approved', exchange_id = ?, session_id = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending'
+      `).run(exchangeId, targetSid, nowMs, row.id)
+      if (claimed.changes === 0) {
+        conn.exec('ROLLBACK')
+        throw stale('This autonomy proposal was already handled.')
+      }
+      receipt = signAndStoreReceipt(conn, {
+        botId: bot.id,
+        kind: 'human_approved_admission',
+        fingerprint: row.fingerprint,
+        payload: { id: row.id, title: row.title, category: row.category, approvedAt: nowMs },
+      })
+      conn.prepare('UPDATE opportunities SET receipt_id = ? WHERE id = ?').run(receipt.id, row.id)
+      conn.exec('COMMIT')
+    } catch (txErr) {
+      try { conn.exec('ROLLBACK') } catch {}
+      throw txErr
     }
 
     let dispatchRes
@@ -2111,13 +2155,21 @@ export function install(rt) {
         // Prompt reached the Bot's queue; keep running and let turn completion settle idempotently.
         dispatchRes = { settled: false, enqueued: true, exchangeId }
       } else {
-        // Failed before enqueue: restore retryable proposal state cleanly so nothing is stranded.
+        // Failed before enqueue: atomically restore retryable proposal state and delete the
+        // uncommitted `human_approved_admission` receipt so zero phantom receipts remain.
         if (!isBotGone(bot.id) && db === conn) {
-          conn.prepare(`
-            UPDATE opportunities
-            SET status = 'pending', deferred_reason = ?, receipt_id = ?, delivery_type = ?, exchange_id = ?, session_id = ?, updated_at = ?
-            WHERE id = ? AND status = 'running'
-          `).run(prevDeferredReason, prevReceiptId, prevDeliveryType, prevExchangeId, prevSessionId, now(), row.id)
+          conn.exec('BEGIN IMMEDIATE')
+          try {
+            conn.prepare(`
+              UPDATE opportunities
+              SET status = 'pending', deferred_reason = ?, receipt_id = ?, delivery_type = ?, exchange_id = ?, session_id = ?, updated_at = ?
+              WHERE id = ? AND status = 'running'
+            `).run(prevDeferredReason, prevReceiptId, prevDeliveryType, prevExchangeId, prevSessionId, now(), row.id)
+            conn.prepare('DELETE FROM receipts WHERE id = ?').run(receipt.id)
+            conn.exec('COMMIT')
+          } catch {
+            try { conn.exec('ROLLBACK') } catch {}
+          }
           rt.inboxChanged?.()
         }
         throw err
@@ -2606,27 +2658,54 @@ export function install(rt) {
     }
 
     if (event.type === 'user/message') {
-      const q = queueOfBot(botId)
-      if (q.length === 0) return
       const src = event.data?.source
       const exId = src?.exchangeId
       const isAutonomyRole = src?.role === 'autonomy' || src?.role === 'autonomy-approved'
+      const q = queueOfBot(botId)
       const match = (typeof exId === 'string' && exId !== '')
         ? q.find(item => item.started === false && item.exchangeId === exId)
         : isAutonomyRole
           ? q.find(item => item.started === false && item.exchangeId === null)
           : null
+      const liveTurn = activeTurnBySession.get(sid)
       if (match) {
         match.started = true
         match.dispatching = false
         match.sessionId = sid
-        const liveTurn = activeTurnBySession.get(sid)
         if (liveTurn !== undefined && liveTurn !== null) {
           match.turnId = liveTurn
           if (match.retriedFromTurnId !== null && liveTurn !== match.retriedFromTurnId) {
             match.retriedFromTurnId = null
           }
         }
+      } else if (isAutonomyRole && !(typeof exId === 'string' && exId !== '' && q.some(item => item.exchangeId === exId))) {
+        // Defense-in-depth fail-closed re-hydration: if a durably queued autonomy message wakes
+        // a dormant session before startup reconciliation (or after any eviction), immediately arm
+        // `autonomyGate` so an autonomy turn can NEVER execute with the L3 firewall disarmed.
+        let oppRow = null
+        if (typeof exId === 'string' && exId !== '' && existsSync(dbPath)) {
+          try {
+            const conn = ensureDb({ write: false })
+            oppRow = conn?.prepare('SELECT * FROM opportunities WHERE bot_id = ? AND exchange_id = ? ORDER BY updated_at DESC LIMIT 1').get(botId, exId) ?? null
+          } catch {}
+        }
+        const bot = rt.botOf(botId)
+        enqueueActiveTurn({
+          oppId: oppRow?.id ?? null,
+          botId,
+          sessionId: sid,
+          exchangeId: typeof exId === 'string' && exId !== '' ? exId : null,
+          started: true,
+          dispatching: false,
+          turnId: (liveTurn !== undefined && liveTurn !== null) ? liveTurn : null,
+          retriedFromTurnId: null,
+          fingerprint: oppRow?.fingerprint ?? 'autonomy_rehydrated',
+          title: oppRow?.title ?? '',
+          category: oppRow?.category ?? 'autonomy',
+          tier: effectiveAutonomy(bot, state.prefs),
+          approvedByHuman: src.role === 'autonomy-approved',
+          startedAt: now(),
+        })
       }
       return
     }
