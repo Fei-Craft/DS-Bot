@@ -23,9 +23,11 @@ class DsBotSyncJobService : JobService() {
     val kind = params.extras.getString("kind") ?: "sync"
     val rawPayload = params.extras.getString("rawPayload")
 
-    // Skip periodic poll only when the UI is actively in the foreground or a headless keepalive
-    // already holds the live relay connection (preventing CONNECTION_REPLACED churn).
-    if (kind == "sync" && (DsBotNotifyHelper.uiForeground || DsBotHeadlessRunner.isKeepaliveRunning())) {
+    // Skip periodic poll when the UI is in the foreground, owns an active instant keepalive
+    // foreground service while mounted, or a headless keepalive already holds the live relay
+    // connection (preventing CONNECTION_REPLACED churn).
+    val uiOwnsKeepalive = DsBotNotifyHelper.uiMounted && DsBotBackgroundService.running.get()
+    if (kind == "sync" && (DsBotNotifyHelper.uiForeground || uiOwnsKeepalive || DsBotHeadlessRunner.isKeepaliveRunning())) {
       return false
     }
 
@@ -50,7 +52,11 @@ class DsBotSyncJobService : JobService() {
       data = DsBotHeadlessRunner.taskArgs(kind, rawPayload),
       timeoutMs = timeoutMs,
       isKeepalive = false,
-      shouldRun = { !finished.get() && !state.stopped.get() },
+      shouldRun = {
+        !finished.get()
+          && !state.stopped.get()
+          && (kind != "sync" || (!DsBotNotifyHelper.uiForeground && !(DsBotNotifyHelper.uiMounted && DsBotBackgroundService.running.get()) && !DsBotHeadlessRunner.isKeepaliveRunning()))
+      },
       onStarted = { taskId ->
         state.taskId.set(taskId)
         if (finished.get() || state.stopped.get()) {

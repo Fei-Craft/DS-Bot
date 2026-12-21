@@ -60,17 +60,6 @@ function createVerifiedBackup(logPath, originalBytes) {
   throw new Error(`Could not allocate a unique backup filename beside ${logPath}.`)
 }
 
-function parseRawRows(rawBuffer, { compressed }) {
-  // Re-extract raw JSON rows from the already-read buffer so DSH's strict restore sees the
-  // exact physical encoding originally stored on disk without a second disk read.
-  const decoded = compressed
-    ? new TextDecoder('utf-8', { fatal: true }).decode(decompressZstdFrames(rawBuffer))
-    : new TextDecoder('utf-8', { fatal: true }).decode(rawBuffer)
-  if (!decoded.endsWith('\n')) throw new Error('Session log ends with an incomplete record.')
-  const [, ...lines] = decoded.slice(0, -1).split('\n')
-  return lines.filter(line => line.length > 0).map(line => JSON.parse(line))
-}
-
 function validateBytesThroughDsh(bytes, { compressed }) {
   const roundTripped = parseSessionLogBuffer(bytes, { compressed })
   if (roundTripped.frameIssues.length > 0) {
@@ -116,8 +105,7 @@ export function checkSessionLog(input) {
   const diag = diagnoseV4Log(parsed.header, parsed.events, { frameIssues: parsed.frameIssues })
   let dshError
   try {
-    const rawRows = parseRawRows(originalBytes, { compressed: parsed.compressed })
-    restore(parsed.header, rawRows, 'current')
+    restore(parsed.header, parsed.rawRows, 'current')
   } catch (error) {
     dshError = error
   }
@@ -175,8 +163,10 @@ export function checkSessionLog(input) {
           strategy: plan.strategy,
           movedBlocks: plan.movedBlocks,
           movedCount: plan.movedCount,
+          rehomedToolResults: plan.rehomedToolResults ?? 0,
           droppedCount: plan.droppedCount,
           droppedOrphanToolResults: plan.droppedOrphanToolResults,
+          repairedUnresolvedToolCalls: plan.repairedUnresolvedToolCalls ?? 0,
           seqGapFixed: plan.seqGapFixed,
           eventCountAfter: plan.eventCountAfter,
         }
@@ -201,11 +191,10 @@ export function repairSessionDetailed(input, output, { inPlace = false } = {}) {
     throw new Error('Session repair only supports v4 logs.')
   }
 
-  const rawRows = parseRawRows(originalBytes, { compressed: parsed.compressed })
   let dshValid = false
   let dshError
   try {
-    restore(parsed.header, rawRows, 'current')
+    restore(parsed.header, parsed.rawRows, 'current')
     dshValid = true
   } catch (error) {
     dshError = error
@@ -219,8 +208,10 @@ export function repairSessionDetailed(input, output, { inPlace = false } = {}) {
       sessionId: parsed.header.id,
       movedBlocks: 0,
       movedCount: 0,
+      rehomedToolResults: 0,
       droppedCount: 0,
       droppedOrphanToolResults: 0,
+      repairedUnresolvedToolCalls: 0,
       seqGapFixed: false,
       eventCountBefore: parsed.events.length,
       eventCountAfter: parsed.events.length,
@@ -273,8 +264,10 @@ export function repairSessionDetailed(input, output, { inPlace = false } = {}) {
     sessionId: parsed.header.id,
     movedBlocks: plan.movedBlocks,
     movedCount: plan.movedCount,
+    rehomedToolResults: plan.rehomedToolResults ?? 0,
     droppedCount: plan.droppedCount,
     droppedOrphanToolResults: plan.droppedOrphanToolResults,
+    repairedUnresolvedToolCalls: plan.repairedUnresolvedToolCalls ?? 0,
     seqGapFixed: plan.seqGapFixed,
     eventCountBefore: plan.eventCountBefore,
     eventCountAfter: plan.eventCountAfter,

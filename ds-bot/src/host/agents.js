@@ -2,6 +2,7 @@
 // them. Its Sessions are ordinary root Sessions in the DS Bot workspace, so they get
 // the whole dsh conversation surface and none of the team tools.
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import { AGENT_NAME, AGENT_SESSION_TITLE_MAX } from './constants.js'
 
 export function install(rt) {
@@ -9,11 +10,30 @@ export function install(rt) {
 
   /** @type {Map<string, string>} Session id -> DSH Agent record id. */
   const sessionIndex = new Map()
+  /** @type {Map<string, string>} DSH Agent record id -> display name. */
+  const agentNames = new Map()
   // store.js calls this from indexSessions after every adopt and save.
   rt.indexAgents = () => {
-    sessionIndex.clear()
-    for (const agent of Object.values(state.agents)) {
-      for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
+    let changed = false
+    const nextSessions = new Map()
+    const nextNames = new Map()
+    for (const agent of Object.values(state.agents ?? {})) {
+      if (agent === null || typeof agent !== 'object' || typeof agent.id !== 'string' || agent.id === '') continue
+      const name = typeof agent.name === 'string' ? agent.name : ''
+      nextNames.set(agent.id, name)
+      if (agentNames.get(agent.id) !== name) changed = true
+      for (const sessionId of agent.sessions ?? []) {
+        nextSessions.set(sessionId, agent.id)
+        if (sessionIndex.get(sessionId) !== agent.id) changed = true
+      }
+    }
+    if (nextSessions.size !== sessionIndex.size || nextNames.size !== agentNames.size) changed = true
+    if (changed) {
+      sessionIndex.clear()
+      for (const [sessionId, agentId] of nextSessions) sessionIndex.set(sessionId, agentId)
+      agentNames.clear()
+      for (const [agentId, name] of nextNames) agentNames.set(agentId, name)
+      rt.bumpOwnershipRevision?.()
     }
   }
   // The DSH Agent a Session belongs to; Bot and group Sessions get undefined.
@@ -31,14 +51,25 @@ export function install(rt) {
     return agent
   }
 
-  async function createAgentSession(agentId, workspaceId, agentPreset) {
+  async function createAgentSession(agentId, workspaceId, agentPreset, workDir) {
     writeCheck()
     const agent = record(agentId)
-    // A known workspace id wins (the Agent's latest Session may live outside the
-    // team workspace after a workspace switch); anything else gets the team's own.
-    const target = typeof workspaceId === 'string' && ctx.workspaceRegistry.get(workspaceId)
-      ? workspaceId
-      : await rt.ensureWorkspace()
+    // A known workspace id or explicit working directory wins; anything else gets the team's own.
+    let target
+    if (typeof workDir === 'string') {
+      const cleaned = workDir.trim() === '' ? undefined : await rt.cleanWorkDir(workDir)
+      if (cleaned !== undefined) {
+        const ws = await ctx.workspaceRegistry.resolveByPath(cleaned)
+          ?? await ctx.workspaceRegistry.create(cleaned, basename(cleaned) || 'DS Bot')
+        target = ws.id
+      } else {
+        target = await rt.ensureWorkspace()
+      }
+    } else {
+      target = typeof workspaceId === 'string' && ctx.workspaceRegistry.get(workspaceId)
+        ? workspaceId
+        : await rt.ensureWorkspace()
+    }
     const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
       ? agentPreset.trim()
       : undefined
@@ -49,6 +80,26 @@ export function install(rt) {
     agent.sessions.push(sessionId)
     await rt.save()
     return sessionId
+  }
+
+  async function forkAgentSession(sessionId, { atSeq } = {}) {
+    writeCheck()
+    const agent = agentOf(sessionId)
+    if (agent === undefined) throw new Error('Session does not belong to the DSH Agent')
+    const doFork = rt.forkManagedSession ?? (typeof ctx.sessionController?.fork === 'function' ? req => ctx.sessionController.fork(req) : undefined)
+    if (doFork === undefined) throw new Error('Session fork is not available on this host')
+    const req = {
+      sessionId,
+      ...(Number.isSafeInteger(atSeq) && atSeq >= 0 ? { atSeq } : {}),
+    }
+    const res = await doFork(req)
+    const forkedId = typeof res === 'string' ? res : res?.sessionId
+    if (typeof forkedId !== 'string' || forkedId === '') {
+      throw new Error('Failed to fork session')
+    }
+    if (!agent.sessions.includes(forkedId)) agent.sessions.push(forkedId)
+    await rt.save()
+    return { sessionId: forkedId, agentId: agent.id }
   }
 
   // A root Session the user opened from a DSH Agent page (the hero's workspace
@@ -197,5 +248,5 @@ export function install(rt) {
     for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
 
-  Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, removeAgent })
+  Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, forkAgentSession, removeAgent })
 }

@@ -117,6 +117,114 @@ test('choosing a Bot model leaves the user\'s DSH default model as it was', asyn
   assert.deepEqual(writes, ['deepseek/deepseek-v4-pro', 'ollama/kimi-k3', 'deepseek/deepseek-v4.1-flash', 'ollama/kimi-k3', 'ollama/kimi-k3'])
 })
 
+test('selecting a Bot model via agent.model.select never calls sessionController.selectModel or writes agentDefaultModel (#606)', async () => {
+  const defaultWrites = []
+  const controllerCalls = []
+  const appended = []
+  const flushed = []
+  const resolvedConfigs = []
+  const leases = []
+  let activeLeases = 0
+  let isReadOnly = false
+  let currentDefault = { provider: 'ollama', model: 'kimi-k3' }
+  const defaults = {
+    currentSelection: () => (currentDefault ? { ...currentDefault } : undefined),
+    saveSelection: async (next) => { defaultWrites.push(next); currentDefault = { ...next } },
+  }
+  const session = {
+    id: 'bot-s1',
+    append: (type, data) => {
+      assert.equal(activeLeases > 0, true, 'session lease must be held while writing model/selection')
+      appended.push({ type, data })
+    },
+  }
+  const agent = {
+    id: 'bot-s1',
+    session,
+    model: {
+      select: (selection) => session.append('model/selection', selection),
+    },
+  }
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }, { id: 'ollama' }],
+      listModels: async id => (id === 'deepseek' ? [{ id: 'deepseek-v4-pro' }] : [{ id: 'kimi-k3' }]),
+      resolveCallConfig: async (selection) => {
+        resolvedConfigs.push(selection)
+        if (selection.reasoningEffort === 'invalid') {
+          throw Object.assign(new Error('unsupported reasoning effort'), { code: 'UNSUPPORTED_REASONING_EFFORT' })
+        }
+        if (selection.reasoningEffort === 'flip-readonly') isReadOnly = true
+        return selection
+      },
+    },
+    sessions: {
+      flush: async (s) => {
+        assert.equal(activeLeases > 0, true, 'session lease must be held through flush')
+        flushed.push(s.id)
+      },
+    },
+    get: name => (name === 'agentDefaultModel' ? defaults : undefined),
+    sessionController: {
+      selectModel: async (req) => {
+        controllerCalls.push(req)
+        void defaults.saveSelection({ provider: req.provider, model: req.model })
+      },
+    },
+  }
+  const rt = {
+    ctx,
+    state: { bots: {} },
+    readOnly: () => (isReadOnly ? 'read-only' : undefined),
+    withSessionLease: async (id, fn) => {
+      leases.push(id)
+      activeLeases += 1
+      try { return await fn() } finally { activeLeases -= 1 }
+    },
+    resolveAgent: async id => (id === 'bot-s1' ? agent : undefined),
+    save: async () => {},
+    warn() {},
+  }
+  install(rt)
+
+  // Normal selection with an explicit profile default: zero writes to agentDefaultModel.
+  const res = await rt.selectSessionModel('bot-s1', { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' })
+  assert.deepEqual(res, { selected: { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' } })
+  assert.deepEqual(appended, [{ type: 'model/selection', data: { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' } }])
+  assert.deepEqual(flushed, ['bot-s1'])
+  assert.deepEqual(leases, ['bot-s1'])
+  assert.equal(activeLeases, 0)
+  assert.deepEqual(controllerCalls, [])
+  assert.deepEqual(defaultWrites, [])
+  assert.deepEqual(currentDefault, { provider: 'ollama', model: 'kimi-k3' })
+
+  // Even with no configured profile default (`before === undefined`), selecting a Bot model never creates one.
+  currentDefault = undefined
+  await rt.selectSessionModel('bot-s1', { provider: 'ollama', model: 'kimi-k3' }, { force: true })
+  assert.equal(currentDefault, undefined)
+  assert.deepEqual(defaultWrites, [])
+  assert.deepEqual(controllerCalls, [])
+
+  // Unavailable model or invalid effort (even with an LlmError code) fails with session/model-unavailable.
+  await assert.rejects(
+    rt.selectSessionModel('bot-s1', { provider: 'deepseek', model: 'missing-model' }, { force: true }),
+    error => error.code === 'session/model-unavailable',
+  )
+  await assert.rejects(
+    rt.selectSessionModel('bot-s1', { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'invalid' }, { force: true }),
+    error => error.code === 'session/model-unavailable',
+  )
+  assert.equal(appended.length, 2)
+  assert.deepEqual(defaultWrites, [])
+  assert.equal(resolvedConfigs.length, 3)
+
+  // A host that turns read-only mid-validation writes neither model/selection nor a false witness.
+  const beforeWitness = structuredClone(rt.state.sessionModelSelections['bot-s1'])
+  await rt.selectSessionModel('bot-s1', { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'flip-readonly' }, { force: true })
+  assert.equal(appended.length, 2)
+  assert.deepEqual(rt.state.sessionModelSelections['bot-s1'], beforeWitness)
+})
+
 test('a Bot with no model yet changes nothing until the user picks one', async () => {
   const rt = runtime({ provider: 'ollama', model: 'kimi-k3' })
   assert.equal(await rt.desiredModel({ appliedModel: 'deepseek/deepseek-v4-pro' }), undefined)
@@ -400,6 +508,48 @@ function storedSessions(records) {
     },
   }
 }
+
+test('local model sync checks actual own, task and group selections before trusting clean witnesses', async () => {
+  const route = { provider: 'local-grok-cli', model: 'devin' }
+  const ref = `${route.provider}/${route.model}`
+  const stale = { ...route, reasoningEffort: 'high' }
+  const ids = ['b1', 'task', 'member']
+  for (const cold of [false, true]) {
+    const actual = new Map(ids.map(id => [id, route]))
+    const records = storedSessions(Object.fromEntries(ids.map(id => [id, { live: !cold }])))
+    const { rt, selected } = bench({ services: {
+      ...records,
+      agents: { get: id => !cold && actual.has(id) ? { model: { current: () => actual.get(id) } } : undefined },
+      sessionProjectionCache: {
+        cachedSnapshot: ({ id }) => ({ values: { modelSelection: { pending: actual.get(id), lastUsed: route } } }),
+      },
+    } })
+    const bot = { id: 'b1', model: ref, effort: 'high', appliedModel: ref,
+      tasks: [{ id: 't', sessionId: 'task', status: 'running', segments: [] }] }
+    rt.state.bots = { b1: bot }
+    rt.state.sessionModelSelections = Object.fromEntries(ids.map(id => [id, { requested: route, resolved: route }]))
+    rt.isLocalAgentRef = value => value === ref
+    rt.groupSessionsOf = () => ['member']
+    const select = rt.ctx.sessionController.selectModel
+    rt.ctx.sessionController.selectModel = async ({ sessionId, ...selection }) => {
+      await select({ sessionId, ...selection })
+      actual.set(sessionId, selection)
+    }
+    if (!cold) {
+      for (const id of ids) await rt.selectSessionModel(id, route)
+      selected.length = 0
+    }
+    for (const id of ids) actual.set(id, stale)
+
+    await rt.syncModels()
+    assert.deepEqual(selected, ids.map(id => `${id}:${ref}`), `must rewrite every ${cold ? 'cold' : 'live'} Session`)
+    assert.deepEqual([...actual.values()], ids.map(() => route))
+    assert.equal(bot.effort, 'high')
+    selected.length = 0
+    await rt.applyModel(bot)
+    assert.deepEqual(selected, [], 'clean Sessions no longer owe a model write')
+  }
+})
 
 // Resuming a stored Session replays its whole log, so a start reads the selection the
 // Session records instead, and resumes only a Session that needs another one.

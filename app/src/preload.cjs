@@ -18,6 +18,29 @@ if (startPage !== undefined) {
   }
 } else if (host !== undefined && location.origin === host) {
   let ready = false
+  // The tray's 「Reload team view」 asks the page first. A page that never mounted has nothing
+  // to lose and is reloaded at once; one that holds unsent attachments confirms first.
+  let reloadTeam
+  ipcRenderer.on('ds-bot:reload-team', (_event, payload) => {
+    const id = Number.isSafeInteger(payload?.id) ? payload.id : 0
+    if (id <= 0) return
+    let replied = false
+    const reply = (verdict) => {
+      if (replied && verdict !== 'go' && verdict !== 'cancel') return
+      replied = true
+      ipcRenderer.send('ds-bot:reload-team-reply', { id, verdict })
+    }
+    if (reloadTeam === undefined) { reply('go'); return }
+    let outcome
+    try {
+      outcome = reloadTeam({ go: () => { reply('go') }, cancel: () => { reply('cancel') } })
+    } catch {
+      outcome = undefined
+    }
+    if (outcome === 'confirming') reply('asking')
+    else if (outcome === 'cancelled' || outcome === 'blocked') reply('cancel')
+    else if (outcome !== 'reloaded') reply('go')
+  })
   contextBridge.exposeInMainWorld('dsBotApp', {
     // The team view has mounted: the start window hands over to this one. With it, where the
     // Main Bot's avatar is drawn, for the start window's whale to land on (start-window §8).
@@ -62,10 +85,20 @@ if (startPage !== undefined) {
     },
     notifyStatus: () => ipcRenderer.invoke('ds-bot:notify-status'),
     setBadge: (count) => { ipcRenderer.send('ds-bot:badge', Number(count) || 0) },
+    setTrayBots: (payload) => { const clean = trayBotsOf(payload); if (clean !== undefined) ipcRenderer.send('ds-bot:tray-bots', clean) },
     onOpenSession: (run) => {
-      if (typeof run !== 'function') return
+      if (typeof run !== 'function') return () => {}
       ipcRenderer.removeAllListeners('ds-bot:open-session')
-      ipcRenderer.on('ds-bot:open-session', (_event, sessionId) => { if (typeof sessionId === 'string') run(sessionId) })
+      const handler = (_event, sessionId) => { if (typeof sessionId === 'string') run(sessionId) }
+      ipcRenderer.on('ds-bot:open-session', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:open-session', handler) }
+    },
+    onOpenSettings: (run) => {
+      if (typeof run !== 'function') return () => {}
+      ipcRenderer.removeAllListeners('ds-bot:open-settings')
+      const handler = () => { run() }
+      ipcRenderer.on('ds-bot:open-settings', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:open-settings', handler) }
     },
     computer: (entries) => { ipcRenderer.send('ds-bot:computer', computerEntriesOf(entries)) },
     computerCursor: (event) => { const clean = cursorEventOf(event); if (clean !== undefined) ipcRenderer.send('ds-bot:computer-cursor', clean) },
@@ -103,6 +136,46 @@ if (startPage !== undefined) {
       ipcRenderer.on('ds-bot:shortcut', handler)
       return () => { ipcRenderer.removeListener('ds-bot:shortcut', handler) }
     },
+    onNavigateHistory: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, direction) => {
+        if (direction === 'back' || direction === 'forward') run(direction)
+      }
+      ipcRenderer.on('ds-bot:navigate-history', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:navigate-history', handler) }
+    },
+    onCloseActive: (run) => {
+      if (typeof run !== 'function') return () => {}
+      ipcRenderer.removeAllListeners('ds-bot:close-active')
+      const handler = (_event, payload) => {
+        const id = Number.isSafeInteger(payload?.id) ? payload.id : 0
+        const fromBrowserView = payload?.fromBrowserView === true
+        let handled = false
+        try { handled = run({ fromBrowserView }) === true } catch { handled = false }
+        if (id > 0) ipcRenderer.send('ds-bot:close-active-reply', { id, handled })
+      }
+      ipcRenderer.on('ds-bot:close-active', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:close-active', handler) }
+    },
+    onReloadActive: (run) => {
+      if (typeof run !== 'function') return () => {}
+      ipcRenderer.removeAllListeners('ds-bot:reload-active')
+      const handler = (_event, payload) => {
+        const id = Number.isSafeInteger(payload?.id) ? payload.id : 0
+        const fromBrowserView = payload?.fromBrowserView === true
+        let handled = false
+        try { handled = run({ fromBrowserView }) === true } catch { handled = false }
+        if (id > 0) ipcRenderer.send('ds-bot:reload-active-reply', { id, handled })
+      }
+      ipcRenderer.on('ds-bot:reload-active', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:reload-active', handler) }
+    },
+    // The tray's reload: `run` gets `go` to call once the page may reload (requestWindowReload).
+    onReloadTeam: (run) => {
+      if (typeof run !== 'function') return () => {}
+      reloadTeam = run
+      return () => { if (reloadTeam === run) reloadTeam = undefined }
+    },
     // Right-panel local integrations: open in external app, native file drag-out, image copy/save.
     openInApp: {
       list: (target) => ipcRenderer.invoke('ds-bot:open-in-app-list', workspaceTargetOf(target)),
@@ -116,6 +189,7 @@ if (startPage !== undefined) {
       const req = workspaceTargetOf(target)
       if (req.path || req.sessionId) ipcRenderer.send('ds-bot:start-drag', req)
     },
+    copyText: (text) => ipcRenderer.invoke('ds-bot:copy-text', String(text ?? '')),
     copyImage: (base64, mime) => ipcRenderer.invoke('ds-bot:copy-image', String(base64 ?? ''), typeof mime === 'string' ? mime : ''),
     saveImage: (base64, name) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png'),
     systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),
@@ -143,6 +217,7 @@ if (startPage !== undefined) {
     if (target !== null && typeof target === 'object') {
       return {
         sessionId: typeof target.sessionId === 'string' ? target.sessionId : '',
+        botId: typeof target.botId === 'string' ? target.botId : '',
         path: typeof target.path === 'string' ? target.path : '',
         dirPath: typeof target.dirPath === 'string' ? target.dirPath : (typeof dirPath === 'string' ? dirPath : ''),
         expectedRoot: typeof target.expectedRoot === 'string' ? target.expectedRoot : '',
@@ -150,6 +225,7 @@ if (startPage !== undefined) {
     }
     return {
       sessionId: '',
+      botId: '',
       path: typeof target === 'string' ? target : '',
       dirPath: typeof dirPath === 'string' ? dirPath : '',
       expectedRoot: '',
@@ -198,6 +274,39 @@ if (startPage !== undefined) {
         letGo: typeof labels.letGo === 'string' ? String(labels.letGo).slice(0, 30) : undefined,
       },
     }
+  }
+  const TRAY_STATES = new Set(['waiting', 'working', 'unread', 'idle'])
+  const trayBotsOf = (value) => {
+    if (value === null || typeof value !== 'object') return undefined
+    const list = Array.isArray(value) ? value : Array.isArray(value.bots) ? value.bots : []
+    const bots = []
+    for (const entry of list) {
+      if (entry === null || typeof entry !== 'object') continue
+      const id = typeof entry.id === 'string' ? entry.id.trim().slice(0, 120) : ''
+      const name = typeof entry.name === 'string' ? entry.name.trim().slice(0, 80) : ''
+      if (!id || !name) continue
+      const clean = {
+        id,
+        name,
+        role: typeof entry.role === 'string' ? entry.role.trim().slice(0, 60) : '',
+        state: TRAY_STATES.has(entry.state) ? entry.state : 'idle',
+      }
+      if (typeof entry.icon === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(entry.icon) && entry.icon.length <= 16384) {
+        clean.icon = entry.icon
+      }
+      bots.push(clean)
+      if (bots.length >= 8) break
+    }
+    const labels = {}
+    const rawLabels = !Array.isArray(value) && value.labels !== null && typeof value.labels === 'object' ? value.labels : null
+    if (rawLabels !== null) {
+      for (const key of ['recentBots', 'working', 'waiting', 'unread', 'open', 'reloadTeam', 'settings', 'quit', 'stopAll']) {
+        if (typeof rawLabels[key] === 'string' && rawLabels[key].trim() !== '') {
+          labels[key] = rawLabels[key].trim().slice(0, 40)
+        }
+      }
+    }
+    return { bots, labels }
   }
   const handoffOf = (value) => {
     if (value === null || typeof value !== 'object') return undefined
@@ -702,6 +811,12 @@ function browserBridge() {
       command: (botId, tabId, command) => ipcRenderer.invoke('ds-bot:browser-view-command', String(botId), String(tabId), String(command)),
       focus: (botId, tabId) => ipcRenderer.invoke('ds-bot:browser-view-focus', String(botId), String(tabId)),
       read: (botId, tabId, script) => ipcRenderer.invoke('ds-bot:browser-view-read', String(botId), String(tabId), String(script)),
+      preview: (botId, tabId, options) => ipcRenderer.invoke('ds-bot:browser-view-preview', String(botId), String(tabId), options && typeof options === 'object' ? {
+        ...(typeof options.zoom === 'number' ? { zoom: options.zoom } : {}),
+        ...(typeof options.appearance === 'string' ? { appearance: options.appearance } : {}),
+        ...(options.clearErrors === true ? { clearErrors: true } : {}),
+        ...(typeof options.picking === 'boolean' ? { picking: options.picking } : {}),
+      } : {}),
       close: (botId, tabId) => ipcRenderer.invoke('ds-bot:browser-view-close', String(botId), String(tabId)),
       hold: (botId, held) => ipcRenderer.invoke('ds-bot:browser-view-hold', String(botId), held === true),
       subscribe(listener) { viewListeners.add(listener); return () => viewListeners.delete(listener) },
@@ -767,6 +882,7 @@ function updatesBridge() {
     open: () => ipcRenderer.invoke('ds-bot:app-update-open'),
     download: () => ipcRenderer.invoke('ds-bot:app-update-download'),
     setAutoUpdate: enabled => ipcRenderer.invoke('ds-bot:app-update-auto', enabled === true),
+    setChannel: channel => ipcRenderer.invoke('ds-bot:app-update-channel', channel),
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -784,11 +900,10 @@ function frameless(height, material) {
   if (process.platform === 'win32') captionColors(material === 'mica')
 }
 
-// The caption buttons stand on the rightmost open column with Mica (the right sidebar or the
-// conversation) and on the sidebar-colored band without it. Theme variables can resolve apart
-// from what is painted, so the color comes from the element itself: the first one up from it
-// that is not transparent.
-function captionColors(mica) {
+// The caption buttons stand on the rightmost visible column (the right panel or the
+// conversation). Theme variables can resolve apart from what is painted, so the color
+// comes from the element itself: the first one up from it that is not transparent.
+function captionColors() {
   const COALESCE_MS = 80
   const RGB_RE = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/u
   const HEX_RE = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu
@@ -871,7 +986,6 @@ function captionColors(mica) {
     return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`
   }
   const column = () => {
-    if (!mica) return document.querySelector('.dsb-side, div[class*="_sidebarCol"]') ?? document.querySelector('.dsb-frame')
     const right = document.querySelector('.bt-panel, div[class*="_rightbarCol"]')
     return right !== null && right.getBoundingClientRect().width > 0
       ? right
@@ -880,6 +994,7 @@ function captionColors(mica) {
   const FRAME_ATTRS = [
     'style', 'class', 'data-rightbar-collapsed', 'data-rightbar-fullscreen',
     'data-sidebar-collapsed', 'data-sidebar-drawer', 'data-drawer-open',
+    'data-collapsed', 'data-surface',
   ]
   const observedFrames = new WeakSet()
   const observedPortals = new WeakSet()

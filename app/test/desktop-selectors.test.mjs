@@ -169,7 +169,12 @@ test('#2412 SPRING_SLIDE has zero overshoot and app.css clips root overflow', ()
   }
   assert.match(SHELL_CSS, new RegExp(`\\[data-bt-center\\]\\{transition:margin-right ${SPRING_SLIDE.duration}ms`))
   const appCss = readFileSync(join(APP_ROOT, 'ui', 'src', 'app.css'), 'utf8')
-  assert.match(appCss, /html,body,#root\{height:100%;margin:0;overflow:hidden\}/)
+  assert.match(appCss, /html,body,#root\{height:100%;margin:0;overflow:hidden;overflow:clip\}/)
+})
+
+test('the portaled reply guide is hidden only while the Classic conversation is inert', () => {
+  const appCss = readFileSync(join(APP_ROOT, 'ui', 'src', 'app.css'), 'utf8')
+  assert.match(appCss, /body:has\(\.dsb-classic-conversation\[inert\]\)>\.bt-reading\{display:none\}/)
 })
 
 test('ComposerVoice quote-reply focuses desktop <textarea data-bt-composer-input> and places caret at end', async () => {
