@@ -452,6 +452,7 @@ export function install(rt) {
     if (held === undefined || runtimeWritesClosed || rt.readOnly() !== undefined) return Promise.resolve()
     return queueRuntimeWrite(id, held)
   }
+  const SWAP_CLEARED_RUNTIME_KEYS = new Set(['offset', 'cursor', 'contextTokens', 'contextTokenTimes'])
   const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
     if (!force && runtimeWritesClosed) return
     if (!runtimeOwnsFile(id)) return
@@ -461,13 +462,13 @@ export function install(rt) {
     // with no recorded messages is written exactly like an older one, without
     // the empty object. Reading still defaults a missing `sent` to {}.
     const { cards, sent } = held.data
-    // `clearRuntimeKeys` writes the adapter-state object minus its cursor keys
-    // WITHOUT mutating the in-memory copy: the account swap's cursor reset is
-    // atomic exactly because no write that executes before it can ever see —
-    // and persist — the cleared state, so a failed reset leaves the disk
-    // carrying the old account's cursor exactly as it was.
+    // `clearRuntimeKeys` writes the adapter-state object minus its cursor and
+    // account-scoped session token keys WITHOUT mutating the in-memory copy:
+    // the account swap's reset is atomic exactly because no write that executes
+    // before it can ever see — and persist — the cleared state, so a failed
+    // reset leaves the disk carrying the old account's state exactly as it was.
     const runtime = clearRuntimeKeys === true
-      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor'))
+      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => !SWAP_CLEARED_RUNTIME_KEYS.has(key)))
       : held.data.runtime
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
@@ -3078,8 +3079,7 @@ export function install(rt) {
       if (held.write === pending) break
     }
     await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
-    delete held.data.runtime.offset
-    delete held.data.runtime.cursor
+    for (const key of SWAP_CLEARED_RUNTIME_KEYS) delete held.data.runtime[key]
     return true
   }
 

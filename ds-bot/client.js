@@ -94404,6 +94404,7 @@ function stateText(conn, status, { includeFailed = false } = {}) {
     return connStatus?.error ? t("Retrying: {error}", { error: hostText(connStatus.error) }) : t("Retrying…");
   }
   if (state === "error") return t("Could not connect: {error}", { error: hostText(connStatus?.error ?? "") });
+  if (includeFailed && failedSendsOf(status).length > 0) return t("Delivery failed");
   return t("Connecting…");
 }
 function chatDisplay(conn, key, chat) {
@@ -95048,7 +95049,8 @@ function DetailView({ conn, status, roster, actions, onBack }) {
         (0, import_react87.createElement)(
           "span",
           { className: "bt-set-control" },
-          headerReauth ? (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: () => setReauth((open) => !open) }, reauth ? t("Cancel") : t("Scan QR again")) : state === "error" || state === "retrying" ? (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => run2(actions.imRetry(conn.id)) }, t("Try again")) : null,
+          !conn.needsCredentials && (state === "error" || state === "retrying") ? (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => run2(actions.imRetry(conn.id)) }, t("Try again")) : null,
+          headerReauth ? (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: () => setReauth((open) => !open) }, reauth ? t("Cancel") : t("Scan QR again")) : null,
           (0, import_react87.createElement)(Switch, { on: conn.enabled, label: t("Enabled"), disabled: busy || readOnly, onChange: (on2) => run2(actions.imUpdate(conn.id, { enabled: on2 })) })
         )
       ),

@@ -112,6 +112,7 @@ export function stateText(conn, status, { includeFailed = false } = {}) {
     return connStatus?.error ? t('Retrying: {error}', { error: hostText(connStatus.error) }) : t('Retrying…')
   }
   if (state === 'error') return t('Could not connect: {error}', { error: hostText(connStatus?.error ?? '') })
+  if (includeFailed && failedSendsOf(status).length > 0) return t('Delivery failed')
   return t('Connecting…')
 }
 
@@ -662,11 +663,12 @@ function DetailView({ conn, status, roster, actions, onBack }) {
           h('span', { className: 'bt-im-title' }, title),
           h('span', { className: 'bt-im-status' }, h(Dot, { state }), h('span', { className: 'bt-im-status-text' }, `${t(shown.name)} · ${stateText(conn, status)}`))),
         h('span', { className: 'bt-set-control' },
+          !conn.needsCredentials && (state === 'error' || state === 'retrying')
+            ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => run(actions.imRetry(conn.id)) }, t('Try again'))
+            : null,
           headerReauth
             ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => setReauth(open => !open) }, reauth ? t('Cancel') : t('Scan QR again'))
-            : (state === 'error' || state === 'retrying')
-              ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => run(actions.imRetry(conn.id)) }, t('Try again'))
-              : null,
+            : null,
           h(Switch, { on: conn.enabled, label: t('Enabled'), disabled: busy || readOnly, onChange: on => run(actions.imUpdate(conn.id, { enabled: on })) }))),
       h(Row, { label: t('Talks to') }, h(TargetMenu, { value: conn.botId ? { botId: conn.botId } : null, roster, label: t('Talks to'), disabled: busy || readOnly, onPick: next => next?.botId && run(actions.imUpdate(conn.id, { botId: next.botId })) })),
       isQr

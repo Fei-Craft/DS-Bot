@@ -288,6 +288,7 @@ test('IM helpers: connTitle never translates arbitrary account names, chatDispla
     assert.equal(stateOf(conn, deliveryFailStatus), 'ready')
     assert.equal(failedSendsOf(deliveryFailStatus).length, 1)
     assert.equal(stateText(conn, deliveryFailStatus), '已连接')
+    assert.equal(stateText(conn, { state: 'error', connection: { state: 'connecting' }, failedSends: deliveryFailStatus.failedSends }, { includeFailed: true }), '发送失败')
     assert.equal(stateText(conn, deliveryFailStatus, { includeFailed: true }), '发送失败')
   } finally {
     off()
@@ -451,7 +452,11 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     tree = render(wxNeedsCredsRoster)
     assert.match(textOf(tree), /Scan the QR code again to reconnect\./)
     assert.doesNotMatch(textOf(tree), /Re-enter all credentials to reconnect\./)
-    assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Try again').length, 0, 'errored WeChat does not offer futile Try again')
+    assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Try again').length, 0, 'needsCredentials WeChat does not offer futile Try again')
+    // When WeChat is errored without needsCredentials (e.g. parked durability retry / transient network failure),
+    // DetailView offers BOTH Try again (imRetry) and Scan QR again.
+    tree = render(roster)
+    assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Try again').length, 1, 'non-needsCredentials errored WeChat offers Try again for im-retry recovery')
     const rescanBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Scan QR again')[0]
     assert.ok(rescanBtn, 'errored WeChat offers Scan QR again')
     rescanBtn.props.onClick()

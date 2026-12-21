@@ -6775,10 +6775,12 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   const cancelled = []
   let round = 0
   const baseFake = fakeAdapter()
+  let lastRuntimeEnv
   const adapter = {
     ...baseFake,
     id: 'weixin',
     connect(fields, env, handlers) {
+      lastRuntimeEnv = env.runtime
       const handle = baseFake.connect(fields, env, {
         ...handlers,
         onStatus: next => handlers.onStatus(next?.state === 'ready' ? { state: 'ready' } : next),
@@ -6824,8 +6826,17 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   assert.equal(firstDone.status, 'done')
   const connId = firstDone.id
   const conn = s.rt.state.im.connections[connId]
+  await s.flush()
   conn.chats['extra-chat'] = { kind: 'direct', title: 'Keep Me', at: 1 }
   conn.pendingAccountSwap = { account: 'stale', accountEpoch: 5 }
+  // Seed Account A cursor + WeChat contextTokens/contextTokenTimes via real env.runtime.set()
+  // so we verify account swap strips all of them atomically on disk AND in memory.
+  const runtimePath = join(s.home, 'im', `${connId}.json`)
+  lastRuntimeEnv.set({
+    cursor: 'old-buf-1',
+    contextTokens: { 'owner-1': 'old-ctx-token' },
+    contextTokenTimes: { 'owner-1': 9_999_999_999_999 },
+  })
 
   // Cancel delegates cleanly to adapter.loginCancel.
   const cancelStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
@@ -6833,7 +6844,7 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   await s.rt.imEndpoint('im-login-cancel', { platform: 'weixin', loginId: cancelStart.loginId })
   assert.deepEqual(cancelled, [cancelStart.loginId])
 
-  // In-place re-auth updates credentials, baseUrl, account, clears fences, and preserves paired + chats.
+  // In-place re-auth updates credentials, baseUrl, account, clears fences + WeChat session tokens, and preserves paired + chats.
   const reauthStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
   const reauthDone = await s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: reauthStart.loginId })
   assert.deepEqual(reauthDone, { status: 'done', id: connId })
@@ -6843,6 +6854,13 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   assert.equal(conn.account.id, 'bot-2')
   assert.equal(conn.pendingAccountSwap, undefined)
   assert.equal(conn.pendingCursorReset, undefined)
+  const swappedRuntime = JSON.parse(readFileSync(runtimePath, 'utf8')).runtime
+  assert.equal(swappedRuntime.cursor, undefined, 'account swap strips old WeChat cursor on disk')
+  assert.equal(swappedRuntime.contextTokens, undefined, 'account swap strips old WeChat contextTokens on disk')
+  assert.equal(swappedRuntime.contextTokenTimes, undefined, 'account swap strips old WeChat contextTokenTimes on disk')
+  assert.equal(lastRuntimeEnv.get().cursor, undefined, 'account swap strips old WeChat cursor in memory')
+  assert.equal(lastRuntimeEnv.get().contextTokens, undefined, 'account swap strips old WeChat contextTokens in memory')
+  assert.equal(lastRuntimeEnv.get().contextTokenTimes, undefined, 'account swap strips old WeChat contextTokenTimes in memory')
   assert.deepEqual(conn.paired.map(p => p.id), ['owner-1', 'owner-2'])
   assert.ok(conn.chats['owner-1'], 'existing owner chat preserved')
   assert.ok(conn.chats['extra-chat'], 'existing chats preserved')
@@ -6850,7 +6868,6 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
 
   // In-place re-auth failing cursor reset fences the connection instead of swallowing the error,
   // and re-auth rebinding botId tracks pastBotIds & rejects deleted botId after loginWait.
-  const runtimePath = join(s.home, 'im', `${connId}.json`)
   s.rt.imRuntimeWriteBarrier = () => { throw new Error('injected cursor reset io failure') }
   const failStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
   await assert.rejects(
