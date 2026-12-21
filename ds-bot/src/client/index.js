@@ -1,7 +1,7 @@
 import { createElement as h, useLayoutEffect } from 'react'
 import { call } from './api.js'
-import { isHex, inkText, paintCss } from './inks.js'
-import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from './characters.js'
+import { isHex, inkText, paintCss } from '../shared/inks.js'
+import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from '../shared/characters.js'
 import {
   assembleTeamActions,
   createBrowserController,
@@ -74,8 +74,8 @@ import { APPEARANCE_PAGE_CSS } from './appearance-page.js'
 import { SHORTCUTS_PAGE_CSS } from './shortcuts-page.js'
 import { registerPluginShortcuts } from './plugin-shortcuts.js'
 import { resolveMouseShortcutEvent } from './shortcuts-model.js'
+import { attachMouseNavigation } from './mouse-navigation.js'
 import {
-  attachMouseNavigation,
   canonicalNavigationTarget,
   createSessionHistory,
   isNavigationTargetReachable,
@@ -862,6 +862,15 @@ export function apply(ctx) {
         a.closePanel()
         try {
           callServiceMethod(ctx, 'sidebarRight', 'openTab', 'files')
+        } catch (error) {
+          a.reportError(error, 'right-sidebar')
+        }
+      },
+      canOpenRightStart: () => typeof readServiceMember(ctx, 'sidebarRight', 'openTab') === 'function' && ctx.get('sidebarRightTabs')?.get('guide') !== undefined,
+      openRightStart: (a) => {
+        a.closePanel()
+        try {
+          callServiceMethod(ctx, 'sidebarRight', 'openTab', 'guide')
         } catch (error) {
           a.reportError(error, 'right-sidebar')
         }

@@ -24,6 +24,7 @@ import { stripReasoning } from './text.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
+const OPENING_SNAPSHOT_TIMEOUT_MS = 30_000
 // A window that stops reading is let go once this many frames wait for it; it opens again.
 const MAX_QUEUED = 512
 const SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown'])
@@ -161,6 +162,7 @@ export function install(rt) {
   const controller = () => ctx.sessionController
   /** @type {Set<() => void>} */
   const open = new Set()
+  let disposed = false
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
   const targetSession = address => address.kind === 'session' ? address.sessionId : address.childSessionId
   const hiddenRoomMember = id => {
@@ -397,23 +399,87 @@ export function install(rt) {
   }
 
   async function* resumedFollow(request, after, signal) {
-    const stream = controller().follow(request, signal)
+    const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
+    const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
+      ? rawOpeningTimeout
+      : OPENING_SNAPSHOT_TIMEOUT_MS
+    if (signal?.aborted) return
+    const followStop = new AbortController()
+    let openingTimedOut = false
+    let openingAborted = false
+    let openingTimer = null
+    let rejectOpening = null
+    const clearOpeningTimer = () => {
+      if (openingTimer !== null) {
+        clearTimeout(openingTimer)
+        openingTimer = null
+      }
+    }
+    const onParentAbort = () => {
+      clearOpeningTimer()
+      followStop.abort(signal?.reason)
+      if (rejectOpening !== null) {
+        openingAborted = true
+        const reject = rejectOpening
+        rejectOpening = null
+        reject(signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+    }
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
+    const stream = controller().follow(request, followStop.signal)
     const iterator = stream[Symbol.asyncIterator]()
     try {
-      const first = await iterator.next()
-      if (first.done) return
-      const opening = first.value
-      if (opening?.type === 'snapshot' && after !== undefined) {
-        for (const frame of await gapBefore(request.address, after, opening, request.maxMessages, signal)) yield frame
-      }
-      yield opening
+      const openingPhase = await new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          openingAborted = true
+          reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          return
+        }
+        rejectOpening = reject
+        // Keep the opening watchdog ref'd so Node 22 in-memory/IPC callers do not exit
+        // the event loop before the timeout fires; clearOpeningTimer() runs on settle,
+        // parent abort, and plugin dispose so the timer never outlives the stream.
+        openingTimer = setTimeout(() => {
+          openingTimer = null
+          rejectOpening = null
+          openingTimedOut = true
+          const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+          followStop.abort(err)
+          reject(err)
+        }, openingTimeoutMs)
+        ;(async () => {
+          const first = await iterator.next()
+          if (first.done) return { done: true, gap: [], opening: undefined }
+          const opening = first.value
+          const gap = opening?.type === 'snapshot' && after !== undefined
+            ? await gapBefore(request.address, after, opening, request.maxMessages, followStop.signal)
+            : []
+          return { done: false, gap, opening }
+        })().then(
+          (res) => { clearOpeningTimer(); rejectOpening = null; resolve(res) },
+          (err) => { clearOpeningTimer(); rejectOpening = null; reject(err) },
+        )
+      })
+      if (openingPhase.done) return
+      for (const frame of openingPhase.gap) yield frame
+      yield openingPhase.opening
       for (;;) {
         const next = await iterator.next()
         if (next.done) return
         yield next.value
       }
+    } catch (error) {
+      if (openingTimedOut && !signal?.aborted) {
+        throw Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+      }
+      throw error
     } finally {
-      await iterator.return?.()
+      clearOpeningTimer()
+      rejectOpening = null
+      signal?.removeEventListener?.('abort', onParentAbort)
+      if (openingTimedOut || openingAborted) void Promise.resolve(iterator.return?.()).catch(() => {})
+      else await iterator.return?.().catch?.(() => {})
     }
   }
 
@@ -601,16 +667,25 @@ export function install(rt) {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => {
+      const disposedResponse = () => Response.json(
+        { ok: false, error: { code: 'bot/unavailable', message: 'Host is stopping', details: {} } },
+        { status: 503 },
+      )
+      if (disposed) return disposedResponse()
       const query = new URL(request.url).searchParams
       const stats = query.get('stats') === '1'
       let follow
       try {
         await rt.load()
+        if (disposed) return disposedResponse()
         const max = whole(query.get('max'), 'max', 1)
         const after = whole(query.get('after'), 'after', 0)
         const address = addressOf({ sessionId: query.get('id'), parent: query.get('parent'), mode: query.get('mode') })
         requireGenericRead(address)
-        if (groupAddress(address)) await rt.loadSecrets()
+        if (groupAddress(address)) {
+          await rt.loadSecrets()
+          if (disposed) return disposedResponse()
+        }
         follow = {
           request: { address, assistantStream: true, ...(max === undefined ? {} : { maxMessages: max }) },
           after,
@@ -621,6 +696,7 @@ export function install(rt) {
       if (stats) {
         const { address } = follow.request
         await rt.refresh()
+        if (disposed) return disposedResponse()
         try {
           requireClassicSession(rt, address.kind === 'session' ? address.sessionId : address.childSessionId)
           if (address.kind !== 'session') throw Object.assign(new Error('Classic stats require a top-level Session address'), { code: 'bot/refused' })
@@ -628,6 +704,7 @@ export function install(rt) {
           return Response.json({ ok: false, error: { code: error.code, message: error.message, details: {} } }, { status: 403 })
         }
       }
+      if (disposed) return disposedResponse()
       const stop = new AbortController()
       const ended = () => stop.abort()
       request.signal.addEventListener('abort', ended, { once: true })
@@ -664,6 +741,12 @@ export function install(rt) {
             }
           }
           const pump = async () => {
+            if (disposed || stop.signal.aborted) {
+              ended()
+              request.signal.removeEventListener('abort', ended)
+              try { stream.close() } catch { /* the window left */ }
+              return
+            }
             keepalive = setInterval(() => write(': keepalive\n\n', undefined, { whenEmpty: true }), KEEPALIVE_MS)
             keepalive.unref?.()
             open.add(ended)
@@ -714,6 +797,7 @@ export function install(rt) {
   }), 'ds-bot: session follow route')
 
   ctx.effect(() => () => {
+    disposed = true
     for (const end of open) end()
   }, 'ds-bot: session follows')
 }
