@@ -490,8 +490,8 @@ test('client createPayload, team-core persistPrefs, and WorkStyleSelect work end
   }
 })
 
-test('SettingsDialog New Bots section saves team defaultWorkStyle and respects readOnly', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+test('GeneralPage New Bots section saves team defaultWorkStyle and respects readOnly', async () => {
+  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'")
   const prevWin = globalThis.window
   const prevDoc = globalThis.document
   globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} }
@@ -510,7 +510,7 @@ test('SettingsDialog New Bots section saves team defaultWorkStyle and respects r
         : id === 'react-dom' ? { createPortal: el => el }
         : harness.React
     ))
-    const { SettingsDialog } = mod.exports
+    const { GeneralPage } = mod.exports
     const saved = []
     let prefs = {}
     const baseRoster = {
@@ -526,11 +526,11 @@ test('SettingsDialog New Bots section saves team defaultWorkStyle and respects r
     }
     const actions = {
       presets: async () => ({ presets: [] }),
+      folders: async () => ({ team: '/tmp/team', data: '/tmp/data' }),
       setPrefs: async (patch) => { saved.push(patch); prefs = { ...prefs, ...patch } },
-      closeOverlay: () => {},
     }
-    const draw = (extra = {}) => harness.render(harness.React.createElement(SettingsDialog, {
-      page: 'general', roster: { ...baseRoster, prefs, ...extra }, actions,
+    const draw = (extra = {}) => harness.render(harness.React.createElement(GeneralPage, {
+      roster: { ...baseRoster, prefs, ...extra }, actions, run: p => p,
     }))
     const tree = draw()
     const row = findAll(tree, n => n.props?.['data-setting'] === 'default-work-style')[0]
@@ -551,4 +551,54 @@ test('SettingsDialog New Bots section saves team defaultWorkStyle and respects r
     globalThis.window = prevWin
     globalThis.document = prevDoc
   }
+})
+
+test('settings-intent exposes team default-work-style and per-Bot work-style controls', async () => {
+  const code = await loadBundle(`
+    export { intentCatalog, intentSpecs, saveChanges, valueText } from './src/client/settings-intent-model.js'
+    export { cleanSpecs, acceptValue } from './src/shared/settings-intent.js'
+  `)
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => ({}))
+  const { intentCatalog, intentSpecs, saveChanges, valueText, cleanSpecs, acceptValue } = mod.exports
+
+  const prefSaves = []
+  const botSaves = []
+  const roster = {
+    bots: [{ id: 'chief', name: 'Chief', role: 'Lead', model: 'mock/m1', workStyle: 'action' }],
+    byId: { chief: { id: 'chief', name: 'Chief', role: 'Lead', model: 'mock/m1', workStyle: 'action' } },
+    mainBotId: 'chief',
+    mainBotIds: ['chief'],
+    rooms: [],
+    roomsById: {},
+    models: [{ ref: 'mock/m1', provider: 'mock', id: 'm1', name: 'Mock 1' }],
+    defaultModel: 'mock/m1',
+    prefs: { defaultWorkStyle: 'confirm' },
+  }
+  const actions = {
+    setPrefs: async patch => { prefSaves.push(patch) },
+    updateBot: async (id, patch) => { botSaves.push({ id, patch }) },
+  }
+  const catalog = intentCatalog({ roster, actions })
+  const specs = cleanSpecs(intentSpecs(catalog))
+
+  const teamSpec = specs.get('default-work-style')
+  assert.ok(teamSpec, 'default-work-style survives cleanSpecs')
+  assert.deepEqual(teamSpec.options.map(([id]) => id), ['confirm', 'action'])
+  assert.deepEqual(acceptValue(teamSpec, 'action'), { value: 'action' })
+  assert.equal(acceptValue(teamSpec, 'invalid'), undefined)
+
+  const botSpec = specs.get('bot:chief:work-style')
+  assert.ok(botSpec, 'bot:chief:work-style survives cleanSpecs')
+  assert.deepEqual(botSpec.options.map(([id]) => id), ['default', 'confirm', 'action'])
+  assert.deepEqual(acceptValue(botSpec, 'default'), { value: 'default' })
+  assert.equal(valueText(catalog.controls.get('bot:chief:work-style'), 'default'), 'Follow team default')
+
+  const res = await saveChanges([
+    { control: catalog.controls.get('default-work-style'), value: 'action' },
+    { control: catalog.controls.get('bot:chief:work-style'), value: 'default' },
+  ])
+  assert.equal(res.failed.length, 0)
+  assert.deepEqual(prefSaves, [{ defaultWorkStyle: 'action' }])
+  assert.deepEqual(botSaves, [{ id: 'chief', patch: { workStyle: null } }])
 })

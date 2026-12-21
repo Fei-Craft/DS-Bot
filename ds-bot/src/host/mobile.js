@@ -932,6 +932,7 @@ export function install(rt) {
     let curLiveThrough = headThroughSeq
     let items = []
     let nextCursor = null
+    let stoppedOnContentOrEnd = false
 
     for (let scanned = 0; curIndex >= 0 && scanned < ROOM_EMPTY_SCAN_PAGES; scanned += 1) {
       const curPart = parts[curIndex]
@@ -1016,6 +1017,7 @@ export function install(rt) {
       nextCursor = more ? { part: curIndex, beforeSeq: firstSeq } : curIndex > 0 ? { part: curIndex - 1 } : null
 
       if (partItems.length > 0 || nextCursor === null) {
+        stoppedOnContentOrEnd = true
         items = partItems
         break
       }
@@ -1039,9 +1041,11 @@ export function install(rt) {
       ))
     }
 
+    const emptyScanCheckpoint = cursor === undefined && dedupedItems.length === 0 && nextCursor !== null && !stoppedOnContentOrEnd
     return {
       roomId: room.id,
       ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)), pendingInbox: remainingPendingInbox } : {}),
+      ...(emptyScanCheckpoint ? { emptyScanCheckpoint: true } : {}),
       items: dedupedItems,
       cursor: nextCursor,
       running: running.length > 0,
@@ -1502,6 +1506,9 @@ export function install(rt) {
             if (info?.isFile() !== true) throw unavailable()
             if (chunked) {
               const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+              if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
+                return projectDownload({ unchanged: true, name: file.name || nameOf(file.path), mime: mimeOf(file.path), size: info.size, version })
+              }
               if (body.version !== undefined && body.version !== version) throw unavailable()
               if (offset > info.size) throw unavailable()
               const handle = await open(realPath ?? file.path, 'r')

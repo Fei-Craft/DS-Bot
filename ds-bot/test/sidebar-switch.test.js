@@ -1057,12 +1057,12 @@ test('the Plugins shortcut stays out where the host has no plugin navigation', (
   assert.equal(PluginsButton({ actions: { hasPlugins: () => false, openPlugins: () => { throw new Error('must not open') } } }), null)
 })
 
-test('the Plugins shortcut opens the plugin manager and names itself', () => {
+test('the Extensions shortcut opens the plugin manager and names itself', () => {
   const calls = []
   const button = PluginsButton({ actions: { hasPlugins: () => true, openPlugins: () => calls.push('open') } })
   assert.equal(button.type, 'button')
-  assert.equal(button.props['aria-label'], 'Plugins')
-  assert.equal(button.props.title, 'Plugins')
+  assert.equal(button.props['aria-label'], 'Extensions')
+  assert.equal(button.props.title, 'Extensions')
   button.props.onClick()
   assert.deepEqual(calls, ['open'])
 })

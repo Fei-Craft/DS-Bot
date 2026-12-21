@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'de
 
 const bundle = (await build({
   stdin: {
-    contents: "export * from './src/client/avatar/live.js'; export { SHAPES } from './src/client/characters.js'; export { models, rigReady, rigSteps } from './src/client/avatar/rig.js'",
+    contents: "export * from './src/client/avatar/live.js'; export { SHAPES } from './src/shared/characters.js'; export { models, rigReady, rigSteps } from './src/client/avatar/rig.js'",
     resolveDir: PLUGIN,
     loader: 'js',
   },
