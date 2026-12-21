@@ -946,6 +946,11 @@ test('Classic Agent mode keeps Bot questions answerable without taking over the 
     id: 'bot-question', callId: 'ask-call', question: 'Which draft should I use?',
     options: [{ label: 'First draft' }, { label: 'Second draft' }],
   }
+  statePayload.questions['room-1'] = {
+    id: 'room-question', question: 'Which room topic is next?',
+    options: [{ label: 'Planning' }, { label: 'Review' }],
+  }
+  statePayload.questions['ordinary-session'] = statePayload.questions['room-1']
   const { window, document, apiCalls, dispose } = installDomGlobals(t, { statePayload })
   const host = await createStrictClientHost(t, { splitDotted: true })
   const built = loadBuiltClientBundle(window)
@@ -970,6 +975,9 @@ test('Classic Agent mode keeps Bot questions answerable without taking over the 
     const pendingInteraction = {
       kind: 'question', key: 'native-question', questions: [{ id: 'native-question', question: 'Native question' }],
     }
+    const { props } = buildSlotProps(host, tail, { sessionId: 'bot-main' })
+    act(() => root.render(h(tail.component, { ...props, key: 'without-surface', useSurface: undefined })))
+    assert.match(flow.textContent, /Which draft should I use\?/, 'a partial caller retains default mode behavior')
     const render = sessionId => root.render(h(tail.component, buildSlotProps(host, tail, {
       sessionId, extra: { pendingInteraction },
     }).props))
@@ -988,6 +996,9 @@ test('Classic Agent mode keeps Bot questions answerable without taking over the 
       sessionId: 'bot-main', questionId: 'bot-question', answer: { selected: ['Second draft'], custom: '' },
     })
     assert.equal(flow.querySelector('.bt-q'), null, 'a successfully answered card is removed')
+    act(() => render('room-1'))
+    assert.equal(flow.querySelectorAll('.bt-q').length, 1, 'the room question remains visible in Classic mode')
+    assert.match(flow.textContent, /Which room topic is next\?/)
     assert.ok(center.querySelector('[aria-label="Native composer"]'))
     assert.deepEqual(host.calls.fiberErrors, [])
   } finally {

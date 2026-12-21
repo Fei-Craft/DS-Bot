@@ -118171,12 +118171,12 @@ function PluginTail({
   useSession,
   pendingInteraction = null
 }) {
-  const { mode, plain: plain2 } = useSurface((value) => value);
+  const { mode, plain: plain2 } = useSurface?.((value) => value) ?? {};
   const isRoom = useRoster?.((value) => value.roomsById?.[sessionId] !== void 0) === true;
   const readOnly = useRoster?.((value) => Boolean(value.readOnly)) === true;
   const botId = useRoster?.((value) => value.byId?.[sessionId]?.id);
   const isClassic = mode === "agent";
-  if (isClassic ? botId === void 0 : plain2) return null;
+  if (isClassic ? botId === void 0 && !isRoom : plain2) return null;
   const ctx = makeTailContext({
     sessionId,
     botId,

@@ -178,12 +178,12 @@ export function PluginTail({
   useSession,
   pendingInteraction = null,
 }) {
-  const { mode, plain } = useSurface(value => value)
+  const { mode, plain } = useSurface?.(value => value) ?? {}
   const isRoom = useRoster?.(value => value.roomsById?.[sessionId] !== undefined) === true
   const readOnly = useRoster?.(value => Boolean(value.readOnly)) === true
   const botId = useRoster?.(value => value.byId?.[sessionId]?.id)
   const isClassic = mode === 'agent'
-  if (isClassic ? botId === undefined : plain) return null
+  if (isClassic ? botId === undefined && !isRoom : plain) return null
   const ctx = makeTailContext({
     sessionId,
     botId,
