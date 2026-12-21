@@ -748,10 +748,15 @@ test('hardening: async turn settlement, failed approval rollback, one-window qui
   })
   assert.equal(insideDecision.kind, 'allow')
 
-  // 3. Aborted turn marks opportunity `stopped` (not `delivered`) so commitment can be rediscovered
+  // 3. Aborted/stopped turn marks THAT opportunity terminal `cancelled` (not `delivered`, never re-dispatching the
+  //    stopped commitment) while freeing the active-turn slot so new commitments are still discovered cleanly.
   emitSessionEvent({ id: 'b2' }, { type: 'turn/end', aborted: true })
+  const sameStoppedScan = await rt.autonomyScan('b2')
+  assert.equal(sameStoppedScan.actions.length, 0, 'user-stopped task must not auto-redispatch')
+  nowRef.value += 31 * 60_000
+  writeBotMemory(home, 'b2', '# Memory\n- TODO: Fresh follow-up brief after stop [id: after_stop_1; added: 2026-12-20]\n')
   const retryScan = await rt.autonomyScan('b2')
-  assert.equal(retryScan.actions.length, 1, 'aborted turn must not suppress future discovery')
+  assert.equal(retryScan.actions.length, 1, 'aborted turn must not wedge future discovery of new commitments')
   emitSessionEvent({ id: 'b2' }, { type: 'turn/end', aborted: false })
   const afterDone = rt.autonomyView('b2')
   assert.ok(afterDone.recent.some(r => r.status === 'delivered'))
@@ -1531,9 +1536,11 @@ test('round-6 dual-review + Devin Review hardening: shell var/func indirection, 
   assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'browser_open', arguments: { url: 'https://example.com' } })).kind, 'allow')
   assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: `node "${officeCli}" inspect report.docx` } })).kind, 'allow')
 
-  // Real DSH single-L `canceled` turn/end MUST mark `stopped` (NEVER `delivered`!)
+  // Real DSH single-L `canceled` turn/end MUST mark terminal `cancelled` (NEVER `delivered`, and never auto-redispatch!)
   emitSession({ id: 'b1' }, { type: 'turn/end', data: { turn: 21, reason: { kind: 'canceled' } } })
-  assert.equal(rt.autonomyView('b1').recent.find(r => r.id === prop1.id)?.status, 'stopped')
+  assert.equal(rt.autonomyView('b1').recent.find(r => r.id === prop1.id)?.status, 'cancelled')
+  const afterCancelScan = await rt.autonomyScan('b1')
+  assert.equal(afterCancelScan.proposals.some(p => p.fingerprint === prop1.fingerprint), false, 'stopped active turn must not re-surface on next scan')
 
   // Real DSH `blocked` turn/end MUST mark `failed` (NEVER `delivered`!)
   writeBotMemory(home, 'b1', '# Memory\n- TODO: Blocked run check [id: r6_blk; added: 2026-12-20]\n')
@@ -2072,4 +2079,53 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   } finally {
     checkPartDb.close()
   }
+
+  // 8. Round-12 hardening: destructive git checkout/switch, git push @/tags/branches, and Stop on running unprompted turn never re-dispatches!
+  assert.equal(inspectShellRedlines('git checkout HEAD .')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git checkout HEAD path/to/file')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git checkout README.md')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git checkout --ours path/to/file')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git checkout -B main')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git checkout -b feat/new-work'), null, 'safe branch creation git checkout -b remains allowed')
+  assert.equal(inspectShellRedlines('git switch -C main')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('git switch feat/new-work'), null, 'safe git switch remains allowed')
+  assert.equal(inspectShellRedlines('git switch -c feat/new-work'), null, 'safe git switch -c remains allowed')
+  assert.equal(inspectShellRedlines('git push origin @')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push origin HEAD:@')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push origin main~0')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push --tags origin feat/safe')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push --branches origin feat/safe')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push --follow-tags origin feat/safe')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push -u origin feat/safe'), null)
+  assert.equal(inspectShellRedlines('git push --dry-run origin feat/safe'), null)
+
+  // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
+  const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))
+  t.after(() => rmSync(stopHome, { recursive: true, force: true, maxRetries: 5 }))
+  const sh = startHost(t, {
+    home: stopHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b2: { id: 'b2', sessionId: 'b2', name: 'Ops', role: 'Ops', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await sh.rt.load()
+  delete sh.rt.config.autonomyDispatcher
+  const stopDispatches = []
+  sh.rt.deliver = async (opts) => { stopDispatches.push(opts); return opts.exchangeId }
+  writeBotMemory(stopHome, 'b2', '# Memory\n- TODO: Stoppable unprompted task [id: r12_stop; added: 2026-12-20]\n')
+  const stopScan1 = await sh.rt.autonomyScan('b2')
+  assert.equal(stopScan1.actions.length, 1)
+  assert.equal(stopDispatches.length, 1)
+  for (const fn of sh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b2' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b2' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: stopDispatches[0].exchangeId, role: 'autonomy' } } })
+    fn({ id: 'b2' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'canceled' } } })
+  }
+  assert.equal(sh.rt.autonomyView('b2').recent.find(r => r.id === stopScan1.actions[0].id)?.status, 'cancelled')
+  const stopScan2 = await sh.rt.autonomyScan('b2')
+  assert.equal(stopScan2.actions.length, 0, 'user-stopped running unprompted turn must NEVER re-dispatch on next tick')
+  assert.equal(stopDispatches.length, 1)
 })

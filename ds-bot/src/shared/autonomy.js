@@ -662,6 +662,14 @@ const UNIQ_VALUE_SHORT_FLAGS = new Set(['f', 's', 'w'])
 const FD_VALUE_SHORT_FLAGS = new Set(['d', 'E', 'e', 't', 'S', 'c', 'j', 'x', 'X'])
 const GIT_GLOBAL_VALUE_SHORT_FLAGS = new Set(['c', 'C'])
 const GIT_PUSH_VALUE_SHORT_FLAGS = new Set(['o'])
+const SAFE_GIT_PUSH_BOOL_FLAGS = new Set([
+  '-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', '-n', '--dry-run',
+  '--porcelain', '--progress', '--no-progress', '--no-verify', '--atomic', '--no-atomic',
+  '-4', '--ipv4', '-6', '--ipv6',
+])
+const SAFE_GIT_CHECKOUT_FLAGS = new Set(['-b', '-q', '--quiet', '--track', '--no-track', '--guess', '--no-guess'])
+const SAFE_GIT_SWITCH_FLAGS = new Set(['-c', '--create', '-q', '--quiet', '--track', '--no-track', '--guess', '--no-guess'])
+const SAFE_GIT_BRANCH_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/
 const GH_TOP_VALUE_SHORT_FLAGS = new Set(['R', 'H'])
 const GH_API_VALUE_SHORT_FLAGS = new Set(['X', 'f', 'F', 'H', 'q', 't'])
 
@@ -997,9 +1005,24 @@ export function inspectShellRedlinesAll(command, {
         }
       } else if (subcmd === 'reset' && gitRest.some(t => t === '--hard' || t === '--merge' || t === '--keep')) {
         requests.push({ action: 'delete_user_data', reason: 'git_reset_hard' })
-      } else if ((subcmd === 'checkout' && (gitRest.includes('--') || gitRest.some(t => t === '-f' || t === '--force')))
-        || (subcmd === 'switch' && gitRest.some(t => t === '-f' || t === '--force' || t === '--discard-changes'))) {
-        requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
+      } else if (subcmd === 'checkout') {
+        // Strict allowlist: ONLY safe new-branch creation (`git checkout -b <branch> [start]`);
+        // reject bare `git checkout <file>`, `git checkout HEAD .`, `--ours`/`--theirs`, `-B`, `-f`, `-m`, `-p`, `--`.
+        const hasCreateBranch = gitRest.includes('-b')
+        const hasUnsafeFlag = gitRest.some(t => t.startsWith('-') && !SAFE_GIT_CHECKOUT_FLAGS.has(t))
+        const pos = gitRest.filter(t => !t.startsWith('-'))
+        if (!hasCreateBranch || hasUnsafeFlag || gitRest.includes('--') || pos.length < 1 || pos.length > 2) {
+          requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
+        }
+      } else if (subcmd === 'switch') {
+        // Strict allowlist: ONLY safe branch switch or non-force branch creation (`git switch [-c] <branch>`).
+        const hasCreateBranch = gitRest.includes('-c') || gitRest.includes('--create')
+        const hasUnsafeFlag = gitRest.some(t => t.startsWith('-') && !SAFE_GIT_SWITCH_FLAGS.has(t))
+        const pos = gitRest.filter(t => !t.startsWith('-'))
+        const maxPos = hasCreateBranch ? 2 : 1
+        if (hasUnsafeFlag || gitRest.includes('--') || pos.length < 1 || pos.length > maxPos) {
+          requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
+        }
       } else if (subcmd === 'branch' && gitRest.some(t => t === '-D' || t === '-d' || t === '--delete' || t === '-f' || t === '--force' || t === '-M' || t === '--edit-description')) {
         requests.push({ action: 'delete_user_data', reason: 'git_branch_delete' })
       } else if (subcmd === 'remote') {
@@ -1053,7 +1076,13 @@ export function inspectShellRedlinesAll(command, {
             continue
           }
           if (tok.startsWith('--push-option=')) continue
-          if (tok.startsWith('-')) continue
+          if (tok.startsWith('-')) {
+            if (SAFE_GIT_PUSH_BOOL_FLAGS.has(tok)) continue
+            // Fail closed on `--tags`, `--follow-tags`, `--branches`, and any unverified push flag.
+            requests.push({ action: 'git_push', targetBranch: defaultProtected })
+            blockedPush = true
+            break
+          }
           positionals.push(tok)
         }
         if (!blockedPush) {
@@ -1070,7 +1099,8 @@ export function inspectShellRedlinesAll(command, {
               const destRaw = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec
               const dest = destRaw.replace(/^refs\/heads\//i, '').replace(/^refs\/remotes\/[^/]+\//i, '').trim()
               const lower = dest.toLowerCase()
-              if (dest === '' || lower === 'head' || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
+              // Reject empty, `HEAD`, `@` (Git synonym for HEAD), `..`, `@{`, `^`, `~`, globs, and protected branches.
+              if (dest === '' || lower === 'head' || lower === '@' || dest.includes('..') || blocked.has(lower) || !SAFE_GIT_BRANCH_REF_RE.test(dest)) {
                 requests.push({ action: 'git_push', targetBranch: blocked.has(lower) ? lower : defaultProtected })
                 break
               }

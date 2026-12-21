@@ -605,7 +605,7 @@ export function install(rt) {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: delivery.error ?? 'turn_failed_before_restart' })
         reconciled += 1
       } else if (delivery.status === 'aborted' || delivery.status === 'canceled' || delivery.status === 'cancelled') {
-        finalizeActiveTurn(row.bot_id, entryShape, { status: 'stopped', error: 'aborted_before_restart' })
+        finalizeActiveTurn(row.bot_id, entryShape, { status: 'cancelled', error: 'aborted_before_restart' })
         reconciled += 1
       } else if (delivery.status === 'bot_deleted') {
         conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'bot_deleted', updated_at = ? WHERE id = ?")
@@ -1547,11 +1547,12 @@ export function install(rt) {
         continue
       }
 
-      // Enforce `policy.cooldownMs` between completed/active unprompted runs (unless `force === true`).
+      // Enforce `policy.cooldownMs` between completed/active/user-cancelled unprompted runs (unless `force === true`).
+      // Host-restart `stopped` rows do NOT trigger cooldown so interrupted runs recover promptly after restart.
       if (!force && policy.cooldownMs > 0) {
         const lastRow = conn.prepare(`
           SELECT MAX(updated_at) AS last_at FROM opportunities
-          WHERE bot_id = ? AND delivery_type = 'unprompted' AND status IN ('delivered', 'running')
+          WHERE bot_id = ? AND delivery_type = 'unprompted' AND status IN ('delivered', 'running', 'cancelled')
         `).get(bot.id)
         const lastAt = Number(lastRow?.last_at ?? 0)
         if (lastAt > 0 && (postNowMs - lastAt) < policy.cooldownMs) {
@@ -2496,8 +2497,9 @@ export function install(rt) {
       const reasonKind = nested?.kind ?? event.reason
       // Align strictly with `dsh-adapter.js`: only explicit completion reasons (`completed`,
       // `yielded`, `max-tokens`, or synthetic stubs omitting reason with aborted!==true) count
-      // as `delivered`; `error` / `blocked` count as `failed`; `canceled` (single-L DSH spelling),
-      // `cancelled`, `aborted`, `interrupted`, etc. count as `stopped`.
+      // as `delivered`; `error` / `blocked` count as `failed`; user-initiated Stop (`canceled`
+      // single-L DSH spelling, `cancelled`, `aborted`, `interrupted`, etc.) settles as terminal
+      // `cancelled` (matching `agent/inbox/discarded`) so stopped work NEVER re-dispatches on the next tick.
       const isError = reasonKind === 'error' || reasonKind === 'blocked' || Boolean(nested?.error) || Boolean(nested?.failure)
       const isCompleted = !isError && (
         COMPLETED_TURN_REASONS.has(reasonKind)
@@ -2510,14 +2512,14 @@ export function install(rt) {
         } else if (isCompleted) {
           finalizeActiveTurn(botId, active, { status: 'delivered' })
         } else {
-          finalizeActiveTurn(botId, active, { status: 'stopped', error: typeof reasonKind === 'string' ? reasonKind : 'aborted' })
+          finalizeActiveTurn(botId, active, { status: 'cancelled', error: typeof reasonKind === 'string' ? reasonKind : 'aborted' })
         }
       }
     } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {
       const turnNo = activeTurnBySession.get(sid) ?? null
       activeTurnBySession.delete(sid)
       for (const active of [...activeStartedTurnsForSession(botId, sid, turnNo)]) {
-        finalizeActiveTurn(botId, active, { status: 'stopped' })
+        finalizeActiveTurn(botId, active, { status: 'cancelled', error: event.type })
       }
     } else if (event.type === 'turn/error') {
       const turnNo = activeTurnBySession.get(sid) ?? null

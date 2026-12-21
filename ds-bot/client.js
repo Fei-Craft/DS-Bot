@@ -73004,6 +73004,29 @@ var UNIQ_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["f", "s", "w"]);
 var FD_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["d", "E", "e", "t", "S", "c", "j", "x", "X"]);
 var GIT_GLOBAL_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["c", "C"]);
 var GIT_PUSH_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["o"]);
+var SAFE_GIT_PUSH_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-u",
+  "--set-upstream",
+  "-q",
+  "--quiet",
+  "-v",
+  "--verbose",
+  "-n",
+  "--dry-run",
+  "--porcelain",
+  "--progress",
+  "--no-progress",
+  "--no-verify",
+  "--atomic",
+  "--no-atomic",
+  "-4",
+  "--ipv4",
+  "-6",
+  "--ipv6"
+]);
+var SAFE_GIT_CHECKOUT_FLAGS = /* @__PURE__ */ new Set(["-b", "-q", "--quiet", "--track", "--no-track", "--guess", "--no-guess"]);
+var SAFE_GIT_SWITCH_FLAGS = /* @__PURE__ */ new Set(["-c", "--create", "-q", "--quiet", "--track", "--no-track", "--guess", "--no-guess"]);
+var SAFE_GIT_BRANCH_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 var GH_TOP_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["R", "H"]);
 var GH_API_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["X", "f", "F", "H", "q", "t"]);
 function inspectShellRedlinesAll(command, {
@@ -73302,8 +73325,21 @@ function inspectShellRedlinesAll(command, {
         }
       } else if (subcmd === "reset" && gitRest.some((t2) => t2 === "--hard" || t2 === "--merge" || t2 === "--keep")) {
         requests.push({ action: "delete_user_data", reason: "git_reset_hard" });
-      } else if (subcmd === "checkout" && (gitRest.includes("--") || gitRest.some((t2) => t2 === "-f" || t2 === "--force")) || subcmd === "switch" && gitRest.some((t2) => t2 === "-f" || t2 === "--force" || t2 === "--discard-changes")) {
-        requests.push({ action: "delete_user_data", reason: "git_discard_changes" });
+      } else if (subcmd === "checkout") {
+        const hasCreateBranch = gitRest.includes("-b");
+        const hasUnsafeFlag = gitRest.some((t2) => t2.startsWith("-") && !SAFE_GIT_CHECKOUT_FLAGS.has(t2));
+        const pos = gitRest.filter((t2) => !t2.startsWith("-"));
+        if (!hasCreateBranch || hasUnsafeFlag || gitRest.includes("--") || pos.length < 1 || pos.length > 2) {
+          requests.push({ action: "delete_user_data", reason: "git_discard_changes" });
+        }
+      } else if (subcmd === "switch") {
+        const hasCreateBranch = gitRest.includes("-c") || gitRest.includes("--create");
+        const hasUnsafeFlag = gitRest.some((t2) => t2.startsWith("-") && !SAFE_GIT_SWITCH_FLAGS.has(t2));
+        const pos = gitRest.filter((t2) => !t2.startsWith("-"));
+        const maxPos = hasCreateBranch ? 2 : 1;
+        if (hasUnsafeFlag || gitRest.includes("--") || pos.length < 1 || pos.length > maxPos) {
+          requests.push({ action: "delete_user_data", reason: "git_discard_changes" });
+        }
       } else if (subcmd === "branch" && gitRest.some((t2) => t2 === "-D" || t2 === "-d" || t2 === "--delete" || t2 === "-f" || t2 === "--force" || t2 === "-M" || t2 === "--edit-description")) {
         requests.push({ action: "delete_user_data", reason: "git_branch_delete" });
       } else if (subcmd === "remote") {
@@ -73357,7 +73393,12 @@ function inspectShellRedlinesAll(command, {
             continue;
           }
           if (tok.startsWith("--push-option=")) continue;
-          if (tok.startsWith("-")) continue;
+          if (tok.startsWith("-")) {
+            if (SAFE_GIT_PUSH_BOOL_FLAGS.has(tok)) continue;
+            requests.push({ action: "git_push", targetBranch: defaultProtected });
+            blockedPush = true;
+            break;
+          }
           positionals.push(tok);
         }
         if (!blockedPush) {
@@ -73373,7 +73414,7 @@ function inspectShellRedlinesAll(command, {
               const destRaw = spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec;
               const dest = destRaw.replace(/^refs\/heads\//i, "").replace(/^refs\/remotes\/[^/]+\//i, "").trim();
               const lower = dest.toLowerCase();
-              if (dest === "" || lower === "head" || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
+              if (dest === "" || lower === "head" || lower === "@" || dest.includes("..") || blocked.has(lower) || !SAFE_GIT_BRANCH_REF_RE.test(dest)) {
                 requests.push({ action: "git_push", targetBranch: blocked.has(lower) ? lower : defaultProtected });
                 break;
               }
