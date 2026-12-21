@@ -68,12 +68,12 @@ function fallbackCopy(text) {
   area.style.opacity = '0'
   document.body.appendChild(area)
   const previous = document.activeElement
-  area.focus()
+  area.focus({ preventScroll: true })
   area.select()
   let ok = false
   try { ok = document.execCommand('copy') } catch { ok = false }
   area.remove()
-  if (previous instanceof HTMLElement) previous.focus()
+  if (previous instanceof HTMLElement) previous.focus({ preventScroll: true })
   return ok
 }
 
