@@ -241,13 +241,16 @@ const PRE_CONNECT_ERROR_CODES = new Set([
   'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
   'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_UNSUPPORTED_PROTOCOL',
+  'ERR_SSL_NO_PROTOCOLS_AVAILABLE', 'ERR_SSL_VERSION_OR_CIPHER_MISMATCH',
+  'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'ERR_SSL_TLSV1_ALERT_UNRECOGNIZED_NAME',
   'ERR_INVALID_URL', 'ERR_HTTP_INVALID_HEADER_VALUE',
 ])
 
 export function isPreConnectError(error, depth = 0) {
   if (error === null || error === undefined || typeof error !== 'object' || depth > 5) return false
   const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
-  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_SSL_')
+  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code)
   if (Array.isArray(error.errors) && error.errors.length > 0) {
     return error.errors.every(item => isPreConnectError(item, depth + 1))
   }

@@ -217,6 +217,8 @@ test('isPreConnectError distinguishes pre-connect failures from post-connect res
     ]),
   })), true)
   assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('tls'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' }) })), true)
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('eof'), { code: 'ERR_SSL_UNEXPECTED_EOF_WHILE_READING' }) })), false)
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('mac'), { code: 'ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC' }) })), false)
   assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })), false)
   assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('closed'), { code: 'UND_ERR_SOCKET' }) })), false)
   assert.equal(isPreConnectError(new TypeError('fetch failed')), false)
