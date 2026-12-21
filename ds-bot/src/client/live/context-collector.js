@@ -79,7 +79,11 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
   }
 
   const bot = sessionId ? roster?.byId?.[sessionId] : null
-  const page = bot?.id && browserPages ? browserPages[bot.id] : null
+  const browserViewActive = effectivePanelVisible && (
+    ui?.view === 'browser'
+    || context.tab === 'browser'
+  )
+  const page = browserViewActive && bot?.id && browserPages ? browserPages[bot.id] : null
   if (page && typeof page.url === 'string' && page.url.trim() !== '' && page.url !== 'about:blank') {
     context.browserUrl = clip(page.url, MAX_URL)
     if (typeof page.title === 'string' && page.title.trim() !== '') {

@@ -405,6 +405,7 @@ export function createStreamingSpeechQueue({
   let ended = false
   let running = false
   let busy = false
+  let playing = false
   let wake = null
   let donePromise = Promise.resolve('done')
   let resolveDone = null
@@ -471,18 +472,22 @@ export function createStreamingSpeechQueue({
             outcome = 'failed'
             break
           }
-          // Prefetch upcoming queued items while this clip plays.
+          // Prefetch upcoming queued items only after this chunk succeeded.
+          playing = true
           for (let i = 0; i < Math.min(lookahead, queue.length); i += 1) startSynth(queue[i])
           onState?.('speaking', item.text)
           const played = await playClip(res.clip, item.abort.signal)
+          playing = false
           activeControllers.delete(item.abort)
           if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
           if (played === 'failed') { outcome = 'failed'; break }
         } else {
           const abort = new AbortController()
           activeControllers.add(abort)
+          playing = true
           onState?.('speaking', item.text)
           const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI })
+          playing = false
           activeControllers.delete(abort)
           if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
           if (played === 'failed') { outcome = 'failed'; break }
@@ -492,13 +497,16 @@ export function createStreamingSpeechQueue({
       if (own === generation) {
         running = false
         busy = false
+        playing = false
         if (outcome === 'failed' || outcome === 'aborted') {
           queue = []
           abortAll()
         }
         onState?.(outcome === 'failed' ? 'failed' : 'idle', '')
-        resolveDone?.(outcome)
+        const resolve = resolveDone
         resolveDone = null
+        donePromise = Promise.resolve('done')
+        resolve?.(outcome)
       }
     }
     return outcome
@@ -519,8 +527,8 @@ export function createStreamingSpeechQueue({
       ended = false
       for (const piece of pieces) queue.push({ text: piece, job: null, abort: null })
       ensureRunning()
-      // If we are currently playing and prefetch slot is free, start prefetch immediately.
-      if (useCloud && lookahead > 0) {
+      // Only prefetch upcoming chunks once the active chunk has already succeeded and is playing.
+      if (useCloud && lookahead > 0 && playing) {
         for (let i = 0; i < Math.min(lookahead, queue.length); i += 1) startSynth(queue[i])
       }
       notify()
@@ -528,11 +536,13 @@ export function createStreamingSpeechQueue({
     finish() {
       ended = true
       if (!running && queue.length === 0) {
+        const res = donePromise
         resolveDone?.('done')
         resolveDone = null
-      } else {
-        notify()
+        donePromise = Promise.resolve('done')
+        return res
       }
+      notify()
       return donePromise
     },
     stop() {
@@ -541,9 +551,11 @@ export function createStreamingSpeechQueue({
       ended = true
       running = false
       busy = false
+      playing = false
       abortAll()
       const r = resolveDone
       resolveDone = null
+      donePromise = Promise.resolve('done')
       notify()
       r?.('aborted')
       onState?.('idle', '')
@@ -574,25 +586,36 @@ function createSpeechController() {
     state.set({ activeKey, status })
   }
 
-  const stopMessage = (onlyKey) => {
+  const suspendLive = () => {
+    if (typeof liveOwner === 'function') liveOwner()
+    else liveOwner?.onSuspend?.()
+  }
+
+  const resumeLive = () => {
+    if (liveOwner && typeof liveOwner === 'object') liveOwner.onResume?.()
+  }
+
+  const stopMessage = (onlyKey, { resume = true } = {}) => {
     const cur = state.getSnapshot()
     if (onlyKey !== undefined && cur.activeKey !== onlyKey) return
+    const hadActive = cur.activeKey !== null || activeQueue !== null
     seq += 1
     activeQueue?.stop()
     activeQueue = null
     set(null, 'idle')
+    if (resume && hadActive) resumeLive()
   }
 
   return {
     getSnapshot: () => state.getSnapshot(),
     subscribe: listener => state.subscribe(listener),
     stop: stopMessage,
-    claimLive(onInterrupt) {
-      stopMessage()
-      liveOwner = onInterrupt
+    claimLive(owner) {
+      stopMessage(undefined, { resume: false })
+      liveOwner = owner
     },
-    releaseLive(onInterrupt) {
-      if (liveOwner === onInterrupt) liveOwner = null
+    releaseLive(owner) {
+      if (liveOwner === owner) liveOwner = null
     },
     toggleMessage({ key, text, prefs, synthesizeSpeech, onError }) {
       if (!key) return
@@ -602,12 +625,14 @@ function createSpeechController() {
       }
       const spoken = plainSpeakableText(text)
       if (!spoken) return
-      // Reading a specific message pauses/interrupts Live playback if active.
-      liveOwner?.()
-      stopMessage()
+      // Silence Live output AND mute Live mic/VAD while message read-aloud plays so
+      // loudspeaker audio never loops back into Live voice.
+      suspendLive()
+      stopMessage(undefined, { resume: false })
       const own = ++seq
       const cloudVoice = typeof synthesizeSpeech === 'function' ? replyVoice(prefs) : null
       if (!cloudVoice && (typeof window === 'undefined' || !window.speechSynthesis)) {
+        resumeLive()
         onError?.('Speech playback is not available in this browser')
         return
       }
@@ -618,7 +643,7 @@ function createSpeechController() {
         prefetch: 1,
         onState: (nextStatus) => {
           if (seq !== own) return
-          if (nextStatus === 'idle') set(null, 'idle')
+          if (nextStatus === 'idle' || nextStatus === 'failed') set(null, 'idle')
           else set(key, nextStatus)
         },
       })
@@ -628,6 +653,7 @@ function createSpeechController() {
         if (seq !== own) return
         activeQueue = null
         set(null, 'idle')
+        resumeLive()
         if (outcome === 'failed') onError?.("Couldn't read the reply")
       })
     },

@@ -52430,6 +52430,7 @@ function createStreamingSpeechQueue({
   let ended = false;
   let running = false;
   let busy = false;
+  let playing = false;
   let wake = null;
   let donePromise = Promise.resolve("done");
   let resolveDone = null;
@@ -52497,9 +52498,11 @@ function createStreamingSpeechQueue({
             outcome = "failed";
             break;
           }
+          playing = true;
           for (let i = 0; i < Math.min(lookahead, queue2.length); i += 1) startSynth(queue2[i]);
           onState?.("speaking", item.text);
           const played = await playClip(res.clip, item.abort.signal);
+          playing = false;
           activeControllers.delete(item.abort);
           if (own !== generation || played === "aborted") {
             outcome = "aborted";
@@ -52512,8 +52515,10 @@ function createStreamingSpeechQueue({
         } else {
           const abort = new AbortController();
           activeControllers.add(abort);
+          playing = true;
           onState?.("speaking", item.text);
           const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI });
+          playing = false;
           activeControllers.delete(abort);
           if (own !== generation || played === "aborted") {
             outcome = "aborted";
@@ -52529,13 +52534,16 @@ function createStreamingSpeechQueue({
       if (own === generation) {
         running = false;
         busy = false;
+        playing = false;
         if (outcome === "failed" || outcome === "aborted") {
           queue2 = [];
           abortAll();
         }
         onState?.(outcome === "failed" ? "failed" : "idle", "");
-        resolveDone?.(outcome);
+        const resolve2 = resolveDone;
         resolveDone = null;
+        donePromise = Promise.resolve("done");
+        resolve2?.(outcome);
       }
     }
     return outcome;
@@ -52555,7 +52563,7 @@ function createStreamingSpeechQueue({
       ended = false;
       for (const piece of pieces) queue2.push({ text: piece, job: null, abort: null });
       ensureRunning();
-      if (useCloud && lookahead > 0) {
+      if (useCloud && lookahead > 0 && playing) {
         for (let i = 0; i < Math.min(lookahead, queue2.length); i += 1) startSynth(queue2[i]);
       }
       notify2();
@@ -52563,11 +52571,13 @@ function createStreamingSpeechQueue({
     finish() {
       ended = true;
       if (!running && queue2.length === 0) {
+        const res = donePromise;
         resolveDone?.("done");
         resolveDone = null;
-      } else {
-        notify2();
+        donePromise = Promise.resolve("done");
+        return res;
       }
+      notify2();
       return donePromise;
     },
     stop() {
@@ -52576,9 +52586,11 @@ function createStreamingSpeechQueue({
       ended = true;
       running = false;
       busy = false;
+      playing = false;
       abortAll();
       const r = resolveDone;
       resolveDone = null;
+      donePromise = Promise.resolve("done");
       notify2();
       r?.("aborted");
       onState?.("idle", "");
@@ -52609,24 +52621,33 @@ function createSpeechController() {
     if (prev.activeKey === activeKey && prev.status === status) return;
     state.set({ activeKey, status });
   };
-  const stopMessage = (onlyKey) => {
+  const suspendLive = () => {
+    if (typeof liveOwner === "function") liveOwner();
+    else liveOwner?.onSuspend?.();
+  };
+  const resumeLive = () => {
+    if (liveOwner && typeof liveOwner === "object") liveOwner.onResume?.();
+  };
+  const stopMessage = (onlyKey, { resume = true } = {}) => {
     const cur = state.getSnapshot();
     if (onlyKey !== void 0 && cur.activeKey !== onlyKey) return;
+    const hadActive = cur.activeKey !== null || activeQueue !== null;
     seq += 1;
     activeQueue?.stop();
     activeQueue = null;
     set(null, "idle");
+    if (resume && hadActive) resumeLive();
   };
   return {
     getSnapshot: () => state.getSnapshot(),
     subscribe: (listener) => state.subscribe(listener),
     stop: stopMessage,
-    claimLive(onInterrupt) {
-      stopMessage();
-      liveOwner = onInterrupt;
+    claimLive(owner) {
+      stopMessage(void 0, { resume: false });
+      liveOwner = owner;
     },
-    releaseLive(onInterrupt) {
-      if (liveOwner === onInterrupt) liveOwner = null;
+    releaseLive(owner) {
+      if (liveOwner === owner) liveOwner = null;
     },
     toggleMessage({ key, text, prefs, synthesizeSpeech, onError }) {
       if (!key) return;
@@ -52636,11 +52657,12 @@ function createSpeechController() {
       }
       const spoken = plainSpeakableText(text);
       if (!spoken) return;
-      liveOwner?.();
-      stopMessage();
+      suspendLive();
+      stopMessage(void 0, { resume: false });
       const own = ++seq;
       const cloudVoice = typeof synthesizeSpeech === "function" ? replyVoice(prefs) : null;
       if (!cloudVoice && (typeof window === "undefined" || !window.speechSynthesis)) {
+        resumeLive();
         onError?.("Speech playback is not available in this browser");
         return;
       }
@@ -52651,7 +52673,7 @@ function createSpeechController() {
         prefetch: 1,
         onState: (nextStatus) => {
           if (seq !== own) return;
-          if (nextStatus === "idle") set(null, "idle");
+          if (nextStatus === "idle" || nextStatus === "failed") set(null, "idle");
           else set(key, nextStatus);
         }
       });
@@ -52661,6 +52683,7 @@ function createSpeechController() {
         if (seq !== own) return;
         activeQueue = null;
         set(null, "idle");
+        resumeLive();
         if (outcome === "failed") onError?.("Couldn't read the reply");
       });
     }
@@ -116447,7 +116470,8 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
     }
   }
   const bot = sessionId ? roster?.byId?.[sessionId] : null;
-  const page = bot?.id && browserPages ? browserPages[bot.id] : null;
+  const browserViewActive = effectivePanelVisible && (ui?.view === "browser" || context.tab === "browser");
+  const page = browserViewActive && bot?.id && browserPages ? browserPages[bot.id] : null;
   if (page && typeof page.url === "string" && page.url.trim() !== "" && page.url !== "about:blank") {
     context.browserUrl = clip5(page.url, MAX_URL);
     if (typeof page.title === "string" && page.title.trim() !== "") {
@@ -116517,6 +116541,7 @@ function createCascadeLiveSession({
   let active = false;
   let phase = "idle";
   let muted = false;
+  let suspendedByReadAloud = false;
   let turnGen = 0;
   let startGen = 0;
   let capture = null;
@@ -116539,6 +116564,7 @@ function createCascadeLiveSession({
   let turnTtsFailed = false;
   let lastStreamRaw = "";
   let streamedCoverText = "";
+  let streamedCoverSeq = null;
   let browserBargeIn = false;
   let recordingUtterance = false;
   let sawRunning = false;
@@ -116576,17 +116602,45 @@ function createCascadeLiveSession({
     recordingUtterance = false;
     vad.reset();
   };
-  const onExternalSpeechClaim = () => {
-    stopPlayback({ silenceCurrent: true });
-    if (active && phase === "speaking") emitPhase(muted ? "muted" : "listening");
+  const liveAudioOwner = {
+    onSuspend() {
+      suspendedByReadAloud = true;
+      recordingUtterance = false;
+      browserBargeIn = false;
+      capture?.setMuted(true);
+      vad.reset();
+      try {
+        browserRec?.stop();
+      } catch {
+      }
+      stopPlayback({ silenceCurrent: true });
+      onLevel?.(0);
+      if (active && (phase === "speaking" || phase === "hearing")) {
+        emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+      }
+    },
+    onResume() {
+      if (!suspendedByReadAloud) return;
+      suspendedByReadAloud = false;
+      if (!active || muted) return;
+      capture?.setMuted(false);
+      vad.reset();
+      if (browserRec) {
+        try {
+          browserRec.start();
+        } catch {
+        }
+      }
+      flushAnnouncement();
+    }
   };
   const ensureQueue = () => {
-    if (muted) return null;
+    if (muted || suspendedByReadAloud) return null;
     if (speechQueue) return speechQueue;
     const prefs = getPrefs?.();
     const cloudVoice = typeof actions?.synthesizeSpeech === "function" ? replyVoice(prefs) : null;
     if (!cloudVoice && (typeof window === "undefined" || !window.speechSynthesis)) return null;
-    speechController.claimLive(onExternalSpeechClaim);
+    speechController.claimLive(liveAudioOwner);
     speechQueue = createStreamingSpeechQueue({
       synthesize: cloudVoice ? (text, voice, signal) => actions.synthesizeSpeech({ text, voice }, signal) : null,
       voice: cloudVoice,
@@ -116598,8 +116652,9 @@ function createCascadeLiveSession({
           onCaption?.({ role: "bot", text });
           if (!muted && !recordingUtterance) emitPhase("speaking");
         } else if (status === "failed") {
-          if (!turnTtsFailed) {
-            turnTtsFailed = true;
+          const wasStreaming = streamInFlight || activeReplyTurn;
+          if (!wasStreaming || !turnTtsFailed) {
+            if (wasStreaming) turnTtsFailed = true;
             onNote?.("Couldn't read the reply");
           }
           if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
@@ -116696,17 +116751,21 @@ function createCascadeLiveSession({
         activeReplyTurn = false;
         lastStreamRaw = "";
         streamedCoverText = "";
+        streamedCoverSeq = null;
         splitter.reset();
         return;
       }
       if (data.phase === "end") {
         if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) {
           streamInFlight = false;
+          awaitingNewAttempt = false;
+          replySilenced = false;
           return;
         }
-        if (!replySilenced && !awaitingNewAttempt && !turnTtsFailed && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
+        if (!replySilenced && !awaitingNewAttempt && !turnTtsFailed && !muted && !suspendedByReadAloud && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush();
           streamedCoverText = plainSpeakableText(lastStreamRaw);
+          streamedCoverSeq = null;
           activeReplyTurn = false;
           splitter.reset();
           if (tail.length > 0) {
@@ -116806,23 +116865,24 @@ function createCascadeLiveSession({
       if (activeReplyTurn) {
         remaining = splitter.flush(text);
         streamedCoverText = cleanBlock;
+        streamedCoverSeq = msgSeq;
         activeReplyTurn = false;
         activeAttemptId = null;
         splitter.reset();
-      } else if (cleanBlock && streamedCoverText && streamedCoverText.includes(cleanBlock)) {
+      } else if (cleanBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && streamedCoverText.includes(cleanBlock)) {
+        if (msgSeq !== null) streamedCoverSeq = msgSeq;
+        else streamedCoverText = "";
         remaining = [];
       } else if (cleanBlock) {
+        streamedCoverText = "";
+        streamedCoverSeq = null;
         splitter.reset();
         remaining = splitter.flush(cleanBlock);
         splitter.reset();
       }
       const settleQueue = (q2) => {
-        void q2.finish().then((outcome) => {
+        void q2.finish().then(() => {
           if (!active) return;
-          if (outcome === "failed" && !turnTtsFailed) {
-            turnTtsFailed = true;
-            onNote?.("Couldn't read the reply");
-          }
           if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
             emitPhase(muted ? "muted" : "listening");
           }
@@ -116883,7 +116943,7 @@ function createCascadeLiveSession({
       const rawLevel = capture.level();
       smooth = smooth * 0.78 + rawLevel * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      if (!muted && (recordingUtterance || phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking")) {
+      if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking")) {
         const state = vad.step(rawLevel, now3, { speaking: phase === "speaking" && !recordingUtterance });
         if (state === "barge-in") {
           stopPlayback({ silenceCurrent: true });
@@ -116933,7 +116993,7 @@ function createCascadeLiveSession({
     rec.interimResults = true;
     rec.continuous = true;
     rec.onresult = (event) => {
-      if (!active || muted) return;
+      if (!active || muted || suspendedByReadAloud) return;
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const res = event.results[i];
@@ -116972,7 +117032,7 @@ function createCascadeLiveSession({
     };
     rec.onend = () => {
       browserBargeIn = false;
-      if (active && !muted && browserRec === rec) {
+      if (active && !muted && !suspendedByReadAloud && browserRec === rec) {
         try {
           rec.start();
         } catch {
@@ -116993,6 +117053,7 @@ function createCascadeLiveSession({
     const ownStart = ++startGen;
     active = true;
     muted = false;
+    suspendedByReadAloud = false;
     turnGen += 1;
     replySilenced = false;
     awaitingNewAttempt = false;
@@ -117003,10 +117064,11 @@ function createCascadeLiveSession({
     turnTtsFailed = false;
     lastStreamRaw = "";
     streamedCoverText = "";
+    streamedCoverSeq = null;
     teardownIO();
     stopPlayback();
     emitPhase("connecting");
-    speechController.claimLive(onExternalSpeechClaim);
+    speechController.claimLive(liveAudioOwner);
     speech = typeof actions?.speech === "function" ? actions.speech() : void 0;
     if (speech) {
       try {
@@ -117094,6 +117156,8 @@ function createCascadeLiveSession({
         return;
       }
       muted = false;
+      suspendedByReadAloud = false;
+      speechController.claimLive(liveAudioOwner);
       capture?.setMuted(false);
       vad.reset();
       if (browserRec) {
@@ -117120,11 +117184,12 @@ function createCascadeLiveSession({
     },
     stop() {
       active = false;
+      suspendedByReadAloud = false;
       startGen += 1;
       turnGen += 1;
       teardownIO();
       stopPlayback();
-      speechController.releaseLive(onExternalSpeechClaim);
+      speechController.releaseLive(liveAudioOwner);
       pendingAnnounce = [];
       onLevel?.(0);
       emitPhase("idle");
@@ -117194,6 +117259,7 @@ function createRealtimeLiveSession({
   let connected = false;
   let phase = "idle";
   let muted = false;
+  let suspendedByReadAloud = false;
   let startGen = 0;
   let pc = null;
   let dc = null;
@@ -117456,7 +117522,7 @@ function createRealtimeLiveSession({
     const opened = await openLiveAudioCapture({
       preRollMs: 0,
       onPcm16: (pcmBytes) => {
-        if (!active || !setupReady || muted || !ws || ws.readyState !== WebSocket.OPEN) return;
+        if (!active || !setupReady || muted || suspendedByReadAloud || !ws || ws.readyState !== WebSocket.OPEN) return;
         ws.send(JSON.stringify({
           realtimeInput: {
             mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: base64Of(pcmBytes) }]
@@ -117561,17 +117627,34 @@ function createRealtimeLiveSession({
     } catch {
     }
   };
-  const onExternalSpeechClaim = () => {
-    clearGeminiAudio();
-    cancelOpenAiOutput();
+  const liveAudioOwner = {
+    onSuspend() {
+      suspendedByReadAloud = true;
+      capture?.setMuted(true);
+      clearGeminiAudio();
+      if (remoteAudio) remoteAudio.muted = true;
+      cancelOpenAiOutput();
+      onLevel?.(0);
+      if (active && (phase === "speaking" || phase === "hearing")) {
+        emitPhase(muted ? "muted" : "listening");
+      }
+    },
+    onResume() {
+      if (!suspendedByReadAloud) return;
+      suspendedByReadAloud = false;
+      if (!active || muted) return;
+      capture?.setMuted(false);
+      if (remoteAudio) remoteAudio.muted = false;
+    }
   };
   const start = async () => {
     const ownStart = ++startGen;
     active = true;
     muted = false;
+    suspendedByReadAloud = false;
     teardownTransport();
     emitPhase("connecting");
-    speechController.claimLive(onExternalSpeechClaim);
+    speechController.claimLive(liveAudioOwner);
     try {
       if (provider === "openai") await startOpenAiWebRtc(ownStart);
       else if (provider === "gemini") await startGeminiWebSocket(ownStart);
@@ -117603,6 +117686,8 @@ function createRealtimeLiveSession({
         return;
       }
       muted = false;
+      suspendedByReadAloud = false;
+      speechController.claimLive(liveAudioOwner);
       capture.setMuted(false);
       if (remoteAudio) remoteAudio.muted = false;
       emitPhase("listening");
@@ -117635,9 +117720,10 @@ function createRealtimeLiveSession({
     },
     stop() {
       active = false;
+      suspendedByReadAloud = false;
       startGen += 1;
       teardownTransport();
-      speechController.releaseLive(onExternalSpeechClaim);
+      speechController.releaseLive(liveAudioOwner);
       emitPhase("idle");
     }
   };
@@ -131907,20 +131993,24 @@ ${rules.join("\n")}` : rules.join("\n");
                 listener("stream", { sessionId, attemptId: activeAttempt, text: liveText, cumulative: true });
               }
             } else {
-              if (activeAttempt !== null) {
-                listener("stream", { sessionId, attemptId: activeAttempt, phase: "end" });
-                activeAttempt = null;
-              }
               let maxTurn = -1;
               for (const key of turns2.keys()) if (Number.isInteger(key) && key > maxTurn) maxTurn = key;
+              let emittedSettled = false;
               if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
                 const closed = closingReplyText(snap, maxTurn);
                 if (typeof closed === "string" && closed !== "") {
                   lastClosedTurn = maxTurn;
                   lastOpenTurn = null;
                   lastStreamText = "";
+                  activeAttempt = null;
+                  emittedSettled = true;
                   listener("message", { sessionId, item: { kind: "bot", text: closed, turn: maxTurn } });
                 }
+              }
+              if (!emittedSettled && activeAttempt !== null) {
+                listener("stream", { sessionId, attemptId: activeAttempt, phase: "end" });
+                activeAttempt = null;
+                lastStreamText = "";
               }
             }
           };

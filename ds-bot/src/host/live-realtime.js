@@ -116,18 +116,21 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     }
   }
 
-  // Check launchEnvironment's baseUrlEnv unconditionally: if launchEnvironment
-  // points at a non-official gateway, defaultRefs in launchEnvironment belong to
-  // that gateway and must NEVER be read as official credentials even when a
-  // Settings profile overrides baseURL to the official origin. Furthermore, only
-  // allow defaultRefs from the credentials store under a gateway env when an
-  // official profile explicitly relies on defaultRefs (never as an implicit
-  // fallback from an unset custom apiKeyEnv).
-  const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
-  const envOrigin = originOf(envBase)
-  const envGatewayActive = envOrigin !== undefined && envOrigin !== officialOrigin
+  // Check launchEnvironment across EVERY env var name (baseUrlEnv + all matched
+  // entries' entry.baseURLEnv): if ANY points at a non-official gateway, defaultRefs
+  // in launchEnvironment belong to that gateway and must NEVER be read as official
+  // credentials even when a Settings profile overrides baseURL to the official origin.
+  const allEnvUrlNames = [...new Set([
+    ...(baseUrlEnv ? [baseUrlEnv] : []),
+    ...matched.flatMap(entry => (Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : [])),
+  ])]
+  const envGatewayActive = allEnvUrlNames.some((name) => {
+    const origin = originOf(envGet(name))
+    return origin !== undefined && origin !== officialOrigin
+  })
   const blockedEnvRefs = new Set(envGatewayActive ? defaultRefs : [])
-  if (envGatewayActive && !sawDefaultOfficialProfile) {
+  const explicitUsesDefault = explicitOfficialRefs.some(ref => defaultRefs.includes(ref))
+  if (envGatewayActive && !sawDefaultOfficialProfile && !explicitUsesDefault) {
     for (const ref of defaultRefs) blockedRefs.add(ref)
     if (!blockReason) {
       blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
@@ -157,7 +160,9 @@ async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.describe === 'function') {
         const info = await credentials.describe(ref)
-        if (info?.configured === true) return { ref, configured: true }
+        if (info?.configured === true && !(blockedEnvRefs.has(ref) && info?.source === 'env')) {
+          return { ref, configured: true }
+        }
       } else if (typeof credentials?.get === 'function') {
         const value = await credentials.get(ref)
         if (typeof value === 'string' && value.trim() !== '') return { ref, configured: true }
@@ -180,7 +185,7 @@ async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.resolve === 'function') {
         const resolved = await credentials.resolve(ref)
-        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && !(blockedEnvRefs.has(ref) && resolved?.source === 'env')) {
           return { ref, value: resolved.value.trim() }
         }
       } else if (typeof credentials?.get === 'function') {

@@ -972,20 +972,26 @@ export function apply(ctx) {
                 listener('stream', { sessionId, attemptId: activeAttempt, text: liveText, cumulative: true })
               }
             } else {
-              if (activeAttempt !== null) {
-                listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
-                activeAttempt = null
-              }
               let maxTurn = -1
               for (const key of turns.keys()) if (Number.isInteger(key) && key > maxTurn) maxTurn = key
+              let emittedSettled = false
               if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
                 const closed = closingReplyText(snap, maxTurn)
                 if (typeof closed === 'string' && closed !== '') {
                   lastClosedTurn = maxTurn
                   lastOpenTurn = null
                   lastStreamText = ''
+                  activeAttempt = null
+                  emittedSettled = true
+                  // Deliver settled reply BEFORE ending the attempt so Cascade reconciles
+                  // any extra closing tokens against the active splitter without re-reading.
                   listener('message', { sessionId, item: { kind: 'bot', text: closed, turn: maxTurn } })
                 }
+              }
+              if (!emittedSettled && activeAttempt !== null) {
+                listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                activeAttempt = null
+                lastStreamText = ''
               }
             }
           }

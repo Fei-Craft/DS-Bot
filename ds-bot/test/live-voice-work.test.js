@@ -221,11 +221,32 @@ test('live workspace context formats a prefix-cache-safe header stripped cleanly
   const ws = collectWorkspaceContext({
     sessionId: 'b1',
     roster: { byId: { b1: { id: 'b1', name: 'Dev' } } },
-    ui: { rightPanel: { active: 'preview', activePreview: 'p1', previews: { p1: { path: '/repo/src/app.js', line: 42 } } } },
+    ui: { details: 'b1', view: 'workspace', rightPanel: { active: 'preview', activePreview: 'p1', previews: { p1: { path: '/repo/src/app.js', line: 42 } } } },
     browserPages: { b1: { url: 'http://localhost:3000', title: 'Preview App' } },
+    panelVisible: true,
   })
   assert.equal(ws.label, 'app.js:42')
-  const payload = buildLiveContextPayload({ attachWorkspace: true, workspace: ws })
+  // Browser URL is omitted while the preview tab (not browser view) is active.
+  assert.equal(ws.browserUrl, undefined)
+
+  // Browser URL IS included when the browser panel view is visible, and hidden when panelVisible=false.
+  const browserWs = collectWorkspaceContext({
+    sessionId: 'b1',
+    roster: { byId: { b1: { id: 'b1', name: 'Dev' } } },
+    ui: { details: 'b1', view: 'browser' },
+    browserPages: { b1: { url: 'http://localhost:3000', title: 'Preview App' } },
+    panelVisible: true,
+  })
+  assert.equal(browserWs.browserTitle, 'Preview App')
+  assert.equal(collectWorkspaceContext({
+    sessionId: 'b1',
+    roster: { byId: { b1: { id: 'b1', name: 'Dev' } } },
+    ui: { details: null, view: 'browser' },
+    browserPages: { b1: { url: 'http://localhost:3000', title: 'Preview App' } },
+    panelVisible: false,
+  }), null)
+
+  const payload = buildLiveContextPayload({ attachWorkspace: true, workspace: { ...ws, browserUrl: browserWs.browserUrl, browserTitle: browserWs.browserTitle } })
   const header = formatLiveContextHeader(payload)
   assert.match(header, /^\[Live voice · /)
   assert.ok(header.includes('file=/repo/src/app.js:42'))
@@ -1103,6 +1124,179 @@ test('createCascadeLiveSession notifies once and stops retrying when streaming c
     assert.equal(synthCount, 1)
     assert.equal(notes.length, 1)
     assert.match(notes[0], /Couldn't read/)
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('Read Aloud suspends Live voice recognition/mic during playback and resumes cleanly when finished', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recs = []
+  class FakeRecognition {
+    constructor() { recs.push(this) }
+    start() { this.started = true }
+    stop() { this.stopped = true }
+    abort() { this.aborted = true }
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const sent = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async (_sid, text) => { sent.push(text) },
+        watchStream: () => () => {},
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    await session.start()
+
+    // Start Read Aloud on an assistant message while Live is active -> must suspend Live recognition.
+    speechController.toggleMessage({
+      key: 'm:read',
+      text: 'This is a read aloud message.',
+      prefs: { deepseekServices: { tts: 'deepseek', voice: 'stella' } },
+      synthesizeSpeech: async () => clip(),
+    })
+    await tick()
+    assert.equal(recs[0].stopped, true)
+    // Any recognition callback firing while Read Aloud is active must NOT auto-send.
+    recs[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'This is a read aloud message.' } }] })
+    await tick()
+    assert.equal(sent.length, 0)
+
+    // Finish Read Aloud -> Live resumes and accepts the next real user utterance.
+    FakeAudio.all.at(-1).end()
+    await tick()
+    recs[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Now run tests' } }] })
+    await tick()
+    assert.deepEqual(sent, ['Now run tests'])
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('liveVoiceRoutes checks entry.baseURLEnv in launchEnvironment and keeps explicit stored official keys', async () => {
+  const makeRt = ({ providers = [], settings = [], creds = {}, env = {} } = {}) => ({
+    ctx: {
+      llm: { listConfigurableProviders: () => providers },
+      get: (name) => {
+        if (name === 'credentials') {
+          return {
+            describe: async k => ({ configured: Boolean(creds[k]), source: 'store' }),
+            resolve: async k => (creds[k] ? { value: creds[k], source: 'store' } : undefined),
+          }
+        }
+        if (name === 'settings') return { describe: () => settings }
+        if (name === 'launchEnvironment') return { get: k => (k in env ? { value: env[k] } : undefined) }
+        return undefined
+      },
+    },
+    botOf: () => ({ id: 'b1', name: 'Coder' }),
+    selfOf: id => id,
+    load: async () => {},
+  })
+
+  // entry.baseURLEnv pointing to a gateway must block launchEnvironment GEMINI_API_KEY even if profile overrides baseURL.
+  const entryEnvBlocked = liveVoiceRoutes(makeRt({
+    providers: [{ provider: 'google', settingsNs: 'llm', settingsPath: ['google'], baseURLEnv: ['GOOGLE_GEMINI_BASE_URL'] }],
+    settings: [{ ns: 'llm', value: { google: { baseURL: 'https://generativelanguage.googleapis.com/v1beta' } } }],
+    creds: {},
+    env: { GOOGLE_GEMINI_BASE_URL: 'https://corp-gw.example/gemini', GEMINI_API_KEY: 'gm-gw-secret' },
+  }))
+  assert.equal((await entryEnvBlocked['live-realtime-status'].handler({})).providers.gemini.configured, false)
+
+  // Explicit apiKeyEnv: 'OPENAI_API_KEY' saved in credential store on official profile stays usable even when OPENAI_BASE_URL env is set.
+  const explicitStored = liveVoiceRoutes(makeRt({
+    providers: [{ provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] }],
+    settings: [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY' } } }],
+    creds: { OPENAI_API_KEY: 'sk-stored-official' },
+    env: { OPENAI_BASE_URL: 'https://stale-gw.example/v1' },
+  }))
+  assert.equal((await explicitStored['live-realtime-status'].handler({})).providers.openai.configured, true)
+})
+
+test('createCascadeLiveSession recovers cleanly when settled reply TTS fails and does not silence subsequent short replies', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  class FakeRecognition { start() {} stop() {} abort() {} }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    let failFirst = true
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => {
+          if (failFirst) { failFirst = false; throw new Error('transient error') }
+          spoken.push(text)
+          return clip()
+        },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
+    await session.start()
+
+    // Settled reply 1 fails TTS -> settled reply 2 must still be synthesized and spoken.
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 1, text: 'First settled reply.' } })
+    await tick()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 2, text: 'Second settled reply.' } })
+    await tick()
+    assert.deepEqual(spoken, ['Second settled reply.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Streamed reply ending with "Done." must NOT suppress a later unrelated short "Done." reply.
+    emit('stream', { sessionId: 'b1', attemptId: 's1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 's1', text: 'Checked build. Done.' })
+    emit('stream', { sessionId: 'b1', attemptId: 's1', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 3, text: 'Checked build. Done.' } })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 4, text: 'Done.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Done.')
     session.stop()
   } finally {
     globalThis.window = prevWin

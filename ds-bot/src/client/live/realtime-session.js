@@ -70,6 +70,7 @@ export function createRealtimeLiveSession({
   let connected = false
   let phase = 'idle'
   let muted = false
+  let suspendedByReadAloud = false
   let startGen = 0
   let pc = null
   let dc = null
@@ -327,7 +328,7 @@ export function createRealtimeLiveSession({
     const opened = await openLiveAudioCapture({
       preRollMs: 0,
       onPcm16: (pcmBytes) => {
-        if (!active || !setupReady || muted || !ws || ws.readyState !== WebSocket.OPEN) return
+        if (!active || !setupReady || muted || suspendedByReadAloud || !ws || ws.readyState !== WebSocket.OPEN) return
         ws.send(JSON.stringify({
           realtimeInput: {
             mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: base64Of(pcmBytes) }],
@@ -424,18 +425,35 @@ export function createRealtimeLiveSession({
     try { dc.send(JSON.stringify({ type: 'output_audio_buffer.clear' })) } catch {}
   }
 
-  const onExternalSpeechClaim = () => {
-    clearGeminiAudio()
-    cancelOpenAiOutput()
+  const liveAudioOwner = {
+    onSuspend() {
+      suspendedByReadAloud = true
+      capture?.setMuted(true)
+      clearGeminiAudio()
+      if (remoteAudio) remoteAudio.muted = true
+      cancelOpenAiOutput()
+      onLevel?.(0)
+      if (active && (phase === 'speaking' || phase === 'hearing')) {
+        emitPhase(muted ? 'muted' : 'listening')
+      }
+    },
+    onResume() {
+      if (!suspendedByReadAloud) return
+      suspendedByReadAloud = false
+      if (!active || muted) return
+      capture?.setMuted(false)
+      if (remoteAudio) remoteAudio.muted = false
+    },
   }
 
   const start = async () => {
     const ownStart = ++startGen
     active = true
     muted = false
+    suspendedByReadAloud = false
     teardownTransport()
     emitPhase('connecting')
-    speechController.claimLive(onExternalSpeechClaim)
+    speechController.claimLive(liveAudioOwner)
     try {
       if (provider === 'openai') await startOpenAiWebRtc(ownStart)
       else if (provider === 'gemini') await startGeminiWebSocket(ownStart)
@@ -468,6 +486,8 @@ export function createRealtimeLiveSession({
         return
       }
       muted = false
+      suspendedByReadAloud = false
+      speechController.claimLive(liveAudioOwner)
       capture.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
       emitPhase('listening')
@@ -500,9 +520,10 @@ export function createRealtimeLiveSession({
     },
     stop() {
       active = false
+      suspendedByReadAloud = false
       startGen += 1
       teardownTransport()
-      speechController.releaseLive(onExternalSpeechClaim)
+      speechController.releaseLive(liveAudioOwner)
       emitPhase('idle')
     },
   }
