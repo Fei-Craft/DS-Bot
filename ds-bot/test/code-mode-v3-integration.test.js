@@ -598,3 +598,85 @@ test('store() batch commit handles delete-then-grow and shrink-then-grow under t
   assert.equal(tightStore.get('k3'), 'f'.repeat(110))
   assert.ok(executor)
 })
+
+test('layered multi-tool root is treated as non-enumerable in tools.js, tool_search is gated to layered, and describeTool handles mcp & exact tool collisions', async (t) => {
+  // 1. tools.js non-enumerable detection for layered multi-tool top-level surface
+  //    so bridged & blind-denied MCP/connector tools fall back to registered().
+  const { toolSchemasOf, toolNamesOf, toolSchemasByName } = await import('../src/host/tools.js')
+  const bridgedMcp = { name: 'mcp__github__list_issues', description: 'List issues', parameters: { type: 'object', properties: {} } }
+  const layeredRoot023 = {
+    tools: {
+      getAll: () => [
+        { name: 'ask_user', description: 'Ask', parameters: {} },
+        { name: 'message_bot', description: 'DM', parameters: {} },
+        { name: 'run_code', description: 'Run', parameters: {} },
+        { name: 'wait_for_script', description: 'Wait', parameters: {} },
+        { name: 'tool_search', description: 'Search', parameters: {} },
+      ],
+      registered: (name) => (name === 'mcp__github__list_issues' ? bridgedMcp : undefined),
+    },
+  }
+  assert.equal(toolSchemasOf(layeredRoot023, { id: 'b1' }), undefined, 'layered multi-tool root must be non-enumerable')
+  assert.equal(toolNamesOf(layeredRoot023, { id: 'b1' }), undefined, 'layered multi-tool root names must be non-enumerable')
+  assert.deepEqual(
+    toolSchemasByName(layeredRoot023, { id: 'b1' }, ['mcp__github__list_issues'])?.map(s => s.name),
+    ['mcp__github__list_issues'],
+    'bridged MCP tool remains discoverable through registered() fallback',
+  )
+  // Explicit nonEnumerableToolSurface marker via selectExecutor on DSH 0.2.3 getAll.
+  const executorMarkedRoot = {
+    tools: {
+      selectExecutor: () => ({ nonEnumerableToolSurface: true }),
+      getAll: () => [{ name: 'ask_user', description: 'Ask', parameters: {} }],
+    },
+  }
+  assert.equal(toolSchemasOf(executorMarkedRoot, { id: 'b1' }), undefined)
+
+  // 2. tool_search is rejected outside layered mode with accurate in-script guidance (never tools.tool_search).
+  const scriptHarness = await bootLayered(t, { mode: 'script' })
+  const rejectedScript = await scriptHarness.runCall('tool_search', { query: 'mcp' }, 'call-ts-script')
+  assert.equal(rejectedScript.isError, true)
+  const rejScriptText = rejectedScript.content.map(b => b.text).join('\n')
+  assert.match(rejScriptText, /only available in layered mode/i)
+  assert.match(rejScriptText, /searchTools/)
+  assert.doesNotMatch(rejScriptText, /tools\.tool_search/)
+
+  const codeOnlyHarness = await bootLayered(t, { mode: 'code-only' })
+  const rejectedCodeOnly = await codeOnlyHarness.runCall('tool_search', { query: 'mcp' }, 'call-ts-co')
+  assert.equal(rejectedCodeOnly.isError, true)
+  assert.doesNotMatch(rejectedCodeOnly.content.map(b => b.text).join('\n'), /tools\.tool_search/)
+
+  // 3. In-script describeTool('mcp') returns aggregate MCP docs, and an exact tool named 'browser'
+  //    is not overwritten by the 'browser' namespace aggregate doc.
+  const layeredHarness = await bootLayered(t)
+  layeredHarness.register({
+    name: 'mcp__github__list_issues',
+    description: 'List GitHub issues.',
+    parameters: { repo: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'issues' },
+  })
+  layeredHarness.register({
+    name: 'browser',
+    description: 'Exact custom browser tool unique marker.',
+    parameters: { url: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  })
+  layeredHarness.register({
+    name: 'browser_click',
+    description: 'Click element in browser.',
+    parameters: { selector: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'clicked' },
+  })
+
+  const docRes = await layeredHarness.runCall('run_code', {
+    code: 'return { mcpDoc: describeTool("mcp"), exactBrowserDoc: describeTool("browser") };',
+  }, 'call-doc-collision')
+  assert.equal(docRes.isError, false)
+  const parsedDoc = JSON.parse(docRes.content[0].text)
+  assert.match(parsedDoc.mcpDoc, /list_issues/, 'describeTool("mcp") must return aggregate MCP docs')
+  assert.match(parsedDoc.exactBrowserDoc, /Exact custom browser tool unique marker/)
+  assert.doesNotMatch(parsedDoc.exactBrowserDoc, /browser_click/, 'namespace must not overwrite exact same-named tool')
+})

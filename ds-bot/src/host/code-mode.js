@@ -231,6 +231,7 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
 
+    this.nonEnumerableToolSurface = true
     this.runCodeTool = this.#createRunCodeTool()
     this.waitForScriptTool = this.#createWaitForScriptTool()
     this.toolSearchTool = this.#createToolSearchTool()
@@ -255,7 +256,13 @@ export class CodeModeExecutor {
           return undefined
         }
         if (toolName === 'run_code' || toolName === 'wait_for_script') return undefined
-        if (toolName === 'tool_search' && this.config.mode === 'layered') return undefined
+        if (toolName === 'tool_search') {
+          if (this.config.mode === 'layered') return undefined
+          return {
+            code: 'UNKNOWN_TOOL',
+            message: `Tool "tool_search" is only available in layered mode. In ${this.config.mode} mode, use searchTools(query), describeTool(name), or ALL_TOOLS inside run_code.`,
+          }
+        }
         if (this.config.mode === 'code-only') {
           return {
             code: 'UNKNOWN_TOOL',
@@ -535,6 +542,7 @@ export class CodeModeExecutor {
   #buildToolDocsMap(catalog) {
     const docs = Object.create(null)
     const byNamespace = new Map()
+    const mcpNames = []
     for (const entry of catalog) {
       const rendered = describeToolCatalog(catalog, entry.name)
       docs[entry.name] = rendered
@@ -542,9 +550,15 @@ export class CodeModeExecutor {
       let list = byNamespace.get(entry.namespace)
       if (!list) byNamespace.set(entry.namespace, list = [])
       list.push(entry.name)
+      if (entry.namespace.startsWith('mcp.')) mcpNames.push(entry.name)
     }
     for (const [ns, names] of byNamespace.entries()) {
-      docs[ns] = describeToolCatalog(catalog, names)
+      if (!Object.hasOwn(docs, ns)) {
+        docs[ns] = describeToolCatalog(catalog, names)
+      }
+    }
+    if (mcpNames.length > 0 && !Object.hasOwn(docs, 'mcp')) {
+      docs.mcp = describeToolCatalog(catalog, mcpNames)
     }
     return docs
   }
@@ -586,7 +600,10 @@ export class CodeModeExecutor {
       }
       for (const op of ops) {
         if (!op || typeof op.key !== 'string') continue
-        if (op.op === 'set') tx.set(op.key, op.value, op.desc)
+        if (op.op === 'set') {
+          const val = typeof op.json === 'string' ? JSON.parse(op.json) : op.value
+          tx.set(op.key, val, op.desc)
+        }
       }
       tx.commit()
       return null
@@ -1002,11 +1019,15 @@ export class CodeModeExecutor {
                 if (outcome.returnValue !== undefined) {
                   ledger.admitText({ value: outcome.returnValue })
                 }
-                const storeCommitErr = self.#commitStoreOps(outcome.storeOps, baseRevisions)
-                if (storeCommitErr) {
-                  // Record on ledger's unbudgeted closingLine channel so the warning is never
-                  // dropped even if outcome.returnValue already filled sharedTextBudget.
-                  ledger.recordStoreWarning(storeCommitErr)
+                if (outcome.storeOpsError) {
+                  ledger.recordStoreWarning(`Failed to collect store() mutations from sandbox: ${outcome.storeOpsError}`)
+                } else {
+                  const storeCommitErr = self.#commitStoreOps(outcome.storeOps, baseRevisions)
+                  if (storeCommitErr) {
+                    // Record on ledger's unbudgeted closingLine channel so the warning is never
+                    // dropped even if outcome.returnValue already filled sharedTextBudget.
+                    ledger.recordStoreWarning(storeCommitErr)
+                  }
                 }
                 const stats = dispatcher.stats()
                 return { status: 'completed', ...stats }

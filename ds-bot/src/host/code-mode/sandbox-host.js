@@ -601,6 +601,9 @@ export class ScriptWorkerPool {
               if (frame.hasReturn) out.returnValue = frame.returnValue
               out.storeOps = Array.isArray(frame.storeOps) ? frame.storeOps : []
             }
+            if (typeof frame.storeOpsError === 'string' && frame.storeOpsError) {
+              out.storeOpsError = frame.storeOpsError
+            }
             if (frame.settled) out.settled = frame.settled
             finish(out, true)
             return
@@ -611,6 +614,9 @@ export class ScriptWorkerPool {
               status: 'exited',
               inFlightCount: inFlight.size,
               storeOps: Array.isArray(frame.storeOps) ? frame.storeOps : [],
+            }
+            if (typeof frame.storeOpsError === 'string' && frame.storeOpsError) {
+              out.storeOpsError = frame.storeOpsError
             }
             if (frame.settled) out.settled = frame.settled
             finish(out, false)

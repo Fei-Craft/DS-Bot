@@ -681,7 +681,9 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     const safeDesc = typeof desc === 'string' ? desc.slice(0, 160) : ''
     storeMap.set(key, { json, bytes, desc: safeDesc })
     storeTotalBytes = nextTotal
-    storeOpsByKey.set(key, { op: 'set', key, value: JSON.parse(json), desc: safeDesc })
+    // Keep only the already-serialized JSON string in storeOpsByKey so guest heap
+    // is never doubled by a duplicate parsed object graph and binary-slot IPC lifts it zero-copy.
+    storeOpsByKey.set(key, { op: 'set', key, json, desc: safeDesc })
   }
 
   function storeKeys() {
@@ -1704,22 +1706,33 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 
   function readStoreOps() {
-    if (!helpers || !helpers.getStoreOps) return []
+    if (!helpers || !helpers.getStoreOps) return { ops: [], error: null }
+    // Lift memory limit while reading already-serialized storeOps strings so scripts
+    // operating near heapBytes do not OOM during final store flush.
+    try { rt.setMemoryLimit(-1) } catch {}
     let opsRes
     try {
       opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
-    } catch {
-      return []
+    } catch (err) {
+      return { ops: [], error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      try { rt.setMemoryLimit(heapBytes) } catch {}
     }
     if (opsRes.error) {
+      let msg = 'Failed to collect store() operations from sandbox'
+      try {
+        const dumped = ctx.dump(opsRes.error)
+        if (dumped && typeof dumped === 'object' && dumped.message) msg = String(dumped.message)
+        else if (typeof dumped === 'string') msg = dumped
+      } catch {}
       opsRes.error.dispose()
-      return []
+      return { ops: [], error: msg }
     }
     try {
       const parsed = fromGuestHandle(opsRes.value)
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
+      return { ops: Array.isArray(parsed) ? parsed : [], error: null }
+    } catch (err) {
+      return { ops: [], error: err instanceof Error ? err.message : String(err) }
     } finally {
       opsRes.value.dispose()
     }
@@ -1765,7 +1778,7 @@ function runEvaluation(quickjs, frame, onDone) {
     }
     valH.dispose()
 
-    const storeOps = readStoreOps()
+    const { ops: storeOps, error: storeOpsError } = readStoreOps()
     if (storeOps.length > 0) {
       const { skeleton, slots, buffers } = liftStringSlots({
         hasReturn: returnValue !== undefined,
@@ -1778,6 +1791,7 @@ function runEvaluation(quickjs, frame, onDone) {
         slotTarget: 'payload',
         payload: skeleton,
       }
+      if (storeOpsError) header.storeOpsError = storeOpsError
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1789,11 +1803,13 @@ function runEvaluation(quickjs, frame, onDone) {
         slotTarget: 'returnValue',
         returnValue: skeleton,
       }
+      if (storeOpsError) header.storeOpsError = storeOpsError
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'done', hasReturn: false }
+      if (storeOpsError) header.storeOpsError = storeOpsError
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -1992,7 +2008,7 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const emitExitFn = ctx.newFunction('emitExit', () => {
     if (ended || exited) return ctx.undefined
-    const storeOps = readStoreOps()
+    const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
     clearAllTimers()
     if (storeOps.length > 0) {
@@ -2002,11 +2018,13 @@ function runEvaluation(quickjs, frame, onDone) {
         slotTarget: 'storeOps',
         storeOps: skeleton,
       }
+      if (storeOpsError) header.storeOpsError = storeOpsError
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'exit' }
+      if (storeOpsError) header.storeOpsError = storeOpsError
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }

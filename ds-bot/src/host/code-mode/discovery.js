@@ -226,16 +226,25 @@ export function describeToolCatalog(catalog, namesOrPaths) {
   const missing = []
 
   for (const selector of selectors) {
+    // Prefer exact tool name / dotPath matches before falling back to namespace expansion
+    // so a custom tool sharing a namespace identifier (e.g. "browser") is not conflated
+    // with the entire namespace.
     let found = false
     for (const entry of list) {
-      if (
-        entry.name === selector ||
-        entry.dotPath === selector ||
-        entry.namespace === selector ||
-        (selector === 'mcp' && entry.namespace.startsWith('mcp.'))
-      ) {
+      if (entry.name === selector || entry.dotPath === selector) {
         matched.set(entry.dotPath, entry)
         found = true
+      }
+    }
+    if (!found) {
+      for (const entry of list) {
+        if (
+          entry.namespace === selector ||
+          (selector === 'mcp' && entry.namespace.startsWith('mcp.'))
+        ) {
+          matched.set(entry.dotPath, entry)
+          found = true
+        }
       }
     }
     if (!found) missing.push(selector)
