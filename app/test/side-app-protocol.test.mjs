@@ -4,6 +4,7 @@
 // crosses, and a window that goes away leaves the panel to the team window again.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -285,6 +286,14 @@ test('the shared window theme sets the platform for Side App styles', async (t) 
   t.after(() => { delete globalThis.matchMedia })
   document.head.append = document.head.appendChild
   document.body.toggleAttribute = () => {}
+  // Desktop CI installs only app dependencies. Shared client modules must use the renderer’s React.
+  const react = import.meta.resolve('react')
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      return specifier === 'react' ? { url: react, shortCircuit: true } : nextResolve(specifier, context)
+    },
+  })
+  t.after(() => hooks.deregister())
   const { useTheme } = await import('../ui/src/window-appearance.js')
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   function Theme() {
