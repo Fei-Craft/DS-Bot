@@ -1992,6 +1992,40 @@ test('register rejects non-string, empty and control-character theme token value
   bridge.dispose()
 })
 
+test('overrideTokens rejects empty, whitespace-only and control-character theme token values before changing state', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('token-value')
+  const before = bridge.service.getTheme()
+  const cases = [
+    ['', 'must not be empty'],
+    ['   ', 'must not be empty'],
+    ['x\u0000y', 'must not contain control characters'],
+    ['x\u007fy', 'must not contain control characters'],
+  ]
+  for (const [value, message] of cases) {
+    for (const side of ['light', 'dark']) {
+      const pair = side === 'light' ? { light: value, dark: '#000' } : { light: '#fff', dark: value }
+      assert.throws(
+        () => scope.overrideTokens('bad-override', { '--dsw-bad-value': pair }),
+        (error) => error?.name === 'TypeError' && error.message.includes(message),
+      )
+    }
+  }
+  assert.equal(bridge.service.getTheme(), before, 'a rejected override leaves the theme snapshot untouched')
+  const dispose = scope.overrideTokens('good-override', { '--dsw-good-value': { light: 'rgb(1, 2, 3)', dark: 'var(--dsw-good)' } })
+  const after = bridge.service.getTheme()
+  assert.notEqual(after, before)
+  assert.equal(after.active.tokens['--dsw-good-value'], 'rgb(1, 2, 3)', 'CSS values with spaces stay allowed')
+  assert.throws(
+    () => scope.overrideTokens('good-override', { '--dsw-good-value': { light: '', dark: '#000' } }),
+    (error) => error?.name === 'TypeError' && error.message.includes('must not be empty'),
+  )
+  assert.equal(bridge.service.getTheme(), after, 'a rejected replacement keeps the previous override')
+  dispose()
+  bridge.dispose()
+})
+
 test('createDshBotCall classifies HTTP, invalid JSON, malformed envelope and gateway failures by delivery phase', async () => {
   const { mod } = loadBundleModule()
   const expectReject = async (response, check) => {

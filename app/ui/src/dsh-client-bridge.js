@@ -514,6 +514,8 @@ function validateOverrideTokens(sourceId, tokens) {
     if (!value || typeof value !== 'object' || typeof value.light !== 'string' || typeof value.dark !== 'string') {
       throw new TypeError(`theme override "${name}" from "${sourceId}" must map to a { light, dark } pair of strings — one value per color scheme`)
     }
+    validateThemeTokenValue(name, value.light, `theme override from "${sourceId}"`)
+    validateThemeTokenValue(name, value.dark, `theme override from "${sourceId}"`)
     validated[name] = { light: value.light, dark: value.dark }
   }
   return validated
