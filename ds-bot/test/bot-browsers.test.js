@@ -594,6 +594,75 @@ test('browserOpenUrl failure cleans up orphan tab, restores active page, keeps u
   void doc
 })
 
+test('Stop, Close and a replacement URL cancel an opted-in browser open without reporting a failure', async () => {
+  for (const cancel of ['stop', 'close', 'navigate']) {
+    const url = 'https://example.com/'
+    const replacement = 'https://example.org/'
+    let receive
+    let tabId
+    let abort
+    let nativeStop = false
+    const bridge = {
+      views: {
+        subscribe(listener) { receive = listener; return () => {} },
+        async sync() { return [{ tabId, url: 'about:blank', live: true, loading: false }] },
+        async create(_botId, id) { tabId = id; return id },
+        async place() {},
+        async navigate(_botId, _id, target, downloadFallback) {
+          if (target === replacement) { abort(); return true }
+          assert.equal(downloadFallback, true)
+          receive({ type: 'changed', botId: 'a', tabId, url, live: true, loading: true })
+          return new Promise((_, reject) => { abort = () => reject(new Error('ERR_ABORTED')) })
+        },
+        async command(_botId, _id, name) {
+          assert.equal(name, 'stop')
+          nativeStop = true
+          receive({ type: 'changed', botId: 'a', tabId, url, live: true, loading: false })
+          abort()
+        },
+        async close() { abort() },
+        async read() {},
+      },
+    }
+    const bot = { id: 'a' }
+    const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
+    const ui = createSource({ details: 'a', view: 'browser' })
+    const ctl = createBrowserController({
+      bridge,
+      store: { roster, ui },
+      resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
+      call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
+    })
+    const stop = ctl.start()
+    try {
+      const opening = ctl.actions.browserOpenUrlResult('a', url, true)
+      await tick()
+      assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+      if (cancel === 'stop') {
+        ctl.actions.browserCommand(tabId, 'stop')
+        assert.equal(nativeStop, true)
+      } else if (cancel === 'close') {
+        await ctl.actions.browserCloseTab('a', tabId)
+        ui.set({ view: 'details' })
+      } else {
+        assert.equal(await ctl.actions.browserNavigate(tabId, replacement), true)
+      }
+      assert.deepEqual(await opening, { ok: true })
+      const page = ctl.browsers.pages.getSnapshot()[tabId]
+      if (cancel === 'close') {
+        assert.equal(page, undefined)
+        assert.equal(ui.getSnapshot().view, 'details')
+      } else {
+        assert.equal(page.error, null)
+        assert.equal(page.url, cancel === 'stop' ? url : replacement)
+        assert.deepEqual(ctl.browsers.tabs.getSnapshot().a.ids, [tabId])
+      }
+    } finally {
+      stop()
+    }
+  }
+})
+
 test('serveBrowserReads answers a resend from the cache when the first submit failed', async () => {
   const desktop = fakeDesktop()
   const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })

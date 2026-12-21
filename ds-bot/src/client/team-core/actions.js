@@ -1287,6 +1287,7 @@ export function createBrowserController({
     let navError
     try {
       opened = await browsers.navigate(tabId, resolved, downloadFallback)
+      if (opened === 'navigation-canceled') return { ok: true }
       if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error)

@@ -25,6 +25,7 @@ const entryCode = `
   export { h, createRoot, flushSync, MarkdownText }
   export { interceptChatLinkClick, onClassicPreviewClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge } from './ui/src/sidebar-links.js'
   export { CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening } from '../ds-bot/src/client/chat-link-pref.js'
+  export { indexRoster } from '../ds-bot/src/client/sources.js'
   export function ChatFlow({ botId, actions, origin, preference, children }) {
     return h('div', {
       className: 'dsb-flow',
@@ -57,6 +58,7 @@ const {
   h, createRoot, flushSync, MarkdownText, ChatFlow,
   interceptChatLinkClick, onClassicPreviewClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge,
   CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening,
+  indexRoster,
 } = mod
 
 const ORIGIN = 'http://127.0.0.1:4123'
@@ -328,6 +330,7 @@ test('unsafe URLs are never routed to the sidebar or its external fallback', asy
   assert.equal(sidebarLinkUrl('http://localhost:5173/demo', ORIGIN), 'http://localhost:5173/demo')
   assert.equal(sidebarLinkUrl('https://example.com/\u0001', ORIGIN), null)
   assert.equal(sidebarLinkUrl('https://example.com/'), null)
+  assert.equal(sidebarLinkUrl('https://example.com/', ORIGIN), 'https://example.com/')
 
   const { actions, calls } = actionsWith()
   for (const href of ['http://user:pass@example.com/x', 'http://169.254.169.254/', 'http://127.0.0.1:4123/']) {
@@ -376,6 +379,13 @@ test('sidebar link context requires a visible Bot chat, browser bridge and open 
     actions: { browserOpenUrlResult() {} },
   }
   assert.equal(resolveSidebarLinkBotId(base), 'b1')
+  const rolledRoster = indexRoster({
+    browser: true,
+    bots: [{ id: 'b1', sessionId: 's-b1' }],
+    rooms: [{ id: 'r1', sessionId: 's-r1' }],
+  })
+  assert.equal(resolveSidebarLinkBotId({ ...base, roster: rolledRoster, shown: 's-b1' }), 'b1')
+  assert.equal(resolveSidebarLinkBotId({ ...base, roster: rolledRoster, shown: 's-r1' }), null)
   assert.equal(resolveSidebarLinkBotId({ ...base, surface: { mode: 'agent' } }), null, 'Classic mode has no sidebar context')
   assert.equal(resolveSidebarLinkBotId({ ...base, shown: 'r1' }), null, 'group chats have no sidebar context')
   assert.equal(resolveSidebarLinkBotId({ ...base, shown: 'missing' }), null)

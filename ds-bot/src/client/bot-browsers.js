@@ -503,6 +503,8 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   async function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId]
     if (state === undefined || !state.ids.includes(tabId)) return
+    const entry = views.get(tabId)
+    if (entry?.appView) entry.navSeq = (entry.navSeq ?? 0) + 1
     await opening.get(tabId)?.catch(() => {})
     if (shown === tabId) await show(null)
     if (views.get(tabId)?.appView) {
@@ -603,21 +605,25 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     // so main-process refusals (e.g. app-host guard) surface an error and return
     // false instead of claiming success and leaving the tab stuck loading.
     if (entry.appView) {
+      const isCurrent = () => views.get(tabId) === entry && entry.navSeq === seq
+      const canceled = () => downloadFallback && !isCurrent()
       const nav = Promise.resolve()
         .then(() => entry.element.loadURL(url, downloadFallback))
         .then((result) => {
+          if (canceled()) return 'navigation-canceled'
           if (result === 'download-canceled') return result
           if (result === false) {
-            if (views.get(tabId) === entry && entry.navSeq === seq) {
+            if (isCurrent()) {
               publish(tabId, { loading: false, error: 'Could not open that page.' })
             }
             return false
           }
           return true
         }, (error) => {
+          if (canceled()) return 'navigation-canceled'
           if (!downloadFallback && isAbortedNavError(error)) return true
           const message = error instanceof Error && error.message ? error.message : String(error || 'Could not open that page.')
-          if (views.get(tabId) === entry && entry.navSeq === seq) {
+          if (isCurrent()) {
             publish(tabId, { loading: false, error: message })
           }
           return false
@@ -685,6 +691,11 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     navigate,
     command(tabId, name) {
       const entry = views.get(tabId)
+      if (name === 'stop' && entry?.appView && pages.getSnapshot()[tabId]?.live) {
+        entry.navSeq = (entry.navSeq ?? 0) + 1
+        entry.element.stop()
+        return
+      }
       if (!entry?.ready) return
       if (name === 'back' && entry.element.canGoBack()) entry.element.goBack()
       else if (name === 'forward' && entry.element.canGoForward()) entry.element.goForward()
