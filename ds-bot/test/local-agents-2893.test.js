@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { cmdkeyHasTarget, cmdkeyHasTargetSuffix, probeSignIn } from '../src/host/local-agents/discover.js'
-import { ENGINES } from '../src/host/local-agents/engines.js'
+import { ENGINES, signedInFor } from '../src/host/local-agents/engines.js'
 
 // `cmdkey /list` output as Windows prints it: one indented block per credential.
 const listing = (...targets) => `\nCurrently stored credentials:\n\n${targets
@@ -40,6 +40,11 @@ test('GitHub Copilot reports signed in from its Windows Credential Manager entry
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const engine = ENGINES['local-copilot-cli']
   assert.notEqual(engine.signedIn, undefined, 'copilot-cli must declare a signedIn probe')
+  // The probe itself is inconclusive off Windows; the engine must then expose no
+  // check at all so the page keeps saying "Sign-in unknown" instead of signed out.
+  assert.equal(signedInFor(engine, engine.command, { platform: 'win32' }), engine.signedIn)
+  assert.equal(signedInFor(engine, engine.command, { platform: 'linux' }), undefined, 'linux has no usable probe')
+  assert.equal(signedInFor(engine, engine.command, { platform: 'darwin' }), undefined, 'darwin has no usable probe')
 
   const fromStdout = (output, code = 0) => t.mock.fn((_file, _args, options) => spawn(
     process.execPath,

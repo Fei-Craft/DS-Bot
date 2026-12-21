@@ -287,7 +287,31 @@ export function signInFor(spec, path, { platform = process.platform } = {}) {
   return base
 }
 
-export const signedInFor = (spec, path, { platform = process.platform } = {}) => spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
+// A probe that reads only an OS credential store cannot answer on another OS:
+// `winCred` exists on win32 and `macKeychain` on darwin. When none of the
+// checks left for this platform can run, the CLI's sign-in state is unknown
+// (#2648), not signed out — callers tell the two apart by `undefined` here.
+function probeAppliesOn(check, platform) {
+  if (check === undefined || check === null) return false
+  if (check.macKeychain !== undefined) return platform === 'darwin'
+  if (check.winCred !== undefined) return platform === 'win32'
+  return check.grokAuth === true || check.kimiAuth === true || check.openCodeAuth === true
+    || typeof check.antigravityProfileDir === 'string'
+    || check.file !== undefined || check.appDataFile !== undefined || check.platformFile !== undefined
+    || check.args !== undefined
+}
+
+const checkRunsOn = (check, platform) => {
+  for (let current = check; current !== undefined; current = current.fallback) {
+    if (probeAppliesOn(current, platform)) return true
+  }
+  return false
+}
+
+export const signedInFor = (spec, path, { platform = process.platform } = {}) => {
+  const check = spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
+  return checkRunsOn(check, platform) ? check : undefined
+}
 
 export const CUSTOM_PREFIX = `${ROUTE_PREFIX}acp-`
 
