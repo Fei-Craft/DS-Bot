@@ -385,13 +385,22 @@ test('a later Feishu turn cannot adopt a Web question or send it to another pair
   s.emitEvent('a', 'turn/start', { turn: 0 })
   s.emitEvent('a', 'user/message', { source: { kind: 'web' } })
   await s.ask('a', 'Desktop only')
-  assert.equal((await s.questions()).a?.question, 'Desktop only')
+  const desktop = s.rt.state.questions.a
+  assert.equal(desktop.question, 'Desktop only')
+  assert.equal(desktop.imOrigin, null, 'the Web turn records an explicit absence of IM delivery')
   s.emitEvent('a', 'turn/end', { turn: 0, reason: { kind: 'completed' } })
   s.imTurn()
   await s.rt.save()
   await s.flush()
   assert.deepEqual(s.fake.sent, [])
-  assert.equal((await s.questions()).a, undefined, 'the new message has dismissed the old question')
+  // The lifetime of Web cards is independent of delivery to a paired chat.
+  assert.equal(desktop.imOrigin, null, 'the later turn cannot adopt the Web card')
+  await s.ask('a', 'From the paired chat')
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.equal(s.fake.sent[0].chat.key, 'dm-u2')
+  assert.match(s.fake.sent[0].text, /From the paired chat/)
+  assert.doesNotMatch(s.fake.sent[0].text, /Desktop only/)
 })
 
 test('unpairing while a private question waits behind another send cancels its delivery (#4337)', async t => {
