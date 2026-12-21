@@ -66,6 +66,7 @@ function analyzeSource(code, repoRelPath) {
   const explicitExports = new Set() // exportedName explicitly exported by this module
   const directExports = new Set() // exportedName backed by a local declaration
 
+  // Pass 1: collect all import bindings and local declarations regardless of statement order.
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration') {
       const target = resolveImportPath(repoRelPath, node.source.value)
@@ -88,7 +89,20 @@ function analyzeSource(code, repoRelPath) {
       || node.type === 'VariableDeclaration'
     ) {
       collectDeclarationNames(node, localDecls)
-    } else if (node.type === 'ExportAllDeclaration') {
+    } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+      const names = new Set()
+      collectDeclarationNames(node.declaration, names)
+      for (const name of names) {
+        localDecls.add(name)
+        explicitExports.add(name)
+        directExports.add(name)
+      }
+    }
+  }
+
+  // Pass 2: resolve export declarations now that all imports and local bindings are known.
+  for (const node of ast.body) {
+    if (node.type === 'ExportAllDeclaration') {
       const target = resolveImportPath(repoRelPath, node.source.value)
       if (node.exported) {
         explicitExports.add(node.exported.name)
@@ -103,15 +117,7 @@ function analyzeSource(code, repoRelPath) {
           explicitExports.add(spec.exported.name)
           addReexport(reexports, spec.exported.name, { source: target, imported: spec.local.name })
         }
-      } else if (node.declaration) {
-        const names = new Set()
-        collectDeclarationNames(node.declaration, names)
-        for (const name of names) {
-          localDecls.add(name)
-          explicitExports.add(name)
-          directExports.add(name)
-        }
-      } else {
+      } else if (!node.declaration) {
         for (const spec of node.specifiers) {
           explicitExports.add(spec.exported.name)
           const binding = localImportBindings.get(spec.local.name)
@@ -133,12 +139,13 @@ function analyzeModule(repoRelPath) {
   return analyzeSource(readFileSync(absPath, 'utf8'), repoRelPath)
 }
 
-function getModuleExports(repoRelPath, stack = new Set(), cache = new Map()) {
-  if (cache.has(repoRelPath)) return cache.get(repoRelPath)
-  if (stack.has(repoRelPath)) return new Set()
+function resolveModuleExports(repoRelPath, stack, cache, analyze) {
+  if (cache.has(repoRelPath)) return { exported: cache.get(repoRelPath), truncated: false }
+  if (stack.has(repoRelPath)) return { exported: new Set(), truncated: true }
   stack.add(repoRelPath)
-  const info = analyzeModule(repoRelPath)
+  const info = analyze(repoRelPath)
   const exported = new Set(info.directExports)
+  let truncated = false
   for (const [exportedName, entries] of info.reexports) {
     if (entries.length !== 1) continue
     const { source, imported } = entries[0]
@@ -146,18 +153,24 @@ function getModuleExports(repoRelPath, stack = new Set(), cache = new Map()) {
       exported.add(exportedName)
       continue
     }
-    const sourceExports = getModuleExports(source, stack, cache)
-    if (sourceExports.has(imported)) exported.add(exportedName)
+    const child = resolveModuleExports(source, stack, cache, analyze)
+    if (child.truncated) truncated = true
+    if (child.exported.has(imported)) exported.add(exportedName)
   }
   for (const target of info.exportAll) {
-    const targetExports = getModuleExports(target, stack, cache)
-    for (const name of targetExports) {
+    const child = resolveModuleExports(target, stack, cache, analyze)
+    if (child.truncated) truncated = true
+    for (const name of child.exported) {
       if (name !== 'default' && !info.explicitExports.has(name)) exported.add(name)
     }
   }
   stack.delete(repoRelPath)
-  cache.set(repoRelPath, exported)
-  return exported
+  if (!truncated) cache.set(repoRelPath, exported)
+  return { exported, truncated }
+}
+
+function getModuleExports(repoRelPath, stack = new Set(), cache = new Map(), analyze = analyzeModule) {
+  return resolveModuleExports(repoRelPath, stack, cache, analyze).exported
 }
 
 function reexportsFrom(info, symbol, targetModel, modelExports) {
@@ -382,6 +395,27 @@ test('drift guard AST analyzer recognizes export *, import-then-export, mismatch
     rel,
   )
   assert.equal(reexportsFrom(importThenExport, 'helper', model, modelExports), true)
+
+  // Export before import must still be recognized as a re-export (declaration-order independent).
+  const exportBeforeImport = analyzeSource(
+    "export { h as helper }\nimport { helper as h } from '../../../../ds-bot/src/client/sample-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(exportBeforeImport, 'helper', model, modelExports), true)
+  assert.equal(exportBeforeImport.directExports.has('helper'), false)
+
+  // Cyclic `export *` must not poison the shared cache with truncated export sets.
+  const virtualModules = new Map([
+    ['virtual/a.js', "export const a = 1\nexport * from './b.js'\n"],
+    ['virtual/b.js', "export const b = 2\nexport * from './a.js'\n"],
+  ])
+  const analyzeVirtual = p => analyzeSource(virtualModules.get(p), p)
+  const sharedCache = new Map()
+  const aExports = getModuleExports('virtual/a.js', new Set(), sharedCache, analyzeVirtual)
+  assert.deepEqual([...aExports].sort(), ['a', 'b'])
+  assert.equal(sharedCache.has('virtual/b.js'), false)
+  const bExports = getModuleExports('virtual/b.js', new Set(), sharedCache, analyzeVirtual)
+  assert.deepEqual([...bExports].sort(), ['a', 'b'])
 
   // Mismatched alias (exporting a different symbol under the expected name) must be rejected.
   const wrongDirectAlias = analyzeSource(
