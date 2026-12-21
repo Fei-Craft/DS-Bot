@@ -144,7 +144,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   let lastClean = ''
   let emittedText = ''
 
-  const extractComplete = (clean) => {
+  const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
     const ready = []
     const paragraphs = clean.split(/\n\s*\n/)
     for (let p = 0; p < paragraphs.length; p += 1) {
@@ -161,8 +161,8 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         if (isLastPiece && !endsSentence && !overLimit) continue
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue
         // Also hold a single trailing '.' when the stream might still be typing a
-        // decimal or version (e.g. "v0." before "4") unless followed by whitespace.
-        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !/\s$/.test(sentences[s])) continue
+        // decimal or version (e.g. "v0." before "4") unless trailing whitespace arrived.
+        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !hasTrailingSpace) continue
         const chunks = splitSpeech(piece, limit)
         // When an unpunctuated tail crosses `limit`, emit only the already-full
         // leading chunk(s) and keep the unfinished trailing chunk buffered so
@@ -184,7 +184,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const clean = plainSpeakableText(rawBuffer)
       lastClean = clean
       if (!clean) return []
-      const all = extractComplete(clean)
+      const all = extractComplete(clean, { hasTrailingSpace: /\s$/.test(rawBuffer) })
       if (all.length <= emittedCount) return []
       const fresh = all.slice(emittedCount)
       emittedCount = all.length

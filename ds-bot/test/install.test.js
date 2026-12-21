@@ -285,6 +285,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: im',
     'on agent/inbox/inserted',
     'effect ds-bot: external API gateway',
+    'effect ds-bot: live realtime',
     'effect ds-bot: phone link',
     'on agent/inbox/discarded',
     'on agent/disposed',

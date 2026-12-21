@@ -52191,7 +52191,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   let rawBuffer = "";
   let lastClean = "";
   let emittedText = "";
-  const extractComplete = (clean) => {
+  const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
     const ready = [];
     const paragraphs = clean.split(/\n\s*\n/);
     for (let p = 0; p < paragraphs.length; p += 1) {
@@ -52205,7 +52205,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         const overLimit = billedLength(piece) >= limit;
         if (isLastPiece && !endsSentence && !overLimit) continue;
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue;
-        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !/\s$/.test(sentences[s])) continue;
+        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !hasTrailingSpace) continue;
         const chunks = splitSpeech(piece, limit);
         const emitChunks = isLastPiece && !endsSentence && overLimit ? chunks.slice(0, -1) : chunks;
         for (const chunk of emitChunks) {
@@ -52221,7 +52221,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const clean = plainSpeakableText(rawBuffer);
       lastClean = clean;
       if (!clean) return [];
-      const all = extractComplete(clean);
+      const all = extractComplete(clean, { hasTrailingSpace: /\s$/.test(rawBuffer) });
       if (all.length <= emittedCount) return [];
       const fresh = all.slice(emittedCount);
       emittedCount = all.length;
@@ -116336,7 +116336,7 @@ async function openLiveAudioCapture({ preRollMs = 300, maxUtteranceSeconds = 120
     silentGain.gain.value = 0;
     silentGain.connect(audio.destination);
     let workletMounted = false;
-    const isDesktop = typeof globalThis !== "undefined" && Boolean(globalThis.dsBotApp);
+    const isDesktop = typeof globalThis !== "undefined" && Boolean(globalThis.dsBotApp ?? globalThis.dshDesktop);
     if (!isDesktop && audio.audioWorklet && typeof URL.createObjectURL === "function" && typeof Blob === "function") {
       try {
         workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: "application/javascript" }));
@@ -116662,14 +116662,16 @@ function createCascadeLiveSession({
     const prev = speechQueue;
     speechQueue = null;
     prev?.stop();
-    if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
+    if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText) || activeAttemptId !== null)) {
       replySilenced = true;
-      const covered = plainSpeakableText(lastStreamRaw);
+      const covered = plainSpeakableText(lastStreamRaw) || streamedCoverText;
       if (activeAttemptId !== null) {
         silencedAttemptId = activeAttemptId;
         retireAttempt(activeAttemptId, covered);
       }
       if (covered) silencedCoverText = covered;
+      streamedCoverText = "";
+      streamedCoverSeq = null;
     }
     if (silenceCurrent && activeMessageSeq !== null) {
       silencedMessageSeq = activeMessageSeq;

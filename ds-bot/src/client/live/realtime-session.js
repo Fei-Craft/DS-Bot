@@ -371,6 +371,9 @@ export function createRealtimeLiveSession({
     if (muted || suspendedByReadAloud) capture.setMuted(true)
     startLevelMeter()
 
+    // Per `@google/genai` (dist/node/index.cjs): ephemeral `auth_tokens/...` tokens MUST
+    // connect to `BidiGenerateContentConstrained` using `access_token=<token>` (whereas
+    // `key=` is only for permanent API keys on `BidiGenerateContent`).
     const url = `${tokenInfo.wsUrl || GEMINI_LIVE_WS}?access_token=${encodeURIComponent(tokenInfo.token)}`
     const socket = new WebSocket(url)
     ws = socket

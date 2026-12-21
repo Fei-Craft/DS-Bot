@@ -345,7 +345,7 @@ async function readBoundedJson(response, maxBytes = MAX_RESPONSE_BYTES) {
 export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
   const { ctx } = rt
   const lifetime = new AbortController()
-  ctx?.effect?.(() => () => lifetime.abort(), 'live-realtime:fetch')
+  ctx?.effect?.(() => () => lifetime.abort(), 'ds-bot: live realtime')
 
   return {
     'live-realtime-status': {

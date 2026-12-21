@@ -1649,6 +1649,12 @@ test('createSentenceSplitter delta mode (cumulative:false) preserves spaces and 
   assert.deepEqual(s.push('Next ', { cumulative: false }), [])
   assert.deepEqual(s.push('line.', { cumulative: false }), [])
   assert.deepEqual(s.flush(), ['Next line.'])
+
+  // Single trailing period emits immediately once trailing whitespace arrives (while holding bare "v0.").
+  const s2 = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(s2.push('Version v0.', { cumulative: true }), [])
+  assert.deepEqual(s2.push('Version v0.4 is ready.', { cumulative: true }), [])
+  assert.deepEqual(s2.push('Version v0.4 is ready. ', { cumulative: true }), ['Version v0.4 is ready.'])
 })
 
 test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilences, and getInitialMuted preserves user mute', async () => {
@@ -1984,6 +1990,19 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     assert.equal(spoken.at(-1), 'I fixed the bug cleanly.')
     FakeAudio.all.at(-1).end()
     await tick()
+
+    // 2d. Post-stream-end pre-message interrupt MUST silence any trailing suffix or second block.
+    const beforePostEnd = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'post-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'post-1', text: 'Post stream sentence one.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'post-1', phase: 'end' })
+    await tick()
+    assert.equal(spoken.length, beforePostEnd + 1)
+    session.interrupt()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 93, block: 0, text: 'Post stream sentence one. Extra suffix.' } })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 93, block: 1, text: 'Second block.' } })
+    await tick()
+    assert.equal(spoken.length, beforePostEnd + 1)
 
     // 3. Aborted speechQueue's finish() callback MUST NOT clobber newer 'thinking' phase after submitSpoken!
     const phasesAfterAbort = []

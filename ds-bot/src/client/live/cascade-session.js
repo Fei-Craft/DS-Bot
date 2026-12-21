@@ -100,14 +100,16 @@ export function createCascadeLiveSession({
     const prev = speechQueue
     speechQueue = null
     prev?.stop()
-    if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
+    if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText) || activeAttemptId !== null)) {
       replySilenced = true
-      const covered = plainSpeakableText(lastStreamRaw)
+      const covered = plainSpeakableText(lastStreamRaw) || streamedCoverText
       if (activeAttemptId !== null) {
         silencedAttemptId = activeAttemptId
         retireAttempt(activeAttemptId, covered)
       }
       if (covered) silencedCoverText = covered
+      streamedCoverText = ''
+      streamedCoverSeq = null
     }
     if (silenceCurrent && activeMessageSeq !== null) {
       silencedMessageSeq = activeMessageSeq
