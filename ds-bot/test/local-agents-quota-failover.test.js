@@ -2106,3 +2106,232 @@ test('queued post-switch input recycles the now-idle CLI onto the new model when
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('queued explicit-to-default switch replays full history on fresh default CLI, exhausted queued target leaves old model healthy, and same-model queued profile switch recycles route', async () => {
+  // 1. Explicit-to-default queued switch replays full conversation history (Orchid + follow-up)
+  //    on a fresh default CLI thread instead of sending only a delta.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-queued-default-replay-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let activeOldSession
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model ?? 'default'
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'gemini-4-neon') {
+            activeOldSession = session
+            session.push({ type: 'text', text: 'noted orchid' })
+            session.push({ type: 'done' })
+            return
+          }
+          session.push({ type: 'text', text: `default-saw-orchid` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'queued-default-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'Project is called Orchid' }] }],
+      }))
+      const busyLive = adapter.live.get('queued-default-sess')
+      busyLive.state = 'running'
+      activeOldSession.push({ type: 'text', text: 'still working' })
+      activeOldSession.push({ type: 'done' })
+
+      const t2 = await collectStream(adapter.stream({
+        sessionId: 'queued-default-sess',
+        provider: 'local-antigravity',
+        model: 'default',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Project is called Orchid' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'What is the project name?' }] },
+        ],
+      }))
+      assert.match(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), /default-saw-orchid/)
+      const defaultPrompt = promptsByModel.find(p => p.model === 'default')
+      assert.ok(defaultPrompt, 'fresh default CLI must be prompted')
+      assert.match(defaultPrompt.text, /Orchid/, 'fresh default CLI must replay earlier history, not only the queued delta')
+      assert.match(defaultPrompt.text, /What is the project name\?/)
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // 2. Queued target model becomes exhausted while old model turn is finishing: must fail
+  //    with LOCAL_AGENT_QUOTA WITHOUT marking the healthy old model as cooling down.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-queued-target-exhausted-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let activeOldSession
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+        activeOldSession = session
+        session.push({ type: 'text', text: 'turn-1-ok' })
+        session.push({ type: 'done' })
+      }),
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'queued-exhausted-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      const busyLive = adapter.live.get('queued-exhausted-sess')
+      busyLive.state = 'running'
+
+      // Start queued stream for claude-opus-4-6-thinking while it is still healthy, then
+      // exhaust claude-opus-4-6-thinking before the running gemini-4-neon turn emits done.
+      const streamPromise = collectStream(adapter.stream({
+        sessionId: 'queued-exhausted-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'second' }] },
+        ],
+      }))
+      await new Promise(resolve => setImmediate(resolve))
+      pool.markExhausted('local-antigravity', {
+        model: 'claude-opus-4-6-thinking',
+        error: { message: '⚠ Individual quota reached. Resets in 30m.' },
+      })
+      activeOldSession.push({ type: 'text', text: 'old-ok' })
+      activeOldSession.push({ type: 'done' })
+
+      await assert.rejects(streamPromise, err => err?.code === 'LOCAL_AGENT_QUOTA')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), false, 'healthy old model must NOT be falsely cooled down')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true)
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // 3. Queued account/profile switch keeping the SAME model name ('default') while acct1
+  //    is busy recycles onto acct2 once acct1 completes.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-queued-same-model-profile-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
+    const routes = ['local-antigravity', 'local-antigravity@agy2']
+    const records = new Map()
+    let activePrimarySession
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => profiles,
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+        if (route === 'local-antigravity') activePrimarySession = session
+        session.push({ type: 'text', text: `ran-on-${route}` })
+        session.push({ type: 'done' })
+      }),
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: routes,
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'queued-profile-sess',
+        provider: 'local-antigravity',
+        model: 'default',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      const busyLive = adapter.live.get('queued-profile-sess')
+      busyLive.state = 'running'
+      activePrimarySession.push({ type: 'text', text: 'primary-finished' })
+      activePrimarySession.push({ type: 'done' })
+
+      pool.clearSessionFailover('queued-profile-sess')
+      const t2 = await collectStream(adapter.stream({
+        sessionId: 'queued-profile-sess',
+        provider: 'local-antigravity@agy2',
+        model: 'default',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'switch to agy2' }] },
+        ],
+      }))
+      assert.match(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), /ran-on-local-antigravity@agy2/)
+      assert.equal(adapter.live.get('queued-profile-sess')?.route, 'local-antigravity@agy2')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
