@@ -2293,6 +2293,7 @@ export const ZH = {
   'Deleted {count}h ago': '{count} 小时前删除',
   'Deleted {count}d ago': '{count} 天前删除',
   '1 day left': '剩余 1 天',
+  'Expiring soon': '即将过期',
   '{count} days left': '剩余 {count} 天',
   'Folder stays closed until restored': '恢复前文件夹保持封闭',
   'Instructions, memory, and chats saved': '已保留指令、记忆与对话记录',

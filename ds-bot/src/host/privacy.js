@@ -4753,8 +4753,9 @@ export function install(rt) {
 
   const isPrivate = id => rt.botOf(id)?.private === true
   const privateBots = () => Object.values(state.bots).filter(bot => bot.private === true)
+  const deletedPrivateBots = () => (state.deletedBots ?? []).filter(bot => bot.private === true)
   // Deleting a private Bot does not make the files and memory it leaves behind public.
-  const protectedBots = () => [...new Map([...(state.privateArchives ?? []), ...privateBots()].map(bot => [bot.id, bot])).values()]
+  const protectedBots = () => [...new Map([...deletedPrivateBots(), ...(state.privateArchives ?? []), ...privateBots()].map(bot => [bot.id, bot])).values()]
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
   const coordSessionsOf = (botId) => {
     const db = existingCoordDb()
@@ -7242,6 +7243,9 @@ export function install(rt) {
   // Deleting a private Bot keeps its places closed (see roster.js deleteBot); only the
   // user opens them again, one Bot at a time. The files stay where they are.
   async function releaseArchive(id) {
+    if ((state.deletedBots ?? []).some(entry => entry.id === id)) {
+      throw new Error('This Bot is still in Recently deleted; restore it or delete it forever first')
+    }
     const kept = state.privateArchives ?? []
     if (!kept.some(entry => entry.id === id)) throw new Error('Nothing kept closed for this Bot')
     state.privateArchives = kept.filter(entry => entry.id !== id)

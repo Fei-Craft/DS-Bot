@@ -2217,6 +2217,7 @@ export const ES = {
   'Deleted {count}h ago': 'Eliminado hace {count} h',
   'Deleted {count}d ago': 'Eliminado hace {count} d',
   '1 day left': 'Queda 1 día',
+  'Expiring soon': 'Expira pronto',
   '{count} days left': 'Quedan {count} días',
   'Folder stays closed until restored': 'La carpeta permanece cerrada hasta restaurar',
   'Instructions, memory, and chats saved': 'Instrucciones, memoria y chats guardados',

@@ -21,7 +21,7 @@ export const BROWSER_ALLOWED = new Set([
   // Side questions
   'side-new', 'side-ask', 'side-cancel', 'side-close',
   // Bot and group management
-  'create-bot', 'update-bot', 'duplicate-bot', 'delete-bot', 'set-main',
+  'create-bot', 'update-bot', 'duplicate-bot', 'delete-bot', 'restore-bot', 'purge-deleted-bot', 'empty-deleted-bots', 'set-main',
   'create-room', 'update-room', 'delete-room',
   // Folders, workspace, schedules, and memory
   'folders', 'folder-list', 'folder-mkdir', 'team-workspace',

@@ -893,6 +893,9 @@ export function install(rt) {
       })
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+    if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
+      await rt.purgeExpiredDeletedBots?.().catch(error => rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error))
+    }
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
   }
 

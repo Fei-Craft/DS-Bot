@@ -2186,6 +2186,7 @@ export const FR = {
   "Deleted {count}h ago": "Supprimé il y a {count} h",
   "Deleted {count}d ago": "Supprimé il y a {count} j",
   "1 day left": "1 jour restant",
+  "Expiring soon": "Expire bientôt",
   "{count} days left": "{count} jours restants",
   "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
   "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",

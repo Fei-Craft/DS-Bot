@@ -1157,6 +1157,9 @@ test('the user lifts what a deleted private Bot left closed, one Bot at a time',
   await rt.updateBot(ledger.id, { private: true })
   await rt.deleteBot(P)
   await rt.deleteBot(ledger.id)
+  // Private Bots must be permanently deleted from the recycle bin before lifting protection.
+  await rt.purgeDeletedBot(P)
+  await rt.purgeDeletedBot(ledger.id)
 
   // The list names each place and keeps Session ids and the archive path on the host.
   const listed = (await call('state', {})).value.privateArchives
@@ -1201,6 +1204,10 @@ test('the archived memory of a Bot whose protection is lifted opens; another arc
   await rt.deleteBot(P)
   await rt.deleteBot(ledger.id)
   await rt.deleteBot(scratch.id)
+  // Legacy / non-recycle-bin privateArchives entries still have archived memory on disk;
+  // clear deletedBots so private-release can lift protection on these archive paths directly.
+  rt.state.deletedBots = []
+  await rt.save()
   const archives = Object.fromEntries(state().privateArchives.map(entry => [entry.id, entry.archivePath]))
   const memoryOf = id => ({ file_path: join(archives[id], 'MEMORY.md') })
   const archiveRoot = join(home, 'memory', 'archive')

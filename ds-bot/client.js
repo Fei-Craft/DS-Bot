@@ -2350,6 +2350,7 @@ var init_zh = __esm({
       "Deleted {count}h ago": "{count} 小时前删除",
       "Deleted {count}d ago": "{count} 天前删除",
       "1 day left": "剩余 1 天",
+      "Expiring soon": "即将过期",
       "{count} days left": "剩余 {count} 天",
       "Folder stays closed until restored": "恢复前文件夹保持封闭",
       "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
@@ -6532,6 +6533,7 @@ var init_ja = __esm({
       "Deleted {count}h ago": "{count}時間前に削除",
       "Deleted {count}d ago": "{count}日前に削除",
       "1 day left": "残り 1 日",
+      "Expiring soon": "まもなく期限切れ",
       "{count} days left": "残り {count} 日",
       "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
       "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
@@ -11271,6 +11273,7 @@ var init_ko = __esm({
       "Deleted {count}h ago": "{count}시간 전 삭제됨",
       "Deleted {count}d ago": "{count}일 전 삭제됨",
       "1 day left": "1일 남음",
+      "Expiring soon": "곧 만료됨",
       "{count} days left": "{count}일 남음",
       "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
       "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
@@ -16013,6 +16016,7 @@ var init_es = __esm({
       "Deleted {count}h ago": "Eliminado hace {count} h",
       "Deleted {count}d ago": "Eliminado hace {count} d",
       "1 day left": "Queda 1 día",
+      "Expiring soon": "Expira pronto",
       "{count} days left": "Quedan {count} días",
       "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
       "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
@@ -20713,6 +20717,7 @@ var init_fr = __esm({
       "Deleted {count}h ago": "Supprimé il y a {count} h",
       "Deleted {count}d ago": "Supprimé il y a {count} j",
       "1 day left": "1 jour restant",
+      "Expiring soon": "Expire bientôt",
       "{count} days left": "{count} jours restants",
       "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
       "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
@@ -25452,6 +25457,7 @@ var init_de = __esm({
       "Deleted {count}h ago": "Vor {count} Std. gelöscht",
       "Deleted {count}d ago": "Vor {count} Tagen gelöscht",
       "1 day left": "Noch 1 Tag",
+      "Expiring soon": "Läuft bald ab",
       "{count} days left": "Noch {count} Tage",
       "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
       "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
@@ -107247,7 +107253,8 @@ function deletedAgoText(deletedAt, now3) {
 }
 function daysLeftText(deletedAt, retentionDays, now3) {
   if (!Number.isFinite(deletedAt)) return t("{count} days left", { count: retentionDays });
-  const remainingMs = Math.max(0, deletedAt + retentionDays * RECYCLE_BIN_DAY_MS - now3);
+  const remainingMs = deletedAt + retentionDays * RECYCLE_BIN_DAY_MS - now3;
+  if (remainingMs <= 0) return t("Expiring soon");
   const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS);
   if (days <= 1) return t("1 day left");
   return t("{count} days left", { count: days });

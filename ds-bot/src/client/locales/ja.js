@@ -2186,6 +2186,7 @@ export const JA = {
   "Deleted {count}h ago": "{count}時間前に削除",
   "Deleted {count}d ago": "{count}日前に削除",
   "1 day left": "残り 1 日",
+  "Expiring soon": "まもなく期限切れ",
   "{count} days left": "残り {count} 日",
   "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
   "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",

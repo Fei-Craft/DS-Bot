@@ -408,7 +408,8 @@ function deletedAgoText(deletedAt, now) {
 
 function daysLeftText(deletedAt, retentionDays, now) {
   if (!Number.isFinite(deletedAt)) return t('{count} days left', { count: retentionDays })
-  const remainingMs = Math.max(0, (deletedAt + retentionDays * RECYCLE_BIN_DAY_MS) - now)
+  const remainingMs = (deletedAt + retentionDays * RECYCLE_BIN_DAY_MS) - now
+  if (remainingMs <= 0) return t('Expiring soon')
   const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS)
   if (days <= 1) return t('1 day left')
   return t('{count} days left', { count: days })

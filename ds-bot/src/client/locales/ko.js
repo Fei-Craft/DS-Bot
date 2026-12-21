@@ -2217,6 +2217,7 @@ export const KO = {
   'Deleted {count}h ago': '{count}시간 전 삭제됨',
   'Deleted {count}d ago': '{count}일 전 삭제됨',
   '1 day left': '1일 남음',
+  'Expiring soon': '곧 만료됨',
   '{count} days left': '{count}일 남음',
   'Folder stays closed until restored': '복원할 때까지 폴더가 비공개로 유지됩니다',
   'Instructions, memory, and chats saved': '지침, 메모리, 채팅 기록이 보관됨',
