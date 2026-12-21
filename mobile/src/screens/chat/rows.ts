@@ -73,8 +73,8 @@ export interface Outgoing {
   confirmedAfter?: number
 }
 
-// History omits the send requestId. After a lost acknowledgment an identical
-// unmarked message from another device can also look like the phone's echo.
+// Older hosts can omit the send requestId. An identical unmarked message
+// from another device can also look like the phone's echo.
 function sameMessage(item: ChatItem, sent: ChatItem): boolean {
   const files = item.fileRefs ?? []
   const sentFiles = sent.fileRefs ?? []
@@ -86,14 +86,19 @@ function sameMessage(item: ChatItem, sent: ChatItem): boolean {
 
 export function reconcileOutbox(pending: Outgoing[], items: ChatItem[], window: OutboxWindow, archived = false): Outgoing[] {
   const rows = userRows(items, window)
+  const byRequest = new Map(pending.map(entry => [entry.item.localId, entry]))
+  const identified = new Set(rows.map(({ item }) => item.requestId))
   const remaining = new Set(pending)
   const consumed: string[] = []
   for (const { item, key } of rows) {
     const seq = journalSeq(item, window.head)
     let match: Outgoing | undefined
-    for (const entry of remaining) {
+    if (item.requestId !== undefined) {
+      const entry = byRequest.get(item.requestId)
+      if (entry !== undefined && remaining.has(entry)) match = entry
+    } else for (const entry of remaining) {
       const from = entry.attempt
-      if (from === undefined || from.known.has(key) || !sameMessage(item, entry.item)) continue
+      if (from === undefined || from.known.has(key) || (entry.item.localId !== undefined && identified.has(entry.item.localId)) || !sameMessage(item, entry.item)) continue
       if (archived) {
         if (entry.confirmedAfter === undefined || window.read <= entry.confirmedAfter
           || from.part === undefined || window.part === undefined || window.part < from.part) continue
