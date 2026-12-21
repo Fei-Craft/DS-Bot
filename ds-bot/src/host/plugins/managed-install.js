@@ -184,17 +184,21 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     await mkdir(root, { recursive: true, mode: 0o700 })
     if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
     const dir = await mkdtemp(join(root, 'snapshot-'))
+    let record
     try {
-      const record = await stage({ sourcePath, sourceId, fingerprint, generation: (prior?.generation ?? 0) + 1 },
+      record = await stage({ sourcePath, sourceId, fingerprint, generation: (prior?.generation ?? 0) + 1 },
         dir, records, prior, signal)
-      if (prior) records[records.indexOf(prior)] = record
+      if (prior) {
+        record.pendingCleanup = { discard: prior.snapshot, discardBackup: true }
+        records[records.indexOf(prior)] = record
+      }
       else records.push(record)
       await commit(records, signal)
-      return record
     } catch (error) {
       await rm(dir, { recursive: true, force: true })
       throw error
     }
+    return prior ? storage.cleanup(records, record) : record
   }
 
   async function stage({ sourcePath, sourceId, fingerprint, generation }, dir, records, prior, signal) {

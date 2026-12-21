@@ -5,7 +5,14 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { createManagedGrants } from '../src/host/plugins/managed-grants.js'
+import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
+import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 import { fakeContext } from './fake-ctx.js'
+
+const skillGrant = (id, component, revision, generation) => ({
+  subject: { kind: 'bot', id }, component, revision, generation,
+  operation: 'skill.read', target: component, purpose: 'skill.read',
+})
 
 test('only a local review of the exact managed target grants operations to a single Bot', async t => {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-grants-'))
@@ -104,7 +111,7 @@ test('managed stdio review and revocation use canonical data under a linked home
 test('a revoke blocks during a grant write and retains the newly granted other Bot', async t => {
   const item = { key: 'key', type: 'skill' }
   const record = { sourceId: 'source', generation: 1, fingerprint: 'rev', components: [item],
-    grants: [{ component: 'key', subject: { kind: 'bot', id: 'reader' } }] }
+    grants: [skillGrant('reader', 'key', 'rev', 1)] }
   const entered = Promise.withResolvers()
   const release = Promise.withResolvers()
   const cleanup = Promise.withResolvers()
@@ -133,11 +140,11 @@ test('a revoke blocks during a grant write and retains the newly granted other B
 })
 
 test('failed persistence keeps the Bot blocked until the original denial is retried', async t => {
-  const record = { sourceId: 'source', generation: 1, components: [{ key: 'key' }],
-    grants: [{ component: 'key', subject: { kind: 'bot', id: 'reader' } }] }
+  const record = { sourceId: 'source', generation: 1, fingerprint: 'rev', components: [{ key: 'key' }],
+    grants: [skillGrant('reader', 'key', 'rev', 1)] }
   let fail = true
   const store = { list: async () => [record], async setGrants({ grants }) {
-    if (fail) throw new Error('disk full')
+    if (fail) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
     return { ...record, generation: 2, grants }
   } }
   const rt = { ctx: { effect: setup => t.after(setup()) }, readOnly() {}, botOf: id => ({ id }),
@@ -212,7 +219,7 @@ for (const action of ['revoke-managed', 'disable-managed']) {
   test(action + ' holds the denial through repeated lease loss and concurrent retries', async t => {
     const key = 'notes'
     const record = { sourceId: 'kit', generation: 2, fingerprint: 'v1', components: [{ key }],
-      grants: ['reader', 'other'].map(id => ({ subject: { kind: 'bot', id }, component: key, generation: 2 })) }
+      grants: ['reader', 'other'].map(id => skillGrant(id, key, 'v1', 2)) }
     const rt = { ctx: { effect: setup => t.after(setup()) }, readOnly() {}, botOf: id => ({ id }),
       teamWriteLease: () => ({}), assertTeamWriteLease() {} }
     const leases = new Set()
@@ -252,7 +259,7 @@ for (const action of ['revoke-managed', 'disable-managed']) {
 
 test('package disable supersedes a failed revoke without reopening either Bot or losing cleanup', async () => {
   const record = { sourceId: 'kit', generation: 2, fingerprint: 'rev', components: [{ key: 'notes' }],
-    grants: ['reader', 'other'].map(id => ({ component: 'notes', subject: { kind: 'bot', id } })) }
+    grants: ['reader', 'other'].map(id => skillGrant(id, 'notes', 'rev', 2)) }
   const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
   let attempts = 0
   const store = { list: async () => [record], async setGrants({ grants }) {
@@ -278,4 +285,139 @@ test('package disable supersedes a failed revoke without reopening either Bot or
   await retry
   assert.deepEqual(events.at(-1), [false, false])
   assert.equal(managed.pending('kit'), false)
+})
+
+test('a transient denial write retries only twice and remains blocked afterwards', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const record = { sourceId: 'kit', generation: 1, fingerprint: 'rev', components: [{ key: 'notes' }],
+    grants: [skillGrant('reader', 'notes', 'rev', 1)] }
+  const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  let attempts = 0
+  const store = { list: async () => [record], async setGrants() {
+    attempts++
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+  } }
+  const { endpoint, managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(dispose)
+  await managed.refresh()
+  await assert.rejects(endpoint('disable-managed', { sourceId: 'kit', expectedGeneration: 1 }), /has not been saved/)
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(1000)
+    await Promise.resolve()
+  }
+  assert.equal(attempts, 3)
+  assert.equal(managed.pending('kit'), true)
+  assert.equal(managed.enabled(record, 'notes', 'reader'), false)
+})
+
+test('read-only listing does not consume writable recovery', async () => {
+  let readOnly = true
+  const rt = { readOnly: () => readOnly ? 'locked' : undefined, teamWriteLease: () => ({}) }
+  const events = []
+  const factory = lease => ({
+    async list() { events.push('list'); return [] },
+    async resume() { assert.ok(lease); events.push('resume'); return [] },
+  })
+  const { managed } = createManagedGrants(rt, factory, { load() {}, evaluate() {} })
+  await managed.ready()
+  assert.equal(managed.ready(), undefined)
+  readOnly = false
+  await managed.ready()
+  assert.equal(managed.ready(), undefined)
+  await managed.refresh()
+  assert.deepEqual(events, ['list', 'resume', 'list'])
+})
+
+test('refresh rebases an unsaved denial and retains grants made by another writer', async () => {
+  const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  let disk = { sourceId: 'kit', generation: 1, fingerprint: 'rev', components: [{ key: 'notes' }],
+    grants: [skillGrant('reader', 'notes', 'rev', 1)] }
+  const writes = []
+  const store = { list: async () => [disk], async setGrants(input) {
+    writes.push(input)
+    if (writes.length === 1) throw Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+    assert.equal(input.expectedGeneration, disk.generation)
+    return (disk = { ...disk, generation: disk.generation + 1, grants: input.grants })
+  } }
+  const { endpoint, managed } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  await managed.refresh()
+  const body = { sourceId: 'kit', expectedGeneration: 1, component: 'notes', botId: 'reader' }
+  await assert.rejects(endpoint('revoke-managed', body), /has not been saved/)
+  disk = { ...disk, generation: 2, grants: ['reader', 'other'].map(id => skillGrant(id, 'notes', 'rev', 2)) }
+  assert.equal(managed.enabled(disk, 'notes', 'reader'), false)
+  await managed.refresh()
+  assert.deepEqual(writes[1], { sourceId: 'kit', expectedGeneration: 2, grants: [skillGrant('other', 'notes', 'rev', 3)] })
+  assert.equal(managed.pending('kit'), false)
+  assert.equal(managed.enabled(disk, 'notes', 'reader'), false)
+  assert.equal(managed.enabled(disk, 'notes', 'other'), true)
+})
+
+test('a failed lifecycle read gives waiting denials the same conservative record as the view', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-grant-read-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const rt = { home, readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  const record = { sourceId: 'kit', packageId: 'kit', snapshot: 'snapshot-unused', tombstones: [],
+    generation: 1, fingerprint: 'rev', components: [{ key: 'notes' }], grants: [skillGrant('reader', 'notes', 'rev', 1)] }
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let unreadable = false
+  const store = {
+    async list() { if (unreadable) throw new Error('read failed'); return [record] },
+    async change() { entered.resolve(); await gate.promise; throw new Error('change failed') },
+    async setGrants() { assert.fail('cannot write using the old generation') },
+  }
+  const { endpoint, managed } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  await managed.refresh()
+  const body = { sourceId: 'kit', expectedGeneration: 1 }
+  const { token } = await endpoint('preview-change-managed', { ...body, change: 'uninstall-managed' })
+  const uninstall = assert.rejects(endpoint('uninstall-managed', { ...body, token }), /change failed/)
+  await entered.promise
+  const waiting = assert.rejects(endpoint('disable-managed', body), /has not been saved/)
+  unreadable = true
+  gate.resolve()
+  await Promise.all([uninstall, waiting])
+  assert.equal(managed.records()[0].pendingCleanup, true)
+  assert.deepEqual(managed.records()[0].grants, [])
+  assert.equal(managed.pending('kit'), true)
+})
+
+test('corrupt snapshot stops denial retries but still permits a reviewed uninstall', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-grant-corrupt-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const path = join(home, 'source')
+  await mkdir(join(path, 'skills', 'notes'), { recursive: true })
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit', version: '1',
+  }))
+  await writeFile(join(path, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nRead')
+  const root = join(home, 'managed-plugins')
+  const store = createManagedInstallStore({ root, assertWritable() {} })
+  const first = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
+  const key = first.components[0].key
+  const record = await store.setGrants({ sourceId: first.sourceId, expectedGeneration: 1,
+    grants: ['reader', 'other'].map(id => skillGrant(id, key, first.fingerprint, 2)) })
+  const rt = { home, readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  let attempts = 0
+  const { endpoint, managed, dispose } = createManagedGrants(rt, () => ({ ...store, setGrants(input) {
+    attempts++
+    return store.setGrants(input)
+  } }), { load() {}, evaluate() {} })
+  t.after(dispose)
+  await managed.refresh()
+  await writeFile(join(root, record.snapshot, 'tampered'), 'changed')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const body = { sourceId: first.sourceId, expectedGeneration: 2 }
+  await assert.rejects(endpoint('revoke-managed', { ...body, component: key, botId: 'reader' }), /has not been saved/)
+  t.mock.timers.tick(5000)
+  assert.equal(attempts, 1)
+  assert.equal(managed.pending(first.sourceId), true)
+  assert.equal(managed.enabled(record, key, 'reader'), false)
+  const review = await endpoint('preview-change-managed', { ...body, change: 'uninstall-managed' })
+  assert.equal(review.before, null)
+  assert.equal(managed.pending(first.sourceId), true)
+  await endpoint('uninstall-managed', { ...body, token: review.token })
+  assert.equal(managed.pending(first.sourceId), false)
+  const [removed] = await store.list()
+  assert.equal(removed.removed, true)
+  assert.deepEqual(removed.grants, [])
 })

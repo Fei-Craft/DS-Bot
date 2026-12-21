@@ -55,13 +55,16 @@ test('stop can resolve a component while the durable transition denies mounts an
   assert.deepEqual((await readdir(root)).filter(n => n.startsWith('snapshot-')), [result.snapshot])
 })
 
-test('managed data backs up and purges through an ancestor alias, not a linked data tree', async t => {
+test('updates leave linked runtime entries untouched and purge rejects a linked data tree', async t => {
   const { root, data, open, record, candidate } = await fixture(t)
   const alias = join(root, '..', 'alias')
   await symlink(join(root, '..'), alias, 'junction')
+  await symlink(join(data, 'history'), join(data, 'history-link'))
   const store = open({ root: join(alias, 'managed') })
   const updated = await store.change(change(record, 'update-managed', await candidate('2')))
   assert.equal(await readFile(join(data, 'history'), 'utf8'), 'saved')
+  assert.equal(await readFile(join(data, 'history-link'), 'utf8'), 'saved')
+  assert.deepEqual((await readdir(root)).filter(n => n.startsWith('snapshot-')), [updated.snapshot])
   const dataRoot = join(root, 'data')
   const external = join(root, '..', 'external')
   await rename(dataRoot, external)
@@ -86,6 +89,16 @@ test('failed update rechecks the old snapshot and filters concurrent denials per
   assert.deepEqual(prior.grants, [{ ...record.grants[1], generation: prior.generation }])
   await assert.rejects(failing.change(change(prior, 'update-managed', { ...await candidate('3'), terminated: () => true })))
   assert.deepEqual((await store.list())[0].grants, [])
+})
+
+test('rollback does not restore grants from a damaged original snapshot', async t => {
+  const { root, open, candidate, record, store } = await fixture(t)
+  const failing = open({ occupied() { throw new Error('registry unavailable') } })
+  await writeFile(join(root, record.snapshot, 'unexpected'), 'changed')
+  await assert.rejects(failing.change(change(record, 'update-managed', await candidate('2'))), /registry unavailable/)
+  const [prior] = await store.list()
+  assert.equal(prior.snapshot, record.snapshot)
+  assert.deepEqual(prior.grants, [])
 })
 
 test('failed stop stays disabled until retry and never restores grants', async t => {
@@ -138,8 +151,10 @@ for (const interrupted of [true, false]) {
     const input = await candidate('2')
     await assert.rejects(failing.change(change(record, 'update-managed', input)))
     await rm(input.path, { recursive: true })
-    assert.ok((await readdir(root)).some(name => name.endsWith('-data')))
     const [pending] = await store.list()
+    const discarded = pending.transition?.candidate ?? pending.pendingCleanup.discard
+    await mkdir(join(root, discarded + '-data'))
+    assert.ok((await readdir(root)).some(name => name.endsWith('-data')))
     assert.deepEqual(pending.grants, [])
     if (interrupted) await open().resume(() => false)
     else await store.change(change(pending, 'retry-cleanup-managed'))
