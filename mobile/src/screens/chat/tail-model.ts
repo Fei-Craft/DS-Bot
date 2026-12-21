@@ -48,11 +48,12 @@ export interface TailInput {
   sessionId: string
 }
 
-// Visual order, newest message upward: the seam holds the streaming bubble, then the
-// tail cards walk away from the composer — what blocks the Bot first, the computer
-// and browser handoffs, the decisions, the open view cards, the jump reminders, and
-// the passive asides last. Ids carry their session so two group members asking the
-// same-shaped question never share a key; the final pass dedupes first-come-first.
+// Visual order from the newest message downward toward the composer: the seam holds
+// the streaming bubble, then what blocks the Bot first, the computer and browser
+// handoffs, the decisions, the open view cards, the jump reminders, the passive
+// asides (`btw`), and the queued-messages dock last (closest to the composer, index 0
+// once reversed in `buildChatRows`). Ids carry their session so two group members
+// asking the same-shaped question never share a key; the final pass dedupes first-come-first.
 export function buildTailCards(input: TailInput): TailCardSpec[] {
   const cards: TailCardSpec[] = []
   if (input.blocked !== undefined) cards.push({ kind: 'blocked', id: 'blocked', focusKey: 'blocked', bot: input.blocked.bot, ...(input.blocked.providerName !== undefined ? { providerName: input.blocked.providerName } : {}) })

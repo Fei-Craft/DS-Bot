@@ -912,3 +912,56 @@ test('dsBot Remote RPC filters Classic Agent sessionQueues and internal bot rela
   ctrl.abort()
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
 })
+
+test('dsBot Remote RPC refuses bot-queue-update and bot-steer-queue on Classic Agent sessions (including padded ids)', async (t) => {
+  const root = new Context()
+  await startGatewayHost(root)
+  t.after(async () => { await root.fiber.dispose() })
+
+  const forwarded = []
+  const rt = {
+    agentOf(sid) {
+      return sid === 'classic-1' ? { id: 'a1' } : undefined
+    },
+    async channelCall(endpoint, payload) {
+      forwarded.push({ endpoint, payload })
+      return { ok: true, value: { accepted: true } }
+    },
+    subscribeFeed() {
+      return () => {}
+    },
+  }
+  await root.plugin((sub) => { installRemote({ ...rt, ctx: sub }) })
+  await tick()
+
+  const gateway = root.typertGateway
+
+  for (const args of [
+    { endpoint: 'bot-queue-update', payload: { sessionId: 'classic-1', action: { kind: 'send-all' } } },
+    { endpoint: 'bot-queue-update', payload: { sessionId: ' classic-1 ', itemId: 'c1', action: { kind: 'remove' } } },
+    { endpoint: 'bot-steer-queue', payload: { sessionId: 'classic-1', ids: ['c1'] } },
+    { endpoint: 'bot-steer-queue', payload: { parent: ' classic-1 ', ids: ['c1'] } },
+  ]) {
+    const reply = await gateway.dispatchRpc(
+      `${RPC_NAMESPACE}/call`,
+      { args },
+      new AbortController().signal,
+      ownerPeer(),
+    )
+    assert.equal(reply.ok, true)
+    assert.equal(reply.value.ok, false)
+    assert.equal(reply.value.error.code, 'bot/refused')
+  }
+  assert.equal(forwarded.length, 0, 'refused Classic Agent queue writes must never reach channelCall')
+
+  const allowed = await gateway.dispatchRpc(
+    `${RPC_NAMESPACE}/call`,
+    { args: { endpoint: 'bot-queue-update', payload: { sessionId: 'b1', itemId: 'q1', action: { kind: 'remove' } } } },
+    new AbortController().signal,
+    ownerPeer(),
+  )
+  assert.equal(allowed.ok, true)
+  assert.equal(allowed.value.ok, true)
+  assert.equal(forwarded.length, 1)
+  assert.equal(forwarded[0].endpoint, 'bot-queue-update')
+})

@@ -138,6 +138,8 @@ export async function* feedEvents(subscribe, signal, stopSignal) {
   }
 }
 
+const AGENT_QUEUE_ENDPOINTS = new Set(['bot-queue-update', 'bot-steer-queue'])
+
 function stripRemoteLive(value, { isAgentSession } = {}) {
   if (!value || typeof value !== 'object') return value
   let next = value
@@ -198,6 +200,12 @@ export function createRemoteService(rt) {
       }
       if (name === 'computer-app-answer' && payload?.answer === 'full') {
         return { ok: false, error: { code: 'bot/refused', message: 'Full access is available on the computer', details: {} } }
+      }
+      if (AGENT_QUEUE_ENDPOINTS.has(name) && (
+        rt.agentOf?.(String(payload?.sessionId ?? '').trim()) !== undefined
+        || rt.agentOf?.(String(payload?.parent ?? '').trim()) !== undefined
+      )) {
+        return { ok: false, error: { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} } }
       }
       const answer = plain(await rt.channelCall(name, payload ?? {}, signal, true))
       if (name === 'state' && answer?.ok === true && answer.value && typeof answer.value === 'object') {

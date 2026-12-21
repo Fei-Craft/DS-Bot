@@ -4,6 +4,7 @@ import type { QueuedMessage } from '../../connection.ts'
 import type { Outgoing } from './rows.ts'
 import {
   canWithdrawRow,
+  dedupeClaimedQueueRows,
   editableQueueText,
   filterUserQueueRows,
   formatQueuePreview,
@@ -13,6 +14,8 @@ import {
   queueAttachments,
   queueRowText,
   reconcileQueuedOutbox,
+  resolveQueueErrorMessage,
+  resolveQueueSessionId,
 } from './queued-messages-model.ts'
 
 test('filterUserQueueRows keeps only OWN_QUEUE_KINDS and excludes internal bot relay rows', () => {
@@ -99,4 +102,61 @@ test('reconcileQueuedOutbox retires local outbox items once admitted to sessionQ
   const remaining = reconcileQueuedOutbox(pending, queue)
   assert.deepEqual(remaining.map(entry => entry.item.localId), ['req-2'])
   assert.equal(reconcileQueuedOutbox(remaining, queue), remaining)
+})
+
+test('resolveQueueSessionId uses room.sessionId (or page.tip.sessionId) over room.id after part roll', () => {
+  assert.equal(
+    resolveQueueSessionId({ kind: 'room', sessionId: 'g1', roomId: 'g1', roomSessionId: 'r2', pageTipSessionId: 'r2' }),
+    'r2',
+  )
+  assert.equal(
+    resolveQueueSessionId({ kind: 'room', sessionId: 'g1', roomId: 'g1', pageTipSessionId: 'r2' }),
+    'r2',
+  )
+  assert.equal(
+    resolveQueueSessionId({ kind: 'room', sessionId: 'g1', roomId: 'g1' }),
+    'g1',
+  )
+  assert.equal(
+    resolveQueueSessionId({ kind: 'bot', sessionId: 'm1-p2', botSessionId: 'm1-p2' }),
+    'm1-p2',
+  )
+  assert.equal(
+    resolveQueueSessionId({ kind: 'bot', sessionId: '', botSessionId: 'm1' }),
+    'm1',
+  )
+  assert.equal(
+    resolveQueueSessionId({ kind: 'agent', sessionId: '' }),
+    undefined,
+  )
+})
+
+test('dedupeClaimedQueueRows hides queued rows already echoed in the transcript by requestId', () => {
+  const queue: QueuedMessage[] = [
+    { id: 'q1', content: [{ type: 'text', text: 'already claimed' }], source: { kind: 'user', rpcId: 'req-1' } },
+    { id: 'q2', content: [{ type: 'text', text: 'still waiting' }], source: { kind: 'user', rpcId: 'req-2' } },
+    { id: 'q3', content: [{ type: 'text', text: 'scheduled' }], source: { kind: 'schedule' } },
+  ]
+  const items = [
+    { kind: 'user', requestId: 'req-1' },
+    { kind: 'bot', requestId: 'req-2' },
+  ]
+  assert.deepEqual(dedupeClaimedQueueRows(queue, items).map(row => row.id), ['q2', 'q3'])
+})
+
+test('resolveQueueErrorMessage preserves real host/transport errors and falls back on steer-unavailable or missing message', () => {
+  const fallback = 'Couldn’t edit the queued message — it may have started already.'
+  assert.equal(
+    resolveQueueErrorMessage({ code: 'bot/refused', message: 'Not available from a browser.' }, fallback),
+    'Not available from a browser.',
+  )
+  assert.equal(
+    resolveQueueErrorMessage(Object.assign(new Error('Device is offline'), { code: 'link/offline' }), fallback),
+    'Device is offline',
+  )
+  assert.equal(
+    resolveQueueErrorMessage({ code: 'session/steer-unavailable', message: 'internal detail' }, fallback),
+    fallback,
+  )
+  assert.equal(resolveQueueErrorMessage({ code: 'bot/refused' }, fallback), fallback)
 })

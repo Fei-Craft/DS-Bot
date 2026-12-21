@@ -34,7 +34,7 @@ import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
 import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
-import { filterUserQueueRows, mergeWithdrawnDraft, reconcileQueuedOutbox } from './chat/queued-messages-model.ts'
+import { dedupeClaimedQueueRows, filterUserQueueRows, mergeWithdrawnDraft, reconcileQueuedOutbox, resolveQueueSessionId } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -834,10 +834,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
   }, [bot, room, sessionId, chatKey, call, navigation])
 
-  const queueSessionId = sessionId ?? (kind === 'bot' ? bot?.sessionId : kind === 'room' ? room?.sessionId : undefined)
-  const queueRows = useMemo(
+  // Chronological rows (oldest first) with stable keys and the desktop's time stamps.
+  const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
+  const queueSessionId = resolveQueueSessionId({
+    kind,
+    sessionId,
+    botSessionId: bot?.sessionId,
+    roomId: room?.id,
+    roomSessionId: room?.sessionId,
+    pageTipSessionId: page?.tip?.sessionId,
+  })
+  const rawQueueRows = useMemo(
     () => filterUserQueueRows(queueSessionId !== undefined ? team?.sessionQueues?.[queueSessionId] : undefined),
     [team?.sessionQueues, queueSessionId],
+  )
+  const queueRows = useMemo(
+    () => dedupeClaimedQueueRows(rawQueueRows, items),
+    [rawQueueRows, items],
   )
   const canQueueUpdate = queueSessionId !== undefined && canCallEndpoint('bot-queue-update', Platform.OS)
   const canSendIdleQueue = kind === 'agent' || (kind === 'bot' && bot !== undefined && (bot.sessionId ?? bot.id) === queueSessionId)
@@ -848,9 +861,16 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       itemId,
       action,
     }) as QueueUpdateOutcome | undefined
-    refreshTeam?.()
-    if (action.kind === 'steer' || action.kind === 'send') {
-      void latest.current(generation.current)
+    if ((action.kind === 'steer' || action.kind === 'send') && result?.accepted !== false) {
+      // Refresh the chat transcript before team state so a steered/sent message
+      // appears in the transcript before its row disappears from the queued card.
+      try {
+        await latest.current(generation.current)
+      } finally {
+        refreshTeam?.()
+      }
+    } else {
+      refreshTeam?.()
     }
     return result ?? { accepted: true }
   }, [call, queueSessionId, refreshTeam])
@@ -861,15 +881,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setCommandError({ key: chatKey, text: message })
   }, [chatKey])
 
-  // Chronological rows (oldest first) with stable keys and the desktop's time stamps.
-  const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
   // Render a new echo in the same frame that removes its local bubble, and retire
   // local bubbles once the host admits them into `sessionQueues` (shown in QueueDock).
   const visiblePending = useMemo(() => {
     if (pending.length === 0) return pending
     const afterEcho = page === null ? pending : reconcileOutbox(pending, page.items, pageWindow(kind, page))
-    return reconcileQueuedOutbox(afterEcho, queueRows)
-  }, [pending, page, kind, queueRows])
+    return reconcileQueuedOutbox(afterEcho, rawQueueRows)
+  }, [pending, page, kind, rawQueueRows])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {

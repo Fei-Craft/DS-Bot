@@ -76,6 +76,75 @@ export function mergeWithdrawnDraft(existingDraft: string, withdrawnText: string
 }
 
 /**
+ * Resolves the active session id used to read `team.sessionQueues` and target
+ * `bot-queue-update`. Group chats (`kind === 'room'`) roll to a fresh session id
+ * on `/new-part` or overflow, so `room.sessionId` (or `page.tip.sessionId`) takes
+ * precedence over `room.id`.
+ */
+export function resolveQueueSessionId(params: {
+  kind: 'bot' | 'room' | 'agent'
+  sessionId?: string
+  botSessionId?: string
+  roomId?: string
+  roomSessionId?: string
+  pageTipSessionId?: string
+}): string | undefined {
+  if (params.kind === 'room') {
+    const resolved = params.roomSessionId ?? params.pageTipSessionId ?? params.roomId
+    return resolved !== undefined && resolved !== '' ? resolved : undefined
+  }
+  const resolved = (params.sessionId !== undefined && params.sessionId !== '' ? params.sessionId : undefined)
+    ?? (params.kind === 'bot' ? params.botSessionId : undefined)
+  return resolved !== undefined && resolved !== '' ? resolved : undefined
+}
+
+/**
+ * Excludes queued rows whose `source.rpcId` has already appeared in the chat
+ * transcript (`item.requestId`), preventing brief double rendering while the
+ * host's debounced `live` snapshot catches up with an immediate `message` event.
+ */
+export function dedupeClaimedQueueRows(
+  queueRows: readonly QueuedMessage[],
+  items: readonly { kind?: string; requestId?: string }[],
+): QueuedMessage[] {
+  if (queueRows.length === 0 || items.length === 0) return queueRows.slice()
+  const claimedIds = new Set<string>()
+  for (const item of items) {
+    if (item.kind === 'user' && typeof item.requestId === 'string' && item.requestId !== '') {
+      claimedIds.add(item.requestId)
+    }
+  }
+  if (claimedIds.size === 0) return queueRows.slice()
+  return queueRows.filter(row => {
+    const rpcId = row.source?.rpcId
+    return typeof rpcId !== 'string' || rpcId === '' || !claimedIds.has(rpcId)
+  })
+}
+
+/**
+ * Resolves the user-facing error message for a non-silent queue action failure.
+ * Preserves specific host/transport error messages (e.g. permission refused,
+ * read-only, offline) and falls back to the action-specific concurrency message
+ * when no error reason is provided or on `session/steer-unavailable`.
+ */
+export function resolveQueueErrorMessage(
+  error: { code?: string; message?: string } | unknown,
+  fallbackMessage: string,
+): string {
+  const code = typeof error === 'object' && error !== null && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined
+  if (code === 'session/steer-unavailable') return fallbackMessage
+  const rawMessage = error instanceof Error
+    ? error.message
+    : typeof error === 'object' && error !== null && 'message' in error && typeof (error as { message?: unknown }).message === 'string'
+      ? (error as { message: string }).message
+      : undefined
+  const trimmed = rawMessage?.trim()
+  return trimmed !== undefined && trimmed !== '' ? trimmed : fallbackMessage
+}
+
+/**
  * Retires local outbox entries that have already been admitted into the host's
  * `sessionQueues` (matched by `source.rpcId === entry.item.localId`) so a queued
  * follow-up never duplicates in both the transcript and the queue dock.

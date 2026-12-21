@@ -25,6 +25,7 @@ import {
   isSilentQueueError,
   queueAttachments,
   queueRowText,
+  resolveQueueErrorMessage,
   type QueueActionKind,
 } from './queued-messages-model.ts'
 
@@ -37,6 +38,7 @@ export type QueueUpdateAction =
 export interface QueueUpdateOutcome {
   accepted?: boolean
   code?: string
+  message?: string
 }
 
 // Compact queued-messages body rendered inside the canonical DeepViewCard tail
@@ -86,7 +88,7 @@ export function QueuedMessagesBody({
       const result = await onUpdate(itemId, action)
       if (result && result.accepted === false) {
         const silent = isSilentQueueError(result.code, action.kind as QueueActionKind)
-        if (!silent) onError?.(failureMessage)
+        if (!silent) onError?.(resolveQueueErrorMessage(result, failureMessage))
         return { settled: silent, accepted: false }
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
@@ -94,7 +96,7 @@ export function QueuedMessagesBody({
     } catch (failure) {
       const code = (failure as { code?: string })?.code
       const silent = isSilentQueueError(code, action.kind as QueueActionKind)
-      if (!silent) onError?.(failureMessage)
+      if (!silent) onError?.(resolveQueueErrorMessage(failure, failureMessage))
       return { settled: silent, accepted: false }
     } finally {
       setBusyId(current => (current === itemId ? null : current))

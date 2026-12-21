@@ -783,8 +783,8 @@ export function install(rt, {
     }
     if (device.kind !== 'phone'
       && (((AGENT_MEDIA.has(endpoint) || AGENT_QUEUE_ENDPOINTS.has(endpoint)) && (
-        rt.agentOf?.(String(payload?.sessionId ?? '')) !== undefined
-        || rt.agentOf?.(String(payload?.parent ?? '')) !== undefined
+        rt.agentOf?.(String(payload?.sessionId ?? '').trim()) !== undefined
+        || rt.agentOf?.(String(payload?.parent ?? '').trim()) !== undefined
       ))
         || agentApprovalDenied(endpoint, payload))) {
       return BROWSER_DENIED

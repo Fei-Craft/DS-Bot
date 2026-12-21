@@ -1242,6 +1242,21 @@ test('paired phone and browser enforce bot-queue-update remote boundary and Clas
   assert.equal(agentSteer.ok, false)
   assert.equal(agentSteer.error.code, 'bot/refused')
 
+  // Leading/trailing whitespace around a Classic Agent sessionId or parent must not bypass the browser guard.
+  const paddedAgentUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: ' classic-1 ', action: { kind: 'send-all' } },
+  })
+  assert.equal(paddedAgentUpdate.ok, false)
+  assert.equal(paddedAgentUpdate.error.code, 'bot/refused')
+
+  const paddedAgentParent = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-steer-queue',
+    payload: { parent: ' classic-1 ', ids: ['c1'] },
+  })
+  assert.equal(paddedAgentParent.ok, false)
+  assert.equal(paddedAgentParent.error.code, 'bot/refused')
+
   // session-queue-update stays computer-only even for paired phones.
   const phonePair = await rt.phoneEndpoint('phone-pair', {})
   const phoneOffer = parsePairingUri(phonePair.pairing.uri)
