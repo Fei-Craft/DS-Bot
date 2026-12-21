@@ -576,10 +576,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     place(entry)
   }
 
-  // Bounds how long navigate() waits for an app-view native load before assuming the
-  // main process accepted it and is still downloading (well under the host's 15s open
-  // timeout). Immediate rejections (blocked app host, unowned tab, IPC failure) settle
-  // in milliseconds and are reported synchronously as navigation failures.
+  // Bounds how long navigate() waits for an app-view native load (or an opted-in download
+  // fallback navigating) before assuming the main process accepted it and is still loading
+  // (well under the host's 15s open timeout). Immediate rejections (blocked app host, unowned
+  // tab, IPC failure) settle in milliseconds and are reported synchronously as navigation failures.
   const NAV_SETTLE_MS = 8_000
   const isAbortedNavError = (error) => {
     if (!error || typeof error !== 'object') return false
@@ -628,7 +628,6 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
           }
           return false
         })
-      if (downloadFallback) return nav
       let timer
       try {
         return await Promise.race([

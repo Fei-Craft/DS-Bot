@@ -30634,20 +30634,20 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
 // src/client/sources.js
 function createSource(initial) {
   let value = initial;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let notifyScheduled = false;
   let notifyGen = 0;
   const flushNotify = (gen) => {
     if (gen !== notifyGen) return;
     notifyScheduled = false;
-    for (const listener of Array.from(listeners6)) listener();
+    for (const listener of Array.from(listeners7)) listener();
   };
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     set(next) {
@@ -30656,7 +30656,7 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
-      for (const listener of Array.from(listeners6)) listener();
+      for (const listener of Array.from(listeners7)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
     // same microtask (eliminates O(N^2)/O(N^3) selector storms when hundreds of mounted
@@ -30665,7 +30665,7 @@ function createSource(initial) {
       const resolved = typeof next === "function" ? next(value) : next;
       if (resolved === value) return;
       value = resolved;
-      if (listeners6.size === 0 || notifyScheduled) return;
+      if (listeners7.size === 0 || notifyScheduled) return;
       notifyScheduled = true;
       const gen = notifyGen;
       queueMicrotask(() => flushNotify(gen));
@@ -37719,16 +37719,16 @@ var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
 function createBus() {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     on(listener) {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     emit(event, data) {
-      for (const listener of listeners6) listener(event, data);
+      for (const listener of listeners7) listener(event, data);
     }
   };
 }
@@ -39689,22 +39689,22 @@ var normalizeViewChange = (change) => {
   return next;
 };
 function createAppViewProxy(bridge3, botId, tabId) {
-  const listeners6 = /* @__PURE__ */ new Map();
+  const listeners7 = /* @__PURE__ */ new Map();
   const state = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
   let readyOnce = false;
   const fire = (name, event = {}) => {
-    for (const listener of listeners6.get(name) ?? []) listener({ type: name, ...event });
+    for (const listener of listeners7.get(name) ?? []) listener({ type: name, ...event });
   };
   return {
     isAppViewProxy: true,
     style: {},
     dataset: {},
     addEventListener(name, listener, options = {}) {
-      listeners6.set(name, [...listeners6.get(name) ?? [], listener]);
+      listeners7.set(name, [...listeners7.get(name) ?? [], listener]);
       options.signal?.addEventListener("abort", () => this.removeEventListener(name, listener), { once: true });
     },
     removeEventListener(name, listener) {
-      listeners6.set(name, (listeners6.get(name) ?? []).filter((item) => item !== listener));
+      listeners7.set(name, (listeners7.get(name) ?? []).filter((item) => item !== listener));
     },
     setAttribute() {
     },
@@ -40223,7 +40223,6 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         }
         return false;
       });
-      if (downloadFallback) return nav;
       let timer3;
       try {
         return await Promise.race([
@@ -48984,13 +48983,13 @@ var isTypingTarget = (node) => {
 };
 var keyCards = /* @__PURE__ */ (() => {
   let count = 0;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
-    subscribe: (fn2) => (listeners6.add(fn2), () => listeners6.delete(fn2)),
+    subscribe: (fn2) => (listeners7.add(fn2), () => listeners7.delete(fn2)),
     getSnapshot: () => count,
     set: (change) => {
       count = change(count);
-      for (const fn2 of listeners6) fn2();
+      for (const fn2 of listeners7) fn2();
     }
   };
 })();
@@ -62828,16 +62827,16 @@ var keyLetter2 = (index) => String.fromCharCode(65 + index);
 var isTypingTarget2 = (node) => typeof HTMLInputElement !== "undefined" && node instanceof HTMLInputElement || typeof HTMLTextAreaElement !== "undefined" && node instanceof HTMLTextAreaElement || typeof HTMLSelectElement !== "undefined" && node instanceof HTMLSelectElement || typeof HTMLElement !== "undefined" && node instanceof HTMLElement && node.isContentEditable;
 var keyCards2 = /* @__PURE__ */ (() => {
   let count = 0;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     subscribe: (fn2) => {
-      listeners6.add(fn2);
-      return () => listeners6.delete(fn2);
+      listeners7.add(fn2);
+      return () => listeners7.delete(fn2);
     },
     getSnapshot: () => count,
     set: (change) => {
       count = change(count);
-      for (const fn2 of listeners6) fn2();
+      for (const fn2 of listeners7) fn2();
     }
   };
 })();
@@ -78956,9 +78955,9 @@ function request(sessionId, seq) {
     });
   }
   return new Promise((resolve2) => {
-    const listeners6 = batch.get(seq) ?? [];
-    listeners6.push(resolve2);
-    batch.set(seq, listeners6);
+    const listeners7 = batch.get(seq) ?? [];
+    listeners7.push(resolve2);
+    batch.set(seq, listeners7);
   });
 }
 function useSessionMentions(sessionId, seq) {
@@ -79058,15 +79057,15 @@ function watchNearViewport(scroller, node, onChange) {
   }
   let entry = nearObservers.get(scroller);
   if (!entry) {
-    const listeners6 = /* @__PURE__ */ new Map();
+    const listeners7 = /* @__PURE__ */ new Map();
     const observer2 = new IntersectionObserver((records) => {
       for (let i = 0; i < records.length; i += 1) {
         const rec = records[i];
-        const cb = listeners6.get(rec.target);
+        const cb = listeners7.get(rec.target);
         if (cb) cb(rec.isIntersecting);
       }
     }, { root: scroller, rootMargin: "250px 0px" });
-    entry = { observer: observer2, listeners: listeners6 };
+    entry = { observer: observer2, listeners: listeners7 };
     nearObservers.set(scroller, entry);
   }
   entry.listeners.set(node, onChange);
@@ -79142,14 +79141,14 @@ function retainObserved(node) {
 function watchSize(node, onSize, ownerScroller) {
   if (typeof ResizeObserver !== "function") return () => {
   };
-  const listeners6 = sized.get(node) ?? /* @__PURE__ */ new Set();
-  sized.set(node, listeners6);
-  listeners6.add(onSize);
+  const listeners7 = sized.get(node) ?? /* @__PURE__ */ new Set();
+  sized.set(node, listeners7);
+  listeners7.add(onSize);
   if (ownerScroller) watchedScrollerOf.set(node, ownerScroller);
   const release2 = retainObserved(node);
   return () => {
-    listeners6.delete(onSize);
-    if (listeners6.size === 0) {
+    listeners7.delete(onSize);
+    if (listeners7.size === 0) {
       sized.delete(node);
       watchedScrollerOf.delete(node);
     }
@@ -79163,10 +79162,10 @@ function measureScrollers(targets, precomputedBands) {
   const news = document.querySelector(".bt-news[data-direction=up]")?.getBoundingClientRect();
   const commits = [];
   for (const scroller of targets) {
-    const listeners6 = followers2.get(scroller);
-    if (!listeners6 || listeners6.size === 0) continue;
+    const listeners7 = followers2.get(scroller);
+    if (!listeners7 || listeners7.size === 0) continue;
     const band = precomputedBands?.get(scroller) ?? readingBand(scroller);
-    listeners6.forEach((listener) => {
+    listeners7.forEach((listener) => {
       try {
         const commit = listener(band, news);
         if (typeof commit === "function") commits.push(commit);
@@ -79192,17 +79191,17 @@ function scheduleScroll() {
 }
 function followScroll(scroller, onFrame) {
   if (followers2.size === 0) window.addEventListener("resize", scheduleScroll);
-  const listeners6 = followers2.get(scroller) ?? /* @__PURE__ */ new Set();
-  followers2.set(scroller, listeners6);
-  listeners6.add(onFrame);
-  if (listeners6.size === 1) {
+  const listeners7 = followers2.get(scroller) ?? /* @__PURE__ */ new Set();
+  followers2.set(scroller, listeners7);
+  listeners7.add(onFrame);
+  if (listeners7.size === 1) {
     scroller.addEventListener("scroll", scheduleScroll, { passive: true });
     scrollerReleases.set(scroller, retainObserved(scroller));
   }
   scheduleScroll();
   return () => {
-    listeners6.delete(onFrame);
-    if (listeners6.size === 0) {
+    listeners7.delete(onFrame);
+    if (listeners7.size === 0) {
       followers2.delete(scroller);
       scroller.removeEventListener("scroll", scheduleScroll);
       scrollerReleases.get(scroller)?.();
@@ -104908,9 +104907,9 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
   const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
   let explicit = loadShortcutOverrides(resolveStorage(), mac);
   let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   const notify2 = () => {
-    for (const fn2 of listeners6) fn2();
+    for (const fn2 of listeners7) fn2();
   };
   const commit = (nextExplicit) => {
     explicit = nextExplicit;
@@ -104921,8 +104920,8 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
   return {
     getSnapshot: () => effective,
     subscribe(listener) {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     bindingOf: (id) => effectiveBinding(id, effective),
     isCustomized: (id) => Object.hasOwn(explicit, id),
@@ -107001,11 +107000,32 @@ function readChatLinkOpening(storage) {
     return "sidebar";
   }
 }
+var listeners5 = /* @__PURE__ */ new Set();
+function subscribeChatLinkOpening(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  listeners5.add(listener);
+  const onStorage = (event) => {
+    if (event?.key === null || event?.key === void 0 || event.key === CHAT_LINK_OPENING) listener();
+  };
+  const win = globalThis.window;
+  win?.addEventListener?.("storage", onStorage);
+  return () => {
+    listeners5.delete(listener);
+    win?.removeEventListener?.("storage", onStorage);
+  };
+}
 function writeChatLinkOpening(value, storage) {
   const next = value === "system" ? "system" : "sidebar";
   try {
     (storage ?? globalThis.localStorage)?.setItem?.(CHAT_LINK_OPENING, next);
   } catch {
+  }
+  for (const listener of [...listeners5]) {
+    try {
+      listener();
+    } catch {
+    }
   }
   return next;
 }
@@ -107075,6 +107095,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
   const desktopBrowser = desktopChatLinkOpeningAvailable(roster);
   const [chatLinkOpening, setChatLinkOpening] = (0, import_react107.useState)(() => readChatLinkOpening());
+  (0, import_react107.useEffect)(() => subscribeChatLinkOpening(() => setChatLinkOpening(readChatLinkOpening())), []);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react107.useState)(() => Boolean(openAdvanced));
   (0, import_react107.useEffect)(() => {
@@ -109206,29 +109227,29 @@ var savePrefs = (next) => {
   }
   return next;
 };
-var listeners5 = /* @__PURE__ */ new Set();
+var listeners6 = /* @__PURE__ */ new Set();
 var current = prefsNow();
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key !== null && event.key !== NOTIFY_KEY) return;
     current = prefsNow();
-    for (const run2 of listeners5) run2();
+    for (const run2 of listeners6) run2();
   });
 }
 function useNotifyPrefs() {
   const [, bump] = (0, import_react110.useState)(0);
   (0, import_react110.useEffect)(() => {
     const run2 = () => bump((value) => value + 1);
-    listeners5.add(run2);
+    listeners6.add(run2);
     return () => {
-      listeners5.delete(run2);
+      listeners6.delete(run2);
     };
   }, []);
   return current;
 }
 function changeNotify(change) {
   current = savePrefs(writeNotifyPrefs(current, change));
-  for (const run2 of listeners5) run2();
+  for (const run2 of listeners6) run2();
   return current;
 }
 function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }) {
@@ -112573,7 +112594,7 @@ function callServiceMethod(ctx, serviceName, methodName, ...args) {
 }
 function createSessionStatusSource(ctx) {
   const uiSession = ctx.uiSession;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   const pendingListeners = /* @__PURE__ */ new Set();
   let disposed = false;
   let active = null;
@@ -112589,7 +112610,7 @@ function createSessionStatusSource(ctx) {
   let cachedMerged = EMPTY_SESSION_STATUS;
   const emit = () => {
     if (disposed) return;
-    for (const listener of Array.from(listeners6)) {
+    for (const listener of Array.from(listeners7)) {
       try {
         listener();
       } catch {
@@ -112687,9 +112708,9 @@ function createSessionStatusSource(ctx) {
       subscribe: (listener) => {
         if (disposed) return () => {
         };
-        listeners6.add(listener);
+        listeners7.add(listener);
         return () => {
-          listeners6.delete(listener);
+          listeners7.delete(listener);
         };
       }
     },
@@ -112720,7 +112741,7 @@ function createSessionStatusSource(ctx) {
       cachedStatusRef = void 0;
       cachedPendingRef = void 0;
       cachedMerged = EMPTY_SESSION_STATUS;
-      listeners6.clear();
+      listeners7.clear();
       pendingListeners.clear();
       dottedFiber?.dispose?.();
       pendingFiber?.dispose?.();
@@ -112759,16 +112780,16 @@ var DIALOG_EXIT_MS = 160;
 var BUSY_PHASES = /* @__PURE__ */ new Set(["checking", "downloading", "verifying", "installing"]);
 function snapshotStore(initial) {
   let value = initial;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     set: (next) => {
       value = typeof next === "function" ? next(value) : next;
-      for (const listener of [...listeners6]) listener();
+      for (const listener of [...listeners7]) listener();
     }
   };
 }
@@ -113086,7 +113107,7 @@ function sectionOfRoute(page, id, registered) {
   return void 0;
 }
 function settingsShellMirror({ actions, ui, sections }) {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let live2 = true;
   let staged;
   let mirror2;
@@ -113109,7 +113130,7 @@ function settingsShellMirror({ actions, ui, sections }) {
     const next = derive();
     if (mirror2 !== void 0 && next.open === mirror2.open && next.activeId === mirror2.activeId) return;
     mirror2 = next;
-    for (const listener of Array.from(listeners6)) {
+    for (const listener of Array.from(listeners7)) {
       try {
         listener();
       } catch {
@@ -113157,9 +113178,9 @@ function settingsShellMirror({ actions, ui, sections }) {
   return {
     getSnapshot: () => mirror2,
     subscribe: (listener) => {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     actions: mirrorActions,
@@ -113167,7 +113188,7 @@ function settingsShellMirror({ actions, ui, sections }) {
       live2 = false;
       offUi();
       offSections();
-      listeners6.clear();
+      listeners7.clear();
     }
   };
 }
@@ -122660,7 +122681,7 @@ var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
 var MERGE_MS = 400;
 function createFileSession(read) {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let state = { status: "loading", text: null, revision: null, base: null, baseRevision: null, reviewed: false, error: null, truncated: false, updatedAt: 0 };
   let order = 0;
   let applied = 0;
@@ -122668,7 +122689,7 @@ function createFileSession(read) {
   let running = null;
   const publish2 = (next) => {
     state = { ...state, ...next };
-    for (const listener of listeners6) listener();
+    for (const listener of listeners7) listener();
   };
   const classify2 = (error) => {
     const code = String(error?.code ?? "");
@@ -122714,8 +122735,8 @@ function createFileSession(read) {
   return {
     getSnapshot: () => state,
     subscribe: (listener) => {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     poll,
     markReviewed: () => {
@@ -122725,7 +122746,7 @@ function createFileSession(read) {
     // The wait before the next read: the tick, stretched after misses.
     delay: () => Math.min(POLL_MS3 * 2 ** Math.min(failures, 4), BACKOFF_MAX_MS),
     stop: () => {
-      listeners6.clear();
+      listeners7.clear();
     }
   };
 }

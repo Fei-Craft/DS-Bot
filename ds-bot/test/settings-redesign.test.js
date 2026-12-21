@@ -2498,7 +2498,7 @@ test('the look shared by settings pages leaves the Usage page as it is', async (
 })
 
 test('General settings shows the standalone desktop chat link switch and persists it locally', async () => {
-  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'")
+  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'; export { writeChatLinkOpening } from './src/client/chat-link-pref.js'")
   await withGlobals(async () => {
     const origApp = globalThis.dsBotApp
     const origStorage = globalThis.localStorage
@@ -2522,8 +2522,9 @@ test('General settings shows the standalone desktop chat link switch and persist
     try {
       globalThis.dsBotApp = undefined
       const plugin = mount()
-      assert.equal(plugin.switchOf(plugin.render()), undefined, 'hidden outside the standalone desktop app')
-      assert.equal(plugin.mod.exports.searchHits('open chat links in the sidebar browser', { roster: baseRoster }).some(h => h.id === 'chat-link-opening'), false)
+      const browserRoster = { ...baseRoster, browser: true }
+      assert.equal(plugin.switchOf(plugin.render(browserRoster)), undefined, 'hidden outside the standalone desktop app')
+      assert.equal(plugin.mod.exports.searchHits('open chat links in the sidebar browser', { roster: browserRoster }).some(h => h.id === 'chat-link-opening'), false)
       plugin.harness.unmount()
 
       globalThis.dsBotApp = { browser: {}, setSidebarLinkContext() {}, dataLocation: async () => null }
@@ -2542,6 +2543,10 @@ test('General settings shows the standalone desktop chat link switch and persist
       assert.equal(desktop.mod.exports.searchHits('chat links sidebar', { roster: { ...baseRoster, browser: false } }).some(h => h.id === 'chat-link-opening'), false)
       second.props.onClick()
       assert.equal(map.get('ds-bot:chat-link-opening'), 'sidebar')
+      // Another mounted settings surface (e.g. the search dialog) writes the same preference.
+      desktop.mod.exports.writeChatLinkOpening('system')
+      const synced = desktop.switchOf(desktop.render(hydrated))
+      assert.equal(synced.props['aria-checked'], false, 'mounted GeneralPage follows later preference writes')
       desktop.harness.unmount()
     } finally {
       globalThis.dsBotApp = origApp

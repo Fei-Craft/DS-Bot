@@ -663,6 +663,56 @@ test('Stop, Close and a replacement URL cancel an opted-in browser open without 
   }
 })
 
+test('a stalled download-fallback open settles at the navigation bound so the panel opens with Stop', async (t) => {
+  let receive
+  let tabId
+  let stopped = false
+  let release
+  const bridge = {
+    views: {
+      subscribe(listener) { receive = listener; return () => {} },
+      async sync() { return [{ tabId, url: 'about:blank', live: true, loading: true }] },
+      async create(_botId, id) { tabId = id; return id },
+      async place() {},
+      navigate() { return new Promise(resolve => { release = resolve }) },
+      async command(_botId, _id, name) {
+        if (name !== 'stop') return
+        stopped = true
+        receive?.({ type: 'changed', botId: 'a', tabId, url: 'https://example.com/', live: true, loading: false })
+        release?.(true)
+      },
+      async focus() {},
+      async read() {},
+      async close() {},
+    },
+  }
+  const bot = { id: 'a' }
+  const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
+  const ui = createSource({ details: 'a', view: 'details' })
+  const ctl = createBrowserController({
+    bridge,
+    store: { roster, ui },
+    resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
+    call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
+  })
+  const stop = ctl.start()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const opening = ctl.actions.browserOpenUrlResult('a', 'https://example.com/', true)
+    await tick()
+    assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    assert.equal(ui.getSnapshot().view, 'details')
+    t.mock.timers.tick(8_000)
+    assert.deepEqual(await opening, { ok: true })
+    assert.equal(ui.getSnapshot().view, 'browser', 'the panel opens once the navigation bound expires')
+    assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    ctl.actions.browserCommand(tabId, 'stop')
+    assert.equal(stopped, true)
+  } finally {
+    stop()
+  }
+})
+
 test('serveBrowserReads answers a resend from the cache when the first submit failed', async () => {
   const desktop = fakeDesktop()
   const browsers = createBotBrowsers({ bridge: desktop.bridge, createSource, storage: desktop.storage, document: desktop.doc })

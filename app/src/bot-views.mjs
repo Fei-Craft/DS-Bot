@@ -207,7 +207,10 @@ export class BotViews {
       if (client.autoAttach) client.attach(entry)
     }
     contents.on('did-navigate', (_event, target) => {
-      if (entry.downloadNavigation && allowedNavigation(target, this.#origin())) entry.downloadNavigation.committed = true
+      if (entry.downloadNavigation && allowedNavigation(target, this.#origin())) {
+        entry.downloadNavigation.committed = true
+        entry.downloadNavigation.settle(true)
+      }
       if (contents.getURL()) entry.fallbackTitle = ''
       if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
       if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
@@ -267,7 +270,6 @@ export class BotViews {
     contents.on('will-frame-navigate', event => {
       if (!event.isMainFrame) return
       if (!allowedNavigation(event.url, this.#origin())) event.preventDefault()
-      else if (entry.downloadNavigation?.committed) entry.downloadNavigation.settle(true)
     })
     contents.setWindowOpenHandler(({ url: target, postBody }) => {
       if (this.#views.get(tabId) === entry && postBody === undefined && allowedNavigation(target, this.#origin()) && this.#botTabCount(botId) < this.#maxTabsPerBot) {
@@ -383,9 +385,20 @@ export class BotViews {
     const outcome = new Promise(resolve => { settle = resolve })
     const navigation = { url: new URL(url).href.split('#')[0], settle }
     entry.downloadNavigation = navigation
+    const loaded = Promise.resolve(entry.view.webContents.loadURL(url)).then(
+      value => ({ ok: true, value }),
+      error => ({ ok: false, error }),
+    )
     try {
-      return await entry.view.webContents.loadURL(url)
-    } catch (error) {
+      // The main-frame commit settles the open: subresources and long-lived
+      // connections keep loading in the panel without blocking the caller.
+      const first = await Promise.race([
+        outcome.then(result => ({ kind: 'navigation', result })),
+        loaded.then(result => ({ kind: 'load', result })),
+      ])
+      if (first.kind === 'navigation') return first.result
+      if (first.result.ok) return first.result.value
+      const { error } = first.result
       const aborted = error?.code === 'ERR_ABORTED' || error?.errno === -3
       // loadURL can reject before will-download or will-frame-navigate fires.
       if (aborted || (!navigation.committed && (error?.code === 'ERR_FAILED' || error?.errno === -2))) {

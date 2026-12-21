@@ -16,7 +16,7 @@ import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
-import { desktopChatLinkOpeningAvailable, readChatLinkOpening, writeChatLinkOpening } from './chat-link-pref.js'
+import { desktopChatLinkOpeningAvailable, readChatLinkOpening, subscribeChatLinkOpening, writeChatLinkOpening } from './chat-link-pref.js'
 import {
   AboutPage, ApiPage, AppearancePage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
   CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
@@ -94,6 +94,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
   const desktopBrowser = desktopChatLinkOpeningAvailable(roster)
   const [chatLinkOpening, setChatLinkOpening] = useState(() => readChatLinkOpening())
+  useEffect(() => subscribeChatLinkOpening(() => setChatLinkOpening(readChatLinkOpening())), [])
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
   useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])

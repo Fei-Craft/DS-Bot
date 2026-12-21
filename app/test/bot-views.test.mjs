@@ -261,7 +261,7 @@ test('only a canceled download matching an opted-in navigation permits fallback'
   }
 })
 
-test('a committed sidebar page can replace its main-frame navigation before load completes', async t => {
+test('a committed download-fallback page resolves at commit while later navigation stays guarded', async t => {
   const { manager, views } = fixture()
   t.after(() => manager.dispose())
   manager.create('a', { tabId: 'A' })
@@ -272,19 +272,45 @@ test('a committed sidebar page can replace its main-frame navigation before load
     ['http://169.254.169.254/', true, false],
     ['https://example.com/next', true, true],
   ]) {
+    let prevented = false
     contents.loadURL = async () => {
       contents.emit('did-navigate', {}, url)
       setImmediate(() => contents.emit('will-frame-navigate', {
         url: destination,
         isMainFrame,
-        preventDefault() { assert.equal(allowed, false) },
+        preventDefault() { prevented = true },
       }))
       throw Object.assign(new Error('ERR_ABORTED'), { code: 'ERR_ABORTED' })
     }
     const nav = manager.operate('a', 'navigate', { tabId: 'A', url, downloadFallback: true })
-    if (allowed) assert.equal(await nav, true)
-    else await assert.rejects(nav, /ERR_ABORTED/u)
+    assert.equal(await nav, true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(prevented, isMainFrame && !allowed)
   }
+})
+
+test('download-fallback navigation settles at main-frame commit before loadURL finishes', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'A' })
+  const contents = views[0].webContents
+  const url = 'https://example.com/slow'
+  let finishLoad
+  let loadCalled
+  const loadStarted = new Promise(resolve => { loadCalled = resolve })
+  contents.loadURL = () => {
+    loadCalled()
+    return new Promise(resolve => { finishLoad = resolve })
+  }
+  const nav = manager.operate('a', 'navigate', { tabId: 'A', url, downloadFallback: true })
+  await loadStarted
+  let settled = false
+  void nav.then(() => { settled = true }, () => { settled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false, 'a slow document stays pending until its main frame commits')
+  contents.emit('did-navigate', {}, url)
+  assert.equal(await nav, true, 'commit resolves the open without waiting for did-finish-load')
+  finishLoad()
 })
 
 test('CDP download behavior saves to the Bot path and emits download events', async t => {
