@@ -1775,4 +1775,37 @@ test('WeCom preserves previousMessageId when passive receipt omits msgid and sco
   await assert.rejects(() => handle2.send({ key: 'u1', kind: 'direct' }, sharedMsg), err => /rate limit/.test(err.message))
   await handle2.send({ key: 'u2', kind: 'direct' }, sharedMsg)
   assert.equal(sentToU2.length, 2, 'reusing message object on another chat delivers all chunks instead of skipping chunk 0')
+
+  // disconnected_event over a live socket marks any in-flight send as unknown: true.
+  const wss3 = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws3) {
+      ws3.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        if (packet.cmd === 'aibot_subscribe') {
+          ws3.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok' }))
+        }
+        if (packet.cmd === 'aibot_send_msg') {
+          ws3.send(JSON.stringify({
+            cmd: 'aibot_event_callback',
+            headers: { req_id: 'req-kick' },
+            body: { event: { event_type: 'disconnected_event', disconnected_event: { reason: 'kicked' } } },
+          }))
+        }
+      })
+    },
+  })
+  t.after(() => wss3.close())
+  const statuses3 = []
+  const handle3 = wecom.connect(
+    FIELDS,
+    { fetch: globalThis.fetch, config: { gateway: wss3.url }, runtime: { get: () => ({}), set: () => {} }, log: { warn() {} } },
+    { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses3.push(s) },
+  )
+  t.after(() => handle3.stop())
+  await until(() => statuses3.some(s => s.state === 'ready'))
+  await assert.rejects(
+    () => handle3.send({ key: 'u1', kind: 'direct' }, { text: 'in flight before kick' }),
+    error => error.unknown === true && /disconnected before send/.test(error.message),
+  )
 })

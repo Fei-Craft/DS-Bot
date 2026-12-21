@@ -601,7 +601,10 @@ export default {
             subscribed = false
             stopHeartbeat()
             clearSessionReqIds()
-            rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+            // The gateway actively sent disconnected_event over a live socket,
+            // so any in-flight send may already have been processed before the
+            // disconnect kicked in — mark unknown rather than risking duplicates.
+            rejectPending(Object.assign(new Error('WeCom disconnected before send was acknowledged'), { unknown: true }))
             reconnectAttempt = Math.max(reconnectAttempt, 3)
             fail(reason)
             terminateSocket(next, 4000, 'disconnected_event')
@@ -621,6 +624,9 @@ export default {
           clearTimeout(subscribeTimer)
           subscribeTimer = undefined
           clearSessionReqIds()
+          // Intentional half-open/close contract (covered by im-wecom-heartbeat.test.js):
+          // a closed persistent socket stays retryable so replies written into a
+          // dead/half-open link replay on the replacement socket instead of dropping.
           rejectPending(new Error('WeCom socket closed before send was acknowledged'))
         }
         if (stopped || generation !== gen || fatalAuth) return

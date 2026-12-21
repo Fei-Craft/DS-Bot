@@ -1016,4 +1016,29 @@ test('DingTalk guards non-numeric expires_in and marks pre-headers TCP reset on 
   assert.equal(fake.calls.some(c => c.path === '/v1.0/robot/oToMessages/batchSend'), false)
   // Non-numeric expires_in fell back cleanly (token fetched once, no crash or NaN poisoning).
   assert.equal(tokenCount, 1)
+
+  // HTTP 200 non-object JSON payloads on session webhook are treated as unknown, not delivered.
+  for (const raw of ['null', '[]', 'true', '123']) {
+    const fakeScalar = await fakeDingtalk()
+    const baseScalar = env(fakeScalar)
+    const msgsScalar = []
+    const handleScalar = dingtalk.connect(FIELDS, {
+      ...baseScalar,
+      fetch: async (url, init) => {
+        if (String(url).includes('/webhook/')) {
+          return new Response(raw, { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return baseScalar.fetch(url, init)
+      },
+    }, { onMessage: async m => { msgsScalar.push(m) }, onAction: () => {}, onStatus: () => {} })
+    const wsScalar = await until(() => fakeScalar.sockets[0])
+    fakeScalar.push(wsScalar, callback({ conversationType: '1', senderStaffId: 'u-sc', text: { content: 'hi' }, msgtype: 'text', msgId: 'm-sc', sessionWebhook: fakeScalar.webhook }, 'cb-sc'))
+    await until(() => msgsScalar.length === 1)
+    await assert.rejects(
+      () => handleScalar.send({ key: 'u-sc', kind: 'direct' }, { text: 'scalar check' }),
+      error => error.unknown === true && /invalid JSON/i.test(error.message),
+    )
+    handleScalar.stop()
+    await fakeScalar.close()
+  }
 })

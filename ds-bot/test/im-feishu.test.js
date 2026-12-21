@@ -2054,3 +2054,24 @@ test('Feishu marks pre-headers TCP reset on delivery as unknown: true while keep
     error => error.unknown !== true && error.permanent !== true,
   )
 })
+
+test('Feishu tenantToken treats HTTP 200 transient business codes without token as retryable, not permanent', async (t) => {
+  const fake = await fakeFeishu()
+  t.after(() => fake.close())
+  const base = env(fake)
+  await assert.rejects(
+    () => feishu.check(FIELDS, {
+      ...base,
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/open-apis/auth/v3/tenant_access_token/internal')) {
+          return new Response(JSON.stringify({ code: 99991400, msg: 'rate limit' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'retry-after': '2' },
+          })
+        }
+        return base.fetch(url, init)
+      },
+    }),
+    error => error.permanent === false && error.retryAfter === 2 && /rate limit/.test(error.message),
+  )
+})

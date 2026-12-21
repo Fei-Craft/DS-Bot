@@ -1013,9 +1013,15 @@ async function tenantToken(fields, env, { signal } = {}) {
         // it keeps the transient verdict of its own status line. Either way a
         // 5xx or a 429 is the service, not the credentials: retry those.
         if (response.ok && parsed.ok) {
+          const code = body.code !== undefined ? Number(body.code) : undefined
+          const transient = code !== undefined && TRANSIENT_API_CODES.has(code)
           const error = new Error(body.msg ?? 'Feishu refused these credentials')
           error.status = response.status
-          error.permanent = true
+          error.permanent = !transient
+          if (transient) {
+            const retryAfter = parseRetryAfter(response.headers)
+            if (retryAfter !== undefined) error.retryAfter = retryAfter
+          }
           throw error
         }
         const error = apiError(response, body)

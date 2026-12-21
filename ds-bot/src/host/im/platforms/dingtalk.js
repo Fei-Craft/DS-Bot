@@ -220,10 +220,10 @@ export default {
               }
               throw error
             } else {
-              if (!parsed.ok) {
+              if (!parsed.ok || parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
                 throw Object.assign(new Error(`DingTalk returned an invalid JSON response (HTTP ${response.status})`), { unknown: true })
               }
-              const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+              const body = parsed.value
               const errcode = body.errcode !== undefined ? Number(body.errcode) : 0
               if (errcode !== 0) {
                 // Only a definitive dead-session verdict evicts the webhook and
