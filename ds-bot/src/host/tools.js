@@ -1522,7 +1522,7 @@ export function install(rt) {
       effort: { type: 'string', description: 'Thinking level for the Bot\'s model, as list_bot_models shows; an empty string returns to the model\'s default' },
       work_dir: { ...WORK_DIR_PARAM, description: `${WORK_DIR_PARAM.description}; an empty string returns it to the team workspace` },
       extra_dirs: EXTRA_DIRS_PARAM,
-      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the Bot from its section (Main Bot only)` },
+      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the Bot from its section (Main Bot only). The first Main Bot is pinned above the sidebar list and cannot belong to a section.` },
     },
     output,
     async execute(args, exec) {
@@ -1551,7 +1551,12 @@ export function install(rt) {
         const instructionsBefore = bot.instructions
         const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const sectionNote = section !== undefined && bot.id === state.mainBotIds[0]
+          ? 'Skipped the sidebar section change: the first Main Bot is always pinned above the sidebar list and is not in any section.'
+          : ''
+        const patch = { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined || sectionNote ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }
+        if (sectionNote && Object.values(patch).every(value => value === undefined)) return sectionNote
+        const next = await rt.updateBot(bot.id, patch, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
         let hygieneNote = ''
         if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {
@@ -1580,9 +1585,10 @@ export function install(rt) {
             hygieneNote = ` Note: ${next.name} still has ${hints.join(' and ')} from before this change; review or detach any that no longer fit.`
           }
         }
-        if (!moving) return `Updated ${next.name}.${extras}${hygieneNote}`
+        const notes = `${extras}${hygieneNote}${sectionNote ? ` ${sectionNote}` : ''}`
+        if (!moving) return `Updated ${next.name}.${notes}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${extras}${hygieneNote}`
+        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${notes}` : `Updated ${next.name}. It now works in ${folder}.${notes}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }

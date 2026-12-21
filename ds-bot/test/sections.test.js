@@ -236,6 +236,25 @@ test('Main Bot tools create_bot, update_bot, create_group, update_group, and lis
   assert.equal(state.rooms.find(r => r.id === 'r1').sectionId, undefined)
 })
 
+test('update_bot explains why the first Main Bot cannot move to a section, including in a mixed update', async (t) => {
+  const team = baseTeam()
+  team.sections = [{ id: 'team', name: 'Development team' }]
+  team.bots.writer.sectionId = 'team'
+  const { call, tool, stop } = start(team)
+  t.after(stop)
+  const exec = { agent: { id: 'chief' } }
+  const update = args => tool('update_bot').execute(args, exec)
+  const skipped = 'Skipped the sidebar section change: the first Main Bot is always pinned above the sidebar list and is not in any section.'
+  assert.equal(await update({ section: 'Development team' }), skipped)
+  assert.equal(await update({ section: 'New section', color: 'orange' }), `Updated Chief. ${skipped}`)
+  const state = (await call('state', {})).value
+  assert.equal(state.bots.find(bot => bot.id === 'chief').color, 'orange')
+  assert.equal(state.bots.find(bot => bot.id === 'chief').sectionId, undefined)
+  assert.deepEqual(state.sections.map(section => section.name), ['Development team'])
+  const listed = await tool('list_bots').execute({}, exec)
+  assert.match(listed, /"Development team" \[team\] — 1 entry/)
+})
+
 test('loading state.json drops orphan sectionIds that point to missing sections', async (t) => {
   const saved = {
     ...baseTeam(),
