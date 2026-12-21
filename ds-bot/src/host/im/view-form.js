@@ -114,8 +114,8 @@ export function parseImViewForm(view, text) {
       if (parts.length === 0) return { error: 'Select options or enter custom text.' }
       const selected = []
       for (const part of parts) {
-        const option = action.node.options.find(item => item.label === part)
-          ?? (/^[1-9]\d*$/.test(part) ? action.node.options[Number(part) - 1] : undefined)
+        const option = (/^[1-9]\d*$/.test(part) ? action.node.options[Number(part) - 1] : undefined)
+          ?? action.node.options.find(item => item.label === part)
         selected.push(option !== undefined ? option.label : part)
       }
       values.selected = selected
@@ -129,8 +129,8 @@ export function parseImViewForm(view, text) {
     }
   } else if (action.node.type === 'options' && action.node.allowCustom === true) {
     if (remainder === '') return { error: 'Choose an option number, exact label, or enter custom text.' }
-    const option = action.node.options.find(item => item.label === remainder)
-      ?? (/^[1-9]\d*$/.test(remainder) ? action.node.options[Number(remainder) - 1] : undefined)
+    const option = (/^[1-9]\d*$/.test(remainder) ? action.node.options[Number(remainder) - 1] : undefined)
+      ?? action.node.options.find(item => item.label === remainder)
     const chosen = option !== undefined ? option.label : remainder
     values.selected = [chosen]
     label = chosen

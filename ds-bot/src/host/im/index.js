@@ -24,7 +24,7 @@ import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './vie
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
 const RECENT_VIEW_CODES_KEEP = 100
-const VIEW_REPLY_VERSION = 2
+const VIEW_REPLY_VERSION = 3
 const RETRY_MS = 5_000
 // A send that keeps failing is given up on, with a bounded backoff, so one broken
 // message cannot hold every later message in the same chat forever (#1417).

@@ -101,4 +101,10 @@ test('options nodes with allowCustom accept option numbers, exact labels, and cu
   assert.deepEqual(parseImViewForm(multiAction, '1 cancel').values, { selected: ['cancel'] })
   assert.deepEqual(parseImViewForm(multiAction, '1 cancel deployment').values, { selected: ['cancel deployment'] })
   assert.deepEqual(parseImViewForm(multiAction, '2 cancel').values, { canceled: true })
+
+  // Displayed 1-based option indices win over numeric option labels (e.g. 1=2; 2=Other -> '2' picks 'Other').
+  const numericLabels = { type: 'options', id: 'num', allowCustom: true, options: [{ label: '2' }, { label: 'Other' }] }
+  assert.deepEqual(parseImViewForm(numericLabels, '2').values, { selected: ['Other'] })
+  const numericMulti = { type: 'options', id: 'numm', multi: true, allowCustom: true, options: [{ label: '2' }, { label: 'Other' }] }
+  assert.deepEqual(parseImViewForm(numericMulti, '2').values, { selected: ['Other'] })
 })
