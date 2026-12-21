@@ -128,13 +128,15 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   const manifest = {
     manifest: {
       'uses-permission': [{ $: { 'android:name': 'android.permission.POST_NOTIFICATIONS' } }],
-      application: [{ $: { 'android:name': '.MainApplication' } }],
+      // Expo's template asks Android to mirror the app for RTL languages.
+      application: [{ $: { 'android:name': '.MainApplication', 'android:supportsRtl': 'true' } }],
     },
   }
   const patchedManifest = patchManifest(manifest)
   const perms = patchedManifest.manifest['uses-permission'].map(item => item.$['android:name'])
   for (const perm of REQUIRED_PERMISSIONS) assert.ok(perms.includes(perm), `missing ${perm}`)
   const app = patchedManifest.manifest.application[0]
+  assert.equal(app.$['android:supportsRtl'], 'false')
   assert.equal(app.provider.length, 1)
   assert.equal(app.provider[0].$['android:authorities'], '${applicationId}.dsbot.apkprovider')
   assert.equal(app.service.length, 2)
