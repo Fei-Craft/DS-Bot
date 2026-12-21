@@ -72247,6 +72247,19 @@ function isWithinQuietHours(quietHours, nowMs = Date.now()) {
   if (startMin < endMin) return cur >= startMin && cur < endMin;
   return cur >= startMin || cur < endMin;
 }
+function nextQuietHoursWindowEnd(quietHours, nowMs = Date.now()) {
+  if (!isWithinQuietHours(quietHours, nowMs)) return 0;
+  const endMin = parseClockMinutes(quietHours.end);
+  const startMin = parseClockMinutes(quietHours.start);
+  if (endMin === null || startMin === null) return 0;
+  const d = new Date(nowMs);
+  const cur = d.getHours() * 60 + d.getMinutes();
+  const endDate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(endMin / 60), endMin % 60, 0, 0);
+  if (startMin > endMin && cur >= startMin) {
+    endDate.setDate(endDate.getDate() + 1);
+  }
+  return endDate.getTime();
+}
 function normalizeAutonomyPolicy(raw, base = DEFAULT_AUTONOMY_POLICY) {
   const src = raw && typeof raw === "object" ? raw : {};
   const maxDailyRaw = src.maxUnpromptedPerDay ?? src.budget?.maxUnpromptedPerDay;
@@ -72373,6 +72386,32 @@ function evaluateAutonomyBoundary(actionRequest, {
     };
   }
   return { allowed: true, riskTier: req.riskTier ?? "L1", code: "ok", reason: null };
+}
+function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
+  const cmd = String(command ?? "").trim();
+  if (cmd === "") return null;
+  if (/\bgit\b[^;&|\n]*\bpush\b/i.test(cmd)) {
+    const blocked = protectedBranches.map((b2) => String(b2).trim()).filter(Boolean);
+    for (const branch of blocked) {
+      const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const branchRe = new RegExp(`(?:^|[\\s:]|refs/heads/)${escaped}(?=$|[\\s;&|])`, "i");
+      if (branchRe.test(cmd)) {
+        return { action: "git_push", targetBranch: branch };
+      }
+    }
+    if (/--force\b|-f\b|--mirror\b|--all\b/i.test(cmd)) {
+      return { action: "git_push", targetBranch: protectedBranches[0] ?? "main" };
+    }
+  }
+  if (/\bgh\s+pr\s+merge\b/i.test(cmd)) {
+    return { action: "merge_pr", targetBranch: "main" };
+  }
+  if (/\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(cmd)) {
+    if (!/\brm\s+-[a-z]+\s+\/tmp\/[a-zA-Z0-9._-]+\s*$/.test(cmd)) {
+      return { action: "delete_user_data" };
+    }
+  }
+  return null;
 }
 function autonomyPromptContract(level) {
   const resolved = isAutonomyLevel(level) ? level : DEFAULT_AUTONOMY;
@@ -114911,7 +114950,7 @@ function pauseSummary(view) {
       title: t("Quiet hours active"),
       detail: `${start}–${end}`,
       actionLabel: t("Resume now"),
-      actionPatch: { quietHours: { enabled: false } }
+      actionPatch: { botId: view.botId, resumeQuietHoursOnce: true }
     };
   }
   if (view.pausedReason === "budget_exhausted") {

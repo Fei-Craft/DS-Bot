@@ -11,7 +11,9 @@ import {
   autonomyLabel,
   effectiveAutonomy,
   evaluateAutonomyBoundary,
+  inspectShellRedlines,
   isWithinQuietHours,
+  nextQuietHoursWindowEnd,
   normalizeAutonomy,
   normalizeAutonomyPolicy,
 } from '../shared/autonomy.js'
@@ -37,16 +39,27 @@ const OSCILLATION_LOCK_MS = 60 * 60_000
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
+const stale = message => Object.assign(new Error(message), { code: 'bot/stale' })
 
 function dayKeyOf(nowMs = Date.now()) {
   const d = new Date(nowMs)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+// Canonical deterministic JSON matching JSON.stringify semantics: omits object keys with
+// `undefined`/function/symbol values and encodes unsupported array slots as `null`, so
+// sign -> JSON.stringify -> JSON.parse -> verifyReceipt always produces identical bytes.
 export function canonicalJson(value) {
-  if (value === null || value === undefined || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
-  const keys = Object.keys(value).sort()
+  if (value === null || typeof value !== 'object') {
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return 'null'
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(item => (item === undefined || typeof item === 'function' || typeof item === 'symbol' ? 'null' : canonicalJson(item))).join(',')}]`
+  }
+  const keys = Object.keys(value)
+    .filter(k => value[k] !== undefined && typeof value[k] !== 'function' && typeof value[k] !== 'symbol')
+    .sort()
   return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`
 }
 
@@ -67,6 +80,7 @@ const SCHEMA_SQL = `
     provenance_json TEXT NOT NULL,
     risk_tier TEXT NOT NULL,
     deliverable_kind TEXT NOT NULL,
+    untrusted INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL,
     deferred_reason TEXT,
     receipt_id TEXT,
@@ -159,6 +173,12 @@ const SCHEMA_SQL = `
     value INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (bot_id, counter_key)
   );
+
+  CREATE TABLE IF NOT EXISTS runtime_overrides (
+    scope TEXT PRIMARY KEY,
+    quiet_override_until INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
 `
 
 function buildInitiativePrompt(signal, { tier, approvedByHuman, receiptShortTag }) {
@@ -250,6 +270,36 @@ export function install(rt) {
   const externalSources = new Set()
   const runtimeBotState = new Map() // botId -> { pausedReason, lastScanAt, heartbeatMs, dirtyFiles }
   const lastUserActivityByBot = new Map() // botId -> timestampMs
+  const activeTurnByBot = new Map() // botId -> { oppId, botId, sessionId, fingerprint, title, category, tier, approvedByHuman, startedAt }
+  const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
+
+  const SHELL_TOOL_NAMES = new Set(['shell', 'bash', 'exec', 'run_command', 'run_shell', 'terminal_run', 'execute_command'])
+  const FILE_WRITE_TOOL_NAMES = new Set(['write_file', 'edit_file', 'create_file', 'delete_file', 'remove_file', 'apply_patch', 'patch_file', 'multi_edit', 'replace_file_content'])
+  const EXTERNAL_SEND_TOOL_NAMES = new Set(['send_mail', 'mail_send', 'send_email', 'im_send', 'send_im', 'post_tweet', 'x_post', 'publish_post'])
+  const BILLING_TOOL_RE = /(?:billing|payment|checkout|purchase|stripe|charge|buy_)/i
+
+  function effectiveBotWorkDir(bot) {
+    if (typeof bot?.workDir === 'string' && bot.workDir.trim() !== '') return bot.workDir
+    if (bot?.private === true) return undefined
+    const team = rt.teamFolder?.() ?? (typeof rt.defaultTeamFolder === 'function' ? rt.defaultTeamFolder() : undefined)
+    return typeof team === 'string' && team.trim() !== '' ? team : undefined
+  }
+
+  function quietOverrideUntil(conn, botId = null) {
+    if (!conn) return 0
+    const scopes = botId ? ['team', `bot:${botId}`] : ['team']
+    let until = 0
+    for (const scope of scopes) {
+      const row = conn.prepare('SELECT quiet_override_until FROM runtime_overrides WHERE scope = ?').get(scope)
+      if (row && Number(row.quiet_override_until) > until) until = Number(row.quiet_override_until)
+    }
+    return until
+  }
+
+  function isQuietHoursEffective(conn, quietHours, nowMs, botId = null) {
+    if (!isWithinQuietHours(quietHours, nowMs)) return false
+    return nowMs >= quietOverrideUntil(conn, botId)
+  }
 
   const now = () => (typeof rt.config?.autonomyNow === 'function' ? rt.config.autonomyNow() : Date.now())
 
@@ -287,6 +337,11 @@ export function install(rt) {
       db.exec(`PRAGMA journal_mode = ${IS_WINDOWS ? 'DELETE' : 'WAL'};`)
       db.exec('PRAGMA busy_timeout = 3000;')
       db.exec(SCHEMA_SQL)
+      // Idempotent upgrade migration for DBs created before `untrusted` column existed.
+      const cols = db.prepare('PRAGMA table_info(opportunities)').all()
+      if (!cols.some(c => c.name === 'untrusted')) {
+        db.exec('ALTER TABLE opportunities ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;')
+      }
     }
     return db
   }
@@ -460,7 +515,8 @@ export function install(rt) {
       ORDER BY created_at DESC
       LIMIT 12
     `).all(botId)
-    const accepted = recent.filter(r => r.outcome === 'accepted' || r.outcome === 'delivered').length
+    // Only count explicit user acceptances (`accepted`), NEVER unreviewed automatic runs.
+    const accepted = recent.filter(r => r.outcome === 'accepted').length
     const rejects = recent.filter(r => r.outcome === 'dismissed' || r.outcome === 'failed').length
 
     if (currentTier === 'controlled' && accepted >= 3 && rejects <= 1) {
@@ -508,10 +564,25 @@ export function install(rt) {
     }
   }
 
+  function sessionOwnedByBot(sid, botId) {
+    if (typeof sid !== 'string' || sid === '' || rt.pastOwners?.has?.(sid) === true) return false
+    if (rt.chatOf?.(botId) === sid) return true
+    if (rt.selfOf?.(sid) === botId) return true
+    if (rt.taskOwners?.get?.(sid)?.botId === botId) return true
+    if (rt.groupOwners?.get?.(sid)?.botId === botId) return true
+    return false
+  }
+
   function hasPendingUserWaitForBot(bot) {
-    const sid = bot.sessionId ?? bot.id
-    if (state.questions?.[sid] !== undefined) return true
-    if (state.views?.[sid] !== undefined) return true
+    const activeSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
+    if (state.questions?.[activeSid] !== undefined) return true
+    if (state.views?.[activeSid] !== undefined) return true
+    for (const [sid, card] of Object.entries(state.questions ?? {})) {
+      if (card !== undefined && sessionOwnedByBot(sid, bot.id)) return true
+    }
+    for (const [sid, card] of Object.entries(state.views ?? {})) {
+      if (card !== undefined && sessionOwnedByBot(sid, bot.id)) return true
+    }
     const approvals = rt.approvalsView?.() ?? []
     if (approvals.some(a => a.botId === bot.id && a.answerable !== false)) return true
     for (const map of [state.secretRequests, state.connectorRequests, state.mailRequests]) {
@@ -530,7 +601,7 @@ export function install(rt) {
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const req = { ...(actionRequest ?? {}) }
     if (String(req.action ?? '').toLowerCase() === 'file_write' && typeof req.targetPath === 'string') {
-      const roots = [bot?.workDir, ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
+      const roots = [effectiveBotWorkDir(bot), ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
       if (roots.length > 0 && !isPathInsideRoots(req.targetPath, roots)) {
         req.outsideWorkspace = true
       }
@@ -538,30 +609,167 @@ export function install(rt) {
     return evaluateAutonomyBoundary(req, { autonomy })
   }
 
-  async function dispatchInitiativeToBot(bot, signal, { tier, approvedByHuman, receipt }) {
+  function extractToolActionRequest(toolName, args) {
+    const name = String(toolName ?? '').trim().toLowerCase()
+    const payload = args && typeof args === 'object' ? args : {}
+    if (EXTERNAL_SEND_TOOL_NAMES.has(name)) {
+      return { action: 'external_send', tool: name }
+    }
+    if (BILLING_TOOL_RE.test(name)) {
+      return { action: 'spend_money', tool: name }
+    }
+    if (FILE_WRITE_TOOL_NAMES.has(name)) {
+      const targetPath = payload.path ?? payload.file_path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
+      if (typeof targetPath === 'string' && targetPath.trim() !== '') {
+        return { action: 'file_write', targetPath: targetPath.trim(), tool: name }
+      }
+    }
+    if (SHELL_TOOL_NAMES.has(name)) {
+      const cmd = payload.command ?? payload.cmd ?? payload.script ?? payload.CommandLine ?? ''
+      const redline = inspectShellRedlines(cmd)
+      if (redline) return { ...redline, tool: name }
+    }
+    return null
+  }
+
+  function finalizeActiveTurn(botId, { status, error = null }) {
+    const active = activeTurnByBot.get(botId)
+    if (!active) return false
+    activeTurnByBot.delete(botId)
+    try {
+      const conn = ensureDb({ write: true })
+      const finishedAt = now()
+      if (status === 'delivered') {
+        const completionReceipt = signAndStoreReceipt(conn, {
+          botId,
+          kind: active.approvedByHuman
+            ? 'human_approved_completed'
+            : active.tier === 'autonomous'
+              ? 'autonomous_completed'
+              : 'proactive_draft_completed',
+          fingerprint: active.fingerprint,
+          payload: {
+            id: active.oppId,
+            title: active.title,
+            category: active.category,
+            tier: active.tier,
+            completedAt: finishedAt,
+          },
+        })
+        conn.prepare('UPDATE opportunities SET status = ?, receipt_id = ?, deferred_reason = NULL, updated_at = ? WHERE id = ?')
+          .run('delivered', completionReceipt.id, finishedAt, active.oppId)
+        conn.prepare(`
+          INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(
+          `tr_${randomUUID().slice(0, 12)}`,
+          botId,
+          active.approvedByHuman ? 'accepted' : 'completed_unreviewed',
+          active.tier,
+          JSON.stringify({ id: active.oppId, fingerprint: active.fingerprint }),
+          finishedAt,
+        )
+      } else {
+        const reason = error ? String(error).slice(0, 240) : status
+        conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
+          .run(status, reason, finishedAt, active.oppId)
+        if (status === 'failed') {
+          const osc = conn.prepare('SELECT * FROM oscillation_state WHERE bot_id = ? AND fingerprint = ?').get(botId, active.fingerprint)
+          const nextFails = (osc?.consecutive_failures ?? 0) + 1
+          const lockedUntil = nextFails >= OSCILLATION_FAILURE_THRESHOLD ? finishedAt + OSCILLATION_LOCK_MS : 0
+          conn.prepare(`
+            INSERT INTO oscillation_state (bot_id, fingerprint, consecutive_failures, locked_until, last_error, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(bot_id, fingerprint) DO UPDATE SET
+              consecutive_failures = excluded.consecutive_failures,
+              locked_until = excluded.locked_until,
+              last_error = excluded.last_error,
+              updated_at = excluded.updated_at
+          `).run(botId, active.fingerprint, nextFails, lockedUntil, reason, finishedAt)
+          conn.prepare(`
+            INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
+            VALUES (?, ?, 'failed', ?, ?, ?)
+          `).run(`tr_${randomUUID().slice(0, 12)}`, botId, active.tier, JSON.stringify({ id: active.oppId, fingerprint: active.fingerprint, error: reason }), finishedAt)
+        }
+      }
+      rt.inboxChanged?.()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function dispatchInitiativeToBot(bot, signal, { oppId, tier, approvedByHuman, receipt }) {
     const promptText = buildInitiativePrompt(signal, {
       tier,
       approvedByHuman,
       receiptShortTag: receipt?.shortTag ?? '',
     })
     const role = approvedByHuman ? 'autonomy-approved' : 'autonomy'
+    const sessionId = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
     if (typeof rt.config?.autonomyDispatcher === 'function') {
-      await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt })
-      return
+      const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt })
+      if (res && res.async === true) {
+        activeTurnByBot.set(bot.id, {
+          oppId,
+          botId: bot.id,
+          sessionId,
+          fingerprint: signal.fingerprint,
+          title: signal.title,
+          category: signal.category,
+          tier,
+          approvedByHuman,
+          startedAt: now(),
+        })
+        return { settled: false }
+      }
+      return { settled: true }
     }
     if (typeof rt.deliver === 'function') {
-      await rt.deliver({
-        toId: bot.id,
-        role,
-        fromName: 'DS Bot',
-        note: signal.title,
-        text: promptText,
-        wake: true,
+      activeTurnByBot.set(bot.id, {
+        oppId,
+        botId: bot.id,
+        sessionId,
+        fingerprint: signal.fingerprint,
+        title: signal.title,
+        category: signal.category,
+        tier,
+        approvedByHuman,
+        startedAt: now(),
       })
+      try {
+        await rt.deliver({
+          toId: bot.id,
+          role,
+          fromName: 'DS Bot',
+          note: signal.title,
+          text: promptText,
+          wake: true,
+        })
+        return { settled: false }
+      } catch (err) {
+        if (err?.enqueued !== true) activeTurnByBot.delete(bot.id)
+        throw err
+      }
+    }
+    return { settled: true }
+  }
+
+  async function scanSingleBot(bot, options = {}) {
+    const prev = inFlightScanByBot.get(bot.id) ?? Promise.resolve()
+    const run = prev.catch(() => {}).then(() => scanSingleBotInner(bot, options))
+    inFlightScanByBot.set(bot.id, run)
+    try {
+      return await run
+    } finally {
+      if (inFlightScanByBot.get(bot.id) === run) inFlightScanByBot.delete(bot.id)
     }
   }
 
-  async function scanSingleBot(bot, { force = false, externalSignalsOverride = null } = {}) {
+  async function scanSingleBotInner(bot, { force = false, externalSignalsOverride = null } = {}) {
+    if (disposed) {
+      return { botId: bot.id, autonomy: effectiveAutonomy(bot, state.prefs), pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    }
     const nowMs = now()
     const policy = currentPolicy()
     const autonomy = effectiveAutonomy(bot, state.prefs)
@@ -581,19 +789,21 @@ export function install(rt) {
       return { botId: bot.id, autonomy, pausedReason: 'disabled', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
 
-    // Boundary B6: Quiet hours — visible pause, zero wakes, zero LLM calls!
-    if (isWithinQuietHours(policy.quietHours, nowMs)) {
+    // Boundary B6: Quiet hours — visible pause, zero wakes, zero LLM calls (honors one-window override).
+    const readConnForQuiet = ensureDb({ write: false })
+    if (isQuietHoursEffective(readConnForQuiet, policy.quietHours, nowMs, bot.id)) {
       meta.pausedReason = 'quiet_hours'
       runtimeBotState.set(bot.id, meta)
       return { botId: bot.id, autonomy, pausedReason: 'quiet_hours', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
 
     // Boundary B3: Human active presence (active turn, recent user message, or pending user card)
-    const botBusy = Boolean(rt.workView?.()?.[bot.id])
+    const botBusy = Boolean(rt.workView?.()?.[bot.id]) || activeTurnByBot.has(bot.id)
     const pendingWait = hasPendingUserWaitForBot(bot)
     const lastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
     const recentlyActive = lastUserAt > 0 && (nowMs - lastUserAt) < policy.humanIdleMs
-    const workspace = inspectWorkspacePresence(bot.workDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
+    const workspaceDir = effectiveBotWorkDir(bot)
+    const workspace = inspectWorkspacePresence(workspaceDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
     meta.dirtyFiles = workspace.dirtyFiles
 
     if (botBusy || pendingWait || recentlyActive) {
@@ -610,7 +820,34 @@ export function install(rt) {
 
     // Zero-token passive signal discovery across universal sources
     const memScan = scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
-    const handoffScan = scanBotHandoffThreads({ home: rt.home, bot, nowMs, idleThresholdMs: policy.humanIdleMs })
+    const handoffScan = await scanBotHandoffThreads({
+      home: rt.home,
+      bot,
+      readSegmentNoteAsync: rt.readSegmentNoteAsync ?? null,
+      nowMs,
+      idleThresholdMs: policy.humanIdleMs,
+    })
+    if (disposed) {
+      return { botId: bot.id, autonomy, pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    }
+
+    // Reconcile pending memory proposals whose source entry was confirmed deleted/expired/replaced.
+    if (memScan.readable === true && existsSync(dbPath)) {
+      const liveMemFps = new Set(memScan.signals.map(s => s.fingerprint))
+      const rConn = ensureDb({ write: false })
+      const pendingMem = rConn
+        ? rConn.prepare("SELECT id, fingerprint FROM opportunities WHERE bot_id = ? AND source = 'memory' AND status = 'pending'").all(bot.id)
+        : []
+      const staleIds = pendingMem.filter(row => !liveMemFps.has(row.fingerprint)).map(row => row.id)
+      if (staleIds.length > 0) {
+        try {
+          const wConn = ensureDb({ write: true })
+          const retireStmt = wConn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ?")
+          for (const staleId of staleIds) retireStmt.run(nowMs, staleId)
+          rt.inboxChanged?.()
+        } catch {}
+      }
+    }
     let rawExternal = Array.isArray(externalSignalsOverride) ? [...externalSignalsOverride] : []
     for (const sourceFn of externalSources) {
       try {
@@ -618,6 +855,9 @@ export function install(rt) {
         if (Array.isArray(res)) rawExternal.push(...res)
       } catch (err) {
         rt.warn?.('ds-bot: autonomy source failed for bot=%s error=%s', bot.id, err?.message ?? err)
+      }
+      if (disposed) {
+        return { botId: bot.id, autonomy, pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
       }
     }
     const extScan = filterExternalSignals(rawExternal, { botId: bot.id })
@@ -710,7 +950,6 @@ export function install(rt) {
       // Boundary B5 / Oscillation hysteresis lock
       const osc = conn.prepare('SELECT * FROM oscillation_state WHERE bot_id = ? AND fingerprint = ?').get(bot.id, signal.fingerprint)
       if (osc && osc.locked_until > nowMs) {
-        meta.pausedReason = 'oscillation_locked'
         deferred.push({ fingerprint: signal.fingerprint, reason: 'oscillation_locked', lockedUntil: osc.locked_until })
         continue
       }
@@ -745,14 +984,14 @@ export function install(rt) {
         conn.prepare(`
           INSERT INTO opportunities (
             id, bot_id, fingerprint, source, category, title, summary, provenance_json,
-            risk_tier, deliverable_kind, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?)
+            risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
-            status = 'pending', deferred_reason = NULL, receipt_id = excluded.receipt_id, updated_at = excluded.updated_at
+            untrusted = excluded.untrusted, status = 'pending', deferred_reason = NULL, receipt_id = excluded.receipt_id, updated_at = excluded.updated_at
         `).run(
           oppId, bot.id, signal.fingerprint, signal.source, signal.category,
           signal.title, signal.summary, JSON.stringify(signal.provenance),
-          signal.riskTier, signal.deliverableKind, receipt.id, nowMs, nowMs,
+          signal.riskTier, signal.deliverableKind, signal.untrusted === true ? 1 : 0, receipt.id, nowMs, nowMs,
         )
         proposals.push(mapOpportunityRow(conn.prepare('SELECT * FROM opportunities WHERE id = ?').get(oppId)))
         continue
@@ -761,19 +1000,19 @@ export function install(rt) {
       // Route B: `proactive` / `autonomous` L1 execution — check controllable daily unprompted budget!
       const usedToday = unpromptedUsedToday(conn, bot.id, nowMs)
       if (usedToday >= policy.maxUnpromptedPerDay) {
-        meta.pausedReason = 'budget_exhausted'
+        meta.pausedReason = null
         const oppId = existing?.id ?? `auto_${randomUUID().slice(0, 12)}`
         conn.prepare(`
           INSERT INTO opportunities (
             id, bot_id, fingerprint, source, category, title, summary, provenance_json,
-            risk_tier, deliverable_kind, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deferred', 'budget_exhausted', NULL, NULL, ?, ?)
+            risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deferred', 'budget_exhausted', NULL, NULL, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
-            status = 'deferred', deferred_reason = 'budget_exhausted', updated_at = excluded.updated_at
+            untrusted = excluded.untrusted, status = 'deferred', deferred_reason = 'budget_exhausted', updated_at = excluded.updated_at
         `).run(
           oppId, bot.id, signal.fingerprint, signal.source, signal.category,
           signal.title, signal.summary, JSON.stringify(signal.provenance),
-          signal.riskTier, signal.deliverableKind, nowMs, nowMs,
+          signal.riskTier, signal.deliverableKind, signal.untrusted === true ? 1 : 0, nowMs, nowMs,
         )
         deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: 'budget_exhausted', usedToday, limit: policy.maxUnpromptedPerDay })
         continue
@@ -796,14 +1035,14 @@ export function install(rt) {
       conn.prepare(`
         INSERT INTO opportunities (
           id, bot_id, fingerprint, source, category, title, summary, provenance_json,
-          risk_tier, deliverable_kind, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, 'unprompted', ?, ?)
+          risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, 'unprompted', ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-          status = 'running', deferred_reason = NULL, receipt_id = excluded.receipt_id, delivery_type = 'unprompted', updated_at = excluded.updated_at
+          untrusted = excluded.untrusted, status = 'running', deferred_reason = NULL, receipt_id = excluded.receipt_id, delivery_type = 'unprompted', updated_at = excluded.updated_at
       `).run(
         oppId, bot.id, signal.fingerprint, signal.source, signal.category,
         signal.title, signal.summary, JSON.stringify(signal.provenance),
-        signal.riskTier, signal.deliverableKind, receipt.id, nowMs, nowMs,
+        signal.riskTier, signal.deliverableKind, signal.untrusted === true ? 1 : 0, receipt.id, nowMs, nowMs,
       )
       conn.prepare(`
         INSERT INTO budget_events (id, bot_id, day_key, delivery_type, fingerprint, receipt_id, created_at)
@@ -812,44 +1051,74 @@ export function install(rt) {
       incrementCounter(conn, bot.id, 'unprompted_runs', 1)
 
       try {
-        await dispatchInitiativeToBot(bot, signal, { tier: effectiveTier, approvedByHuman: false, receipt })
-        conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), oppId)
-        conn.prepare(`
-          INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
-          VALUES (?, ?, 'delivered', ?, ?, ?)
-        `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, effectiveTier, JSON.stringify({ fingerprint: signal.fingerprint }), now())
-        actions.push({
-          id: oppId,
-          botId: bot.id,
-          fingerprint: signal.fingerprint,
-          tier: effectiveTier,
-          status: 'delivered',
-          receiptId: receipt.id,
-          shortTag: receipt.shortTag,
-        })
+        const dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId, tier: effectiveTier, approvedByHuman: false, receipt })
+        if (disposed || db !== conn) break
+        if (dispatchRes.settled) {
+          conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), oppId)
+          conn.prepare(`
+            INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
+            VALUES (?, ?, 'completed_unreviewed', ?, ?, ?)
+          `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, effectiveTier, JSON.stringify({ fingerprint: signal.fingerprint }), now())
+          actions.push({
+            id: oppId,
+            botId: bot.id,
+            fingerprint: signal.fingerprint,
+            tier: effectiveTier,
+            status: 'delivered',
+            receiptId: receipt.id,
+            shortTag: receipt.shortTag,
+          })
+        } else {
+          actions.push({
+            id: oppId,
+            botId: bot.id,
+            fingerprint: signal.fingerprint,
+            tier: effectiveTier,
+            status: 'running',
+            receiptId: receipt.id,
+            shortTag: receipt.shortTag,
+          })
+        }
       } catch (err) {
-        const msg = String(err?.message ?? err).slice(0, 240)
-        conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
-          .run('failed', msg, now(), oppId)
-        const nextFails = (osc?.consecutive_failures ?? 0) + 1
-        const lockedUntil = nextFails >= OSCILLATION_FAILURE_THRESHOLD ? now() + OSCILLATION_LOCK_MS : 0
-        conn.prepare(`
-          INSERT INTO oscillation_state (bot_id, fingerprint, consecutive_failures, locked_until, last_error, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(bot_id, fingerprint) DO UPDATE SET
-            consecutive_failures = excluded.consecutive_failures,
-            locked_until = excluded.locked_until,
-            last_error = excluded.last_error,
-            updated_at = excluded.updated_at
-        `).run(bot.id, signal.fingerprint, nextFails, lockedUntil, msg, now())
-        conn.prepare(`
-          INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
-          VALUES (?, ?, 'failed', ?, ?, ?)
-        `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, effectiveTier, JSON.stringify({ fingerprint: signal.fingerprint, error: msg }), now())
-        deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: lockedUntil > 0 ? 'oscillation_locked' : 'dispatch_failed', error: msg })
+        if (disposed || db !== conn) break
+        if (err?.enqueued === true) {
+          actions.push({
+            id: oppId,
+            botId: bot.id,
+            fingerprint: signal.fingerprint,
+            tier: effectiveTier,
+            status: 'running',
+            enqueued: true,
+            receiptId: receipt.id,
+            shortTag: receipt.shortTag,
+          })
+        } else {
+          const msg = String(err?.message ?? err).slice(0, 240)
+          conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
+            .run('failed', msg, now(), oppId)
+          const nextFails = (osc?.consecutive_failures ?? 0) + 1
+          const lockedUntil = nextFails >= OSCILLATION_FAILURE_THRESHOLD ? now() + OSCILLATION_LOCK_MS : 0
+          conn.prepare(`
+            INSERT INTO oscillation_state (bot_id, fingerprint, consecutive_failures, locked_until, last_error, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(bot_id, fingerprint) DO UPDATE SET
+              consecutive_failures = excluded.consecutive_failures,
+              locked_until = excluded.locked_until,
+              last_error = excluded.last_error,
+              updated_at = excluded.updated_at
+          `).run(bot.id, signal.fingerprint, nextFails, lockedUntil, msg, now())
+          conn.prepare(`
+            INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
+            VALUES (?, ?, 'failed', ?, ?, ?)
+          `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, effectiveTier, JSON.stringify({ fingerprint: signal.fingerprint, error: msg }), now())
+          deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: lockedUntil > 0 ? 'oscillation_locked' : 'dispatch_failed', error: msg })
+        }
       }
     }
 
+    const scanPausedReason = meta.pausedReason
+      ?? (deferred.some(d => d.reason === 'budget_exhausted') ? 'budget_exhausted'
+        : deferred.some(d => d.reason === 'oscillation_locked') ? 'oscillation_locked' : null)
     runtimeBotState.set(bot.id, meta)
     if (proposals.length > 0 || actions.length > 0 || deferred.length > 0) {
       heartbeatStepIndex = 0
@@ -858,7 +1127,7 @@ export function install(rt) {
     return {
       botId: bot.id,
       autonomy,
-      pausedReason: meta.pausedReason,
+      pausedReason: scanPausedReason,
       yieldedToHuman,
       zeroTokenScan: actions.length === 0,
       actions,
@@ -872,14 +1141,25 @@ export function install(rt) {
   function buildBotView(conn, bot, policy, nowMs) {
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const meta = runtimeBotState.get(bot.id) ?? { pausedReason: null, lastScanAt: 0, heartbeatMs: HEARTBEAT_STEPS_MS[heartbeatStepIndex], dirtyFiles: [] }
-    const quietActive = isWithinQuietHours(policy.quietHours, nowMs)
+    const quietActive = isQuietHoursEffective(conn, policy.quietHours, nowMs, bot.id)
     const usedToday = unpromptedUsedToday(conn, bot.id, nowMs)
     const budgetPaused = usedToday >= policy.maxUnpromptedPerDay
+    const lockedCount = conn
+      ? Number(conn.prepare('SELECT COUNT(*) AS cnt FROM oscillation_state WHERE bot_id = ? AND locked_until > ?').get(bot.id, nowMs)?.cnt ?? 0)
+      : 0
+    // Derive persistent pause conditions LIVE from DB (never stale cached strings in runtimeBotState).
+    const ephemeralPause = (meta.pausedReason === 'human_active' || meta.pausedReason === 'dirty_workspace')
+      ? meta.pausedReason
+      : null
     const pausedReason = !policy.enabled
       ? 'disabled'
       : quietActive
         ? 'quiet_hours'
-        : meta.pausedReason ?? (budgetPaused ? 'budget_exhausted' : null)
+        : lockedCount > 0
+          ? 'oscillation_locked'
+          : budgetPaused
+            ? 'budget_exhausted'
+            : ephemeralPause
 
     const pending = conn
       ? conn.prepare(`
@@ -899,9 +1179,6 @@ export function install(rt) {
     const demotions = listDemotions(conn, bot.id)
     const trustRecommendation = computeTrustRecommendation(conn, bot.id, autonomy)
     const counters = readCounters(conn, bot.id)
-    const lockedCount = conn
-      ? Number(conn.prepare('SELECT COUNT(*) AS cnt FROM oscillation_state WHERE bot_id = ? AND locked_until > ?').get(bot.id, nowMs)?.cnt ?? 0)
-      : 0
 
     return {
       botId: bot.id,
@@ -971,13 +1248,20 @@ export function install(rt) {
     const autonomy = effectiveAutonomy(bot, state.prefs)
 
     if (!approve) {
+      // Atomic status guard: only transition a genuinely `pending` proposal so double-clicks
+      // or multi-window replays can never double-increment `consecutive_dismisses`.
+      const claimed = conn.prepare(`
+        UPDATE opportunities SET status = 'dismissed', deferred_reason = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending'
+      `).run(reason || 'dismissed_by_user', nowMs, row.id)
+      if (claimed.changes === 0) {
+        throw stale('This autonomy proposal was already handled.')
+      }
       conn.prepare(`
         INSERT INTO dismissals (bot_id, fingerprint, category, reason, dismissed_at)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(bot_id, fingerprint) DO UPDATE SET reason = excluded.reason, dismissed_at = excluded.dismissed_at
       `).run(bot.id, row.fingerprint, row.category, reason || 'dismissed_by_user', nowMs)
-      conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
-        .run('dismissed', reason || 'dismissed_by_user', nowMs, row.id)
 
       // Update transparent preference learner: 2 consecutive dismisses demote category to `controlled` visibly.
       const prev = getCategoryPref(conn, bot.id, row.category)
@@ -1003,6 +1287,21 @@ export function install(rt) {
       return { ok: true, status: 'dismissed', id: row.id, fingerprint: row.fingerprint, demotedCategory: demotedTo ? row.category : null }
     }
 
+    if (row.status !== 'pending') {
+      throw stale('This autonomy proposal was already handled.')
+    }
+
+    // Revalidate memory provenance before executing so forgotten/deleted commitments never run.
+    if (row.source === 'memory') {
+      const memCheck = scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
+      if (memCheck.readable === true && !memCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
+        conn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ? AND status = 'pending'")
+          .run(nowMs, row.id)
+        rt.inboxChanged?.()
+        throw refused('That memory commitment was removed or updated and is no longer actionable.')
+      }
+    }
+
     // Explicit human approval: NEVER blocked by or deducted from `maxUnpromptedPerDay`!
     const signal = {
       id: row.id,
@@ -1014,22 +1313,55 @@ export function install(rt) {
       provenance: parseJsonSafe(row.provenance_json, {}),
       riskTier: row.risk_tier,
       deliverableKind: row.deliverable_kind,
-      untrusted: row.source === 'external',
+      untrusted: row.untrusted === 1 || row.untrusted === true,
     }
     const receipt = signAndStoreReceipt(conn, {
       botId: bot.id,
-      kind: 'human_approved_delivery',
+      kind: 'human_approved_admission',
       fingerprint: row.fingerprint,
       payload: { id: row.id, title: row.title, category: row.category, approvedAt: nowMs },
     })
-    conn.prepare(`
+    const prevDeferredReason = row.deferred_reason ?? null
+    const prevReceiptId = row.receipt_id ?? null
+    const prevDeliveryType = row.delivery_type ?? null
+    const budgetEventId = `bgt_${randomUUID().slice(0, 12)}`
+    // Atomic claim: guarantees a proposal can only be approved and dispatched ONCE.
+    const claimed = conn.prepare(`
       UPDATE opportunities SET status = 'running', deferred_reason = NULL, receipt_id = ?, delivery_type = 'human_approved', updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND status = 'pending'
     `).run(receipt.id, nowMs, row.id)
+    if (claimed.changes === 0) {
+      throw stale('This autonomy proposal was already handled.')
+    }
+
+    let dispatchRes
+    try {
+      dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId: row.id, tier: autonomy, approvedByHuman: true, receipt })
+    } catch (err) {
+      if (err?.enqueued === true) {
+        // Prompt reached the Bot's queue; keep running and let turn completion settle idempotently.
+        dispatchRes = { settled: false, enqueued: true }
+      } else {
+        // Failed before enqueue: restore retryable proposal state cleanly so nothing is stranded.
+        if (!disposed && db === conn) {
+          conn.prepare(`
+            UPDATE opportunities SET status = 'pending', deferred_reason = ?, receipt_id = ?, delivery_type = ?, updated_at = ?
+            WHERE id = ? AND status = 'running'
+          `).run(prevDeferredReason, prevReceiptId, prevDeliveryType, now(), row.id)
+          rt.inboxChanged?.()
+        }
+        throw err
+      }
+    }
+
+    if (disposed || db !== conn) {
+      return { ok: true, status: 'running', deliveryType: 'human_approved', id: row.id, receiptId: receipt.id, shortTag: receipt.shortTag }
+    }
+
     conn.prepare(`
       INSERT INTO budget_events (id, bot_id, day_key, delivery_type, fingerprint, receipt_id, created_at)
       VALUES (?, ?, ?, 'human_approved', ?, ?, ?)
-    `).run(`bgt_${randomUUID().slice(0, 12)}`, bot.id, dayKeyOf(nowMs), row.fingerprint, receipt.id, nowMs)
+    `).run(budgetEventId, bot.id, dayKeyOf(nowMs), row.fingerprint, receipt.id, nowMs)
     incrementCounter(conn, bot.id, 'human_approved_runs', 1)
 
     const prev = getCategoryPref(conn, bot.id, row.category)
@@ -1043,18 +1375,20 @@ export function install(rt) {
         updated_at = excluded.updated_at
     `).run(bot.id, row.category, prev?.total_dismisses ?? 0, (prev?.total_approvals ?? 0) + 1, nowMs)
 
-    await dispatchInitiativeToBot(bot, signal, { tier: autonomy, approvedByHuman: true, receipt })
-    conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), row.id)
-    conn.prepare(`
-      INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
-      VALUES (?, ?, 'accepted', ?, ?, ?)
-    `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, autonomy, JSON.stringify({ id: row.id, category: row.category }), now())
+    if (dispatchRes.settled) {
+      conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), row.id)
+      conn.prepare(`
+        INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
+        VALUES (?, ?, 'accepted', ?, ?, ?)
+      `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, autonomy, JSON.stringify({ id: row.id, category: row.category }), now())
+    }
 
     rt.inboxChanged?.()
     return {
       ok: true,
-      status: 'delivered',
+      status: dispatchRes.settled ? 'delivered' : 'running',
       deliveryType: 'human_approved',
+      ...(dispatchRes.enqueued === true ? { enqueued: true } : {}),
       id: row.id,
       receiptId: receipt.id,
       shortTag: receipt.shortTag,
@@ -1098,6 +1432,23 @@ export function install(rt) {
 
     // Controllable recovery actions (never silent!)
     const botId = typeof patch.botId === 'string' && patch.botId.trim() !== '' ? patch.botId.trim() : null
+    if (patch.resumeQuietHoursOnce === true) {
+      const policy = currentPolicy()
+      const until = nextQuietHoursWindowEnd(policy.quietHours, nowMs)
+      if (until > nowMs) {
+        const conn = ensureDb({ write: true })
+        const scope = botId ? `bot:${botId}` : 'team'
+        conn.prepare(`
+          INSERT INTO runtime_overrides (scope, quiet_override_until, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(scope) DO UPDATE SET quiet_override_until = excluded.quiet_override_until, updated_at = excluded.updated_at
+        `).run(scope, until, nowMs)
+      }
+      if (botId) {
+        const meta = runtimeBotState.get(botId)
+        if (meta?.pausedReason === 'quiet_hours') meta.pausedReason = null
+      }
+    }
     if (patch.resetBudget === true) {
       const conn = ensureDb({ write: true })
       if (botId) {
@@ -1107,9 +1458,8 @@ export function install(rt) {
         conn.prepare("DELETE FROM budget_events WHERE day_key = ? AND delivery_type = 'unprompted'")
           .run(dayKeyOf(nowMs))
       }
-      if (botId) {
-        const meta = runtimeBotState.get(botId)
-        if (meta?.pausedReason === 'budget_exhausted') meta.pausedReason = null
+      for (const [id, meta] of runtimeBotState) {
+        if ((!botId || id === botId) && meta?.pausedReason === 'budget_exhausted') meta.pausedReason = null
       }
     }
 
@@ -1117,6 +1467,9 @@ export function install(rt) {
       const conn = ensureDb({ write: true })
       if (botId) conn.prepare('DELETE FROM oscillation_state WHERE bot_id = ?').run(botId)
       else conn.prepare('DELETE FROM oscillation_state').run()
+      for (const [id, meta] of runtimeBotState) {
+        if ((!botId || id === botId) && meta?.pausedReason === 'oscillation_locked') meta.pausedReason = null
+      }
     }
 
     if (typeof patch.resetCategoryPreference === 'string' && patch.resetCategoryPreference.trim() !== '') {
@@ -1217,10 +1570,68 @@ export function install(rt) {
     scheduleHeartbeat()
   }
 
+  // Runtime enforcement of constitutional L3 redlines during active unprompted turns:
+  // even if a Bot's regular tool permissions allow a command/write/send, an unprompted
+  // turn can NEVER cross L3 redlines without explicit user approval.
+  ctx.on?.('tools/pre-execute', async (exec, next) => {
+    const decision = await next()
+    if (decision?.kind !== 'allow') return decision
+    const callerSessionId = exec?.agent?.id
+    if (!callerSessionId) return decision
+    const botId = rt.selfOf?.(callerSessionId)
+    if (!botId) return decision
+    const active = activeTurnByBot.get(botId)
+    if (!active || active.approvedByHuman === true) return decision
+    const req = extractToolActionRequest(exec.name, exec.arguments)
+    if (!req) return decision
+    const verdict = evaluateBotBoundary(botId, { ...req, unprompted: true })
+    if (verdict.allowed) return decision
+    try {
+      const conn = ensureDb({ write: true })
+      incrementCounter(conn, botId, 'boundary_blocks', 1)
+      signAndStoreReceipt(conn, {
+        botId,
+        kind: 'l3_runtime_blocked',
+        fingerprint: active.fingerprint,
+        payload: { tool: exec.name, code: verdict.code, reason: verdict.reason },
+      })
+    } catch {}
+    return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
+  })
+
+  // Correlate queued/running autonomy initiatives with real session turn completion/failure.
+  ctx.on?.('session/event', (session, event) => {
+    const sid = session?.id
+    if (!sid || !event?.type) return
+    const botId = rt.selfOf?.(sid)
+    if (!botId) return
+    const active = activeTurnByBot.get(botId)
+    if (!active) return
+    if (event.type === 'turn/end') {
+      const aborted = event.aborted === true || event.reason === 'aborted' || event.reason === 'cancelled'
+      finalizeActiveTurn(botId, { status: aborted ? 'stopped' : 'delivered' })
+    } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {
+      finalizeActiveTurn(botId, { status: 'stopped' })
+    } else if (event.type === 'turn/error') {
+      finalizeActiveTurn(botId, { status: 'failed', error: event.error ?? event.message ?? 'turn_error' })
+    }
+  })
+
+  ctx.on?.('agent/error', (payload, legacyErr) => {
+    const agent = payload?.agent ?? payload
+    const err = payload?.error ?? legacyErr
+    const sid = agent?.id
+    if (!sid) return
+    const botId = rt.selfOf?.(sid)
+    if (!botId || !activeTurnByBot.has(botId)) return
+    finalizeActiveTurn(botId, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
+  })
+
   ctx.effect(() => {
     scheduleHeartbeat()
     return () => {
       disposed = true
+      activeTurnByBot.clear()
       if (heartbeatTimer !== null) {
         clearTimeout(heartbeatTimer)
         heartbeatTimer = null

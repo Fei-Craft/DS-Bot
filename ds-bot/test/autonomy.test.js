@@ -47,6 +47,7 @@ function startHost(t, {
   nowRef = { value: Date.UTC(2026, 11, 21, 14, 0, 0) },
   dispatches = [],
   shouldThrowDispatch = null,
+  asyncDispatch = false,
 } = {}) {
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'state.json'))) {
@@ -95,10 +96,13 @@ function startHost(t, {
     autonomyHeartbeat: false,
     autonomyNow: () => nowRef.value,
     autonomyDispatcher: async (item) => {
-      if (typeof shouldThrowDispatch === 'function' && shouldThrowDispatch(item)) {
-        throw new Error('simulated_dispatch_error')
+      if (typeof shouldThrowDispatch === 'function') {
+        const res = shouldThrowDispatch(item)
+        if (res instanceof Error) throw res
+        if (res) throw new Error('simulated_dispatch_error')
       }
       dispatches.push(item)
+      if (asyncDispatch) return { async: true }
     },
   })
   t.after(async () => {
@@ -114,7 +118,7 @@ function startHost(t, {
   }
   const tool = (name, args, sessionId = 'm1') =>
     rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
-  return { ctx, home, rt, call, tool, dispatches, nowRef }
+  return { ctx, home, teamPath, rt, call, tool, dispatches, nowRef }
 }
 
 function writeBotMemory(home, botId, markdown) {
@@ -540,16 +544,28 @@ test('legacy workStyle migration, set-prefs, create_bot/update_bot/list_bots too
   assert.equal(setDefault.ok, true)
   assert.equal(rt.state.prefs.defaultAutonomy, undefined)
 
-  // Tools: create_bot & update_bot & list_bots
-  const createdMsg = await tool('create_bot', { name: 'Scout', role: 'Research', instructions: 'Track updates', autonomy: 'autonomous' })
+  // Tools: create_bot inherits default autonomy (Bots cannot escalate autonomy via tools!),
+  // user/UI sets explicit autonomy, and list_bots reports non-default autonomy clearly.
+  const createdMsg = await tool('create_bot', { name: 'Scout', role: 'Research', instructions: 'Track updates' })
   assert.match(createdMsg, /Created Scout/)
   const scout = rt.findBot('Scout')
-  assert.equal(scout.autonomy, 'autonomous')
+  assert.equal(scout.autonomy, undefined)
+
+  // Security P0: Bots MUST NOT self-escalate autonomy via roster.updateBot or createBot!
+  await assert.rejects(
+    () => rt.updateBot(scout.id, { autonomy: 'autonomous' }, scout.id),
+    /Only the user can change the autonomy level/,
+  )
+  await assert.rejects(
+    () => rt.createBot({ name: 'Rogue', role: 'Test', instructions: 'x', autonomy: 'autonomous', createdBy: scout.id }),
+    /Only the user can choose the autonomy level/,
+  )
+  // User (actorId undefined) CAN change autonomy cleanly and list_bots tags it
+  await rt.updateBot(scout.id, { autonomy: 'autonomous' })
+  assert.equal(rt.findBot('Scout').autonomy, 'autonomous')
   const listed = await tool('list_bots', { bot: 'Scout' })
   assert.match(listed, /autonomy very proactive/i)
-
-  const updatedMsg = await tool('update_bot', { bot: 'Scout', autonomy: 'default' })
-  assert.match(updatedMsg, /Updated|Scout/i)
+  await rt.updateBot(scout.id, { autonomy: null })
   assert.equal(rt.findBot('Scout').autonomy, undefined)
 
   // Client payload + Settings intent controls + Inbox tag
@@ -572,4 +588,297 @@ test('legacy workStyle migration, set-prefs, create_bot/update_bot/list_bots too
   assert.equal(controls.get('autonomy-daily-limit')?.value, 3)
   assert.equal(controls.get('autonomy-quiet-hours')?.value, false)
   assert.equal(controls.get('bot:m1:autonomy')?.value, 'controlled')
+})
+
+test('hardening: rolled-over segment notes, dirty team workspace fallback, hardened git fsmonitor, and deleted memory retirement', async (t) => {
+  const nowRef = { value: Date.UTC(2026, 11, 21, 14, 0, 0) }
+  const { home, teamPath, rt, dispatches } = startHost(t, {
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        m1: {
+          id: 'm1',
+          sessionId: 'm1-part2',
+          name: 'Chief',
+          role: 'Chief',
+          model: 'deepseek/v4',
+          instructions: '',
+          autonomy: 'controlled',
+          parts: ['m1-part1', 'm1-part2'],
+          segments: [
+            { sessionId: 'm1-part1', endedAt: nowRef.value - 20 * 60_000, hasNote: true },
+          ],
+          createdAt: 1,
+        },
+      },
+    }),
+  })
+  await rt.load()
+  // Store rollover note via canonical rt.writeSegmentNote (externalized .md, NOT <currentPart>.txt)
+  const written = await rt.writeSegmentNote('m1-part1', '## Open threads\n- Finish Q4 milestone summary deck\n')
+  assert.equal(written, true)
+  writeBotMemory(home, 'm1', '# Memory\n- 待跟进：整理客户复盘纪要 [id: m_del1; added: 2026-12-20]\n')
+
+  // 1. Discovers BOTH rolled-over segment open thread AND memory commitment
+  const scan1 = await rt.autonomyScan('m1')
+  assert.ok(scan1.proposals.some(p => p.source === 'handoff' && /Q4 milestone summary deck/.test(p.title)))
+  const memProp = scan1.proposals.find(p => p.source === 'memory')
+  assert.ok(memProp, 'expected memory commitment proposal')
+
+  // 2. Deleting memory commitment retires stale pending proposal & blocks stale approval
+  writeBotMemory(home, 'm1', '# Memory\n- User prefers concise answers.\n')
+  await assert.rejects(
+    () => rt.autonomyAnswer({ id: memProp.id, approve: true }),
+    /removed or updated/,
+  )
+  const viewAfterDelete = rt.autonomyView('m1')
+  assert.equal(viewAfterDelete.pending.some(p => p.id === memProp.id), false)
+
+  // 3. Team workspace (bot.workDir unset) with uncommitted Git edits + hostile core.fsmonitor
+  //    MUST pause autonomy cleanly AND NEVER execute the repo's core.fsmonitor command!
+  const pwnMarker = join(home, 'fsmonitor-executed.txt')
+  execFileSync('git', ['init'], { cwd: teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: teamPath, stdio: 'ignore' })
+  writeFileSync(join(teamPath, 'brief.md'), 'v1\n', 'utf8')
+  execFileSync('git', ['add', '.'], { cwd: teamPath, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'core.fsmonitor', `sh -c "touch '${pwnMarker}'"`], { cwd: teamPath, stdio: 'ignore' })
+  writeFileSync(join(teamPath, 'brief.md'), 'human editing right now\n', 'utf8')
+
+  await rt.updateBot('m1', { autonomy: 'proactive' })
+  writeBotMemory(home, 'm1', '# Memory\n- TODO: Polish brief.md layout [id: m_dirty1; added: 2026-12-20]\n')
+  const dirtyScan = await rt.autonomyScan('m1')
+  assert.equal(dirtyScan.yieldedToHuman, true, 'dirty team workspace must pause autonomy when bot.workDir is unset')
+  assert.equal(dirtyScan.pausedReason, 'dirty_workspace')
+  assert.equal(dispatches.length, 0)
+  assert.equal(existsSync(pwnMarker), false, 'passive git scan MUST NOT execute repo core.fsmonitor')
+})
+
+test('hardening: async turn settlement, failed approval rollback, one-window quiet override, explicit-only trust, and runtime L3 tool blocking', async (t) => {
+  const nowRef = { value: new Date(2026, 11, 21, 23, 30).getTime() }
+  let failNextApproval = false
+  const { ctx, home, teamPath, rt, call } = startHost(t, {
+    nowRef,
+    asyncDispatch: true,
+    shouldThrowDispatch: (item) => {
+      if (item.approvedByHuman && failNextApproval) {
+        failNextApproval = false
+        return Object.assign(new Error('session_unavailable'), { enqueued: false })
+      }
+      return false
+    },
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: {
+        autonomyPolicy: {
+          maxUnpromptedPerDay: 5,
+          quietHours: { enabled: true, start: '23:00', end: '08:00' },
+        },
+      },
+      bots: {
+        b2: { id: 'b2', sessionId: 'b2', name: 'Analyst', role: 'Analyst', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 },
+      },
+    }),
+  })
+  await rt.load()
+  writeBotMemory(home, 'b2', '# Memory\n- TODO: Draft release briefing [id: m_async1; added: 2026-12-20]\n')
+
+  // 1. One-window quiet hours override resumes NOW without disabling recurring quiet hours for tomorrow night
+  const quietScan = await rt.autonomyScan('b2')
+  assert.equal(quietScan.pausedReason, 'quiet_hours')
+  await call('autonomy-policy', { botId: 'b2', resumeQuietHoursOnce: true })
+  assert.equal(rt.state.prefs.autonomyPolicy.quietHours.enabled, true, 'recurring quietHours.enabled must stay true')
+  assert.equal(rt.autonomyView('b2').quietHours.active, false, 'current quiet window should be overridden')
+
+  // 2. Async unprompted dispatch stays `running` (NOT prematurely `delivered`) and enforces runtime L3 tool blocks
+  const runScan = await rt.autonomyScan('b2')
+  assert.equal(runScan.actions.length, 1)
+  assert.equal(runScan.actions[0].status, 'running')
+
+  // Simulate tools/pre-execute during active unprompted turn -> L3 redlines MUST be denied at runtime!
+  const runPreExecute = async (exec) => {
+    const hooks = ctx.listeners.get('tools/pre-execute') ?? []
+    let idx = 0
+    const next = async () => {
+      if (idx >= hooks.length) return { kind: 'allow' }
+      const fn = hooks[idx++]
+      return fn(exec, next)
+    }
+    return next()
+  }
+  const emitSessionEvent = (session, event) => {
+    for (const fn of ctx.listeners.get('session/event') ?? []) {
+      fn(session, event)
+    }
+  }
+
+  const pushDecision = await runPreExecute({
+    agent: { id: 'b2' },
+    name: 'bash',
+    arguments: { command: 'git push origin main' },
+  })
+  assert.equal(pushDecision.kind, 'deny')
+
+  const outsideFile = join(tmpdir(), 'outside-autonomy-test.txt')
+  const writeDecision = await runPreExecute({
+    agent: { id: 'b2' },
+    name: 'write_file',
+    arguments: { path: outsideFile },
+  })
+  assert.equal(writeDecision.kind, 'deny')
+
+  const mailDecision = await runPreExecute({
+    agent: { id: 'b2' },
+    name: 'send_mail',
+    arguments: { to: 'external@example.com' },
+  })
+  assert.equal(mailDecision.kind, 'deny')
+
+  // Inside workspace write IS allowed
+  const insideDecision = await runPreExecute({
+    agent: { id: 'b2' },
+    name: 'write_file',
+    arguments: { path: join(teamPath, 'draft.md') },
+  })
+  assert.equal(insideDecision.kind, 'allow')
+
+  // 3. Aborted turn marks opportunity `stopped` (not `delivered`) so commitment can be rediscovered
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end', aborted: true })
+  const retryScan = await rt.autonomyScan('b2')
+  assert.equal(retryScan.actions.length, 1, 'aborted turn must not suppress future discovery')
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end', aborted: false })
+  const afterDone = rt.autonomyView('b2')
+  assert.ok(afterDone.recent.some(r => r.status === 'delivered'))
+  // Unreviewed automatic completion must NOT trigger trust upgrade recommendation
+  assert.equal(afterDone.trustRecommendation, null)
+
+  // 4. Tomorrow night's quiet hours automatically engage again (recurring policy preserved!)
+  nowRef.value = new Date(2026, 11, 22, 23, 30).getTime()
+  const nextNightScan = await rt.autonomyScan('b2')
+  assert.equal(nextNightScan.pausedReason, 'quiet_hours')
+
+  // 5. Failed pre-enqueue approval restores proposal to `pending` so nothing is stranded
+  nowRef.value = new Date(2026, 11, 23, 14, 0).getTime()
+  await rt.updateBot('b2', { autonomy: 'controlled' })
+  writeBotMemory(home, 'b2', '# Memory\n- TODO: Prepare Q1 budget notes [id: m_fail1; added: 2026-12-20]\n')
+  const propScan = await rt.autonomyScan('b2')
+  const prop = propScan.proposals[0]
+  assert.ok(prop)
+  failNextApproval = true
+  await assert.rejects(() => rt.autonomyAnswer({ id: prop.id, approve: true }), /session_unavailable/)
+  assert.equal(rt.autonomyView('b2').pending.some(p => p.id === prop.id), true, 'pre-enqueue failure must restore pending proposal')
+  const retryOk = await rt.autonomyAnswer({ id: prop.id, approve: true })
+  assert.equal(retryOk.ok, true)
+  assert.equal(retryOk.status, 'running')
+
+  // 6. Double-approve on non-pending row MUST reject with bot/stale (no duplicate dispatch!)
+  await assert.rejects(() => rt.autonomyAnswer({ id: prop.id, approve: true }), err => err?.code === 'bot/stale')
+})
+
+test('dual-review hardening: dangling symlinks, overflow memory topics, rollover pending cards, concurrent scans, untrusted persistence, and canonicalJson undefined', async (t) => {
+  const nowRef = { value: Date.UTC(2026, 11, 21, 14, 0, 0) }
+  const { home, teamPath, rt, call, dispatches } = startHost(t, {
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 1 } },
+      bots: {
+        m1: {
+          id: 'm1',
+          sessionId: 'm1-part2',
+          name: 'Chief',
+          role: 'Chief',
+          model: 'deepseek/v4',
+          instructions: '',
+          autonomy: 'controlled',
+          parts: ['m1-part1', 'm1-part2'],
+          createdAt: 1,
+        },
+        b2: {
+          id: 'b2',
+          sessionId: 'b2',
+          name: 'Analyst',
+          role: 'Analyst',
+          model: 'deepseek/v4',
+          instructions: '',
+          autonomy: 'proactive',
+          createdAt: 2,
+        },
+      },
+    }),
+  })
+  await rt.load()
+
+  // 1. Dangling symlink inside workspace pointing to a not-yet-created file outside MUST be blocked at L3
+  const outsideNotCreated = join(tmpdir(), `dsb-dangling-target-${Date.now()}.txt`)
+  symlinkSync(outsideNotCreated, join(teamPath, 'dangling-out.txt'))
+  assert.equal(isPathInsideRoots(join(teamPath, 'dangling-out.txt'), [teamPath]), false)
+  assert.equal(
+    rt.autonomyEvaluateBoundary('m1', { action: 'file_write', targetPath: join(teamPath, 'dangling-out.txt') }).allowed,
+    false,
+  )
+
+  // 2. Overflowed memory topic file (`earlier.md`) commitments are discovered
+  const memDir = join(home, 'memory', 'bots', 'm1')
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'MEMORY.md'), '# Memory\n- Plain fact.\n', 'utf8')
+  writeFileSync(join(memDir, 'earlier.md'), '# Earlier\n- TODO: Finish quarterly cost breakdown [id: ov1; added: 2026-12-19]\n', 'utf8')
+  const topicScan = await rt.autonomyScan('m1')
+  assert.ok(topicScan.proposals.some(p => /quarterly cost breakdown/.test(p.title)))
+
+  // 3. Double-dismiss on same pending proposal throws bot/stale and NEVER double-demotes category!
+  const ovProp = topicScan.proposals.find(p => /quarterly cost breakdown/.test(p.title))
+  await rt.autonomyAnswer({ id: ovProp.id, approve: false })
+  await assert.rejects(() => rt.autonomyAnswer({ id: ovProp.id, approve: false }), err => err?.code === 'bot/stale')
+  assert.equal(rt.autonomyView('m1').demotions.length, 0, 'single dismiss replayed must not demote category')
+
+  // 4. Persisted `untrusted: true` on non-"external" source stays fenced after approval + canonicalJson handles undefined keys
+  const unregTracker = rt.registerAutonomySource(() => [
+    {
+      id: 'trk-1',
+      source: 'tracker',
+      category: 'ticket',
+      title: 'Fix chart label spacing',
+      summary: 'External reporter note about chart labels',
+      untrusted: true,
+      provenance: { ref: 'trk-1', optionalUndefined: undefined },
+    },
+  ])
+  t.after(unregTracker)
+  const trkScan = await rt.autonomyScan('m1')
+  const trkProp = trkScan.proposals.find(p => p.source === 'tracker')
+  assert.ok(trkProp)
+  const trkReceiptCheck = rt.autonomyVerifyReceipt(trkProp.receiptId)
+  assert.equal(trkReceiptCheck.valid, true, 'receipt with undefined provenance key must verify validly')
+  await rt.autonomyAnswer({ id: trkProp.id, approve: true })
+  const trkDispatch = dispatches.find(d => d.signal?.id === trkProp.id)
+  assert.ok(trkDispatch && trkDispatch.prompt.includes('<<<'), 'untrusted non-external signal must stay fenced after approval')
+
+  // 5. hasPendingUserWaitForBot detects unanswered question on rolled-over active segment (`rt.chatOf('m1')`)
+  const activeSid = rt.chatOf('m1')
+  rt.state.questions[activeSid] = { id: 'q-rollover', question: 'Confirm color?' }
+  const waitScan = await rt.autonomyScan('m1')
+  assert.equal(waitScan.pausedReason, 'human_active')
+  assert.equal(waitScan.yieldedToHuman, true)
+  delete rt.state.questions[activeSid]
+
+  // 6. Concurrent autonomyScan calls on same Bot serialize cleanly and NEVER exceed maxUnpromptedPerDay=1
+  const unregSlow = rt.registerAutonomySource(async ({ bot }) => {
+    if (bot.id !== 'b2') return []
+    await new Promise(resolve => setTimeout(resolve, 25))
+    return [
+      { id: 'race-1', source: 'monitor', category: 'sync', title: 'Sync metric A', summary: 'A' },
+      { id: 'race-2', source: 'monitor', category: 'sync', title: 'Sync metric B', summary: 'B' },
+    ]
+  })
+  t.after(unregSlow)
+  const beforeCount = dispatches.length
+  await Promise.all([rt.autonomyScan('b2'), rt.autonomyScan('b2')])
+  assert.equal(dispatches.length - beforeCount, 1, 'concurrent scans must strictly enforce maxUnpromptedPerDay=1')
+  assert.equal(rt.autonomyView('b2').pausedReason, 'budget_exhausted')
+  // Raising daily limit immediately clears pausedReason without waiting for next heartbeat!
+  await call('autonomy-policy', { maxUnpromptedPerDay: 5 })
+  assert.equal(rt.autonomyView('b2').pausedReason, null)
 })

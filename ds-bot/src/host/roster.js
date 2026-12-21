@@ -648,6 +648,10 @@ export function install(rt) {
 
   async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, autonomy, workStyle, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
     const rawAutonomy = autonomy !== undefined ? autonomy : workStyle
+    const botCreator = createdBy !== undefined && createdBy !== null && createdBy !== 'api:external'
+    if (rawAutonomy !== undefined && botCreator) {
+      throw new Error('Only the user can choose the autonomy level of a Bot')
+    }
     const autonomyPick = rawAutonomy === undefined ? undefined : normalizeAutonomy(rawAutonomy)
     if (rawAutonomy !== undefined && autonomyPick === undefined) {
       throw Object.assign(new Error('Choose autonomy "controlled", "proactive", "autonomous", or null for default'), { code: 'bot/invalid' })
@@ -937,6 +941,10 @@ export function install(rt) {
       : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
       : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
     const rawAutonomyPatch = patch.autonomy !== undefined ? patch.autonomy : patch.workStyle
+    // Autonomy tier is a user-owned safety boundary: no Bot may escalate or alter it via update_bot.
+    if (rawAutonomyPatch !== undefined && actorId !== undefined && actorId !== API_ACTOR) {
+      throw new Error(`Only the user can change the autonomy level of ${bot.name}`)
+    }
     const autonomyPick = rawAutonomyPatch === undefined ? undefined : normalizeAutonomy(rawAutonomyPatch)
     if (rawAutonomyPatch !== undefined && autonomyPick === undefined) {
       throw Object.assign(new Error('Choose autonomy "controlled", "proactive", "autonomous", or null for default'), { code: 'bot/invalid' })

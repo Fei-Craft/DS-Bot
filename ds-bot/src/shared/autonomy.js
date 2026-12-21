@@ -132,6 +132,23 @@ export function isWithinQuietHours(quietHours, nowMs = Date.now()) {
   return cur >= startMin || cur < endMin
 }
 
+// Computes the exact timestamp when the currently active quiet-hours window ends,
+// so a one-window "Resume now" override expires cleanly without disabling future nights.
+export function nextQuietHoursWindowEnd(quietHours, nowMs = Date.now()) {
+  if (!isWithinQuietHours(quietHours, nowMs)) return 0
+  const endMin = parseClockMinutes(quietHours.end)
+  const startMin = parseClockMinutes(quietHours.start)
+  if (endMin === null || startMin === null) return 0
+  const d = new Date(nowMs)
+  const cur = d.getHours() * 60 + d.getMinutes()
+  const endDate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(endMin / 60), endMin % 60, 0, 0)
+  // Overnight window and we are currently before midnight -> end is tomorrow morning.
+  if (startMin > endMin && cur >= startMin) {
+    endDate.setDate(endDate.getDate() + 1)
+  }
+  return endDate.getTime()
+}
+
 export function normalizeAutonomyPolicy(raw, base = DEFAULT_AUTONOMY_POLICY) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const maxDailyRaw = src.maxUnpromptedPerDay ?? src.budget?.maxUnpromptedPerDay
@@ -277,6 +294,40 @@ export function evaluateAutonomyBoundary(actionRequest, {
   }
 
   return { allowed: true, riskTier: req.riskTier ?? 'L1', code: 'ok', reason: null }
+}
+
+// Deterministic runtime L3 redline detector for shell commands executed during
+// unprompted autonomy turns. Returns an actionRequest for `evaluateAutonomyBoundary`
+// when a constitutional redline pattern is detected, or null otherwise.
+export function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
+  const cmd = String(command ?? '').trim()
+  if (cmd === '') return null
+  // Direct push to protected Git branches (`git push ... main|master|dev`)
+  if (/\bgit\b[^;&|\n]*\bpush\b/i.test(cmd)) {
+    const blocked = protectedBranches.map(b => String(b).trim()).filter(Boolean)
+    for (const branch of blocked) {
+      const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const branchRe = new RegExp(`(?:^|[\\s:]|refs/heads/)${escaped}(?=$|[\\s;&|])`, 'i')
+      if (branchRe.test(cmd)) {
+        return { action: 'git_push', targetBranch: branch }
+      }
+    }
+    if (/--force\b|-f\b|--mirror\b|--all\b/i.test(cmd)) {
+      return { action: 'git_push', targetBranch: protectedBranches[0] ?? 'main' }
+    }
+  }
+  // Auto-merging PRs into main/master (`gh pr merge`)
+  if (/\bgh\s+pr\s+merge\b/i.test(cmd)) {
+    return { action: 'merge_pr', targetBranch: 'main' }
+  }
+  // Destructive recursive delete (`rm -rf`, `rmdir /s`, PowerShell `Remove-Item -Recurse`)
+  if (/\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(cmd)) {
+    // Allow wiping obvious temp paths under /tmp/ or os.tmpdir() only; block user paths.
+    if (!/\brm\s+-[a-z]+\s+\/tmp\/[a-zA-Z0-9._-]+\s*$/.test(cmd)) {
+      return { action: 'delete_user_data' }
+    }
+  }
+  return null
 }
 
 // Per-Bot autonomy behavior contract injected inside `bot-identity` (order 10300,

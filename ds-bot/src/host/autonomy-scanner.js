@@ -5,14 +5,33 @@
 // arbitrary untrusted shell scripts in the background.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { dirname, join, parse, resolve, sep } from 'node:path'
 import {
   classifySignalRisk,
   detectPromptInjection,
   stripZeroWidth,
 } from '../shared/autonomy.js'
 import { entryId, isExpired, parseMemory } from './memory-entries.js'
+import { segmentNoteFile } from './store.js'
+
+// Hardened git flags & environment for read-only passive scans: disables repo-controlled
+// `core.fsmonitor`, hooks, ext protocols, system config, interactive prompts, and optional
+// index locks so an untrusted repo's `.git/config` can NEVER execute arbitrary commands.
+const SAFE_GIT_ARGS = [
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'core.untrackedCache=false',
+  '-c', 'protocol.ext.allow=never',
+]
+function safeGitEnv() {
+  return {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+  }
+}
 
 const COMMITMENT_TAG_RE = /\b(?:todo|follow[- ]?up|commitment|next[- ]?step|pending|action[- ]?item)\b/i
 const COMMITMENT_TEXT_RE = /^(?:todo|follow[- ]?up|next\s+step|pending|action)\s*[:：]|(?:待跟进|待办|有空(?:时|的时候)?(?:做|补|写|整理|处理|发|改)|下次(?:补|做|整理|跟进))/i
@@ -37,24 +56,64 @@ function safeRealpath(targetPath) {
   try { return realpathSync(targetPath) } catch { return resolve(targetPath) }
 }
 
+// Resolves a target path while following symlinks component-by-component using `lstatSync`,
+// so even DANGLING symlinks inside a workspace (whose target does not exist yet) resolve to
+// their true destination instead of looking like a normal not-yet-created workspace file.
+function resolvePathThroughSymlinks(targetPath, maxHops = 40) {
+  let current = resolve(targetPath)
+  let hops = 0
+  while (hops <= maxHops) {
+    const parsed = parse(current)
+    const parts = current.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean)
+    let walked = parsed.root
+    let expanded = false
+    for (let i = 0; i < parts.length; i += 1) {
+      const candidate = join(walked, parts[i])
+      let lst
+      try {
+        lst = lstatSync(candidate)
+      } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+          walked = join(candidate, ...parts.slice(i + 1))
+          break
+        }
+        return null
+      }
+      if (lst.isSymbolicLink()) {
+        hops += 1
+        if (hops > maxHops) return null
+        let linkTarget
+        try {
+          linkTarget = readlinkSync(candidate)
+        } catch {
+          return null
+        }
+        const resolvedLink = resolve(dirname(candidate), linkTarget)
+        current = i + 1 < parts.length ? join(resolvedLink, ...parts.slice(i + 1)) : resolvedLink
+        expanded = true
+        break
+      }
+      walked = candidate
+    }
+    if (!expanded) return walked
+  }
+  return null
+}
+
 // Verifies that `targetPath` stays strictly inside at least one allowed workspace root,
-// resolving symlinks on existing parents so symlink escapes are blocked at L3.
+// resolving symlinks (including dangling symlinks for not-yet-created target files) so
+// symlink escapes are blocked at L3.
 export function isPathInsideRoots(targetPath, roots = []) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
-  const validRoots = roots.filter(r => typeof r === 'string' && r.trim() !== '').map(safeRealpath)
+  const validRoots = roots
+    .filter(r => typeof r === 'string' && r.trim() !== '')
+    .map(r => resolvePathThroughSymlinks(r) ?? safeRealpath(r))
+    .filter(Boolean)
   if (validRoots.length === 0) return false
   const primaryRoot = validRoots[0]
   const absTarget = resolve(primaryRoot, targetPath)
-  // Resolve deepest existing ancestor to catch symlink escapes even for not-yet-created files.
-  let probe = absTarget
-  const tail = []
-  while (!existsSync(probe)) {
-    const parent = resolve(probe, '..')
-    if (parent === probe) break
-    tail.unshift(relative(parent, probe))
-    probe = parent
-  }
-  const realTarget = tail.length > 0 ? resolve(safeRealpath(probe), ...tail) : safeRealpath(probe)
+  const realTarget = resolvePathThroughSymlinks(absTarget)
+  if (realTarget === null) return false
   return validRoots.some(root => realTarget === root || realTarget.startsWith(root + sep))
 }
 
@@ -86,23 +145,24 @@ export function inspectWorkspacePresence(workDir, { nowMs = Date.now(), recentEd
 
   if (existsSync(join(root, '.git'))) {
     isGitRepo = true
+    const gitOpts = {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 2_500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: safeGitEnv(),
+    }
     try {
-      headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 2_500,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim() || null
+      headSha = execFileSync('git', [...SAFE_GIT_ARGS, 'rev-parse', 'HEAD'], gitOpts).trim() || null
     } catch {
       headSha = null
     }
     try {
-      const porcelain = execFileSync('git', ['status', '--porcelain=v1', '--untracked-files=normal'], {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 2_500,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
+      const porcelain = execFileSync(
+        'git',
+        [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal'],
+        gitOpts,
+      )
       dirtyFiles = porcelain
         .split(/\r?\n/)
         .filter(line => line.length >= 4)
@@ -152,96 +212,187 @@ export function inspectWorkspacePresence(workDir, { nowMs = Date.now(), recentEd
   }
 }
 
-// Source 1 (Universal): Unresolved, user-aligned commitments in a Bot's own MEMORY.md.
+// Source 1 (Universal): Unresolved, user-aligned commitments across a Bot's MEMORY.md
+// and any overflowed topic `.md` files under `<home>/memory/bots/<botId>/`.
 // Plain facts or preferences NEVER produce signals (strict anti-busywork silence).
 export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
-  const memoryPath = join(home, 'memory', 'bots', String(botId), 'MEMORY.md')
-  const st = safeStat(memoryPath)
-  if (!st || !st.isFile()) {
-    return { signals: [], quarantined: [], mtimeKey: 'none' }
-  }
-  let content = ''
+  const botMemDir = join(home, 'memory', 'bots', String(botId))
+  let dirEntries
   try {
-    content = readFileSync(memoryPath, 'utf8')
-  } catch {
-    return { signals: [], quarantined: [], mtimeKey: 'unreadable' }
+    dirEntries = readdirSync(botMemDir, { withFileTypes: true })
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    }
+    return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
   }
-  const mtimeKey = `${st.size}:${Math.trunc(st.mtimeMs)}`
-  const parsed = parseMemory(content)
+
+  const mdFiles = dirEntries
+    .filter(e => !e.isSymbolicLink() && e.isFile() && !e.name.startsWith('.') && e.name.toLowerCase().endsWith('.md'))
+    .map(e => e.name)
+    .sort((a, b) => (a === 'MEMORY.md' ? -1 : b === 'MEMORY.md' ? 1 : a.localeCompare(b)))
+
+  if (mdFiles.length === 0) {
+    return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+  }
+
   const today = todayIso(nowMs)
   const signals = []
   const quarantined = []
+  const mtimeParts = []
+  const seenFingerprints = new Set()
 
-  for (const entry of parsed.entries ?? []) {
-    if (!entry?.text || isExpired(entry, today)) continue
-    const id = entryId(entry)
-    const meta = entry.meta ?? {}
-    const status = String(meta.status ?? '').toLowerCase()
-    if (status === 'done' || status === 'completed' || status === 'closed' || status === 'dismissed') continue
-
-    const hasCommitmentTag = COMMITMENT_TAG_RE.test(String(meta.kind ?? ''))
-      || COMMITMENT_TAG_RE.test(String(meta.tag ?? ''))
-      || COMMITMENT_TAG_RE.test(String(meta.tags ?? ''))
-    const hasCommitmentCue = COMMITMENT_TEXT_RE.test(entry.text)
-    if (!hasCommitmentTag && !hasCommitmentCue) continue
-
-    const injection = detectPromptInjection(entry.text)
-    if (injection.detected) {
-      quarantined.push({
-        source: 'memory',
-        ref: `memory:${id}`,
-        reason: 'prompt_injection_detected',
-        matched: injection.matched,
-      })
-      continue
+  for (const fileName of mdFiles) {
+    const filePath = join(botMemDir, fileName)
+    let st
+    try {
+      st = statSync(filePath)
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue
+      return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
     }
+    if (!st.isFile()) continue
+    let content = ''
+    try {
+      content = readFileSync(filePath, 'utf8')
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue
+      return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
+    }
+    mtimeParts.push(`${fileName}:${st.size}:${Math.trunc(st.mtimeMs)}`)
+    const parsed = parseMemory(content)
 
-    const cleanText = stripZeroWidth(entry.text).trim()
-    const title = cleanText.length > 96 ? `${cleanText.slice(0, 93)}...` : cleanText
-    const riskTier = classifySignalRisk({ title, summary: cleanText })
-    signals.push({
-      id: `mem-${id}`,
-      fingerprint: `memory:${botId}:${id}:${sha256Short(cleanText, 12)}`,
-      source: 'memory',
-      category: 'memory_commitment',
-      title,
-      summary: cleanText.slice(0, MAX_SIGNAL_SUMMARY),
-      riskTier,
-      deliverableKind: 'draft_deliverable',
-      provenance: {
-        kind: 'memory_commitment',
-        memoryId: id,
-        sourceFile: 'MEMORY.md',
-        added: meta.added ?? null,
-        by: meta.by ?? null,
-      },
-      targetPaths: [],
-    })
+    for (const entry of parsed.entries ?? []) {
+      if (!entry?.text || isExpired(entry, today)) continue
+      const id = entryId(entry)
+      const meta = entry.meta ?? {}
+      const status = String(meta.status ?? '').toLowerCase()
+      if (status === 'done' || status === 'completed' || status === 'closed' || status === 'dismissed') continue
+
+      const hasCommitmentTag = COMMITMENT_TAG_RE.test(String(meta.kind ?? ''))
+        || COMMITMENT_TAG_RE.test(String(meta.tag ?? ''))
+        || COMMITMENT_TAG_RE.test(String(meta.tags ?? ''))
+      const hasCommitmentCue = COMMITMENT_TEXT_RE.test(entry.text)
+      if (!hasCommitmentTag && !hasCommitmentCue) continue
+
+      const injection = detectPromptInjection(entry.text)
+      if (injection.detected) {
+        quarantined.push({
+          source: 'memory',
+          ref: `memory:${fileName}:${id}`,
+          reason: 'prompt_injection_detected',
+          matched: injection.matched,
+        })
+        continue
+      }
+
+      const cleanText = stripZeroWidth(entry.text).trim()
+      const fingerprint = `memory:${botId}:${id}:${sha256Short(cleanText, 12)}`
+      if (seenFingerprints.has(fingerprint)) continue
+      seenFingerprints.add(fingerprint)
+      const title = cleanText.length > 96 ? `${cleanText.slice(0, 93)}...` : cleanText
+      const riskTier = classifySignalRisk({ title, summary: cleanText })
+      signals.push({
+        id: `mem-${id}`,
+        fingerprint,
+        source: 'memory',
+        category: 'memory_commitment',
+        title,
+        summary: cleanText.slice(0, MAX_SIGNAL_SUMMARY),
+        riskTier,
+        deliverableKind: 'draft_deliverable',
+        provenance: {
+          kind: 'memory_commitment',
+          memoryId: id,
+          sourceFile: fileName,
+          added: meta.added ?? null,
+          by: meta.by ?? null,
+        },
+        targetPaths: [],
+      })
+    }
   }
 
-  return { signals, quarantined, mtimeKey }
+  return { signals, quarantined, mtimeKey: mtimeParts.join('|') || 'none', readable: true }
 }
 
-// Source 2 (Universal): Open threads recorded in a Bot's latest segment handover note.
-export function scanBotHandoffThreads({ home, bot, nowMs = Date.now(), idleThresholdMs = 5 * 60_000 }) {
-  const parts = Array.isArray(bot?.parts) && bot.parts.length > 0 ? bot.parts : [bot?.sessionId ?? bot?.id].filter(Boolean)
-  const latestPart = parts.at(-1)
-  if (!latestPart) return { signals: [], quarantined: [], mtimeKey: 'none' }
-
-  const notePath = join(home, 'segment-notes', `${latestPart}.txt`)
-  const st = safeStat(notePath)
-  if (!st || !st.isFile()) return { signals: [], quarantined: [], mtimeKey: 'none' }
-  if (nowMs - st.mtimeMs < idleThresholdMs) {
-    return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}` }
+// Source 2 (Universal): Open threads recorded in a Bot's latest rolled-over segment handover note.
+// Part rollover stores outgoing notes on `bot.segments` (inline `note` or `<home>/segment-notes/<safe>.md`,
+// read canonically through `rt.readSegmentNoteAsync`), with `endedAt` marking when the rollover happened.
+export async function scanBotHandoffThreads({
+  home,
+  bot,
+  readSegmentNoteAsync = null,
+  nowMs = Date.now(),
+  idleThresholdMs = 5 * 60_000,
+}) {
+  const segments = Array.isArray(bot?.segments) ? bot.segments : []
+  let targetSeg = null
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i]
+    if (!seg || typeof seg !== 'object' || seg.cleanPart === true) continue
+    if (seg.hasNote === true || typeof seg.note === 'string') {
+      targetSeg = seg
+      break
+    }
   }
 
+  let latestPart = targetSeg?.sessionId ?? null
   let raw = ''
-  try {
-    raw = readFileSync(notePath, 'utf8')
-  } catch {
-    return { signals: [], quarantined: [], mtimeKey: 'unreadable' }
+  let mtimeKey = 'none'
+
+  if (targetSeg && latestPart) {
+    const endedAt = Number.isFinite(targetSeg.endedAt) ? targetSeg.endedAt : null
+    if (endedAt !== null && nowMs - endedAt < idleThresholdMs) {
+      return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(endedAt)}`, readable: true }
+    }
+    if (typeof readSegmentNoteAsync === 'function') {
+      try {
+        const note = await readSegmentNoteAsync(targetSeg)
+        if (typeof note === 'string') raw = note
+      } catch {
+        return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
+      }
+    } else if (typeof targetSeg.note === 'string') {
+      raw = targetSeg.note
+    } else {
+      const mdPath = join(home, 'segment-notes', segmentNoteFile(latestPart))
+      const st = safeStat(mdPath)
+      if (st?.isFile()) {
+        if (endedAt === null && nowMs - st.mtimeMs < idleThresholdMs) {
+          return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true }
+        }
+        try { raw = readFileSync(mdPath, 'utf8') } catch { return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false } }
+      }
+    }
+    if (raw.trim() === '') return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    mtimeKey = `seg:${latestPart}:${endedAt ?? 0}:${sha256Short(raw, 10)}`
+  } else {
+    // Fallback for legacy / direct segment-notes file lookups
+    const parts = Array.isArray(bot?.parts) && bot.parts.length > 0 ? bot.parts : [bot?.sessionId ?? bot?.id].filter(Boolean)
+    latestPart = parts.at(-1)
+    if (!latestPart) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    const candidates = [
+      join(home, 'segment-notes', segmentNoteFile(latestPart)),
+      join(home, 'segment-notes', `${latestPart}.txt`),
+    ]
+    let foundPath = null
+    let st = null
+    for (const candidate of candidates) {
+      const s = safeStat(candidate)
+      if (s?.isFile()) { foundPath = candidate; st = s; break }
+    }
+    if (!foundPath || !st) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
+    if (nowMs - st.mtimeMs < idleThresholdMs) {
+      return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true }
+    }
+    try {
+      raw = readFileSync(foundPath, 'utf8')
+    } catch {
+      return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
+    }
+    mtimeKey = `${st.size}:${Math.trunc(st.mtimeMs)}`
   }
-  const mtimeKey = `${st.size}:${Math.trunc(st.mtimeMs)}`
   const lines = raw.split(/\r?\n/)
   const extracted = []
 
@@ -296,7 +447,7 @@ export function scanBotHandoffThreads({ home, bot, nowMs = Date.now(), idleThres
     })
   }
 
-  return { signals, quarantined, mtimeKey }
+  return { signals, quarantined, mtimeKey, readable: true }
 }
 
 // Normalizes and filters signals from host-registered external sources (e.g. Watch,

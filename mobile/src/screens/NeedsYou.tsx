@@ -376,6 +376,51 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
         </View>
       )
     }
+    case 'autonomy': {
+      if (!row.ref) return fallback
+      const refId = row.ref
+      if (!canCallEndpoint('autonomy-answer', Platform.OS)) {
+        return (
+          <View style={styles.bodyStack}>
+            <Text style={[styles.cardTitle, { color: p.ink }]}>{row.summary}</Text>
+            <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{t('Answer on the computer.')}</Text>
+          </View>
+        )
+      }
+      const isDecision = row.group === 'decide'
+      return (
+        <View style={styles.bodyStack}>
+          <Text style={[styles.cardTitle, { color: p.ink }]}>{row.summary}</Text>
+          <View style={styles.actionRow}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => runAction(() => call('autonomy-answer', { id: refId, approve: false }))}
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                { borderColor: p.line, opacity: busy ? 0.5 : pressed ? 0.72 : 1 },
+              ]}
+            >
+              <Text style={[typeScale.small, { color: p.ink2, fontWeight: '500' }]}>{t('Dismiss')}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => runAction(() => call('autonomy-answer', { id: refId, approve: true }))}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                { backgroundColor: p.accent, opacity: busy ? 0.5 : pressed ? 0.82 : 1 },
+              ]}
+            >
+              <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>
+                {isDecision ? t('Confirm') : t('Approve')}
+              </Text>
+            </Pressable>
+          </View>
+          {error ? <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger }]}>{error}</Text> : null}
+        </View>
+      )
+    }
     default:
       return fallback
   }
@@ -728,6 +773,9 @@ const styles = StyleSheet.create({
   goneSummary: { paddingHorizontal: 14, paddingVertical: 10 },
   compactRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   compactBtn: { minHeight: 34, paddingHorizontal: 14, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  actionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 8 },
+  secondaryBtn: { minHeight: 34, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  primaryBtn: { minHeight: 34, paddingHorizontal: 14, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
   repliesContent: { paddingHorizontal: 8, paddingTop: 8, gap: 2 },
   replyRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 11, borderRadius: radius.row },
   replyCopy: { flex: 1, minWidth: 0, gap: 3 },

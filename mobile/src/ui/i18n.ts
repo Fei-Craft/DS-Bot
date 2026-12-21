@@ -176,7 +176,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Save changes': '保存修改', 'Error': '出错',
   'Ready': '就绪', 'Needs approval': '需要批准', 'Unknown': '未知', 'Pack': '套件', 'No items': '没有项目',
   'Local command': '本地命令', 'HTTP server': 'HTTP 服务', 'Skill': '技能',
-  'Approve': '批准', 'Save an MCP server or skill first.': '先保存一个 MCP 服务或技能。',
+  'Approve': '批准', 'Confirm': '确认', 'Dismiss': '关闭', 'Proactive': '主动', 'Save an MCP server or skill first.': '先保存一个 MCP 服务或技能。',
   'Updating DS Bot…': '正在更新 DS Bot…', 'Restart DSH to start using DS Bot {version}.': '重启 DSH 后开始用 DS Bot {version}。',
   'DS Bot {version} is installed.': 'DS Bot {version} 已安装。',
   'The update did not finish: {reason}': '更新没有完成：{reason}',

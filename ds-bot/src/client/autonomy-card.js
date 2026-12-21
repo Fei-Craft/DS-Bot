@@ -18,7 +18,7 @@ function pauseSummary(view) {
       title: t('Quiet hours active'),
       detail: `${start}–${end}`,
       actionLabel: t('Resume now'),
-      actionPatch: { quietHours: { enabled: false } },
+      actionPatch: { botId: view.botId, resumeQuietHoursOnce: true },
     }
   }
   if (view.pausedReason === 'budget_exhausted') {

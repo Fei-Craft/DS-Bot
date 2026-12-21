@@ -6,6 +6,6 @@ export const GATED = new Set([
   'connector-connect', 'connector-disconnect', 'connector-retry',
   'connector-client', 'connector-sign-in-code',
   'capability-save', 'capability-delete', 'capability-approve', 'bot-capability',
-  'learning-answer',
+  'learning-answer', 'autonomy-answer', 'autonomy-policy',
   'update-install', 'dsh-update-install',
 ])
