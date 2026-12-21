@@ -2012,8 +2012,16 @@ function oversizedConsentMessage(hashError) {
           })
           return
         }
+        // Live enable: drop any pending-restart disable marker and its recorded tool
+        // surface so the recovered native plugin's tools are not left masked.
+        const maskStateCleared = clearLiveEnableMaskState(backing.pkgName)
         await refreshBundles()
         if (stopped || isReadOnly()) return
+        if (maskStateCleared) {
+          lastSyncSignature = fingerprint(pluginStore())
+          await rt.save()
+          if (stopped || isReadOnly()) return
+        }
       }
       try {
         const mount = await mountNativeDescriptor(nativeDesc, { slotTargetId: targetId })
@@ -2569,6 +2577,23 @@ function oversizedConsentMessage(hashError) {
     return { prefixes, tools }
   }
 
+  // Clear the pending-restart disable marker and persisted tool surface once a bundle
+  // is actually enabled live (no restart needed). Returns whether anything changed.
+  function clearLiveEnableMaskState(pkgName) {
+    if (!pkgName) return false
+    const store = pluginStore()
+    let changed = pendingRestartPackages.delete(pkgName)
+    if (store.knownPrefixes[pkgName]) {
+      delete store.knownPrefixes[pkgName]
+      changed = true
+    }
+    if (store.knownTools[pkgName]) {
+      delete store.knownTools[pkgName]
+      changed = true
+    }
+    return changed
+  }
+
   // Persistently enforce the gates on the DSH profile itself: a bundle whose bytes are
   // killed or whose consent no longer covers them is DISABLED in the profile, so the
   // next startup does not execute it before this host's gates even evaluate. This is
@@ -2805,15 +2830,7 @@ function oversizedConsentMessage(hashError) {
                 // the current masked state until then instead of unmasking early.
                 pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
               } else {
-                if (pendingRestartPackages.delete(bundle.name)) maskStateChanged = true
-                if (store.knownPrefixes[bundle.name]) {
-                  delete store.knownPrefixes[bundle.name]
-                  maskStateChanged = true
-                }
-                if (store.knownTools[bundle.name]) {
-                  delete store.knownTools[bundle.name]
-                  maskStateChanged = true
-                }
+                maskStateChanged = clearLiveEnableMaskState(bundle.name)
               }
             }
             await refreshBundles()
@@ -2823,6 +2840,17 @@ function oversizedConsentMessage(hashError) {
               if (!isReadOnly()) await rt.save()
               if (stopped) return
               rt.reapplyToolMasks?.()
+            }
+            // The slot pass at the top of this reconcile already saw the pending marker
+            // and fell back. After a live re-enable, reconcile the desired slots that
+            // this bundle backs again so they mount in the same pass.
+            if (res?.application === 'applied' || res?.application === 'overridden') {
+              for (const slot of new Set([...slotDefaults.keys(), ...Object.keys(store.slots)])) {
+                const desiredId = desiredSlotTarget(slot)
+                if (!desiredId || packageForTarget(desiredId, catalogEntries) !== bundle.name) continue
+                await reconcileSlotInner(slot)
+                if (stopped) return
+              }
             }
           } catch (error) {
             if (stopped) return

@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createRuntime } from '../index.js'
+import { createRuntime, defineBrowserProvider } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEMP_ROOT = process.env.DSBOT_LAB_TMP || tmpdir()
@@ -265,4 +265,96 @@ test('enforceBundleGateAlignment keeps masks when the auto re-enable still needs
   assert.ok(item)
   assert.equal(item.status, 'restart-required')
   assert.equal(item.restartReason, 'no-hmr')
+})
+
+test('native browser live recovery clears the pending disable marker and stale tool masks', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-native-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'native-recover-pkg'
+  const nativeId = 'ext:native-recover'
+  const bundles = [makeBundle(pkg, dir, true)]
+  const calls = []
+  const pm = makePluginManager(bundles, calls)
+  const h = startRuntime({
+    state: pluginState({ slots: { browser: `provider:${nativeId}` } }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  h.rt.plugins.registerNative(defineBrowserProvider({
+    id: nativeId,
+    name: 'Native Recover Browser',
+    packageName: pkg,
+    toolPrefixes: ['nativehelper_'],
+    mount() { return { dispose() {} } },
+  }))
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+
+  const consentBefore = structuredClone(h.rt.state.plugins.consent)
+  for (const record of Object.values(h.rt.state.plugins.consent)) record.fingerprint = 'stale-fingerprint'
+  await h.rt.reconcilePlugins()
+  assert.deepEqual(calls, [[pkg, false]])
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['nativehelper_'])
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'nativehelper_open'), true)
+
+  // Restore consent: the native slot branch re-enables the bundle live. The pending
+  // marker and masks recorded by the enforcement disable must be cleared.
+  for (const [key, record] of Object.entries(consentBefore)) Object.assign(h.rt.state.plugins.consent[key], record)
+  await h.rt.reconcilePlugins()
+
+  assert.deepEqual(calls, [[pkg, false], [pkg, true]])
+  assert.equal(bundles[0].enabled, true)
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false, 'live enable must clear the pending disable marker')
+  assert.equal(h.rt.state.plugins.knownPrefixes[pkg], undefined, 'live enable must clear the recorded tool prefixes')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'nativehelper_open'), false)
+})
+
+test('a selected DSH browser bundle mounts again in the same reconcile after a live auto re-enable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-slot-')
+  const original = 'export const rev = 1\n'
+  writeFileSync(join(dir, 'index.js'), original)
+  const pkg = 'slotbrowser-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [makeBundle(pkg, dir, true)]
+  const calls = []
+  const pm = makePluginManager(bundles, calls)
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: id },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Slot Browser',
+          kind: 'dsh',
+          slot: 'browser',
+          toolPrefixes: ['slotbr_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), id)
+  assert.ok(h.rt.state.plugins.consent[id]?.fingerprint)
+
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.deepEqual(calls, [[pkg, false]])
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['slotbr_'])
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+
+  writeFileSync(join(dir, 'index.js'), original)
+  await h.rt.reconcilePlugins()
+
+  assert.deepEqual(calls, [[pkg, false], [pkg, true]])
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownPrefixes[pkg], undefined)
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), id, 'the selected browser must remount after a live auto re-enable')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'slotbr_open'), false)
 })
