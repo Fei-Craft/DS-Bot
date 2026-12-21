@@ -10,6 +10,9 @@ import { lineSplitter } from './lines.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'NotebookRead'])
+// Built-in file-edit tools write to explicit paths and never mutate the CLI's
+// working directory, unlike shells, subagents, or custom tools (#4402).
+const CWD_PRESERVING_TOOLS = new Set([...READ_TOOLS, 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 // DS Bot's own loopback MCP server, the one `--allowedTools mcp__dsbot` already
 // approves at launch. Its tools reach the user, the team and the Bot's own
 // settings, and several of them write (update_bot, save_capability,
@@ -158,16 +161,20 @@ export class ClaudeEngine {
       && session.pendingHooks.size === 0
   }
 
-  steer(session, input) {
-    return session.steer(input)
+  steer(session, input, opts) {
+    return session.steer(input, opts)
   }
 
   cancel(session) {
     session.cancel()
   }
 
-  compact(session) {
-    return session.compact()
+  hasPendingCancel(session) {
+    return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
+  }
+
+  compact(session, opts) {
+    return session.compact(opts)
   }
 
   // The adapter stopped reading this session. A process takes its model and tool
@@ -601,7 +608,7 @@ class ClaudeSession {
           else if (block.type === 'thinking') this.emit({ type: 'thought', text: block.thinking ?? '' })
           else if (block.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
-            if (!READ_TOOLS.has(block.name)) this.cwd = undefined
+            if (!CWD_PRESERVING_TOOLS.has(block.name)) this.cwd = undefined
             teamTools ??= this.grantedTeamTools()
             const team = teamTools.has(String(block.name ?? ''))
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
@@ -696,7 +703,7 @@ class ClaudeSession {
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId, refusal) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
-              if (optionId === 'allow' && !READ_TOOLS.has(tool)) this.cwd = undefined
+              if (optionId === 'allow' && !CWD_PRESERVING_TOOLS.has(tool)) this.cwd = undefined
               this.write({
                 type: 'control_response',
                 response: { subtype: 'success', request_id: requestId, response: optionId === 'allow' ? { behavior: 'allow', updatedInput: request.input ?? {} } : { behavior: 'deny', message: refusal?.message ?? DENIED_BY_USER } },
@@ -1042,14 +1049,18 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onDispatch } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     await this.waitForCancel(signal)
-    if (this.dead) {
+    if (this.dead || this.retired) {
       throw Object.assign(
         new Error(`${this.engine.engine.name} exited`),
         { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
       )
     }
+    signal?.throwIfAborted()
+    beforeDispatch?.(true)
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -1063,17 +1074,18 @@ class ClaudeSession {
     this.pendingPrompts += 1
     this.settledTurn = false
     this.running = true
+    onBeforeSend?.()
     this.write({ type: 'user', message: { role: 'user', content: claudeContent(blocks) } })
-    if (!this.dead) onDispatch?.()
+    if (!this.dead && !signal?.aborted) onDispatch?.()
   }
 
-  steer(input) {
-    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }])
+  steer(input, opts) {
+    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }], opts)
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
-  compact() {
-    void this.prompt([{ type: 'text', text: '/compact' }]).catch((error) => {
+  compact({ signal, beforeDispatch, onDispatch } = {}) {
+    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
       this.emit({ type: 'error', error })
     })
     return true

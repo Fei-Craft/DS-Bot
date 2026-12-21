@@ -147,6 +147,7 @@ export function install(rt, {
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   now = Date.now,
+  platform = process.platform,
 } = {}) {
   const { ctx, state } = rt
   const ownOf = (object, key) => (typeof rt.own === 'function'
@@ -212,7 +213,7 @@ export function install(rt, {
         found.delete(route)
         clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path) })
+        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path, { platform }) })
       }
     }
     applyRoutes()
@@ -275,7 +276,7 @@ export function install(rt, {
       entry = {}
       profileProbes.set(route, entry)
     }
-    const check = signedInFor(spec, baseFound.path)
+    const check = signedInFor(spec, baseFound.path, { platform })
     if (check === undefined) {
       entry.signedIn = null
       return
@@ -291,7 +292,7 @@ export function install(rt, {
       const controller = new AbortController()
       entry.signInAbort = controller
       const probe = Promise.resolve()
-        .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, signal: controller.signal }))
+        .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform, signal: controller.signal }))
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
@@ -315,7 +316,7 @@ export function install(rt, {
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path)
+        const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
         if (check === undefined) {
           entry.signedIn = null
           return
@@ -331,7 +332,7 @@ export function install(rt, {
           const controller = new AbortController()
           entry.signInAbort = controller
           const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { signal: controller.signal }))
+            .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
@@ -630,11 +631,9 @@ export function install(rt, {
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
   // Custom agents arrive with the state load; their routes register then too.
   void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
-  const prevSecretsChanged = rt.secretsChanged
-  rt.secretsChanged = () => {
-    prevSecretsChanged?.()
+  const offSecretsChanged = rt.onSecretsChanged?.(() => {
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
-  }
+  })
   const offAdopted = rt.onAdopted?.(() => {
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
@@ -643,6 +642,7 @@ export function install(rt, {
   // setup would leave the adapter disposed from the moment it installs.
   ctx.effect(() => async () => {
     disposed = true
+    offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
       entry.versionAbort?.abort()
@@ -802,9 +802,23 @@ export function install(rt, {
   // Any Session can pick a local route, but a Bot's scope is the only one
   // tools.js gives approve_agent_action. Every other Session gets it globally
   // on the steps that run on a local route, so its CLI's prompts are asked.
+  // DSH 0.3.0 removed `tools.register(def, { when })`; use a scoped `tools.include`
+  // source when available so `approve_agent_action` never leaks into non-local sessions.
   const tools = ctx.get?.('tools')
-  if (typeof tools?.register === 'function') {
-    ctx.effect(() => tools.register(rt.localAgentTools[0], {
+  const approveTool = rt.localAgentTools[0]
+  if (typeof tools?.include === 'function') {
+    const isLocalNonBot = (scope) => {
+      const agent = scope?.session !== undefined ? scope : undefined
+      if (agent === undefined || rt.isBotSession?.(agent.session?.id) === true) return false
+      const provider = agent.session?.requestHeader?.()?.config?.provider ?? agent.options?.provider
+      return isLocalAgentRoute(provider)
+    }
+    ctx.effect(() => tools.include({
+      get: (name, scope) => (name === approveTool.name && isLocalNonBot(scope) ? approveTool : undefined),
+      getAll: scope => (isLocalNonBot(scope) ? [approveTool] : []),
+    }), 'ds-bot: local agent approvals')
+  } else if (typeof tools?.register === 'function') {
+    ctx.effect(() => tools.register(approveTool, {
       when: ({ agent, modelSelection }) => isLocalAgentRoute(modelSelection?.provider) && rt.isBotSession?.(agent?.session?.id) !== true,
     }), 'ds-bot: local agent approvals')
   }
@@ -819,7 +833,7 @@ export function install(rt, {
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
       // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
       // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
-      signInCheckable: signedInFor(ENGINES[entry.route], entry.path) !== undefined,
+      signInCheckable: signedInFor(ENGINES[entry.route], entry.path, { platform }) !== undefined,
       supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
       quota,
       cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),
@@ -844,7 +858,7 @@ export function install(rt, {
       available,
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path),
+      signIn: signInFor(spec, baseFound?.path, { platform }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
@@ -1047,17 +1061,35 @@ export function install(rt, {
       case 'local-agent-update': {
         const entry = store().custom.find(agent => agent.id === body.id)
         if (entry === undefined) throw new Error('Unknown agent')
-        const nextSupportsSecretEnv = body.supportsSecretEnv === undefined ? entry.supportsSecretEnv : body.supportsSecretEnv
-        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args, supportsSecretEnv: nextSupportsSecretEnv })
+        const prevSupportsSecretEnv = entry.supportsSecretEnv === true
+        const clean = validateCustom({
+          name: body.name ?? entry.name,
+          command: body.command ?? entry.command,
+          args: body.args ?? entry.args,
+          supportsSecretEnv: body.supportsSecretEnv,
+        })
         const route = customRoute(entry.id)
-        const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args)
+        const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args ?? [])
+        // Changing how a custom ACP agent launches invalidates any prior
+        // secret-env opt-in unless the caller explicitly passes `supportsSecretEnv: true`.
+        if (!launchChanged && body.supportsSecretEnv === undefined && prevSupportsSecretEnv) {
+          clean.supportsSecretEnv = true
+        }
+        const secretEnvChanged = prevSupportsSecretEnv !== (clean.supportsSecretEnv === true)
         Object.assign(entry, clean)
-        if (clean.supportsSecretEnv !== false) delete entry.supportsSecretEnv
+        if (clean.supportsSecretEnv !== true) delete entry.supportsSecretEnv
         adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)
           adapter.dropWindows(route)
           rt.contextRuntime?.clearWindowCache?.()
+        }
+        if (launchChanged || secretEnvChanged) {
+          await adapter.closeRoute(
+            route,
+            secretEnvChanged ? 'the local agent secret environment setting changed' : 'the local agent launch configuration changed',
+            { preservePendingCalls: true },
+          )
         }
         await rt.save()
         return { ...entry, route }
@@ -1072,6 +1104,7 @@ export function install(rt, {
         adapter.dropWindows(route)
         rt.contextRuntime?.clearWindowCache?.()
         applyRoutes()
+        await adapter.closeRoute(route, 'the local agent was removed', { code: 'LOCAL_AGENT_MISSING' })
         await rt.save()
         return customView()
       }
@@ -1356,6 +1389,7 @@ export function install(rt, {
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     warn: (...args) => rt.warn?.(...args),
     probeSignIn: checkSignIn,
+    platform,
   })
 
   // Every reference a route has: the Bots bound to it (each counts once, however
@@ -1385,7 +1419,7 @@ export function install(rt, {
         if (typeof sid === 'string') privateArchiveIds.add(sid)
       }
     }
-    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const archivedRaw = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
     const restorableArchived = new Set()
     if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
       for (const sid of archivedRaw) {
@@ -1476,7 +1510,7 @@ export function install(rt, {
       capabilities,
       version: baseFound?.version ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
-      signIn: signInFor(spec, executable),
+      signIn: signInFor(spec, executable, { platform }),
       cooldown: quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) }),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }
@@ -1557,7 +1591,7 @@ export function install(rt, {
         if (typeof sid === 'string') privateArchiveIds.add(sid)
       }
     }
-    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const archivedRaw = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
     const restorableArchived = new Set()
     if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
       for (const sid of archivedRaw) {
@@ -1631,6 +1665,7 @@ export function install(rt, {
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),
     closeLocalAgentSession: (sessionId, reason) => adapter.closeSession(sessionId, reason),
+    hasWarmLocalAgentSession: sessionId => adapter.hasWarmSession(sessionId),
     localAgentLaunchPreset: sessionId => adapter.live.get(String(sessionId))?.preset,
     // The parts module's view of a CLI session's context, and the requests it makes of
     // the CLI when the conversation grows long: condense, write the handoff note, and
