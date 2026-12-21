@@ -250,6 +250,7 @@ const FAILOVER_IDENTITY_CHANGED = Symbol('failover identity changed')
 const FAILOVER_ORIGIN_EPOCH = Symbol('failover origin epoch')
 const FAILOVER_ORIGIN_GATED = Symbol('failover origin gated')
 const QUOTA_REPORTED = Symbol('quota reported')
+const MODEL_MISMATCH_RETRIED = Symbol('model mismatch retried')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
@@ -2295,12 +2296,18 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
     // The cooldown generation of the route/model this attempt runs on, noted before any CLI
-    // traffic starts. When the turn ends successfully much later, the healthy report
-    // may only clear the cooldown if no fresher exhaustion evidence landed meanwhile —
-    // otherwise a slow healthy turn finishing after a concurrent failure would erase
-    // the very cooldown that proves the account is rate-limited.
-    const quotaEpoch = typeof this.deps.quotaEpochOf === 'function'
-      ? this.deps.quotaEpochOf(effectiveRoute, { model: requestedModel })
+    // traffic starts. If liveFor reuses a busy live CLI that is still running an older model,
+    // quota attribution follows `live.model` so an old model's quota exhaustion never poisons
+    // the newly requested model (and vice versa).
+    const existingBeforeLiveFor = this.live.get(String(sessionId))
+    let attemptModel = existingBeforeLiveFor !== undefined
+      && !existingBeforeLiveFor.dead
+      && existingBeforeLiveFor.route === effectiveRoute
+      && existingBeforeLiveFor.state !== 'idle'
+      ? existingBeforeLiveFor.model
+      : requestedModel
+    let quotaEpoch = typeof this.deps.quotaEpochOf === 'function'
+      ? this.deps.quotaEpochOf(effectiveRoute, { model: attemptModel })
       : undefined
     let claimedLive
     let live
@@ -2328,6 +2335,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         claimedLive = target
       },
     })
+    if (live.model !== attemptModel) {
+      attemptModel = live.model
+      quotaEpoch = typeof this.deps.quotaEpochOf === 'function'
+        ? this.deps.quotaEpochOf(live.route ?? effectiveRoute, { model: attemptModel })
+        : undefined
+    }
     const hadWarmEngineSession = live.engineSession !== undefined
 
     // What the request carries past the last handed message. When the marker is
@@ -2657,12 +2670,20 @@ export class LocalAgentAdapter extends LlmAdapter {
           nextLive.activeStreams += 1
           claimedLive = nextLive
           live = nextLive
+          if (nextLive.model !== attemptModel) {
+            attemptModel = nextLive.model
+            quotaEpoch = typeof this.deps.quotaEpochOf === 'function'
+              ? this.deps.quotaEpochOf(nextLive.route ?? effectiveRoute, { model: attemptModel })
+              : undefined
+          }
         },
       })) {
         yieldedFromDrain = true
         yield chunk
       }
-      if (!effectiveOptions.signal?.aborted) this.deps.onQuotaHealthy?.(effectiveRoute, { model: requestedModel, generation: quotaEpoch })
+      if (!effectiveOptions.signal?.aborted) {
+        this.deps.onQuotaHealthy?.(live.route ?? effectiveRoute, { model: attemptModel, generation: quotaEpoch })
+      }
     } catch (error) {
       // The caller sees the failure now: a start that died before accepting its
       // prompt must not count as delivered, in case the host retries or restarts next.
@@ -2742,9 +2763,34 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
+        const failedRoute = live?.route ?? effectiveRoute
+        const failedModel = live?.model ?? attemptModel
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(effectiveRoute, { model: requestedModel, error: llmError })
+          this.deps.onQuotaExhausted?.(failedRoute, { model: failedModel, error: llmError })
+        }
+        // When a queued request reused a busy live CLI still running the OLD model,
+        // the quota exhaustion belongs to `failedModel`, not `requestedModel`. Close
+        // the mismatched live and retry once on `requestedModel` instead of cooling
+        // down or failing over `requestedModel`.
+        if (failedModel !== requestedModel) {
+          if (
+            options[MODEL_MISMATCH_RETRIED] !== true
+            && !yieldedFromDrain
+            && (live?.pending?.size ?? 0) === 0
+            && live?.closeFailure === undefined
+            && !options.signal?.aborted
+          ) {
+            releaseClaim()
+            if (live !== undefined) await this.closeLive(live, { idle: true })
+            yield* this.stream({
+              ...options,
+              [MODEL_MISMATCH_RETRIED]: true,
+              ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+            })
+            return
+          }
+          throw llmError
         }
         if (
           !yieldedFromDrain

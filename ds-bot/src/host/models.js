@@ -306,6 +306,12 @@ export function install(rt) {
     return next
   }
   const writeGenerationOf = sessionId => sessionWriteGenerations.get(sessionId) ?? 0
+  const bumpWriteGeneration = (sessionId, onWriteGeneration) => {
+    const prev = writeGenerationOf(sessionId)
+    const next = advanceWriteGeneration(sessionId)
+    onWriteGeneration?.(prev, next)
+    return next
+  }
 
   // Routes (provider/model keys) whose wire-level `off` refusal is proven durably.
   // The error recovery heals one Session, but the Bot settings still say `off`: the
@@ -1448,10 +1454,10 @@ export function install(rt) {
   // through to the user's profile default model or races with Cordis HMR writes (#606).
   // Returns `undefined` when the host does not expose `agent.model.select` / `resolveCallConfig`,
   // letting `selectSessionModel` fall back to `sessionController.selectModel`.
-  async function selectOnAgent(sessionId, route) {
+  async function selectOnAgent(sessionId, route, { onWriteGeneration } = {}) {
     const service = llm()
     if (typeof service?.resolveCallConfig !== 'function') return undefined
-    advanceWriteGeneration(sessionId)
+    bumpWriteGeneration(sessionId, onWriteGeneration)
     const run = async () => {
       const agent = typeof rt.resolveAgent === 'function'
         ? await rt.resolveAgent(sessionId)
@@ -1482,7 +1488,7 @@ export function install(rt) {
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
       const beforeSelect = agent.model.current?.()
-      advanceWriteGeneration(sessionId)
+      bumpWriteGeneration(sessionId, onWriteGeneration)
       agent.model.select(selected)
       if (beforeSelect?.provider && beforeSelect?.model
         && (beforeSelect.provider !== selected.provider || beforeSelect.model !== selected.model)) {
@@ -1497,7 +1503,7 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard, onWriteGeneration } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
       if (llm() === undefined || readOnly()) return
@@ -1514,7 +1520,7 @@ export function install(rt) {
             // Even a byte-identical re-assertion is someone's explicit pick — counting
             // it is what keeps an in-flight off recovery from overwriting the level the
             // user just chose again (#4057 review).
-            advanceWriteGeneration(sessionId)
+            bumpWriteGeneration(sessionId, onWriteGeneration)
             return { selected: route }
           }
         } else if (!witnessesPruned && Object.keys(state.sessionModelSelections ?? {}).length > 0) {
@@ -1529,8 +1535,8 @@ export function install(rt) {
       let direct = false
       const select = async () => {
         try {
-          advanceWriteGeneration(sessionId)
-          const applied = await selectOnAgent(sessionId, route)
+          bumpWriteGeneration(sessionId, onWriteGeneration)
+          const applied = await selectOnAgent(sessionId, route, { onWriteGeneration })
           if (applied !== undefined) {
             direct = true
             return applied
@@ -1553,7 +1559,7 @@ export function install(rt) {
       const previousSelection = sessionSelections.get(sessionId)
       const witnessedBefore = state.sessionModelSelections?.[sessionId]
       const saved = result?.selected ?? route
-      recordSelection(sessionId, route, saved)
+      recordSelection(sessionId, route, saved, { onWriteGeneration })
       if (!direct) {
         const priorKnown = previousSelection
           ?? witnessedBefore?.resolved
@@ -1579,10 +1585,10 @@ export function install(rt) {
 
   const sameSelection = (a, b) => a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort
 
-  function recordSelection(sessionId, requested, resolved = requested) {
+  function recordSelection(sessionId, requested, resolved = requested, { onWriteGeneration } = {}) {
     state.sessionModelSelections ??= {}
     state.sessionModelSelections[sessionId] = { requested: { ...requested }, resolved: { ...resolved } }
-    advanceWriteGeneration(sessionId)
+    bumpWriteGeneration(sessionId, onWriteGeneration)
   }
 
   // The Sessions that still owe their model selection, and whether the next try must
@@ -2044,14 +2050,14 @@ export function install(rt) {
         return
       }
       if (record.botId !== botId || llm() === undefined) return
-      const startWriteGen = writeGenerationOf(sessionId)
+      let expectedWriteGen = writeGenerationOf(sessionId)
       const startModel = bot.model
       const startEffort = bot.effort
       const stillCurrent = () => llm() !== undefined
         && !readOnly()
         && state.bots?.[botId] === bot
         && sessionRetry.get(sessionId) === record
-        && writeGenerationOf(sessionId) === startWriteGen
+        && writeGenerationOf(sessionId) === expectedWriteGen
         && bot.model === startModel
         && bot.effort === startEffort
       const ref = await desiredModel(bot).catch(() => undefined)
@@ -2069,11 +2075,16 @@ export function install(rt) {
           settleSessionRetry(sessionId, false)
           return
         }
-        const result = await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: stillCurrent })
+        const result = await selectSessionModel(sessionId, picked.route, {
+          force: sessionForced,
+          modelScope: picked.modelScope,
+          guard: stillCurrent,
+          onWriteGeneration: (prevGen, nextGen) => {
+            if (expectedWriteGen === prevGen) expectedWriteGen = nextGen
+          },
+        })
         if (result === undefined || llm() === undefined || readOnly()) return
-        if (sessionRetry.get(sessionId) === record && bot.model === startModel && bot.effort === startEffort) {
-          settleSessionRetry(sessionId, sessionForced)
-        }
+        if (stillCurrent()) settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
         if (!stillCurrent()) return
         if (isMissingSessionError(error)) {

@@ -265,3 +265,65 @@ test('concurrent updateBot model switch supersedes an in-flight session-scoped r
   await staleRetry
   assert.equal(selected.filter(item => item.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
 })
+
+test('session-scoped retryModel cleans up sessionRetry and stops retrying when selectModel throws session/not-found', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-group-retry-missing-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  let failMode = 'none'
+  let groupSelectAttempts = 0
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+      ],
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, model }) => {
+        if (sessionId === groupMemberSid && model === 'v4-pro') {
+          groupSelectAttempts += 1
+          if (failMode === 'transient') throw new Error('transient group session lock')
+          if (failMode === 'missing') throw Object.assign(new Error('Session not found'), { code: 'session/not-found' })
+        }
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+
+  // Record a pending retry on the group member session via a transient failure.
+  failMode = 'transient'
+  await rt.updateBot('b', { model: 'deepseek/v4-pro' })
+  assert.equal(groupSelectAttempts, 1)
+
+  // Now the group member session is gone on disk: retryModel must catch session/not-found
+  // and clear sessionRetry so subsequent retryModel calls do not keep spinning.
+  failMode = 'missing'
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(groupSelectAttempts, 2)
+
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(groupSelectAttempts, 2, 'deleted group session must be cleared from sessionRetry after session/not-found')
+})

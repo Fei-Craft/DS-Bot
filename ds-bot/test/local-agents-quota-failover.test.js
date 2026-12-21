@@ -1361,3 +1361,88 @@ test('QuotaFailoverPool generation guard protects model-scoped cooldowns from un
   assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-3-pro' }), false, 'modeled success clears stale route-level cooldown')
   assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true, 'sibling model cooldown stays preserved')
 })
+
+test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and recovers cleanly on the newly requested model', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-live-model-quota-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
+  const records = new Map()
+  const openedModels = []
+  let activeOldSession
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        openedModels.push(model)
+        if (model === 'gemini-4-neon') {
+          activeOldSession = session
+          session.push({ type: 'text', text: 'turn-1-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        session.push({ type: 'text', text: `ok-on-${model}` })
+        session.push({ type: 'done' })
+      })
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-antigravity'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Turn 1 establishes a warm live CLI on gemini-4-neon.
+    const firstChunks = await collectStream(adapter.stream({
+      sessionId: 'busy-sess-1',
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+    }))
+    assert.equal(firstChunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'turn-1-ok')
+
+    // Simulate the existing gemini-4-neon live still being busy (state !== 'idle') when
+    // the user switches to claude-opus-4-6-thinking and sends the next turn: liveFor reuses
+    // the busy gemini-4-neon live, and the old model fails with LOCAL_AGENT_QUOTA.
+    const busyLive = adapter.live.get('busy-sess-1')
+    assert.equal(busyLive?.model, 'gemini-4-neon')
+    busyLive.state = 'running'
+    activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+
+    const secondChunks = await collectStream(adapter.stream({
+      sessionId: 'busy-sess-1',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'switched' }] },
+      ],
+    }))
+    const secondText = secondChunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.equal(secondText, 'ok-on-claude-opus-4-6-thinking')
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'old running model must be cooled down')
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'newly requested model must NOT be poisoned by old busy live quota error')
+    assert.ok(openedModels.includes('claude-opus-4-6-thinking'))
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
