@@ -23,7 +23,9 @@ function fakeWindow(options) {
     isDestroyed: () => win.destroyed,
     isVisible: () => win.visible,
     isMinimized: () => win.minimized,
-    isMaximized: () => false,
+    isMaximized: () => win.maximized === true,
+    maximize: () => { win.maximized = true; win.emit('maximize') },
+    showInactive: () => { win.shownInactive = true; win.visible = true; win.emit('show') },
     isFullScreen: () => false,
     getNormalBounds: () => ({ x: options.x, y: options.y, width: options.width, height: options.height }),
     getBounds: () => ({ x: options.x, y: options.y, width: options.width, height: options.height }),
@@ -248,6 +250,30 @@ test('a link the page opens goes to the system browser, and only an http(s) one'
     assert.deepEqual(win.webContents.openHandler({ url }), { action: 'deny' })
   }
   assert.equal(outside.length, 2)
+})
+
+test('first paint while in the tray waits for an inactive restore', t => {
+  const { manager } = setup(t)
+  const { window } = manager.open()
+  manager.follow(false)
+  window.emit('ready-to-show')
+  assert.equal(window.visible, false)
+  manager.follow(true)
+  assert.equal(window.visible, true)
+  assert.equal(window.shownInactive, true)
+})
+
+test('a maximized side window reopens maximized on first show', t => {
+  const { manager } = setup(t)
+  const first = manager.open().window
+  first.emit('ready-to-show')
+  first.maximize()
+  manager.close()
+  const next = manager.open().window
+  assert.equal(next.isMaximized(), false)
+  next.emit('ready-to-show')
+  assert.equal(next.isMaximized(), true)
+  manager.close()
 })
 
 test('the window follows the main window into the tray and back out', (t) => {

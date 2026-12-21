@@ -99,6 +99,21 @@ test('an action runs only for the window that is open now, and only when it may 
 
 // --- the page's side of the bridge ------------------------------------------------------------
 
+test('ready replays snapshots and feed in arrival order for this window only', async () => {
+  const bridge = fakeBridge()
+  const seen = []
+  const taking = receivePanel(bridge, message => seen.push(message))
+  const snapshot = { pane: { id: 'b1' } }
+  const feed = { event: 'terminal', data: { chunk: 'x' } }
+  bridge.emit(5, snapshot)
+  bridge.emit(5, feed)
+  bridge.emit(4, { event: 'lost' })
+  assert.deepEqual(seen, [])
+  const off = await taking
+  off()
+  assert.deepEqual(seen, [snapshot, feed])
+})
+
 function fakeBridge({ ready = { generation: 5 } } = {}) {
   const listeners = new Set()
   const placed = []
@@ -261,6 +276,32 @@ test('a browser open that fails is reported and not placed, and the next show tr
   await actions.browserShow('T1', box)
   assert.deepEqual(bridge.acted, [['browserShow', ['T1', null]], ['browserShow', ['T1', null]]])
   assert.deepEqual(bridge.placed, [['T1', box, true]])
+})
+
+test('the shared window theme sets the platform for Side App styles', async (t) => {
+  installMiniDom()
+  t.mock.getter(globalThis, 'navigator', () => window.navigator)
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} })
+  t.after(() => { delete globalThis.matchMedia })
+  document.head.append = document.head.appendChild
+  document.body.toggleAttribute = () => {}
+  const { useTheme } = await import('../ui/src/window-appearance.js')
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  function Theme() {
+    useTheme({}, null, {}, 0)
+    return null
+  }
+  for (const [platform, os] of [['MacIntel', 'macos'], ['Win32', 'windows']]) {
+    window.navigator.platform = platform
+    const root = createRoot(document.createElement('div'))
+    try {
+      await React.act(async () => { root.render(h(Theme)) })
+      assert.equal(document.body.dataset.btOs, os)
+    } finally {
+      await React.act(async () => { root.unmount() })
+      delete window.navigator.platform
+    }
+  }
 })
 
 // --- the coordinator -------------------------------------------------------------------------
@@ -664,6 +705,34 @@ test('sidebar session switches do not close a window that is not open', async ()
     await view.render({ team: now, actions: now.actions })
     assert.equal(main.closeCalls(), 0, 'sidebar mode does not send close on session change')
     assert.equal(main.opened.length, 0)
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('late ready cannot take over a replacement window before or after open resolves', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    const props = { team: now, actions: now.actions }
+    await view.render(props)
+    now.state.roster = { ...botRoster, prefs: { sideAppLayout: 'sidebar' } }
+    await view.render(props)
+    let resolveOpen
+    main.open = () => new Promise(resolve => { resolveOpen = resolve })
+    now.state.roster = botRoster
+    await view.render(props)
+    main.sent.length = 0
+    await view.tell(() => main.ready(1))
+    assert.equal(state.sideAppWindowOpen(), false)
+    await view.tell(() => resolveOpen(2))
+    assert.equal(main.sent.at(-1).generation, 2)
+    await view.tell(() => main.ready(1))
+    now.feed.emit('hello', {})
+    assert.deepEqual([...new Set(main.sent.map(message => message.generation))], [2])
   } finally {
     await view.unmount()
     delete globalThis.dsBotApp

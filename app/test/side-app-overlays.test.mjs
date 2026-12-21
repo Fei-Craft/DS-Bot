@@ -133,8 +133,6 @@ test('the team window draws the panel only while it is not in its own window', a
     // The panel moves into its own window.
     await React.act(async () => { setSideAppWindowOpen(true) })
     assert.equal(sideAppWindowOpen(), true)
-    // Its exit lingers for a moment, then leaves for good.
-    await React.act(async () => { await new Promise(done => setTimeout(done, 10)) })
     assert.equal(panels(), 0, 'this window draws no second copy')
 
     // That window is gone: the panel is drawn here again. Nothing about the user's

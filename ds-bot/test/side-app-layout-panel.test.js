@@ -25,7 +25,7 @@ async function withPanel(t) {
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
-  const before = Object.fromEntries(['window', 'document', 'localStorage', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame'].map(name => [name, globalThis[name]]))
+  const before = Object.fromEntries(['Element', 'window', 'document', 'localStorage', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame'].map(name => [name, globalThis[name]]))
   const left = { inert: false }
   const center = { inert: false }
   const ruleValues = new Map()
@@ -99,6 +99,34 @@ async function withPanel(t) {
 
 const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
 const gripOf = tree => findAll(tree, node => node.props?.className === 'bt-panel-grip')[0]
+
+test('drawer ignores dialog masks and Reader portals but closes on the conversation', async (t) => {
+  const { draw } = await withPanel(t)
+  globalThis.Element = class {
+    constructor(selector) { this.selector = selector }
+    closest(selectors) { return selectors.split(', ').includes(this.selector) ? this : null }
+  }
+  let down
+  document.addEventListener = (name, handler) => { if (name === 'pointerdown') down = handler }
+  let closed = 0
+  draw('drawer', { actions: { closeOverlay: () => closed++ } })
+  for (const selector of ['.bt-ui-dialog-mask', '.bt-sapp-pill', '.bt-sapp-ask', '.bt-settings']) {
+    down({ target: new Element(selector) })
+    assert.equal(closed, 0, selector)
+  }
+  down({ target: new Element('[data-bt-center]') })
+  assert.equal(closed, 1)
+})
+
+test('workbench tab switches never pin content to the sidebar width', async (t) => {
+  const { draw } = await withPanel(t)
+  draw('workbench')
+  const pane = { id: 'b1', view: 'probe400' }
+  draw('workbench', { pane })
+  const tree = draw('workbench', { pane })
+  assert.equal(panelOf(tree).props['data-view'], 'probe400')
+  assert.equal(panelOf(tree).props['data-settling'], undefined)
+})
 
 test('each placement reaches the DOM as its own mode, and only drawer and workbench keep a grip', async (t) => {
   const { draw } = await withPanel(t)

@@ -942,7 +942,6 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.doesNotMatch(appSrc, /\bdsb-side-host\b/)
   assert.doesNotMatch(appSrc, /\bdata-mac-titlebar\b/)
   assert.match(teamSrc, /sidebarWidth:\s*effectiveSideW,\s*collapsedWidth:\s*0/)
-  assert.match(appSrc, /document\.body\.dataset\.btOs\s*=\s*'macos'/)
   assert.match(appCss, /\.dsb-frame\[data-surface=bot\],\.dsb-frame\[data-surface=agent\]\[data-collapsed\]\{grid-template-columns:minmax\(0,1fr\)\}/)
   assert.match(appCss, /@media \(min-width:769px\)\{html\[data-windows-titlebar\] \.dsb-classic-collapse\{display:none\}\}/)
   assert.match(appCss, /body\[data-bt-os=macos\] \.bt-title-toggle\[data-left=rail\]\{display:none!important\}/)

@@ -120,6 +120,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
   const docListeners = new Map()
   const notifications = []
   let shouldFailState = true
+  let sideAppLayout = 'workbench'
   let agentSessionCalls = 0
 
   class FakeNotification {
@@ -175,12 +176,12 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
           throw err
         }
         return {
-          revision: 1,
+          revision: sideAppLayout === 'workbench' ? 1 : 2,
           mainBotId: 'b1',
           bots: [{ id: 'b1', name: 'Main', sessionId: 'b1' }],
           rooms: [],
           agents: [{ id: 'a1', sessions: ['cs-1'] }],
-          prefs: {},
+          prefs: { sideAppLayout },
           work: { bots: {}, approvals: [] },
         }
       }
@@ -259,6 +260,11 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
 
     // 4) installFrameSync drops stuck panelYield when window widens enough to fit panel without yielding.
     team.actions.openFiles()
+    assert.equal(team.snapshots.ui().panelYield, false)
+    sideAppLayout = 'sidebar'
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'sidebar')
     assert.equal(team.snapshots.ui().panelYield, true)
     sandbox.window.innerWidth = 1600
     for (const fn of winListeners.get('resize') ?? []) fn()
@@ -272,7 +278,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
     sandbox.__call = async (endpoint) => {
       if (endpoint === 'state') {
         return {
-          revision: 2,
+          revision: 3,
           mainBotId: 'b1',
           bots: [{ id: 'b1', name: 'Main', sessionId: 'b1' }],
           rooms: [],

@@ -7,7 +7,12 @@ import { DSH_JA, HOST_ERRORS_JA } from '../src/client/locales/ja.js'
 import { DSH_KO, HOST_ERRORS_KO } from '../src/client/locales/ko.js'
 import { DSH_ES, HOST_ERRORS_ES } from '../src/client/locales/es.js'
 import { DSH_FR, HOST_ERRORS_FR } from '../src/client/locales/fr.js'
-import { DSH_DE, HOST_ERRORS_DE } from '../src/client/locales/de.js'
+import { DE, DSH_DE, HOST_ERRORS_DE } from '../src/client/locales/de.js'
+
+test('German distinguishes the Workbench layout from the Workspace tab', () => {
+  assert.ok(DE.Workbench && DE.Workspace)
+  assert.notEqual(DE.Workbench, DE.Workspace)
+})
 
 function fakeLocale(initial = 'zh') {
   let active = initial

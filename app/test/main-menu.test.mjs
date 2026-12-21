@@ -111,6 +111,36 @@ test('macOS View -> Reload (⌘R) delegates to renderer before reloading mainWin
   assert.equal(win.webContents.reloads, reloadsBefore + 1, 'reloads main window when renderer did not handle reload')
 })
 
+test('macOS Side App menu asks the team page first and falls back only on the side window', () => {
+  const team = { sender: mainWin.webContents, senderFrame: mainWin.webContents.mainFrame }
+  state.ipc.get('ds-bot:side-app-open')(team)
+  const side = state.windows.at(-1)
+  const event = { sender: side.webContents, senderFrame: side.webContents.mainFrame }
+  const menu = state.menus.at(-1).template
+  assert.doesNotThrow(() => state.ipc.get('ds-bot:browser-view-place')(event, 'tab', null, false))
+  assert.doesNotThrow(() => state.ipc.get('ds-bot:side-app-ready')(event))
+  let closes = 0
+  side.on('close', () => { closes += 1 })
+  for (const [role, key, action] of [['viewMenu', 'R', 'reload'], ['fileMenu', 'W', 'close']]) {
+    const item = menu.find(entry => entry.role === role).submenu.find(entry => entry.accelerator === `CommandOrControl+${key}`)
+    for (const handled of [true, false]) {
+      item.click(item, side)
+      assert.equal(action === 'reload' ? side.webContents.reloads : closes, 0)
+      const [channel, request] = team.sender.sent.at(-1)
+      assert.equal(channel, `ds-bot:${action}-active`)
+      assert.equal(request.fromBrowserView, true)
+      state.ipc.get(`${channel}-reply`)(team, { id: request.id, handled })
+      assert.equal(action === 'reload' ? side.webContents.reloads : closes, handled ? 0 : 1)
+    }
+  }
+  assert.equal(side.isDestroyed(), false)
+  assert.throws(() => state.ipc.get('ds-bot:browser-view-place')(event, 'tab', null, false))
+  assert.throws(() => state.ipc.get('ds-bot:side-app-ready')(event))
+  assert.equal(state.ipc.get('ds-bot:side-app-open')(team), null)
+  assert.equal(state.ipc.get('ds-bot:side-app-state')(team).open, false)
+  side.destroy()
+})
+
 test('the app ends', async () => {
   app.quit()
   await waitFor(() => state.tray.destroyed === true, 'take the tray away')

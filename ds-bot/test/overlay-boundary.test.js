@@ -503,6 +503,31 @@ test('Overlays derives distinct panel reset keys for different background tasks'
   assert.ok(resetB.includes('bot-1:task-2'))
 })
 
+test('closing a narrow workbench keeps its subject layout through exit', () => {
+  const { react, render } = createRuntime()
+  const { Overlays, OverlayBoundary } = loadModule(react)
+  const roster = { bots: [], rooms: [], byId: { b1: { id: 'b1', sideAppLayout: 'workbench' } }, roomsById: {}, prefs: { sideAppLayout: 'sidebar' } }
+  function PanelProps({ details, viewport }) {
+    const tree = Overlays({
+      useRoster: select => select(roster),
+      useUi: select => select({ details, view: 'details' }),
+      useSessions: select => select({ byId: {} }),
+      useRegistry: select => select(0),
+      useFrame: select => select({ viewport, sidebarWidth: 280 }),
+      useSidebarPref: select => select('open'),
+      actions: {},
+    })
+    const boundary = tree.props.children.find(node => node?.type === OverlayBoundary && node.props.name === 'panel')
+    return react.createElement('aside', boundary.props.children.props)
+  }
+  const open = render(react.createElement(PanelProps, { details: 'b1', viewport: 600 })).props
+  const exit = render(react.createElement(PanelProps, { details: null, viewport: 1400 })).props
+  assert.equal(exit.leaving, true)
+  assert.equal(exit.mode, 'workbench')
+  assert.equal(exit.overlay, true)
+  assert.equal(exit.room, open.room)
+})
+
 test('Overlays forwards optional workspace prop to BotPanel without a remounting key', () => {
   const { react } = createRuntime()
   const { Overlays, OverlayBoundary } = loadModule(react)
