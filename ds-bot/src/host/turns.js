@@ -402,6 +402,18 @@ export function install(rt) {
     set.add(value)
     if (set.size > STOPPED_KEPT) set.delete(set.values().next().value)
   }
+  // Keep report-bound or still-running jobs discoverable even when a room registers
+  // more than STOPPED_KEPT background jobs. Only evict entries that cannot keep an
+  // active report open; if every entry is protected, temporarily exceed the cap.
+  const trimRoomJobTurns = (sessionId, jobTurns) => {
+    while (jobTurns.size > STOPPED_KEPT) {
+      const running = new Set((rt.runningJobs?.(sessionId) ?? []).map(job => job?.id).filter(id => typeof id === 'string' && id !== ''))
+      const evict = [...jobTurns].find(([jobId, entry]) =>
+        !running.has(jobId) && (entry?.reportIds?.size ?? 0) === 0)
+      if (evict === undefined) break
+      jobTurns.delete(evict[0])
+    }
+  }
 
   const subagentLabelFromCall = (entry, redact) => {
     const call = [...(entry?.calls?.values() ?? [])].findLast(item => item.name === 'subagent')
@@ -1207,6 +1219,16 @@ export function install(rt) {
     const stoppedChildren = childRes.status === 'fulfilled' && Boolean(childRes.value)
     const stopped = Boolean(parentRunning || stoppedReplay || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets || savedSecrets)
     if (!stopped) throw Object.assign(new Error('This group activity is no longer active'), { code: 'bot/stale' })
+    // stopSessionJobs clears queued tool-jobs notices after their job/settled
+    // microtask may have observed the report as busy. Re-run settlement after all
+    // cleanup so a stopped activity cannot leave an active report tracking forever.
+    if (roomId !== undefined) {
+      try {
+        await rt.settleRoomReports?.(roomId)
+      } catch (error) {
+        rt.warn('ds-bot: settling reports after activity stop failed: %s', error)
+      }
+    }
     return true
   }
 
@@ -2537,7 +2559,7 @@ export function install(rt) {
           ? rt.trackingRoomReportIds?.(rt.groupOwners.get(id).roomId, rt.selfOf(id))
           : undefined
         jobTurns.set(jobId, { turn: entry.turn, reportIds })
-        if (jobTurns.size > STOPPED_KEPT) jobTurns.delete(jobTurns.keys().next().value)
+        trimRoomJobTurns(id, jobTurns)
         break
       }
       case 'job/settled': {
