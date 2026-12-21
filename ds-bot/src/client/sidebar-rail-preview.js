@@ -3,9 +3,9 @@ import * as ReactDOM from 'react-dom'
 import { AgentBadge } from './agent-badge.js'
 import { noHover, useLinger, viewBottom } from './motion.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { createHoverGroup, HOVER_TIMING, TIP_EXIT_MS, useHoverIntent } from './ui/hover.js'
 
-const HOVER_DELAY = 160
-const FADE_MS = 110
+const FADE_MS = TIP_EXIT_MS
 const EDGE = 8
 const CARD_WIDTH = 250
 
@@ -15,16 +15,27 @@ export function SidebarRailPreview({ columnRef }) {
   const id = React.useId()
   const card = React.useRef(null)
   const dismiss = React.useRef(null)
+  const escapeRegistered = React.useRef(false)
+  const openRow = React.useRef(null)
+  const [group] = React.useState(() => createHoverGroup())
+  const hover = useHoverIntent({
+    group,
+    openDelay: HOVER_TIMING.CARD_OPEN_MS,
+    onOpen: () => openRow.current?.(),
+  })
   useEscape(() => dismiss.current?.(), active !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
+
+  React.useEffect(() => {
+    escapeRegistered.current = active !== null
+  }, [active])
 
   React.useEffect(() => {
     const column = columnRef.current
     if (!column) return undefined
     let anchor = null
     let input = null
-    let timer = 0
+    const view = column.ownerDocument.defaultView
     let visible = null
-    let lastLeave = -Infinity
     const rowAt = eventTarget => {
       const row = eventTarget instanceof Element ? eventTarget.closest('[data-rail-preview]') : null
       return row && column.contains(row) ? row : null
@@ -38,11 +49,10 @@ export function SidebarRailPreview({ columnRef }) {
       }
     }
     const close = () => {
-      clearTimeout(timer)
+      hover.closeNow()
       restoreTitle()
       anchor = null
       input = null
-      lastLeave = -Infinity
       if (visible) setActive(null)
       visible = null
     }
@@ -51,9 +61,11 @@ export function SidebarRailPreview({ columnRef }) {
       const data = row?.getAttribute('data-rail-preview')
       if (!data || !column.contains(row)) { close(); return }
       if (row.title !== '') row.title = ''
-      setActive(old => old?.row === row && old.data === data ? old : { row, data })
+      // Reordering siblings can move an unchanged row under keyboard focus.
+      const top = row.getBoundingClientRect().top
+      setActive(old => old?.row === row && old.data === data && old.top === top ? old : { row, data, top })
     }
-    const observer = new MutationObserver(refresh)
+    const observer = new view.MutationObserver(refresh)
     const open = () => {
       if (!anchor || !column.contains(anchor)) { close(); return }
       restoreTitle()
@@ -63,13 +75,14 @@ export function SidebarRailPreview({ columnRef }) {
       observer.observe(column, { childList: true, subtree: true })
       refresh()
     }
+    openRow.current = open
     const choose = (row, source) => {
       if (row === anchor && (source === input || source === 'pointer')) return
-      clearTimeout(timer)
+      hover.closeNow()
       anchor = row
       input = source
-      if (source === 'keyboard' || visible || performance.now() - lastLeave < FADE_MS) open()
-      else timer = setTimeout(open, HOVER_DELAY)
+      if (source === 'keyboard') hover.openNow('pin')
+      else hover.scheduleOpen()
     }
     const enter = (event) => {
       const row = rowAt(event.target)
@@ -77,22 +90,27 @@ export function SidebarRailPreview({ columnRef }) {
     }
     const leave = (event) => {
       if (input !== 'pointer' || rowAt(event.target) !== anchor || rowAt(event.relatedTarget)) return
-      const wasVisible = visible
       close()
-      if (wasVisible) lastLeave = performance.now()
     }
     const focus = (event) => {
       const row = rowAt(event.target)
       if (row?.matches(':focus-visible')) choose(row, 'keyboard')
-      else if (!column.contains(event.target)) close()
+      else if (input === 'keyboard' && !column.contains(event.target)) close()
     }
     const blur = (event) => {
       if (input === 'keyboard' && rowAt(event.target) === anchor) close()
     }
     const cancelPending = (event) => {
-      if (!visible && event.key === 'Escape' && !event.isComposing) close()
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      if (!visible) { close(); return }
+      // A focus handler can open the preview before the Escape stack commits.
+      if (!escapeRegistered.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }
     }
-    const controller = new AbortController()
+    const controller = new view.AbortController()
     const { signal } = controller
     const capture = { signal, capture: true }
     column.addEventListener('pointerover', enter, { signal })
@@ -117,11 +135,13 @@ export function SidebarRailPreview({ columnRef }) {
     }
     return () => {
       controller.abort()
-      clearTimeout(timer)
+      hover.closeNow()
       restoreTitle()
+      openRow.current = null
+      group.reset()
       dismiss.current = null
     }
-  }, [columnRef])
+  }, [columnRef, group, hover])
 
   const row = active?.row
   React.useLayoutEffect(() => {

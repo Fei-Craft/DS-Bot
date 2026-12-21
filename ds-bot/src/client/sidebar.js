@@ -26,7 +26,9 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
-import { SidebarRailPreview, SIDEBAR_RAIL_PREVIEW_CSS } from './sidebar-rail-preview.js'
+import { createRailPreview, SIDEBAR_RAIL_PREVIEW_CSS } from './sidebar-rail-preview-entry.js'
+
+const SidebarRailPreview = createRailPreview(() => import('./sidebar-rail-preview.js'))
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -199,7 +201,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     h('span', { className: 'bt-tile-name' }, bot.name),
     bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
   }
-  const text = waitLine || runningLine || awayLine || deferredWaitLine || waitsFor || preview
+  const text = waitLine ? withTime(waitLine, askTime)
+    : runningLine || (awayLine ? withTime(awayLine, awayTime)
+      : deferredWaitLine ? withTime(deferredWaitLine, askTime)
+        : waitsFor ? withTime(waitsFor, waitsTime) : preview)
   const tone = waitLine ? 'wait' : runningLine || awayLine ? 'working' : deferredWaitLine ? 'wait' : undefined
   const railTitle = wide ? undefined : [bot.name, ...statusLines].join('\n')
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)

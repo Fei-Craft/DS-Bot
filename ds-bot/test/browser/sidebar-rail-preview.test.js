@@ -101,6 +101,8 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     await card.getByText('Reviewing the notes…').waitFor()
     await card.getByText('Research').waitFor()
     assert.equal(await alpha.getAttribute('title'), '')
+    await page.getByRole('button', { name: 'Outside' }).focus()
+    assert.equal(await card.isVisible(), true)
     assert.equal(await card.evaluate(node => getComputedStyle(node).pointerEvents), 'none')
     // Keep the same stacking as the shared hover tip: over popovers, under modal dialogs.
     const layers = await card.evaluate((node) => {
@@ -146,6 +148,13 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     const card = page.getByRole('tooltip')
     await card.getByText('Team lead').waitFor()
     assert.equal(await chief.getAttribute('aria-describedby'), await card.getAttribute('id'))
+    const before = await card.boundingBox()
+    await chief.evaluate(row => {
+      const spacer = document.createElement('div')
+      spacer.style.cssText = 'height:48px;flex:none'
+      row.before(spacer)
+    })
+    await page.waitForFunction(y => document.querySelector('[role="tooltip"]')?.getBoundingClientRect().top > y + 20, before.y)
     await page.keyboard.press('Escape')
     await card.waitFor({ state: 'hidden' })
     assert.equal(await chief.getAttribute('aria-describedby'), null)

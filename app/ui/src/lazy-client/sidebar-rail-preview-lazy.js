@@ -5,12 +5,10 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 export const SIDEBAR_RAIL_PREVIEW_CSS = ''
 
-const loadPreview = createChunkLoader(
-  () => import('../../../../ds-bot/src/client/sidebar-rail-preview.js'),
-  'sidebar-rail-preview',
-)
-const LazyPreview = createRetryableLazy(loadPreview, mod => mod.SidebarRailPreview)
-
-export function SidebarRailPreview(props) {
-  return h(Suspense, { fallback: null }, h(LazyPreview, props))
+export function createRailPreview(load) {
+  const loadPreview = createChunkLoader(load, 'sidebar-rail-preview')
+  const LazyPreview = createRetryableLazy(loadPreview, mod => mod.SidebarRailPreview)
+  return function SidebarRailPreview(props) {
+    return h(Suspense, { fallback: null }, h(LazyPreview, props))
+  }
 }

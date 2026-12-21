@@ -157,7 +157,7 @@ const EAGER_IMPORTERS = new Set([
 const SCOPED_LAZY_ALIASES = new Map([
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
-  ['sidebar-rail-preview.js', lazyTarget('sidebar-rail-preview-lazy.js')],
+  ['sidebar-rail-preview-entry.js', lazyTarget('sidebar-rail-preview-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
