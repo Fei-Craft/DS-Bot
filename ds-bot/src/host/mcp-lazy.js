@@ -438,6 +438,22 @@ export function install(rt) {
       .sort((a, b) => cmp(a.name, b.name))
   }
 
+  // Maps each synthesized filtered DSH 0.2.3/0.3.0 `ToolStep` (whose `declarations`
+  // intentionally omit folded `mcp__*` tools) to the exact `Map<name, definition>`
+  // of MCP tools that were folded out for that step, so `mcp_call` enforces exact
+  // step-snapshot identity whether the host passes the raw or filtered `ToolStep`.
+  const foldedMcpByToolStep = new WeakMap()
+
+  const attachFoldedMcpToToolStep = (toolStep, slotOrContext) => {
+    if (!toolStep || typeof toolStep !== 'object') return
+    const snapshot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
+      ? slotOrContext.snapshot
+      : undefined
+    if (snapshot?.active === true && Array.isArray(snapshot.mcpTools) && snapshot.mcpTools.length > 0) {
+      foldedMcpByToolStep.set(toolStep, new Map(snapshot.mcpTools.map(tool => [tool.name, tool])))
+    }
+  }
+
   // Carries the active `mcp_call` step admission (`toolSet` on DSH 0.2.2,
   // `toolStep` on DSH 0.2.3/0.3.0) across nested `ToolExecutionPipeline` lookup
   // without bypassing step-level admission boundaries.
@@ -454,11 +470,25 @@ export function install(rt) {
         return undefined
       }
     }
-    // DSH 0.2.3/0.3.0: pass `toolStep` WITHOUT `parent` so `lookupExecutableTool`
-    // enforces `exec.toolStep.declares(live)` whenever a `ToolStep` is attached.
+    const step = exec?.toolStep
+    const foldedMap = step && typeof step === 'object' ? foldedMcpByToolStep.get(step) : undefined
+    if (foldedMap !== undefined) {
+      // Filtered DSH 0.2.3/0.3.0 ToolStep: target must match the exact definition
+      // folded for this step AND still be live for this Agent.
+      const foldedDef = foldedMap.get(targetName)
+      if (foldedDef === undefined) return undefined
+      let live
+      try {
+        live = ctx.tools?.get?.(targetName, exec?.agent)
+      } catch {
+        return undefined
+      }
+      return live === foldedDef ? live : undefined
+    }
+    // Unfiltered DSH 0.2.3/0.3.0 ToolStep (or no ToolStep): enforce `step.declares(live)`.
     return lookupExecutableTool(ctx.tools, targetName, {
       agent: exec?.agent,
-      ...(exec?.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
+      ...(step === undefined ? {} : { toolStep: step }),
     })
   }
 
@@ -563,42 +593,39 @@ export function install(rt) {
       }
 
       const runner = getPipeline()
-      if (runner !== null) {
-        const admission = { toolSet: exec.toolSet, toolStep: exec.toolStep }
-        const result = await activeCallAdmission.run(admission, async () => {
-          const prepared = await runner.prepare(nestedExec)
-          let outcome
-          if (prepared.kind === 'dispatch') {
-            const dispatched = await runner.dispatch(prepared.exec)
-            outcome = { ...dispatched, exec: prepared.exec }
-          } else {
-            outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
-          }
-          return runner.complete(outcome.exec, outcome)
-        })
-        for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
-        if (result.concludesTurn) exec.concludeTurn?.()
-
-        if (result.isError) {
-          const message = extractResultText(result)
-          if (looksLikeArgsError(result, message) && targetDef.parameters) {
-            const plain = plainToolSchema(targetDef.parameters)
-            throw new Error(`${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(plain)}`)
-          }
-          throw new Error(message)
-        }
-        const content = Array.isArray(result.content) && result.content.length > 0
-          ? result.content
-          : [{ type: 'text', text: '' }]
-        return { content }
+      if (runner === null) {
+        // Fail closed: never execute MCP tools outside DSH's ToolExecutionPipeline
+        // (which enforces schema validation, approvals, guards, secret redaction,
+        // and MCP call logging).
+        throw new Error('MCP tool execution is unavailable because DSH ToolExecutionPipeline is not active.')
       }
 
-      // Fallback for minimal test doubles without DSH ToolExecutionPipeline.
-      const returned = await targetDef.execute(callArgs, nestedExec)
-      const rendered = typeof targetDef.output?.render === 'function'
-        ? targetDef.output.render(callArgs, returned)
-        : [{ type: 'text', text: typeof returned === 'string' ? returned : JSON.stringify(returned ?? '') }]
-      const content = Array.isArray(rendered) && rendered.length > 0 ? rendered : [{ type: 'text', text: '' }]
+      const admission = { toolSet: exec.toolSet, toolStep: exec.toolStep }
+      const result = await activeCallAdmission.run(admission, async () => {
+        const prepared = await runner.prepare(nestedExec)
+        let outcome
+        if (prepared.kind === 'dispatch') {
+          const dispatched = await runner.dispatch(prepared.exec)
+          outcome = { ...dispatched, exec: prepared.exec }
+        } else {
+          outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
+        }
+        return runner.complete(outcome.exec, outcome)
+      })
+      for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
+      if (result.concludesTurn) exec.concludeTurn?.()
+
+      if (result.isError) {
+        const message = extractResultText(result)
+        if (looksLikeArgsError(result, message) && targetDef.parameters) {
+          const plain = plainToolSchema(targetDef.parameters)
+          throw new Error(`${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(plain)}`)
+        }
+        throw new Error(message)
+      }
+      const content = Array.isArray(result.content) && result.content.length > 0
+        ? result.content
+        : [{ type: 'text', text: '' }]
       return { content }
     },
   })
@@ -750,12 +777,20 @@ export function install(rt) {
         // Also strip any `mcp_search` / `mcp_call` that `scopeTeamTools` may have
         // re-injected from `held.unlisted` right after `next()`.
         const hasMeta = Array.isArray(assembled.tools) && assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
-        const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
-        if (!hasMeta && !hasCatalog) return assembled
+        let next = hasMeta
+          ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) }
+          : assembled
+        if (wasLatched) {
+          // Falling back to eager tools (e.g. meta tools absent in step declarations)
+          // must explicitly clear any previously pinned node-0 catalog immediately.
+          forgetSession(sessionId)
+          return clearPinnedCatalogSection(next)
+        }
+        const hasCatalog = Array.isArray(next.sections) && next.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
+        if (!hasCatalog) return next
         return {
-          ...assembled,
-          ...(hasMeta ? { tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
-          ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
+          ...next,
+          sections: next.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION),
         }
       }
       const hasRawMcp = Array.isArray(assembled.tools) && assembled.tools.some(tool => isMcpToolName(tool?.name))
@@ -865,6 +900,7 @@ export function install(rt) {
     beginLazyMcpAssembly,
     discardLazyMcpSnapshot,
     filterLazyMcpDefinitions,
+    attachFoldedMcpToToolStep,
     claimLazyMcpSnapshot,
     foldLazyMcpAssembly,
   })

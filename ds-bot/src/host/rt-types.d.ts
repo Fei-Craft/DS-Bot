@@ -130,6 +130,8 @@ export interface HostRuntime {
   assertTeamWriteLease: any
   /** @owner src/host/mentions.js */
   assistantMentionRefs: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolStep: any
   /** @owner src/host/delivery.js */
   attachLong: any
   /** @owner src/host/roster.js */

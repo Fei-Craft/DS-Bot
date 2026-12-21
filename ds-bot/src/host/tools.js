@@ -3630,6 +3630,7 @@ export function install(rt) {
             declarations: kept,
             declares: definition => definition !== undefined && keptByName.get(definition.name) === definition,
           }
+          if (lazyMcp) rt.attachFoldedMcpToToolStep?.(filtered, lazySlot)
           stepRecord = { original: toolStep, filtered, hadOwn }
         }
       }

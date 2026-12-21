@@ -618,19 +618,66 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   )
   await root030.fiber.dispose()
 
-  // 5. Strict step admission on DSH 0.2.3/0.3.0: `exec.toolStep.declares(live)` returning false must refuse.
-  const dsh030Ctx = fakeContext()
-  delete dsh030Ctx.tools.executable
-  let dsh030Called = false
+  // 5. Strict step admission on DSH 0.2.3/0.3.0 + fail-closed when ToolExecutionPipeline is absent.
+  const noPipelineCtx = fakeContext()
+  delete noPipelineCtx.tools.executable
+  let unguardedCalled = false
   const live030Tool = defineTool({
+    name: 'mcp__linear__ping',
+    description: 'Ping Linear',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { unguardedCalled = true; return 'pong' },
+  })
+  noPipelineCtx.tools.get = (name) => (name === 'mcp__linear__ping' ? live030Tool : undefined)
+  noPipelineCtx.tools.registered = noPipelineCtx.tools.get
+  const noPipelineState = makeSeed()
+  const noPipelineRt = {
+    ctx: noPipelineCtx,
+    config: {},
+    state: noPipelineState,
+    teamTools: [],
+    readOnly: () => undefined,
+    load: async () => {},
+    botOf: id => noPipelineState.bots[id],
+    selfOf: id => id,
+    isBotSession: id => Object.hasOwn(noPipelineState.bots, id),
+    warn() {},
+  }
+  installMcpLazy(noPipelineRt)
+  const mcpCallNoPipeline = noPipelineRt.teamTools.find(def => def.name === 'mcp_call')
+  await assert.rejects(
+    () => mcpCallNoPipeline.execute(
+      { name: 'mcp__linear__ping', arguments: {} },
+      { callId: 'c-no-pipe', agent: { id: 'a', session: { id: 'a' } }, signal: new AbortController().signal },
+    ),
+    /ToolExecutionPipeline is not active/,
+    'mcp_call must fail closed rather than bypassing ToolExecutionPipeline',
+  )
+  assert.equal(unguardedCalled, false)
+
+  // Now wire a real DSH ToolExecutionPipeline host on DSH 0.2.3/0.3.0 registry semantics.
+  const dsh030Ctx = {
+    tools: {
+      get: (name) => (name === 'mcp__linear__ping' ? live030Tool : undefined),
+      checkGuards: () => undefined,
+    },
+    waterfall: async (...args) => args.at(-1)(),
+    events: { dispatch: () => [] },
+    logger: { warn() {} },
+    get: () => undefined,
+    on: () => () => {},
+    effect: () => {},
+  }
+  let dsh030Called = false
+  const live030ToolExec = defineTool({
     name: 'mcp__linear__ping',
     description: 'Ping Linear',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() { dsh030Called = true; return 'pong' },
   })
-  dsh030Ctx.tools.get = (name) => (name === 'mcp__linear__ping' ? live030Tool : undefined)
-  dsh030Ctx.tools.registered = dsh030Ctx.tools.get
+  dsh030Ctx.tools.get = (name) => (name === 'mcp__linear__ping' ? live030ToolExec : undefined)
   const dsh030State = makeSeed()
   const dsh030Rt = {
     ctx: dsh030Ctx,
@@ -646,6 +693,8 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   }
   installMcpLazy(dsh030Rt)
   const mcpCall030 = dsh030Rt.teamTools.find(def => def.name === 'mcp_call')
+
+  // Unfiltered ToolStep denying the tool must be refused.
   await assert.rejects(
     () => mcpCall030.execute(
       { name: 'mcp__linear__ping', arguments: {} },
@@ -660,19 +709,37 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     'mcp_call must enforce DSH 0.3.0 toolStep.declares(live)',
   )
   assert.equal(dsh030Called, false)
+
+  // Filtered ToolStep produced after filterLazyMcpDefinitions (which omits folded mcp__*
+  // from declarations) must STILL execute the exact folded MCP definition via ToolExecutionPipeline!
+  const dsh030CtxObj = { agent: { id: 'a', session: { id: 'a' } } }
+  const slot030 = dsh030Rt.beginLazyMcpAssembly(dsh030CtxObj)
+  const kept030 = dsh030Rt.filterLazyMcpDefinitions(
+    'a',
+    [coreTool, { name: 'mcp_search' }, { name: 'mcp_call' }, live030ToolExec],
+    slot030,
+  )
+  assert.deepEqual(kept030.map(t => t.name), ['read', 'mcp_search', 'mcp_call'])
+  const filteredStep030 = {
+    agent: { id: 'a' },
+    declarations: kept030,
+    declares: def => kept030.includes(def),
+  }
+  dsh030Rt.attachFoldedMcpToToolStep(filteredStep030, slot030)
   const allowed030 = await mcpCall030.execute(
     { name: 'mcp__linear__ping', arguments: {} },
     {
-      callId: 'c-030-step-ok',
+      callId: 'c-030-step-folded-ok',
       agent: { id: 'a', session: { id: 'a' } },
-      toolStep: { agent: { id: 'a' }, declarations: [live030Tool], declares: def => def === live030Tool },
+      toolStep: filteredStep030,
       signal: new AbortController().signal,
     },
   )
   assert.equal(dsh030Called, true)
   assert.deepEqual(allowed030.content, [{ type: 'text', text: 'pong' }])
 
-  // 6. Never fold `mcp__*` out when `mcp_search` or `mcp_call` is missing from step declarations.
+  // 6. Never fold `mcp__*` out when `mcp_search` or `mcp_call` is missing from step declarations,
+  //    and if previously latched, explicitly clear the pinned node-0 catalog immediately.
   const ghTool = { name: 'mcp__github__list', description: 'List', parameters: {} }
   const missingMetaCtx = { agent: botB, scope: botB }
   const keptWithoutMeta = rt.filterLazyMcpDefinitions('b', [coreTool, ghTool, { name: 'mcp_search' }], missingMetaCtx)
@@ -683,6 +750,38 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   )
   const foldedMissingMeta = rt.foldLazyMcpAssembly(botB, 'b', { tools: keptWithoutMeta, sections: [] }, missingMetaCtx)
   assert.equal(foldedMissingMeta.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION), false)
+
+  // Latched session whose next step lacks meta tools must clear its pinned node-0 catalog immediately.
+  let bCommitted = false
+  const botBPinned = {
+    id: 'b',
+    session: {
+      id: 'b',
+      surface: { get nodes() { return bCommitted ? [0] : [] } },
+      eventAt: seq => (seq === 0 && bCommitted ? { type: 'system/message' } : undefined),
+    },
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+  const bInit = await assembleHook(
+    { tools: [coreTool, ghTool], sections: [], contexts: [] },
+    { agent: botBPinned },
+    async () => ({ tools: [coreTool, ghTool], sections: [], contexts: [] }),
+  )
+  assert.match(bInit.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '', /github \(1 tool\)/)
+  bCommitted = true
+  const bFallbackCtx = { agent: botBPinned, scope: botBPinned }
+  const bFallbackSlot = rt.beginLazyMcpAssembly(bFallbackCtx)
+  const bKept = rt.filterLazyMcpDefinitions('b', [coreTool, ghTool], bFallbackSlot)
+  const bFallbackRes = await assembleHook(
+    { tools: bKept, sections: [], contexts: [] },
+    bFallbackCtx,
+    async () => ({ tools: bKept, sections: [], contexts: [] }),
+  )
+  assert.equal(
+    bFallbackRes.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '',
+    '',
+    'eager fallback when meta tools are unadmitted clears pinned node-0 catalog immediately',
+  )
 
   // 7. Mid-session switch from lazy -> eager (and lazy -> code-mode) explicitly clears pinned node-0 catalog immediately.
   let pinnedCommitted = false
