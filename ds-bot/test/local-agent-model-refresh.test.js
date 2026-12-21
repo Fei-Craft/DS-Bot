@@ -422,6 +422,7 @@ test('local-agent-models validates refresh strictly and reports manual failures'
   await until(() => rt.isLocalAgentAvailable('local-devin-cli'), 'route registration')
   await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: 'yes' }), /boolean/)
   assert.deepEqual(await rt.localAgentsEndpoint('local-agent-models', { route: 'nope' }), [])
+  await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'nope', refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
   const value = await rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true })
   assert.deepEqual(value.map(model => model.id), ['default', 'm-one'])
   assert.deepEqual(seen.at(-1), ['local-devin-cli', { refresh: true }])
@@ -704,6 +705,35 @@ test('a successful refresh invalidates the target workspace probe cache while ot
   assert.equal(calls.filter(call => call.workspace === other).length, otherCalls, 'other workspaces stay isolated')
 })
 
+test('OpenCode workspace refresh keeps previous thinking levels for models the probe did not reach', async (t) => {
+  const route = 'local-opencode'
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-refresh-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  let first = true
+  const { adapter } = makeAdapter(t, {
+    engines: {
+      [route]: (options) => {
+        if (first) {
+          first = false
+          options.publishWorkspaceModels?.(new Map([['alpha', [{ id: 'low', name: 'Low' }]], ['beta', [{ id: 'high', name: 'High' }]]]))
+          return [
+            { id: 'alpha', name: 'Alpha', reasoning: { efforts: [{ id: 'low', name: 'Low' }] } },
+            { id: 'beta', name: 'Beta', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+          ]
+        }
+        options.publishWorkspaceModels?.(new Map([['alpha', [{ id: 'medium', name: 'Medium' }]]]))
+        return [
+          { id: 'alpha', name: 'Alpha', reasoning: { efforts: [{ id: 'medium', name: 'Medium' }] } },
+          { id: 'beta', name: 'Beta' },
+        ]
+      },
+    },
+  })
+  const levels = models => models.filter(model => model.id !== 'default').map(model => [model.id, model.reasoning?.efforts?.[0]?.id])
+  assert.deepEqual(levels(await adapter.selectableModelsInWorkspace(route, cwd)), [['alpha', 'low'], ['beta', 'high']])
+  assert.deepEqual(levels(await adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })), [['alpha', 'medium'], ['beta', 'high']])
+})
+
 // ---------------------------------------------------------------------------
 // ACP catalog replacement on refresh.
 
@@ -772,6 +802,67 @@ test('OpenCode workspace listings inspect current levels instead of borrowing th
     assert.equal((await list(refresh)).find(model => model.id === 'beta').reasoning.efforts[0].id, 'medium')
   }
   assert.equal(engine.catalog.modelThoughtOptions.get('beta')[0].id, 'low')
+})
+
+test('OpenCode catalog refresh carries previous thought options and re-walks listed models', async (t) => {
+  const cwd = tmpdir()
+  const oldOptions = new Map([['alpha', [{ id: 'low', name: 'Low' }]], ['gone', [{ id: 'low', name: 'Low' }]]])
+  const engine = new AcpEngine('local-opencode', { modelScopedThoughtLevels: true }, {})
+  t.after(() => engine.close())
+  engine.remember({ configOptions: [modelOption(['alpha'])], modelThoughtOptions: oldOptions, modelThoughtWorkspace: cwd })
+  let captured
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async (args) => {
+    captured = args
+    return {
+      configOptions: [modelOption(['alpha', 'beta'])],
+      models: { availableModels: rawModels(['alpha', 'beta']) },
+      modelThoughtOptions: new Map([['alpha', [{ id: 'medium', name: 'Medium' }]], ['beta', [{ id: 'high', name: 'High' }]]]),
+    }
+  })
+  const refreshed = await engine.listModels({ cwd, workspace: cwd, target: undefined, refresh: true })
+  assert.equal(captured.refresh, true)
+  assert.deepEqual(Array.from(captured.previousThoughtOptions?.keys() ?? []).sort(), ['alpha', 'gone'])
+  assert.equal(captured.previousThoughtOptions.get('alpha')[0].id, 'low')
+  assert.equal(engine.catalog.modelThoughtOptions.get('alpha')[0].id, 'medium')
+  assert.equal(engine.catalog.modelThoughtOptions.has('gone'), false)
+  assert.deepEqual(refreshed.map(model => model.id), ['alpha', 'beta'])
+})
+
+test('OpenCode thought option refresh re-walks listed models, keeps unvisited levels, and prunes delisted ids', async (t) => {
+  const engine = new AcpEngine('local-opencode', { modelScopedThoughtLevels: true }, {})
+  t.after(() => engine.close())
+  const calls = []
+  const peer = {
+    request: async (method, params) => {
+      calls.push([method, params.value])
+      throw new Error('Request timed out')
+    },
+  }
+  engine.peer = peer
+  const reply = {
+    sessionId: 'probe',
+    configOptions: [
+      { id: 'model', category: 'model', currentValue: 'alpha', options: [{ value: 'alpha', name: 'A' }, { value: 'beta', name: 'B' }, { value: 'gamma', name: 'G' }] },
+      { id: 'thought_level', category: 'thought_level', options: [{ value: 'fresh', name: 'Fresh' }] },
+    ],
+  }
+  const previous = new Map([
+    ['alpha', [{ id: 'low', name: 'Low' }]],
+    ['beta', [{ id: 'old-beta', name: 'Old beta' }]],
+    ['gamma', [{ id: 'high', name: 'High' }]],
+    ['gone', [{ id: 'stale', name: 'Stale' }]],
+  ])
+  const result = await engine.probeThoughtOptions(peer, reply, { previousThoughtOptions: previous, refresh: true })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], ['session/set_config_option', 'beta'])
+  assert.deepEqual(Array.from(result.get('alpha') ?? [], entry => entry.value ?? entry.id), ['fresh'])
+  assert.deepEqual(Array.from(result.get('beta') ?? [], entry => entry.id), ['old-beta'])
+  assert.deepEqual(Array.from(result.get('gamma') ?? [], entry => entry.id), ['high'])
+  assert.equal(result.has('gone'), false)
+
+  const incremental = await engine.probeThoughtOptions(peer, reply, { previousThoughtOptions: previous })
+  assert.equal(calls.length, 1, 'a non-refresh probe skips ids already present in the previous map')
+  assert.equal(incremental.has('gone'), true, 'a non-refresh probe keeps the previous map additive')
 })
 
 function acpRefreshEngine(t, replies) {
@@ -1003,6 +1094,68 @@ test('updateLocalAgentCatalog replaces only its route and reports whether the vi
     return [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }, { provider: ROUTE_A, id: 'fresh', name: 'Fresh' }]
   }
   assert.equal(await rt.resolveModel(`${ROUTE_A}/fresh`), `${ROUTE_A}/fresh`)
+})
+
+test('updateLocalAgentCatalog purges an unregistered route instead of writing a ghost CLI default', async () => {
+  let providers = [{ id: 'deepseek', name: 'DeepSeek' }, { id: ROUTE_A, name: 'Refresh A' }]
+  const ctx = {
+    llm: {
+      listProviders: () => providers,
+      listModels: async (provider) => provider === ROUTE_A
+        ? [{ id: 'default', name: 'CLI default' }, { id: 'old', name: 'Old' }]
+        : [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
+      resolveModelInfo: async () => ({}),
+    },
+    get: () => undefined,
+  }
+  const rt = {
+    ctx,
+    state: { bots: {} },
+    isLocalAgentRoute: route => route === ROUTE_A,
+    isLocalAgentAvailable: () => true,
+    isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
+    localAgentModels: async () => [],
+    save: async () => {},
+    warn() {},
+  }
+  installModels(rt)
+  await rt.catalog({ fresh: true })
+  assert.deepEqual(rt.cachedCatalog().filter(entry => entry.provider === ROUTE_A).map(entry => entry.id), ['default', 'old'])
+  providers = [{ id: 'deepseek', name: 'DeepSeek' }]
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }]), true)
+  assert.deepEqual(rt.cachedCatalog().filter(entry => entry.provider === ROUTE_A), [])
+})
+
+test('renaming a custom agent keeps cached models while a launch change drops them', async (t) => {
+  const dropped = []
+  const original = LocalAgentAdapter.prototype.dropModelCache
+  t.mock.method(LocalAgentAdapter.prototype, 'dropModelCache', function (route) {
+    dropped.push(route)
+    return original.call(this, route)
+  })
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-devin-cli'] = { ...saved['local-devin-cli'], command: process.execPath, commands: [process.execPath] }
+  t.after(() => {
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  const rt = {
+    ctx,
+    state: { bots: {}, localAgents: { custom: [{ id: 'mycli', name: 'My CLI', command: 'node', args: [] }], sessions: {} } },
+    save: async () => {},
+  }
+  t.after(async () => { await ctx.dispose(); await owner.fiber.dispose() })
+  installLocalAgents(rt, { probeSignIn: async () => true, probeVersion: async () => ({ ok: true, version: '1.0.0' }) })
+  const route = 'local-acp-mycli'
+  await until(() => rt.isLocalAgentAvailable(route), 'custom route registration')
+  await rt.localAgentsEndpoint('local-agent-update', { id: 'mycli', name: 'Renamed' })
+  assert.deepEqual(dropped, [], 'renaming does not drop cached models')
+  await rt.localAgentsEndpoint('local-agent-update', { id: 'mycli', args: ['--flag'] })
+  assert.ok(dropped.includes(route), 'changing the launch drops cached models')
 })
 
 test('a successful narrow sync clears thinking levels the CLI no longer reports', async () => {

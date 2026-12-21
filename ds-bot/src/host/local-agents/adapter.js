@@ -707,6 +707,9 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh) {
     const epoch = this.modelEpochOf(route)
+    const previous = new Map((this.workspaceProbesFor(route).get(listingKey)?.choices ?? [])
+      .filter(entry => entry?.id !== 'default' && entry?.reasoning !== undefined)
+      .map(entry => [entry.id, entry.reasoning]))
     let inspected
     const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
     const available = this.modelEpochOf(route) === epoch && !this.disposed && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
@@ -717,7 +720,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const choices = [
       { id: 'default', name: 'CLI default' },
-      ...available.map(model => model.reasoning === undefined && inspected?.has(model.id) ? { ...model, reasoning: { efforts: [] } } : model),
+      ...available.map(model => {
+        if (model.reasoning !== undefined) return model
+        if (inspected?.has(model.id)) return { ...model, reasoning: { efforts: [] } }
+        const carried = previous.get(model.id)
+        return carried === undefined ? model : { ...model, reasoning: carried }
+      }),
     ]
     if (available.length > 0) {
       this.invalidateWorkspaceModelProbes(route, cwd)

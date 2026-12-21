@@ -70983,7 +70983,10 @@ function useAgentModels(actions) {
     if (refresh) refreshingRef.current.add(route);
     const token = (tokensRef.current[route] ?? 0) + 1;
     tokensRef.current[route] = token;
-    if (options.workDir === void 0) invalidateRouteEfforts(route);
+    if (!refresh && options.workDir === void 0) {
+      invalidateRouteEfforts(route);
+      setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
+    }
     setReadingRoutes((previous) => ({ ...previous, [route]: token }));
     setReadErrors((previous) => {
       if (!(route in previous)) return previous;
@@ -71059,7 +71062,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [tab, setTab] = (0, import_react45.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
-  const reasoning = useEfforts(served, withEfforts && (!scoped2 || scopedResultFor(currentRoute) !== void 0 && served !== void 0) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
+  const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
   const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;

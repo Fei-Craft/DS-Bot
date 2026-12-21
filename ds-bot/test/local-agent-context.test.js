@@ -1369,13 +1369,16 @@ test('savedWindow/saveWindow guard prototype keys and custom agent update/remove
   adapter.deps.saveWindow(route, 'default', 512_000)
   assert.equal((await adapter.resolveModel(route, 'default')).context.contextWindow, 512_000)
 
-  // Renaming only keeps the cached window.
+  // Renaming only keeps the cached window and discovered models.
+  adapter.modelCache.set(route, [{ provider: route, id: 'opus', name: 'Opus' }])
   await rt.localAgentsEndpoint('local-agent-update', { id: 'mycli', name: 'Renamed CLI' })
   assert.equal(rt.state.localAgents.windows[route]?.default, 512_000)
+  assert.equal(adapter.modelCache.has(route), true, 'renaming a custom agent keeps its discovered models')
 
   // Changing command/args drops both persisted and in-memory windows.
   await rt.localAgentsEndpoint('local-agent-update', { id: 'mycli', args: ['--version'] })
   assert.equal(rt.state.localAgents.windows[route], undefined)
+  assert.equal(adapter.modelCache.has(route), false, 'changing the launch drops discovered models')
   assert.equal((await adapter.resolveModel(route, 'default')).context.contextWindow, 200_000)
 
   // Removing the custom agent also drops persisted and in-memory windows.
@@ -1445,9 +1448,12 @@ test('CLI profile config update and removal drop persisted and in-memory windows
   await rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: 'work', name: 'Work Renamed' })
   assert.equal(rt.state.localAgents.windows[route]?.['gpt-5.4'], 1_048_576)
 
-  // Changing profile env clears persisted and in-memory windows for that profile route.
+  // Changing profile env clears persisted and in-memory windows for that profile route,
+  // and drops the cached identity models before the catalog is refreshed.
+  adapter.modelCache.set(route, [{ provider: route, id: 'gpt-5.4', name: 'GPT-5.4' }])
   await rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: 'work', env: { OPENAI_BASE_URL: 'https://example.invalid/v1' } })
   assert.equal(rt.state.localAgents.windows[route], undefined)
+  assert.equal(adapter.modelCache.has(route), false, 'changing profile config drops cached models')
   assert.equal((await adapter.resolveModel(route, 'gpt-5.4')).context.contextWindow, 200_000)
 
   // Removing a profile clears persisted and in-memory windows as well.

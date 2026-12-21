@@ -5,6 +5,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
@@ -201,6 +202,7 @@ export function install(rt, {
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
+    const dropped = []
     for (const route of Object.keys(ENGINES)) {
       const spec = ENGINES[route]
       const path = findEngineExecutable(spec, locateExecutable)
@@ -220,10 +222,13 @@ export function install(rt, {
       if (prev !== undefined
         || adapter.modelCache.has(route)
         || profileRoutesOfBase(route).some(profileRoute => adapter.modelCache.has(profileRoute))) {
-        dropBaseModels(route)
+        dropped.push(route)
       }
     }
     applyRoutes()
+    // Apply the route change before syncing the emptied models: an uninstalled
+    // CLI must purge its catalog entries instead of writing a ghost CLI default.
+    for (const route of dropped) dropBaseModels(route)
     return [...found.values()]
   }
   async function probeEntryVersion(entry, { force = false, revalidate = false } = {}) {
@@ -455,7 +460,7 @@ export function install(rt, {
   // that would resolve reasoning for every used model and can start other CLIs.
   const syncLocalAgentModels = async (route, models) => {
     if (disposed) return false
-    const changed = await rt.updateLocalAgentCatalog?.(route, models)
+    const changed = await rt.updateLocalAgentCatalog?.(route, registeredRoutes.has(route) ? models : [])
     if (changed === true && !disposed) rt.publishFeed?.('live', {})
     return changed === true
   }
@@ -1070,7 +1075,10 @@ export function install(rt, {
         if (body?.refresh !== undefined && typeof body.refresh !== 'boolean') throw invalid('refresh must be a boolean')
         if (body?.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
         const route = typeof body?.route === 'string' ? body.route : ''
-        if (!registeredRoutes.has(route)) return []
+        if (!registeredRoutes.has(route)) {
+          if (body?.refresh === true) throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
+          return []
+        }
         if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
           const cwd = await rt.cleanWorkDir(body.workDir) ?? rt.teamFolder?.() ?? tmpdir()
           return adapter.selectableModelsInWorkspace(route, cwd, { refresh: body.refresh === true })
@@ -1140,7 +1148,7 @@ export function install(rt, {
         const secretEnvChanged = prevSupportsSecretEnv !== (clean.supportsSecretEnv === true)
         Object.assign(entry, clean)
         if (clean.supportsSecretEnv !== true) delete entry.supportsSecretEnv
-        adapter.dropModelCache(route)
+        if (launchChanged || secretEnvChanged) adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)
           adapter.dropWindows(route)
@@ -1276,6 +1284,7 @@ export function install(rt, {
             if (dirChanged) clearRouteSessions(route)
             clearProfileProbe(route)
             manager.clearIdentityCache(route)
+            adapter.dropModelCache(route)
             await probeProfileSignIn(entry, { force: true })
           }
           await refreshCatalogForRoute(route)

@@ -2688,15 +2688,22 @@ export class AcpEngine {
     return options !== undefined && this.catalog.modelThoughtWorkspace === workspace && targets.every(target => options.has(target))
   }
 
-  async probeThoughtOptions(peer, reply, { target, previousThoughtOptions }) {
+  async probeThoughtOptions(peer, reply, { target, previousThoughtOptions, refresh = false }) {
     const model = configOptionsOf(reply.configOptions ?? [], 'model')
     const modelThoughtOptions = new Map(previousThoughtOptions)
     if (model?.currentValue === undefined) return modelThoughtOptions
     const deadline = Date.now() + MODEL_EFFORT_PROBE_BUDGET_MS
-    modelThoughtOptions.set(model.currentValue, configOptionsOf(reply.configOptions, 'thought_level')?.options ?? [])
+    const current = model.currentValue
+    const listed = new Set(typeof current === 'string' ? [current] : [])
     for (const entry of model.options ?? []) {
       const value = entry.value ?? entry.id
-      if (typeof value !== 'string' || modelThoughtOptions.has(value)) continue
+      if (typeof value === 'string') listed.add(value)
+    }
+    modelThoughtOptions.set(current, configOptionsOf(reply.configOptions, 'thought_level')?.options ?? [])
+    for (const entry of model.options ?? []) {
+      const value = entry.value ?? entry.id
+      if (typeof value !== 'string') continue
+      if (value === current || (!refresh && modelThoughtOptions.has(value))) continue
       if (target !== undefined && value !== target) continue
       const remaining = deadline - Date.now()
       if (remaining <= 0 || this.peer !== peer) break
@@ -2722,6 +2729,14 @@ export class AcpEngine {
         // trusted, so the walk ends here and the missing models stay
         // unprobed, free for a targeted retry (#2564).
         if (TIMEOUT_ERROR.test(String(error?.message ?? error))) break
+      }
+    }
+    // A refresh is authoritative for the listed set: ids the CLI no longer
+    // offers leave, while models the walk could not reach keep their previous
+    // evidence instead of losing their levels.
+    if (refresh && target === undefined) {
+      for (const id of [...modelThoughtOptions.keys()]) {
+        if (!listed.has(id)) modelThoughtOptions.delete(id)
       }
     }
     return modelThoughtOptions
@@ -2825,7 +2840,7 @@ export class AcpEngine {
     return withModelEffortEvidence(reply, evidence)
   }
 
-  async probeOnOwnPeer({ cwd, mcp, probe, target, previousThoughtOptions }) {
+  async probeOnOwnPeer({ cwd, mcp, probe, target, previousThoughtOptions, refresh = false }) {
     const peer = await this.ensure({ probe })
     const listing = this.probeModelsListing()
     const reply = await this.newSession(peer, { cwd, mcp })
@@ -2836,7 +2851,7 @@ export class AcpEngine {
     if (reply?.sessionId !== undefined) {
       try {
         if (this.engine.modelScopedThoughtLevels) {
-          evidence.modelThoughtOptions = await this.probeThoughtOptions(peer, evidence, { target, previousThoughtOptions })
+          evidence.modelThoughtOptions = await this.probeThoughtOptions(peer, evidence, { target, previousThoughtOptions, refresh })
         } else {
           evidence = await this.probeModelEffortEvidence(peer, evidence, target).catch(() => evidence)
         }
@@ -2957,10 +2972,10 @@ export class AcpEngine {
       if (this.engine.modelScopedThoughtLevels) {
         // A refresh re-collects the workspace's thought levels instead of
         // carrying the old catalog's map forward as if it were fresh evidence.
-        const previousThoughtOptions = !refresh && publishWorkspaceModels === undefined && this.hasProbedThoughtOptions(workspace)
+        const previousThoughtOptions = publishWorkspaceModels === undefined && this.hasProbedThoughtOptions(workspace)
           ? this.catalog.modelThoughtOptions
           : undefined
-        const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target, previousThoughtOptions })
+        const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target, previousThoughtOptions, refresh })
         if (publishWorkspaceModels !== undefined) {
           const models = this.modelsFromListing(probe)
           publishWorkspaceModels(probe.modelThoughtOptions)

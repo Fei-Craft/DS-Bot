@@ -302,6 +302,43 @@ test('useAgentModels drops cached efforts for the refreshed route and ignores st
   view.unmount()
 })
 
+test('non-refresh reads bump the route revision while failed refreshes keep cached efforts', async () => {
+  effortCache.clear()
+  const pending = []
+  const actions = {
+    agentModels: (route, options) => {
+      const next = deferred()
+      pending.push({ route, options, ...next })
+      return next.promise
+    },
+  }
+  let probe = null
+  function Probe({ actions: hookActions }) {
+    const [, read, , , revisions] = useAgentModels(hookActions)
+    probe = { read, revisions }
+    return { type: 'div', props: {}, children: [] }
+  }
+  const view = mount(Probe, { actions })
+  effortCache.set('local-codex-cli/gpt-5', { efforts: [{ id: 'old', name: 'Old' }] })
+  const passive = probe.read('local-codex-cli')
+  assert.equal(effortCache.has('local-codex-cli/gpt-5'), false, 'a passive read still drops stale efforts')
+  assert.equal(probe.revisions['local-codex-cli'] ?? 0, 1, 'the invalidation advances the revision so mounted menus refetch')
+  pending.at(-1).resolve([])
+  await passive
+  await settle()
+
+  effortCache.set('local-codex-cli/gpt-5', { efforts: [{ id: 'old', name: 'Old' }] })
+  const failed = probe.read('local-codex-cli', { refresh: true })
+  assert.equal(effortCache.has('local-codex-cli/gpt-5'), true, 'a refresh keeps cached efforts until it succeeds')
+  const before = probe.revisions['local-codex-cli'] ?? 0
+  pending.at(-1).reject(new Error('CLI failed'))
+  await failed
+  await settle()
+  assert.equal(effortCache.has('local-codex-cli/gpt-5'), true, 'a failed refresh keeps the last good efforts')
+  assert.equal(probe.revisions['local-codex-cli'] ?? 0, before, 'a failed refresh does not invalidate mounted effort reads')
+  view.unmount()
+})
+
 test('LocalAgentMenuList gives every dynamic CLI a sibling refresh button and hides it for Claude Code', () => {
   const refreshed = []
   const props = {
@@ -673,9 +710,9 @@ test('the inline engine picker lists and refreshes OpenCode in the existing Botâ
       requests.push([route, options])
       return [{ id: 'default' }, { id: 'current' }, { id: options?.refresh ? 'new' : 'repo-only' }]
     },
-    efforts: async (...args) => { efforts.push(args); return { efforts: [] } },
+    efforts: async (...args) => { efforts.push(args); return { efforts: [{ id: 'high', name: 'High' }] } },
   }
-  const bot = { id: 'writer', name: 'Writer', model: current, workDir: '/repo-a' }
+  const bot = { id: 'writer', name: 'Writer', model: current, workDir: '/repo-a', effort: 'high' }
   const roster = { models: [
     { ref: current, provider: route, id: 'current', name: 'Current' },
     { ref: `${route}/foreign`, provider: route, id: 'foreign', name: 'Other workspace' },
@@ -688,6 +725,15 @@ test('the inline engine picker lists and refreshes OpenCode in the existing Botâ
   const menu = nodes(drawer.tree, node => node.type === ModelMenu)[0]
   const element = ModelMenu(menu.props)
   const view = mount(element.type, element.props)
+  await settle()
+  // The existing Bot's thinking controls are present on mount, before opening
+  // the dropdown, and come from its own folder and model.
+  assert.equal(requests.length, 0, 'mounting the menu does not open it or probe the listing')
+  assert.deepEqual(plain(efforts.at(-1)), [current, '/repo-a'])
+  const triggerBefore = nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0]
+  assert.equal(triggerBefore.props['aria-label'], 'Model: Current')
+  assert.ok(textOf(triggerBefore).includes('High'), 'the current effort label is visible before opening the menu')
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 1, 'the thinking slider is visible before opening the menu')
   nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
   await settle()
   const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0].props

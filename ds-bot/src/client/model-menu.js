@@ -319,7 +319,10 @@ export function useAgentModels(actions) {
     if (refresh) refreshingRef.current.add(route)
     const token = (tokensRef.current[route] ?? 0) + 1
     tokensRef.current[route] = token
-    if (options.workDir === undefined) invalidateRouteEfforts(route)
+    if (!refresh && options.workDir === undefined) {
+      invalidateRouteEfforts(route)
+      setRevisions(previous => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }))
+    }
     setReadingRoutes(previous => ({ ...previous, [route]: token }))
     setReadErrors((previous) => {
       if (!(route in previous)) return previous
@@ -399,7 +402,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
-  const reasoning = useEfforts(served, withEfforts && (!scoped || scopedResultFor(currentRoute) !== undefined && served !== undefined) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
+  const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort

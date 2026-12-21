@@ -2052,7 +2052,14 @@ export function install(rt) {
     if (typeof route !== 'string' || route === '' || !Array.isArray(models)) return false
     if (rt.isLocalAgentRoute?.(route) !== true) return false
     const target = catalogCache.value.length > 0 ? catalogCache.value : catalogPreview
-    if (!Array.isArray(target)) return false
+    if (!Array.isArray(target)) {
+      // Nothing to patch yet: still invalidate in-flight snapshots sampled
+      // before this probe so the next full read uses the fresh list.
+      droppedAt = ++catalogReads
+      catalogPending = undefined
+      previewPending = undefined
+      return false
+    }
     const previous = target.filter(entry => entry.provider === route)
     const provider = service.listProviders().find(entry => entry.id === route)
     if (provider === undefined && previous.length === 0) return false
@@ -2060,28 +2067,30 @@ export function install(rt) {
     const providerName = displayNameOf(route, rawProviderName === '' ? route : rawProviderName)
     const previousById = new Map(previous.map(entry => [entry.id, entry]))
     const next = []
-    const seen = new Set()
-    for (const model of models) {
-      const id = model?.id
-      if (typeof id !== 'string' || id === '' || seen.has(id)) continue
-      seen.add(id)
-      const ref = `${route}/${id}`
-      const prev = previousById.get(id)
-      const entry = {
-        ref,
-        provider: route,
-        providerName,
-        id,
-        name: model.name ?? id,
-        ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
+    if (provider !== undefined) {
+      const seen = new Set()
+      for (const model of models) {
+        const id = model?.id
+        if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+        seen.add(id)
+        const ref = `${route}/${id}`
+        const prev = previousById.get(id)
+        const entry = {
+          ref,
+          provider: route,
+          providerName,
+          id,
+          name: model.name ?? id,
+          ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
+        }
+        if (prev?.needsKey === true) entry.needsKey = true
+        // The fresh list is authoritative: a model it still carries without
+        // `reasoning` has had its levels revoked, so the old value must not be
+        // carried over (that would also hide the change from the live feed).
+        // Models absent from the fresh list leave the catalog altogether.
+        if (model.reasoning !== undefined) entry.reasoning = model.reasoning
+        next.push(entry)
       }
-      if (prev?.needsKey === true) entry.needsKey = true
-      // The fresh list is authoritative: a model it still carries without
-      // `reasoning` has had its levels revoked, so the old value must not be
-      // carried over (that would also hide the change from the live feed).
-      // Models absent from the fresh list leave the catalog altogether.
-      if (model.reasoning !== undefined) entry.reasoning = model.reasoning
-      next.push(entry)
     }
     const changed = JSON.stringify(previous) !== JSON.stringify(next)
     for (const key of reasoningCache.keys()) {
