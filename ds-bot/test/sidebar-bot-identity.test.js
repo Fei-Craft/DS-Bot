@@ -89,7 +89,7 @@ test('a Bot that runs on no CLI gets no agent mark and still shows its role tag'
   const tags = walk(root, node => classes(node).includes('bt-tag'))
   assert.deepEqual(tags.map(textOf), ['Research'])
   assert.equal(tags[0].props.className, 'bt-tag')
-  assert.equal('title' in tags[0].props, false)
+  assert.equal(tags[0].props.title, 'Research')
   assert.equal(root.props['aria-label'], 'Writer, Research')
 })
 
@@ -106,7 +106,7 @@ test('the rail keeps to avatars: no agent mark and no role beside a name that is
 })
 
 test('the Main Bot tile shows the agent mark beside its name', () => {
-  const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', role: 'Reviewer' }, { mainBotId: 'coder' })
+  const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', engineName: 'Claude Code', role: 'Reviewer' }, { mainBotId: 'coder' })
   const [tileName] = walk(root, node => classes(node).includes('bt-tile-name'))
   assert.ok(tileName !== undefined, 'the Main Bot is drawn as a tile')
   assert.ok(classes(tileName).includes('bt-tile-name-cli'), 'the CLI modifier carries the new layout')
@@ -120,11 +120,19 @@ test('the Main Bot tile shows the agent mark beside its name', () => {
 })
 
 test('a CLI Main Bot without a role announces its engine in the tile but not in the rail', () => {
-  const bot = { id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-codex-cli@work' }
+  const bot = { id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-codex-cli@work', engineName: 'Codex CLI' }
   const root = botRow(bot, { mainBotId: 'coder' })
   const [tile] = walk(root, node => classes(node).includes('bt-tile'))
   assert.equal(tile.props['aria-label'], 'Coder, Codex CLI, Main Bot')
   assert.equal(botRow(bot, { mainBotId: 'coder', pref: 'rail' }).props['aria-label'], 'Coder, Main Bot')
+})
+
+test('a CLI Main Bot tile does not announce the route when the host provides no engine name', () => {
+  const bot = { id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-acp-agent-abc123', role: 'Reviewer' }
+  const root = botRow(bot, { mainBotId: 'coder' })
+  const [tile] = walk(root, node => classes(node).includes('bt-tile'))
+  assert.equal(badgesOf(tile).length, 1)
+  assert.equal(tile.props['aria-label'], 'Coder, Reviewer, Main Bot')
 })
 
 test('a custom CLI Main Bot tile announces the configured engine name instead of the route ID', () => {
@@ -154,17 +162,15 @@ test('a Main Bot that runs on no CLI keeps its tile as it was', () => {
   assert.match(SHELL_CSS, /\.bt-tile-name-cli\{[^}]*display:flex/)
 })
 
-test('a short role tag does not need a wider minimum than its text', () => {
+test('a short role tag can use its intrinsic width in browsers that support calc-size', () => {
   const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', role: 'QA' })
   const [tag] = roleTagsOf(root)
   assert.equal(textOf(tag), 'QA')
-  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*min-width:0;min-width:calc-size\(max-content,min\(size,40px\)\)/)
+  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{min-width:calc-size\(max-content,min\(size,40px\)\)\}/)
 })
 
-test('the CLI role shrink rule only applies in browsers that support its readable minimum', () => {
-  const guarded = /@supports\s*\(min-width:calc-size\(max-content,min\(size,40px\)\)\)\s*\{\s*\.bt-row-name \.bt-row-role\{[^}]*flex:0 1000 auto[^}]*\}\s*\}/
-  assert.match(SHELL_CSS, guarded)
-  assert.doesNotMatch(SHELL_CSS.replace(guarded, ''), /\.bt-row-role/)
+test('the CLI role shrinks to a readable width even without calc-size', () => {
+  assert.match(SHELL_CSS, /\n\.bt-row-name \.bt-row-role\{flex:0 1000 auto;min-width:40px\}\s*@supports\s*\(min-width:calc-size\(max-content,min\(size,40px\)\)\)\s*\{\s*\.bt-row-name \.bt-row-role\{min-width:calc-size\(max-content,min\(size,40px\)\)\}\s*\}/)
   assert.match(SHELL_CSS, /\.bt-tag\{[^}]*flex:none[^}]*max-width:96px/)
 })
 
@@ -178,7 +184,7 @@ test('a long role keeps its full text on hover and the stylesheet caps it before
   assert.match(SHELL_CSS, /\.bt-tag\{[^}]*max-width:96px[^}]*text-overflow:ellipsis/)
   // The role's shrink factor dwarfs the name's, so the name only truncates once the role
   // is down to its readable stub.
-  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*flex:0 1000 auto[^}]*min-width:calc-size\(max-content,min\(size,40px\)\)/)
+  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*flex:0 1000 auto[^}]*min-width:40px/)
   // A long name still has its own ellipsis to fall back on.
   assert.match(SHELL_CSS, /\.bt-row-title\{[^}]*min-width:0[^}]*text-overflow:ellipsis/)
 })
