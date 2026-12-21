@@ -4420,6 +4420,7 @@ export function install(rt) {
       room.sessions ??= {}
       const known = room.sessions[member.id]
       if (known !== undefined) {
+        await rt.retryModel?.(member.id)
         await rt.ensureCapabilities(known)
         return isGone() ? undefined : { id: known, brief: undefined }
       }
@@ -6108,6 +6109,8 @@ export function install(rt) {
     if (retryingRoomSessions.has(sessionId) || !canRetry()) return
     retryingRoomSessions.add(sessionId)
     try {
+      await rt.retryModel?.(member.id)
+      if (!canRetry()) return
       const blockedCode = member.blocked?.roomId === room.id && member.blocked?.sessionId === sessionId
         ? member.blocked.code
         : member.failures?.[sessionId]?.code

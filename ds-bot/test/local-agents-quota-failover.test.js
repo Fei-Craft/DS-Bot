@@ -923,3 +923,266 @@ test('a lone signed-in account in cooldown fails fast consistently, while a heal
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('switching to another model on the same local-agent route works immediately after one model exhausts quota', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-model-switch-quota-'))
+  const records = new Map()
+  let clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const routes = ['local-antigravity']
+  const seenModels = []
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+      const activeModel = seenModels.at(-1)
+      if (activeModel === 'claude-opus-4-6-thinking') {
+        session.push({ type: 'error', error: new Error('Individual quota reached. Resets in 4h.') })
+      } else {
+        session.push({ type: 'text', text: `answered on ${activeModel}` })
+        session.push({ type: 'done' })
+      }
+    }),
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    formatQuotaExhausted: (requestedRoute, { model, triedRoutes } = {}) => {
+      let earliestResetAt = null
+      for (const route of routes) {
+        const active = pool.cooldownOf(route, { model })
+        if (active && (earliestResetAt === null || active.cooldownUntil < earliestResetAt)) earliestResetAt = active.cooldownUntil
+      }
+      return pool.formatAllExhaustedMessage({
+        engineName: 'Antigravity',
+        triedNames: [...(triedRoutes ?? [])],
+        earliestResetAt,
+        lastMessage: '',
+      })
+    },
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  const origSpawn = adapter.deps.spawnEngine
+  adapter.deps.spawnEngine = (kind, route, spec) => {
+    const eng = origSpawn(kind, route, spec)
+    const origOpen = eng.open.bind(eng)
+    eng.open = async (sid, opts) => {
+      seenModels.push(opts.model)
+      return origOpen(sid, opts)
+    }
+    return eng
+  }
+  try {
+    // 1. Model A hits quota in a group session and enters a 4h model-scoped cooldown.
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'group-sess-1',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [{ id: 'g1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      })),
+      error => error.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true)
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-3-pro' }), false)
+
+    // 2. Switching the Bot to model B on the SAME CLI immediately succeeds instead of
+    //    failing fast against model A's cooldown.
+    const chunks = await collectStream(adapter.stream({
+      sessionId: 'group-sess-1',
+      provider: 'local-antigravity',
+      model: 'gemini-3-pro',
+      messages: [
+        { id: 'g1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+        { id: 'g2', role: 'user', content: [{ type: 'text', text: 'turn 2 after switch' }] },
+      ],
+    }))
+    assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'answered on gemini-3-pro')
+
+    // 3. Model A's cooldown remains intact even after model B succeeds.
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true)
+    const opensBefore = seenModels.length
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'group-sess-1',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [{ id: 'g3', role: 'user', content: [{ type: 'text', text: 'back to exhausted' }] }],
+      })),
+      error => error.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(seenModels.length, opensBefore, 'exhausted model A still fails fast during its own cooldown')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('switching a local-agent session back from an explicit model to default starts a clean CLI session instead of resuming the exhausted model', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-switch-back-default-'))
+  const records = new Map()
+  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
+  const routes = ['local-antigravity']
+  const openHistory = []
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        const lastOpen = openHistory.at(-1)
+        if (lastOpen.model === 'claude-opus-4-6-thinking' && openHistory.length >= 2) {
+          session.push({ type: 'error', error: new Error('Individual quota reached. Resets in 2h.') })
+        } else {
+          session.push({ type: 'text', text: `ok:${lastOpen.model}:resumed=${Boolean(lastOpen.resumeId)}` })
+          session.push({ type: 'done' })
+        }
+      })
+      const origOpen = eng.open.bind(eng)
+      eng.open = async (sid, opts) => {
+        openHistory.push({ sid, model: opts.model, resumeId: opts.resumeId })
+        return origOpen(sid, opts)
+      }
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  try {
+    // Turn 1 succeeds on explicit model, saving cliSessionId with model='claude-opus-4-6-thinking'.
+    const first = await collectStream(adapter.stream({
+      sessionId: 'group-default-1',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    }))
+    assert.equal(first.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:claude-opus-4-6-thinking:resumed=false')
+    assert.equal(records.get('group-default-1')?.model, 'claude-opus-4-6-thinking')
+    assert.ok(records.get('group-default-1')?.cliSessionId)
+
+    // Switch back to CLI default: must NOT resume the CLI session pinned to the old model.
+    const second = await collectStream(adapter.stream({
+      sessionId: 'group-default-1',
+      provider: 'local-antigravity',
+      model: 'default',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'continue on default' }] },
+      ],
+    }))
+    assert.equal(second.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:default:resumed=false')
+    assert.equal(openHistory.at(-1).resumeId, undefined, 'switching back to default must not resume an explicit-model CLI thread')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('multi-account sticky failover returns to preferred account when the Bot switches to another healthy model', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-multi-model-switch-'))
+  const records = new Map()
+  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
+  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const calls = []
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        const last = calls.at(-1)
+        if (last.route === 'local-antigravity' && last.model === 'claude-opus-4-6-thinking') {
+          session.push({ type: 'error', error: new Error('quota reached. Resets in 30m.') })
+        } else {
+          session.push({ type: 'text', text: `${last.route}/${last.model}` })
+          session.push({ type: 'done' })
+        }
+      })
+      const origOpen = eng.open.bind(eng)
+      eng.open = async (sid, opts) => {
+        calls.push({ route, model: opts.model })
+        return origOpen(sid, opts)
+      }
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: (info) => {
+      pool.recordSessionFailover(info.sessionId, {
+        requestedRoute: info.requestedRoute,
+        activeRoute: info.toRoute,
+        fromRoute: info.fromRoute,
+        model: info.model,
+        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
+      })
+    },
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  try {
+    // Primary hits quota on model A -> fails over to @agy2 (warm live session on @agy2).
+    const r1 = await collectStream(adapter.stream({
+      sessionId: 'group-multi-1',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [{ id: 'a1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+    }))
+    assert.equal(r1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity@agy2/claude-opus-4-6-thinking')
+
+    // User switches the Bot to model B: primary is healthy for model B, so it must NOT stay
+    // pinned on @agy2's warm failover session from model A.
+    const r2 = await collectStream(adapter.stream({
+      sessionId: 'group-multi-1',
+      provider: 'local-antigravity',
+      model: 'gemini-3-pro',
+      messages: [
+        { id: 'a1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+        { id: 'a2', role: 'user', content: [{ type: 'text', text: 'switched' }] },
+      ],
+    }))
+    assert.equal(r2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity/gemini-3-pro')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

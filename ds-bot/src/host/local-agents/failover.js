@@ -14,6 +14,16 @@ export const MIN_COOLDOWN_MS = 15_000
 export const MAX_COOLDOWN_MS = 7 * 24 * 60 * 60_000
 
 const clampCooldown = ms => Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, Math.round(ms)))
+const MODEL_KEY_SEP = '\u0000'
+const normalizeModel = model => (typeof model === 'string' && model.trim() !== '' ? model.trim() : null)
+const cooldownKey = (route, model) => {
+  const norm = normalizeModel(model)
+  return norm === null ? route : `${route}${MODEL_KEY_SEP}${norm}`
+}
+const routeOfKey = (key) => {
+  const sep = key.indexOf(MODEL_KEY_SEP)
+  return sep === -1 ? key : key.slice(0, sep)
+}
 
 export function baseRouteOf(route) {
   if (typeof route !== 'string' || route === '') return null
@@ -169,16 +179,18 @@ export function formatCooldownRemaining(ms) {
 export class QuotaFailoverPool {
   constructor({ now = Date.now } = {}) {
     this.now = now
-    this.cooldowns = new Map()      // route -> { route, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
-    this.generations = new Map()    // route -> monotonically increasing cooldown generation
-    this.history = new Map()        // route -> { lastExhaustedAt, consecutiveExhaustions }
-    this.sessionRoutes = new Map()  // sessionId -> { requestedRoute, activeRoute, fromRoute, switchedAt, cooldownUntil }
+    this.cooldowns = new Map()      // route or route\0model -> { route, model?, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
+    this.generations = new Map()    // route or route\0model -> monotonically increasing cooldown generation
+    this.history = new Map()        // route or route\0model -> { lastExhaustedAt, consecutiveExhaustions }
+    this.sessionRoutes = new Map()  // sessionId -> { requestedRoute, activeRoute, fromRoute, model, switchedAt, cooldownUntil }
   }
 
-  markExhausted(route, { error, quotaView = null, reason } = {}) {
+  markExhausted(route, { model, error, quotaView = null, reason } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
-    const prev = this.history.get(route)
+    const normModel = normalizeModel(model)
+    const key = cooldownKey(route, normModel)
+    const prev = this.history.get(key)
     const consecutiveExhaustions = (prev?.consecutiveExhaustions ?? 0) + 1
     const { cooldownMs, cooldownUntil, resetsAtKnown } = parseQuotaCooldownMs(error, {
       now: nowMs,
@@ -187,6 +199,7 @@ export class QuotaFailoverPool {
     })
     const entry = {
       route,
+      ...(normModel === null ? {} : { model: normModel }),
       baseRoute: baseRouteOf(route),
       exhaustedAt: nowMs,
       cooldownUntil,
@@ -198,50 +211,74 @@ export class QuotaFailoverPool {
         : (typeof error?.message === 'string' && error.message.trim() !== '' ? error.message.trim().slice(0, 240) : 'quota-exhausted'),
       source: 'runtime',
     }
-    this.cooldowns.set(route, entry)
-    this.history.set(route, { lastExhaustedAt: nowMs, consecutiveExhaustions })
+    this.cooldowns.set(key, entry)
+    this.history.set(key, { lastExhaustedAt: nowMs, consecutiveExhaustions })
     // Every fresh exhaustion bumps the generation so a success report from a request
     // that STARTED before this evidence landed can no longer erase it.
-    this.generations.set(route, (this.generations.get(route) ?? 0) + 1)
+    this.generations.set(key, (this.generations.get(key) ?? 0) + 1)
     return { ...entry }
   }
 
-  // The current cooldown generation of a route. A request that notes this value when
-  // it starts can later tell whether fresher exhaustion evidence arrived meanwhile:
-  // a newer generation means its own success says nothing about the current cooldown.
-  generationOf(route) {
+  // The current cooldown generation of a route (or route+model pair). A request that
+  // notes this value when it starts can later tell whether fresher exhaustion evidence
+  // arrived meanwhile: a newer generation means its own success says nothing about the
+  // current cooldown.
+  generationOf(route, { model } = {}) {
     if (typeof route !== 'string' || route === '') return 0
-    return this.generations.get(route) ?? 0
+    const routeGen = this.generations.get(route) ?? 0
+    const normModel = normalizeModel(model)
+    if (normModel === null) return routeGen
+    const modelGen = this.generations.get(cooldownKey(route, normModel)) ?? 0
+    return `${routeGen}:${modelGen}`
   }
 
-  markHealthy(route, { generation } = {}) {
+  markHealthy(route, { model, generation } = {}) {
     if (typeof route !== 'string' || route === '') return
-    // Generation-guarded clear: a concurrent request pair on one route can finish out
-    // of order — A starts healthy, B hits quota and writes a cooldown, A's long-running
+    const normModel = normalizeModel(model)
+    // Generation-guarded clear: a concurrent request pair on one route/model can finish
+    // out of order — A starts healthy, B hits quota and writes a cooldown, A's long-running
     // turn ends successfully afterwards. A's success only proves the account served
     // requests started BEFORE B's evidence landed; it must not wipe B's cooldown.
     // Reports that pass no generation (live telemetry via observeQuota, admin resets)
     // always clear — they speak about the present, not about an earlier point in time.
-    if (generation !== undefined && this.generationOf(route) !== generation) return
-    this.cooldowns.delete(route)
-    this.history.delete(route)
+    if (generation !== undefined && this.generationOf(route, { model: normModel }) !== generation) return
+    if (normModel !== null) {
+      const key = cooldownKey(route, normModel)
+      this.cooldowns.delete(key)
+      this.history.delete(key)
+      return
+    }
+    for (const key of this.cooldowns.keys()) {
+      if (routeOfKey(key) === route) this.cooldowns.delete(key)
+    }
+    for (const key of this.history.keys()) {
+      if (routeOfKey(key) === route) this.history.delete(key)
+    }
   }
 
   // Called when fresh quota telemetry arrives from a live stream or probe.
   observeQuota(route, quotaView) {
     if (typeof route !== 'string' || route === '') return false
-    const existing = this.cooldowns.get(route)
-    if (existing !== undefined && quotaViewProvesHealthy(quotaView, existing.exhaustedAt)) {
-      this.markHealthy(route)
-      return true
+    let cleared = false
+    for (const [key, existing] of this.cooldowns.entries()) {
+      if (routeOfKey(key) !== route) continue
+      if (quotaViewProvesHealthy(quotaView, existing.exhaustedAt)) {
+        this.cooldowns.delete(key)
+        this.history.delete(key)
+        cleared = true
+      }
     }
-    return false
+    return cleared
   }
 
   clear(route) {
     if (typeof route !== 'string' || route === '') return
-    this.cooldowns.delete(route)
-    this.history.delete(route)
+    for (const key of this.cooldowns.keys()) {
+      if (routeOfKey(key) === route) this.cooldowns.delete(key)
+    }
+    for (const key of this.history.keys()) {
+      if (routeOfKey(key) === route) this.history.delete(key)
+    }
     for (const [sessionId, info] of this.sessionRoutes) {
       if (info.activeRoute === route || info.requestedRoute === route) {
         this.sessionRoutes.delete(sessionId)
@@ -255,19 +292,41 @@ export class QuotaFailoverPool {
     this.sessionRoutes.clear()
   }
 
-  cooldownOf(route, { quotaView = null } = {}) {
+  readActiveCooldown(key, nowMs) {
+    const entry = this.cooldowns.get(key)
+    if (entry === undefined) return null
+    if (nowMs >= entry.cooldownUntil) {
+      this.cooldowns.delete(key)
+      return null
+    }
+    return {
+      ...entry,
+      remainingMs: Math.max(0, entry.cooldownUntil - nowMs),
+    }
+  }
+
+  cooldownOf(route, { model, quotaView = null } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
-    const entry = this.cooldowns.get(route)
-    if (entry !== undefined) {
-      if (nowMs >= entry.cooldownUntil) {
-        this.cooldowns.delete(route)
-      } else {
-        return {
-          ...entry,
-          remainingMs: Math.max(0, entry.cooldownUntil - nowMs),
-        }
+    const routeEntry = this.readActiveCooldown(route, nowMs)
+    const normModel = normalizeModel(model)
+    if (normModel !== null) {
+      const modelEntry = this.readActiveCooldown(cooldownKey(route, normModel), nowMs)
+      if (routeEntry !== null && modelEntry !== null) {
+        return modelEntry.cooldownUntil >= routeEntry.cooldownUntil ? modelEntry : routeEntry
       }
+      if (routeEntry !== null) return routeEntry
+      if (modelEntry !== null) return modelEntry
+    } else {
+      if (routeEntry !== null) return routeEntry
+      let earliest = null
+      for (const key of this.cooldowns.keys()) {
+        if (routeOfKey(key) !== route) continue
+        const active = this.readActiveCooldown(key, nowMs)
+        if (active === null) continue
+        if (earliest === null || active.cooldownUntil < earliest.cooldownUntil) earliest = active
+      }
+      if (earliest !== null) return earliest
     }
     const passive = passiveQuotaCooldown(quotaView, nowMs)
     return passive === null ? null : { route, baseRoute: baseRouteOf(route), ...passive }
@@ -277,8 +336,8 @@ export class QuotaFailoverPool {
     return this.cooldownOf(route, options) !== null
   }
 
-  statusOf(route, { quotaView = null } = {}) {
-    const active = this.cooldownOf(route, { quotaView })
+  statusOf(route, { model, quotaView = null } = {}) {
+    const active = this.cooldownOf(route, { model, quotaView })
     if (active === null) return null
     return {
       coolingDown: true,
@@ -301,6 +360,7 @@ export class QuotaFailoverPool {
       requestedRoute: info.requestedRoute,
       activeRoute: info.activeRoute,
       fromRoute: info.fromRoute,
+      model: normalizeModel(info.model),
       switchedAt: this.now(),
       cooldownUntil: info.cooldownUntil ?? null,
     })
@@ -318,8 +378,9 @@ export class QuotaFailoverPool {
 
   // Resolves the execution route for `requestedRoute` within its same-engine account pool.
   // Never crosses engine boundaries, never picks gated or explicitly signed-out routes,
-  // and keeps warm sticky affinity while `requestedRoute` cools down.
+  // and keeps warm sticky affinity while `requestedRoute` cools down for the same model.
   selectRoute(requestedRoute, {
+    model,
     sessionId,
     candidates = [],
     exclude,
@@ -329,6 +390,7 @@ export class QuotaFailoverPool {
     peekQuota = () => null,
   } = {}) {
     const requestedBase = baseRouteOf(requestedRoute)
+    const normModel = normalizeModel(model)
     const excluded = exclude instanceof Set ? exclude : new Set(exclude ?? [])
     // Custom ACP routes or unknown routes do not participate in multi-account pooling.
     if (requestedBase === null) {
@@ -359,7 +421,9 @@ export class QuotaFailoverPool {
       const quotaView = peekQuota(route)
       const signedIn = signInState(route)
       const gated = hasRouteGate(route) === true
-      const cooldown = this.cooldownOf(route, { quotaView })
+      const cooldown = this.cooldownOf(route, { model: normModel, quotaView })
+      const historyEntry = (normModel !== null ? this.history.get(cooldownKey(route, normModel)) : undefined)
+        ?? this.history.get(route)
       return {
         route,
         order,
@@ -368,7 +432,7 @@ export class QuotaFailoverPool {
         excluded: excluded.has(route),
         cooldown,
         minRemaining: minRemainingFractionOf(quotaView),
-        lastExhaustedAt: this.history.get(route)?.lastExhaustedAt ?? 0,
+        lastExhaustedAt: historyEntry?.lastExhaustedAt ?? 0,
       }
     })
 
@@ -431,10 +495,15 @@ export class QuotaFailoverPool {
     }
 
     // Requested route is cooling down or excluded. Keep sticky affinity on an active
-    // healthy failover sibling if one exists.
+    // healthy failover sibling if one exists for the same model.
+    const recordedFailover = typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId) : undefined
+    const recordedSticky = recordedFailover !== undefined
+      && (normModel === null || recordedFailover.model === null || recordedFailover.model === normModel)
+      ? recordedFailover.activeRoute
+      : undefined
     const stickyRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
       ? warmRoute
-      : (typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId)?.activeRoute : undefined)
+      : recordedSticky
     if (stickyRoute !== undefined && stickyRoute !== requestedRoute) {
       const stickyEntry = healthy.find(entry => entry.route === stickyRoute)
       if (stickyEntry !== undefined) {

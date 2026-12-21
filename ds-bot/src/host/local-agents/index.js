@@ -444,18 +444,18 @@ export function install(rt, {
       signInState: signInStateOf,
       peekQuota: candidate => quotaProbes.peek(candidate),
     }),
-    onQuotaExhausted: (route, { error } = {}) => {
+    onQuotaExhausted: (route, { model, error } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route) })
+      quotaFailover.markExhausted(route, { model, error, quotaView: quotaProbes.peek(route) })
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
-    onQuotaHealthy: (route, { generation } = {}) => {
+    onQuotaHealthy: (route, { model, generation } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      quotaFailover.markHealthy(route, { generation })
+      quotaFailover.markHealthy(route, { model, generation })
     },
-    quotaEpochOf: route => quotaFailover.generationOf(route),
-    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
+    quotaEpochOf: (route, opts) => quotaFailover.generationOf(route, opts),
+    onQuotaFailover: ({ sessionId, requestedRoute, model, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
       if (disposed) return
       const fromName = adapter.providerInfo(fromRoute)?.name ?? fromRoute
       const toName = adapter.providerInfo(toRoute)?.name ?? toRoute
@@ -464,6 +464,7 @@ export function install(rt, {
           requestedRoute,
           activeRoute: toRoute,
           fromRoute,
+          model,
           cooldownUntil: fromCooldown?.cooldownUntil ?? null,
         })
       }
@@ -477,12 +478,12 @@ export function install(rt, {
       rt.warn?.('ds-bot: local-agent failover on %s: %s', sessionId, statusText)
       rt.noteLocalAgentEvent?.(sessionId, { type: 'status', text: statusText })
     },
-    formatQuotaExhausted: (requestedRoute, { triedRoutes, error } = {}) => {
+    formatQuotaExhausted: (requestedRoute, { model, triedRoutes, error } = {}) => {
       const baseRoute = baseRouteOf(requestedRoute)
       const candidates = sameEngineCandidates(requestedRoute)
       let earliestResetAt = null
       for (const candidate of candidates) {
-        const active = quotaFailover.cooldownOf(candidate, { quotaView: quotaProbes.peek(candidate) })
+        const active = quotaFailover.cooldownOf(candidate, { model, quotaView: quotaProbes.peek(candidate) })
         if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
           if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
         }
@@ -1654,6 +1655,7 @@ export function install(rt, {
     ensureLocalAgentForkCapability,
     forkLocalAgentSession: (fromSessionId, toSessionId, options) => adapter.forkSession(fromSessionId, toSessionId, options),
     forgetLocalAgentSession,
+    clearSessionQuotaFailover: sessionId => quotaFailover.clearSessionFailover(sessionId),
     pruneLocalAgentSessions,
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),

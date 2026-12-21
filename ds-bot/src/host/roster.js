@@ -1143,7 +1143,14 @@ export function install(rt) {
     }
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
-    if (modelChanged) await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
+    if (modelChanged) {
+      if (typeof rt.clearSessionQuotaFailover === 'function') {
+        for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
+          rt.clearSessionQuotaFailover(sessionId)
+        }
+      }
+      await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
+    }
     if (engineChanged) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.

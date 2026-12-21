@@ -69,3 +69,63 @@ test('a new group chat\'s own Session is put on the team default model', async (
   const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
   assert.ok(selected.includes(`${room.id}:deepseek/v4-flash`), `selections: ${selected.join(', ')}`)
 })
+
+test('ensureGroupMemberSession awaits pending retryModel before waking an existing group member Session', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-group-retry-model-')))
+  const home = join(root, 'bot')
+  mkdirSync(home)
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  const selected = []
+  let failGroupSelectOnce = true
+  let sessions = 0
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+      ],
+      resolveModelInfo: async () => ({}),
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (failGroupSelectOnce && sessionId === groupMemberSid && model === 'v4-pro') {
+          failGroupSelectOnce = false
+          throw new Error('transient group session lock')
+        }
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  let groupMemberSid
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const ensuredFirst = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  groupMemberSid = ensuredFirst.id
+  assert.ok(selected.includes(`${groupMemberSid}:deepseek/v4-flash`))
+
+  // Switch Bot b's model while its group member Session transiently fails selection.
+  await rt.updateBot('b', { model: 'deepseek/v4-pro' })
+  assert.equal(selected.includes(`${groupMemberSid}:deepseek/v4-pro`), false, 'initial group selection failed transiently')
+
+  // Next wake in the group must synchronously await retryModel and apply v4-pro before returning.
+  const ensuredSecond = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  assert.equal(ensuredSecond.id, groupMemberSid)
+  assert.equal(selected.includes(`${groupMemberSid}:deepseek/v4-pro`), true, `expected retried group model selection, got: ${selected.join(', ')}`)
+})

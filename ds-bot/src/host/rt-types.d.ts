@@ -358,6 +358,8 @@ export interface HostRuntime {
   clearRunawayGuard: any
   /** @owner src/host/roster.js */
   clearSentKickoff: any
+  /** @owner src/host/local-agents/index.js */
+  clearSessionQuotaFailover: any
   /** @owner src/host/parts.js */
   clearToolHistoryRecovery: any
   /** @owner src/host/parts.js */

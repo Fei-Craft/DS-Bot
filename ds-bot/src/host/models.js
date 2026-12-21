@@ -233,6 +233,38 @@ export function install(rt) {
   const stallTimeoutRetries = new WeakMap()
   const singleToolRetries = new WeakMap()
   const scheduledTurns = new WeakMap()
+  const retryAbortControllers = new Map()
+  const abortPendingRetries = (sessionId) => {
+    const set = retryAbortControllers.get(sessionId)
+    if (set === undefined) return
+    retryAbortControllers.delete(sessionId)
+    for (const controller of set) {
+      if (!controller.signal.aborted) controller.abort(new Error('model changed'))
+    }
+  }
+  const waitSessionRetryDelay = async (sessionId, delayMs, ...signals) => {
+    const controller = new AbortController()
+    let set = retryAbortControllers.get(sessionId)
+    if (set === undefined) { set = new Set(); retryAbortControllers.set(sessionId, set) }
+    set.add(controller)
+    try {
+      const activeSignals = [...signals.filter(Boolean), controller.signal]
+      return await waitRetryDelay(delayMs, AbortSignal.any(activeSignals))
+    } finally {
+      const current = retryAbortControllers.get(sessionId)
+      if (current !== undefined) {
+        current.delete(controller)
+        if (current.size === 0) retryAbortControllers.delete(sessionId)
+      }
+    }
+  }
+  const modelSwitchedAway = (agent, failedProvider, failedModel) => {
+    const current = agent?.model?.current?.()
+    if (!current?.provider || !current?.model) return false
+    if (failedProvider && current.provider !== failedProvider) return true
+    if (failedModel && current.model !== failedModel) return true
+    return false
+  }
   const effortSteps = new Map()
   const effortReplays = new Map()
   const effortReplayDiscards = new Map()
@@ -708,6 +740,12 @@ export function install(rt) {
   ctx.on?.('agent/request-error', async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
+    const failedConfig = agent?.session?.requestHeader?.()?.config
+    const failedProvider = payload.provider ?? failedConfig?.provider
+    const failedModel = failedConfig?.provider === failedProvider ? failedConfig?.model : undefined
+    // If the Bot's model was switched to a different route while this failed request
+    // was running, never retry the step on the old (e.g. exhausted) model.
+    if (!signal?.aborted && rt.isBotSession(agent.id) && modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
     // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
     // healthy same-engine sibling account (or after partial output already streamed);
     // never let a DSH retry policy spin on an exhausted pool.
@@ -741,6 +779,7 @@ export function install(rt) {
         }
         totalRetries.count += 1
         decided = await next()
+        if (decided?.kind === 'retry' && modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
       }
     } else if (failure?.code === 'INVALID_REQUEST' && code === 'SERVER' && rt.isBotSession(agent.id)) {
       // Let DSH record the MaaS retry against the same step budget as any
@@ -750,15 +789,22 @@ export function install(rt) {
       payload.failure = { ...failure, code }
       try {
         decided = await next()
-        if (decided?.kind === 'retry') totalRetries.count += 1
+        if (decided?.kind === 'retry') {
+          if (modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
+          totalRetries.count += 1
+        }
         return decided
       } finally {
         payload.failure = failure
       }
     } else {
       decided = await next()
-      if (decided?.kind === 'retry' && rt.isBotSession(agent.id)) totalRetries.count += 1
+      if (decided?.kind === 'retry' && rt.isBotSession(agent.id)) {
+        if (modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
+        totalRetries.count += 1
+      }
     }
+    if (!signal?.aborted && rt.isBotSession(agent.id) && modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
     // Let the provider retry first. Resume only the failed request, not the entire
     // occurrence: earlier steps may already have run tools with side effects.
     const scheduled = signal === undefined ? undefined : scheduledTurns.get(signal)
@@ -769,7 +815,8 @@ export function install(rt) {
       if (delay === undefined) return undefined
       scheduled.retries += 1
       totalRetries.count += 1
-      return await waitRetryDelay(delay, AbortSignal.any([signal, lifetime.signal])) ? { kind: 'retry' } : undefined
+      const waited = await waitSessionRetryDelay(agent.id, delay, signal, lifetime.signal)
+      return waited && !modelSwitchedAway(agent, failedProvider, failedModel) ? { kind: 'retry' } : undefined
     }
     // Group turns retry transient provider overload with longer bounded waits (10s -> 120s)
     // after DSH's own short normal-mode retry budget runs out (#2555). Skip local-agent
@@ -803,8 +850,8 @@ export function install(rt) {
         totalRetries.count += 1
         rt.touchRoomTurn?.(agent.id)
         rt.warn?.(`Retrying overloaded group request for ${agent.id} (turn ${turn}, step ${step}, code ${code}, retry ${retries.count}/${GROUP_OVERLOAD_RETRIES}, wait ${Math.round(delay)}ms)`)
-        const waited = await waitRetryDelay(delay, AbortSignal.any([signal, lifetime.signal]))
-        if (!waited) return undefined
+        const waited = await waitSessionRetryDelay(agent.id, delay, signal, lifetime.signal)
+        if (!waited || modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
         rt.touchRoomTurn?.(agent.id)
         return { kind: 'retry' }
       }
@@ -828,7 +875,7 @@ export function install(rt) {
     if (!canRetryPolicy(policy, code, retries.count + 1)) return undefined
     retries.count += 1
     rt.warn(`Retrying malformed model response for ${agent.id} (turn ${turn}, step ${step}, retry ${retries.count}/${MALFORMED_RETRIES})`)
-    if (!await waitRetryDelay(250, signal)) return undefined
+    if (!await waitSessionRetryDelay(agent.id, 250, signal) || modelSwitchedAway(agent, failedProvider, failedModel)) return undefined
     askOneTool(agent, signal, failure)
     return { kind: 'retry' }
   }, { prepend: true })
@@ -1405,8 +1452,12 @@ export function install(rt) {
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
+      const beforeSelect = agent.model.current?.()
       advanceWriteGeneration(sessionId)
       agent.model.select(selected)
+      if (beforeSelect === undefined || beforeSelect.provider !== selected.provider || beforeSelect.model !== selected.model) {
+        abortPendingRetries(sessionId)
+      }
       const sessions = serviceOf(ctx, 'sessions')
       if (agent.session !== undefined && typeof sessions?.flush === 'function') {
         await sessions.flush(agent.session)
@@ -1468,8 +1519,12 @@ export function install(rt) {
       // DSH validates the model and level again inside selectModel / selectOnAgent.
       const result = await withSessionModelScope(provider, model, modelScope, select)
       if (llm() === undefined || readOnly()) return result
+      const previousSelection = sessionSelections.get(sessionId)
       const saved = result?.selected ?? route
       recordSelection(sessionId, route, saved)
+      if (previousSelection === undefined || previousSelection.provider !== saved.provider || previousSelection.model !== saved.model) {
+        abortPendingRetries(sessionId)
+      }
       if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
@@ -1981,6 +2036,7 @@ export function install(rt) {
 
   const forgetSessionModelRuntime = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    abortPendingRetries(sessionId)
     rt.cancelEffortReplay(sessionId)
     stepOutput.delete(sessionId)
     stepAttemptActivity.delete(sessionId)
@@ -2019,6 +2075,8 @@ export function install(rt) {
       clearTimeout(adaptersSyncTimer)
       adaptersSyncTimer = undefined
     }
+    for (const sid of retryAbortControllers.keys()) abortPendingRetries(sid)
+    retryAbortControllers.clear()
     stepOutput.clear()
     stepAttemptActivity.clear()
     listingEpoch += 1

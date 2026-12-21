@@ -422,3 +422,86 @@ test('group turn honors Retry-After even when the user set a small llmRetryBacko
   assert.ok(warnings.some(line => /wait 45000ms/.test(line)), `Retry-After must be honored, got: ${warnings.join('\n')}`)
   assert.ok(Date.now() - start < 2000, 'abort must interrupt the honored Retry-After wait promptly')
 })
+
+test('switching a group Bot model interrupts in-flight group overload retry wait and stops retrying the old model', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  const policy = resolveRetryPolicy({ mode: 'normal', maxRetries: 1, backoff: fastBackoff }, 'mock')
+  const usedRoutes = []
+  let enteredGroupWait = false
+  let onEnteredGroupWait
+  const waitEntered = new Promise(resolve => { onEnteredGroupWait = resolve })
+  class DualAdapter extends LlmAdapter {
+    providerRetryPolicy = () => policy
+    async listModels(provider) {
+      if (provider === 'mock') {
+        return [
+          { provider, id: 'exhausted', name: 'exhausted', inputModalities: ['text'], context: { contextWindow: 100000 } },
+          { provider, id: 'fresh', name: 'fresh', inputModalities: ['text'], context: { contextWindow: 100000 } },
+        ]
+      }
+      return []
+    }
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } }
+    }
+    async *stream(request) {
+      usedRoutes.push(`${request.provider}/${request.model}`)
+      if (request.model === 'exhausted') {
+        yield {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: { code: 'RATE_LIMIT', status: 429, message: 'quota exhausted', providerRetryAfterMs: 45_000 },
+          },
+        }
+        return
+      }
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'Answered on fresh model' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Answered on fresh model' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.llm.registerAdapter(['mock'], new DualAdapter())
+  await ctx.plugin(llmRetry).await()
+  const sessionId = SessionId('group-switch-during-retry')
+  const rt = {
+    ctx,
+    state: { bots: {} },
+    chatOwners: new Map(),
+    groupOwners: new Map([[sessionId, { roomId: 'room-1', botId: 'bot-1' }]]),
+    isBotSession: () => true,
+    isLocalAgentRoute: () => false,
+    touchRoomTurn: () => {
+      if (!enteredGroupWait) {
+        enteredGroupWait = true
+        onEnteredGroupWait?.()
+      }
+    },
+    save: async () => {},
+    warn: () => {},
+    config: { llmRetryBackoff: fastBackoff },
+  }
+  installModels(rt)
+  const harness = await mountAgentLoopTestHarness(ctx)
+  const agent = await harness.create(sessionId, { provider: 'mock', model: 'exhausted' })
+  rt.resolveAgent = async id => (id === sessionId ? agent : undefined)
+
+  const start = Date.now()
+  agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first try' }], source: { kind: 'user' } }))
+  await waitEntered
+  // Switch model while the group overload retry is sleeping on the 45s Retry-After.
+  await rt.selectSessionModel(sessionId, { provider: 'mock', model: 'fresh' }, { force: true })
+  await agent.whenIdle()
+  assert.ok(Date.now() - start < 2000, 'switching model must wake and cancel the old-model group retry wait promptly')
+  // DSH's own 1 short retry ran before entering group wait; once switched, no further attempt may hit the exhausted model.
+  const exhaustedAttempts = usedRoutes.filter(route => route === 'mock/exhausted').length
+  assert.ok(exhaustedAttempts <= 2, `old exhausted model must stop retrying after model switch, got ${exhaustedAttempts}`)
+
+  // The next turn immediately uses the switched model.
+  agent.followup(createUserMessage({ content: [{ type: 'text', text: 'after switch' }], source: { kind: 'user' } }))
+  await agent.whenIdle()
+  assert.equal(usedRoutes.at(-1), 'mock/fresh')
+})
