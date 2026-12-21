@@ -1,38 +1,14 @@
 import {
-  DEFAULT_PROGRAM_TOOLS,
   buildBindings,
+  classifyToolNamespace,
   renderDeltaBindings,
-  safeIdent,
 } from './sdk-gen.js'
+
+export { classifyToolNamespace }
 
 const MAX_SHORT_DESC_CHARS = 120
 const DEFAULT_SEARCH_LIMIT = 12
 const DEFAULT_SAMPLES_PER_NS = 4
-
-const TEAM_TOOLS = new Set([
-  'message_bot',
-  'post_to_group',
-  'list_bots',
-  'stop_bot',
-  'create_bot',
-  'update_bot',
-  'create_group',
-  'update_group',
-  'delete_group',
-  'delete_section',
-  'group_goal',
-  'group_task',
-  'group_todo',
-  'group_relay',
-  'task_start',
-  'task_send',
-  'task_stop',
-  'task_list',
-  'task_read',
-])
-
-const BROWSER_EXTRA_TOOLS = new Set(['read_browser', 'open_browser'])
-const OFFICE_EXTRA_TOOLS = new Set(['read_document'])
 
 // Preserves original tool metadata (full description, etc.) for describeToolCatalog
 // while keeping public catalog entries compact and exact in shape.
@@ -66,23 +42,6 @@ function truncateShort(raw, maxChars = MAX_SHORT_DESC_CHARS) {
   const lastSpace = window.lastIndexOf(' ', maxChars - 1)
   if (lastSpace >= minCut) return `${window.slice(0, lastSpace).trim()}…`
   return `${window.slice(0, maxChars - 1).trim()}…`
-}
-
-export function classifyToolNamespace(toolName) {
-  const name = String(toolName ?? '')
-  if (name.startsWith('mcp__')) {
-    const rest = name.slice(5)
-    const sep = rest.indexOf('__')
-    if (sep > 0) return `mcp.${safeIdent(rest.slice(0, sep))}`
-    return 'mcp'
-  }
-  if (name.startsWith('browser_') || BROWSER_EXTRA_TOOLS.has(name)) return 'browser'
-  if (name.startsWith('office_') || name.startsWith('document_') || OFFICE_EXTRA_TOOLS.has(name)) return 'office'
-  if (name.startsWith('computer_') || name.startsWith('cua')) return 'computer'
-  if (name.startsWith('mail_')) return 'mail'
-  if (TEAM_TOOLS.has(name)) return 'team'
-  if (DEFAULT_PROGRAM_TOOLS.has(name)) return 'core'
-  return 'other'
 }
 
 function tokenize(text) {

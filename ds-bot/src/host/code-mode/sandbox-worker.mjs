@@ -592,6 +592,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   }
 
   const storeMap = new Map()
+  const initialStoreKeys = new Set()
   let storeTotalBytes = 0
   const storeOpsByKey = new Map()
 
@@ -618,6 +619,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
         : utf8ByteLength(json)
       const desc = typeof entry.desc === 'string' ? entry.desc.slice(0, 160) : ''
       storeMap.set(k, { json, bytes, desc })
+      initialStoreKeys.add(k)
       storeTotalBytes += bytes
     }
   }
@@ -645,7 +647,13 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
         storeTotalBytes -= prev.bytes
         storeMap.delete(key)
       }
-      storeOpsByKey.set(key, { op: 'delete', key })
+      if (initialStoreKeys.has(key)) {
+        storeOpsByKey.set(key, { op: 'delete', key })
+      } else {
+        // Never emit a delete op for a transient key created and deleted within this script,
+        // so concurrent scripts creating the same key are never clobbered.
+        storeOpsByKey.delete(key)
+      }
       return
     }
     let json

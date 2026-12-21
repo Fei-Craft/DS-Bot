@@ -95,8 +95,8 @@ function safeJsonEncode(value, pretty = false) {
   }
 }
 
-function serializeValue(value, pretty = false) {
-  if (typeof value === 'string') return value
+function serializeValue(value, pretty = false, forceJson = false) {
+  if (!forceJson && typeof value === 'string') return value
   return safeJsonEncode(value, pretty)
 }
 
@@ -336,13 +336,14 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
   }
 
   // Stage 4: Collapse deeply nested structures (depth > maxDepth), then fall back to UTF-8 head/tail cap.
+  const isStructured = value !== null && typeof value === 'object'
   const depths = []
   for (let d = maxDepth; d >= 0; d -= 1) depths.push(d)
   let stage4Value = stage3Value
-  let stage4Text = serializeValue(stage3Value, pretty)
+  let stage4Text = serializeValue(stage3Value, pretty, isStructured)
   for (const depth of depths) {
     const candidate = applyStage4(stage3Value, depth)
-    const candidateText = serializeValue(candidate, pretty)
+    const candidateText = serializeValue(candidate, pretty, isStructured)
     stage4Value = candidate
     stage4Text = candidateText
     if (utf8Bytes(candidateText) <= budget) {
@@ -352,7 +353,7 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
 
   // Also try compact non-pretty serialization before string slicing.
   if (pretty) {
-    const compactText = serializeValue(stage4Value, false)
+    const compactText = serializeValue(stage4Value, false, isStructured)
     if (utf8Bytes(compactText) <= budget) {
       return buildResult(stage4Value, compactText, 4, originalBytes)
     }

@@ -172,17 +172,44 @@ export function dotPathForToolName(toolName) {
   return rawPathForTool(String(toolName ?? '')).join('.')
 }
 
-function classifyLongTailNamespace(toolName) {
-  if (toolName.startsWith('mcp__')) {
-    const rest = toolName.slice(5)
+const NAMESPACE_TEAM_TOOLS = new Set([
+  'message_bot',
+  'post_to_group',
+  'list_bots',
+  'stop_bot',
+  'create_bot',
+  'update_bot',
+  'create_group',
+  'update_group',
+  'delete_group',
+  'delete_section',
+  'group_goal',
+  'group_task',
+  'group_todo',
+  'group_relay',
+  'task_start',
+  'task_send',
+  'task_stop',
+  'task_list',
+  'task_read',
+])
+const NAMESPACE_BROWSER_EXTRAS = new Set(['read_browser', 'open_browser'])
+const NAMESPACE_OFFICE_EXTRAS = new Set(['read_document'])
+
+export function classifyToolNamespace(toolName) {
+  const name = String(toolName ?? '')
+  if (name.startsWith('mcp__')) {
+    const rest = name.slice(5)
     const sep = rest.indexOf('__')
-    const server = sep > 0 ? rest.slice(0, sep) : rest
-    return `mcp.${safeIdent(server)}`
+    if (sep > 0) return `mcp.${safeIdent(rest.slice(0, sep))}`
+    return 'mcp'
   }
-  if (toolName.startsWith('browser_')) return 'browser'
-  if (toolName.startsWith('office_') || toolName.startsWith('document_')) return 'office'
-  if (toolName.startsWith('computer_') || toolName.startsWith('cua')) return 'computer'
-  if (toolName.startsWith('mail_')) return 'mail'
+  if (name.startsWith('browser_') || NAMESPACE_BROWSER_EXTRAS.has(name)) return 'browser'
+  if (name.startsWith('office_') || name.startsWith('document_') || NAMESPACE_OFFICE_EXTRAS.has(name)) return 'office'
+  if (name.startsWith('computer_') || name.startsWith('cua')) return 'computer'
+  if (name.startsWith('mail_')) return 'mail'
+  if (NAMESPACE_TEAM_TOOLS.has(name)) return 'team'
+  if (DEFAULT_PROGRAM_TOOLS.has(name)) return 'core'
   return 'other'
 }
 
@@ -193,7 +220,7 @@ function renderCompactNamespaceIndex(tools, maxSamplesPerNamespace = 4) {
     .filter(Boolean)
     .sort(cmpCodeUnit)
   for (const name of sorted) {
-    const ns = classifyLongTailNamespace(name)
+    const ns = classifyToolNamespace(name)
     let list = groups.get(ns)
     if (!list) groups.set(ns, list = [])
     const leaf = name.startsWith('mcp__')

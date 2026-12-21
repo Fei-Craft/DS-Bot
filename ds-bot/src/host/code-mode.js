@@ -341,7 +341,7 @@ export class CodeModeExecutor {
         : 5000,
       interpolate: false,
       text: tools => {
-        const visible = this.filterTools ? this.filterTools(tools) : tools
+        const visible = this.#filterVisibleTools(tools)
         if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
           const policyFp = this.#computeSectionPolicyFingerprint(visible)
           if (this._lockedPolicyFingerprint !== null && this._lockedPolicyFingerprint !== policyFp) {
@@ -369,6 +369,11 @@ export class CodeModeExecutor {
         })
       },
     }]
+  }
+
+  #filterVisibleTools(tools) {
+    const filtered = this.filterTools ? this.filterTools(tools) : tools
+    return this.filterConnectorTools ? this.filterConnectorTools(filtered) : filtered
   }
 
   #computeSectionPolicyFingerprint(visibleTools) {
@@ -467,7 +472,7 @@ export class CodeModeExecutor {
   programToolSet(input, { hybrid = true, mode } = {}) {
     return createProgramToolSet(this.ctx, input, {
       mode: mode ?? (hybrid ? 'hybrid' : 'code-only'),
-      filterTools: this.filterTools,
+      filterTools: tools => this.#filterVisibleTools(tools),
     })
   }
 
@@ -543,21 +548,28 @@ export class CodeModeExecutor {
 
   #buildStoreSnapshot() {
     const store = this.sessionStore
-    if (!store) return {}
-    const out = Object.create(null)
+    const snapshot = Object.create(null)
+    const baseRevisions = new Map()
+    if (!store) return { snapshot, baseRevisions }
     // Transfer raw JSON strings so binary-slot IPC handles large entries zero-copy and
     // QuickJS allocates only compact strings, parsing lazily on load(key) without OOM risk.
     const entries = typeof store.rawEntries === 'function' ? store.rawEntries() : []
     for (const entry of entries) {
-      out[entry.key] = { json: entry.json, bytes: entry.bytes, desc: entry.desc }
+      snapshot[entry.key] = { json: entry.json, bytes: entry.bytes, desc: entry.desc }
+      baseRevisions.set(entry.key, entry.rev ?? 0)
     }
-    return out
+    return { snapshot, baseRevisions }
   }
 
-  #commitStoreOps(ops) {
+  #commitStoreOps(ops, baseRevisions) {
     const store = this.sessionStore
     if (!store || !Array.isArray(ops) || ops.length === 0) return null
-    const tx = store.beginTransaction()
+    const expectedRevisions = new Map()
+    for (const op of ops) {
+      if (!op || typeof op.key !== 'string') continue
+      expectedRevisions.set(op.key, baseRevisions?.get(op.key) ?? 0)
+    }
+    const tx = store.beginTransaction({ expectedRevisions })
     try {
       for (const op of ops) {
         if (!op || typeof op.key !== 'string') continue
@@ -713,9 +725,9 @@ export class CodeModeExecutor {
           ? Math.max(256, Math.min(self.config.sharedTextBudget, requestedMaxTokens * 4))
           : self.config.sharedTextBudget
         const requestedTimeoutMs = parsed.options?.timeout_ms ?? parsed.options?.timeoutMs
-        const effectiveCpuMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
-          ? Math.max(50, Math.min(self.config.cpuMs, Math.floor(requestedTimeoutMs)))
-          : self.config.cpuMs
+        const effectiveWallTimeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+          ? Math.max(50, Math.min(Math.max(self.config.foregroundWaitMs, 600_000), Math.floor(requestedTimeoutMs)))
+          : null
 
         const ledger = new ScriptOutputLedger({
           logDir: self.logDir,
@@ -821,6 +833,24 @@ export class CodeModeExecutor {
         const steerYield = parsed.control?.startInBackground === true
           ? { signal: undefined, dispose: () => {} }
           : self.#createSteerYieldController(exec, sessionId)
+        let wallAbort = null
+        let wallTimer = null
+        let onExecAbort = null
+        let effectiveExecSignal = exec.signal
+        if (effectiveWallTimeoutMs !== null) {
+          wallAbort = new AbortController()
+          effectiveExecSignal = wallAbort.signal
+          if (exec.signal?.aborted) {
+            wallAbort.abort(exec.signal.reason)
+          } else if (exec.signal) {
+            onExecAbort = () => wallAbort.abort(exec.signal.reason)
+            exec.signal.addEventListener('abort', onExecAbort, { once: true })
+          }
+          wallTimer = setTimeout(() => {
+            wallAbort.abort(new Error(`Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`))
+          }, effectiveWallTimeoutMs)
+          wallTimer.unref?.()
+        }
         let snapshot
         try {
         snapshot = await self.manager.startRun({
@@ -828,7 +858,7 @@ export class CodeModeExecutor {
           toolCallId: exec.callId,
           startInBackground: parsed.control?.startInBackground === true,
           ledger,
-          signal: exec.signal,
+          signal: effectiveExecSignal,
           yieldSignal: steerYield.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
@@ -844,7 +874,7 @@ export class CodeModeExecutor {
             set.add(hook)
             const unbindRunSignal = self.#bindSignalHooks(runSignal, scopeEntries)
             try {
-              const storeSnapshot = self.#buildStoreSnapshot()
+              const { snapshot: storeSnapshot, baseRevisions } = self.#buildStoreSnapshot()
               const storeLimits = self.sessionStore ? {
                 maxEntryBytes: self.sessionStore.maxEntryBytes,
                 maxTotalBytes: self.sessionStore.maxTotalBytes,
@@ -861,7 +891,7 @@ export class CodeModeExecutor {
                 limits: {
                   heapBytes: self.config.heapBytes,
                   stackBytes: DEFAULT_STACK_BYTES,
-                  cpuMs: effectiveCpuMs,
+                  cpuMs: self.config.cpuMs,
                 },
                 signal: runSignal,
                 scriptOrigin: 'script.js',
@@ -908,7 +938,7 @@ export class CodeModeExecutor {
                 if (outcome.returnValue !== undefined) {
                   ledger.admitText({ value: outcome.returnValue })
                 }
-                const storeCommitErr = self.#commitStoreOps(outcome.storeOps)
+                const storeCommitErr = self.#commitStoreOps(outcome.storeOps, baseRevisions)
                 if (storeCommitErr) {
                   // Record on ledger's unbudgeted closingLine channel so the warning is never
                   // dropped even if outcome.returnValue already filled sharedTextBudget.
@@ -938,6 +968,8 @@ export class CodeModeExecutor {
           },
         })
         } finally {
+          if (wallTimer !== null) clearTimeout(wallTimer)
+          if (onExecAbort && exec.signal) exec.signal.removeEventListener('abort', onExecAbort)
           steerYield.dispose()
         }
 
@@ -1070,8 +1102,7 @@ export class CodeModeExecutor {
     // Late-arriving long-tail MCP/browser/office tools are already excluded by
     // isDirectTool(tool, 'layered'), so computing describe() live stays prefix-stable
     // across late MCP arrivals while immediately honoring Main Bot/use_pack/revocation updates.
-    const filtered = this.filterTools ? this.filterTools(tools) : tools
-    const visible = this.filterConnectorTools ? this.filterConnectorTools(filtered) : filtered
+    const visible = this.#filterVisibleTools(tools)
     const programSchemas = this.config.mode === 'layered'
       ? [this.#runCodeSchema(), this.#waitForScriptSchema(), this.#toolSearchSchema()]
       : [this.#runCodeSchema(), this.#waitForScriptSchema()]

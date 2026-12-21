@@ -128,7 +128,13 @@ export class ScriptSessionStore {
     this._isIdentityRedact = typeof redact !== 'function'
     this.redact = this._isIdentityRedact ? (s => s) : redact
     this._entries = new Map()
+    this._revisions = new Map()
     this._totalBytes = 0
+  }
+
+  revisionOf(key) {
+    if (typeof key !== 'string' || FORBIDDEN_KEYS.has(key)) return 0
+    return this._revisions.get(key) ?? 0
   }
 
   get(key) {
@@ -149,7 +155,13 @@ export class ScriptSessionStore {
   rawEntries() {
     const list = []
     for (const entry of this._entries.values()) {
-      list.push({ key: entry.key, json: entry.json, bytes: entry.bytes, desc: entry.desc })
+      list.push({
+        key: entry.key,
+        json: entry.json,
+        bytes: entry.bytes,
+        desc: entry.desc,
+        rev: this.revisionOf(entry.key),
+      })
     }
     list.sort((a, b) => cmpCodeUnit(a.key, b.key))
     return list
@@ -284,10 +296,15 @@ export class ScriptSessionStore {
     return { totalBytes, keyCount }
   }
 
-  beginTransaction() {
+  beginTransaction({ expectedRevisions } = {}) {
     const store = this
     // Overlay maps key -> entry object (for set) or null (for delete).
     const overlay = new Map()
+    const expectedRevMap = expectedRevisions instanceof Map
+      ? expectedRevisions
+      : (expectedRevisions && typeof expectedRevisions === 'object'
+        ? new Map(Object.entries(expectedRevisions))
+        : null)
     let settled = false
 
     const assertOpen = () => {
@@ -381,6 +398,16 @@ export class ScriptSessionStore {
 
       commit() {
         assertOpen()
+        if (expectedRevMap) {
+          for (const [key, expectedRev] of expectedRevMap.entries()) {
+            const actualRev = store.revisionOf(key)
+            if (actualRev !== expectedRev) {
+              settled = true
+              overlay.clear()
+              throw new Error(`Store conflict on key "${key}": modified concurrently (expected rev ${expectedRev}, got ${actualRev})`)
+            }
+          }
+        }
         const { totalBytes, keyCount } = store._computeProjectedTotals(overlay)
         if (keyCount > store.maxKeys) {
           settled = true
@@ -399,6 +426,7 @@ export class ScriptSessionStore {
           } else {
             store._entries.set(key, cloneEntry(value))
           }
+          store._revisions.set(key, store.revisionOf(key) + 1)
         }
         store._totalBytes = totalBytes
         overlay.clear()

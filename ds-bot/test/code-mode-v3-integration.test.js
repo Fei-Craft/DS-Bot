@@ -397,3 +397,93 @@ test('lazy JSON store snapshot avoids QuickJS OOM, closingLine surfaces storeCom
   const fullOut = overflowWithStoreFail.content.map(b => b.text).join('\n')
   assert.match(fullOut, /store commit failed \(rolled back\): simulated concurrent quota full/)
 })
+
+test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budget emits valid JSON, namespace index matches tool_search, and @options timeout_ms enforces wall-clock deadline', async (t) => {
+  const { root, agent, register, runCall, executor } = await bootLayered(t, { sharedTextBudget: 4096 })
+
+  let releaseSlow
+  register({
+    name: 'read',
+    description: 'Slow read.',
+    parameters: { path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args, exec) {
+      if (args.path === 'hold') {
+        await new Promise((resolve, reject) => {
+          releaseSlow = resolve
+          exec.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+        return 'released'
+      }
+      if (args.path === 'forever') {
+        await new Promise((_resolve, reject) => {
+          exec.signal?.addEventListener('abort', () => reject(new Error('wall-timeout')), { once: true })
+        })
+      }
+      return 'ok'
+    },
+  })
+  register({
+    name: 'read_browser',
+    description: 'Read active browser tab.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'tab' },
+  })
+
+  // 1. Namespace consistency: sdk-gen index puts read_browser under `browser`, matching tool_search({ namespace: 'browser' }).
+  const sdk = executor.sections[0].text(root.tools.definitions(agent))
+  assert.match(sdk, /- browser \(1 tool\): read_browser/)
+  const nsRes = await runCall('tool_search', { query: '', namespace: 'browser', unlock: true })
+  assert.equal(nsRes.isError, false)
+  assert.match(nsRes.content[0].text, /read_browser/)
+
+  // 2. Concurrent store CAS: Script A reads & pauses while Script B commits `tmp` and `shared`.
+  const seedTx = executor.sessionStore.beginTransaction()
+  seedTx.set('shared', { v: 1 }, 'initial')
+  seedTx.commit()
+
+  const scriptAPromise = runCall('run_code', {
+    code: [
+      'store("tmp", "transient");',
+      'store("tmp", undefined);',
+      'const cur = load("shared");',
+      'await tools.read({ path: "hold" });',
+      'store("shared", { v: cur.v + 1 }, "from-A");',
+      'return "A-done";',
+    ].join('\n'),
+  }, 'call-A')
+
+  // Wait briefly for Script A to reach `tools.read({ path: "hold" })`, then commit concurrent Script B writes.
+  for (let i = 0; i < 40 && !releaseSlow; i += 1) {
+    await new Promise(r => setTimeout(r, 15))
+  }
+  assert.ok(releaseSlow, 'Script A reached held tool call')
+
+  const scriptB = await runCall('run_code', {
+    code: 'store("tmp", "from-B"); store("shared", { v: 99 }, "from-B"); return "B-done";',
+  }, 'call-B')
+  assert.equal(scriptB.isError, false)
+  assert.equal(executor.sessionStore.get('tmp'), 'from-B')
+  assert.deepEqual(executor.sessionStore.get('shared'), { v: 99 })
+
+  releaseSlow()
+  const scriptA = await scriptAPromise
+  assert.equal(scriptA.isError, false)
+  // Script B's `tmp` must NOT be deleted by Script A's transient delete, and `shared` must NOT be clobbered!
+  assert.equal(executor.sessionStore.get('tmp'), 'from-B')
+  assert.deepEqual(executor.sessionStore.get('shared'), { v: 99 })
+  assert.match(scriptA.content.map(b => b.text).join('\n'), /Store conflict on key "shared"/)
+
+  // 3. Stage-4 tight budget on structured object emits valid JSON string (not unquoted invalid JSON).
+  const { compactStructuredValue } = await import('../src/host/code-mode/structured-truncate.js')
+  const tight = compactStructuredValue({ a: 'x'.repeat(200), b: { c: { d: { e: 'y'.repeat(200) } } } }, 60)
+  assert.doesNotThrow(() => JSON.parse(tight.text), 'Stage-4 structured compaction must emit valid JSON')
+
+  // 4. @options timeout_ms enforces a real wall-clock timeout on slow awaited tool calls.
+  const timedOut = await runCall('run_code', {
+    code: '// @options: {"timeout_ms": 80}\nawait tools.read({ path: "forever" });\nreturn "never";',
+  }, 'call-timeout')
+  const outText = timedOut.content.map(b => b.text).join('\n')
+  assert.match(outText, /Script cancelled|timeout|aborted/i)
+})
