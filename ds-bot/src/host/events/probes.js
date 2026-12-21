@@ -1921,9 +1921,17 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           break
         }
         deliveredCount += 1
-        const pauseDecision = decisions.find(d => d?.outcome === 'paused_rate_limit' || d?.outcome === 'blocked_causal_loop')
+        const pauseDecision = decisions.find(
+          d => d?.outcome === 'paused_rate_limit'
+            || d?.outcome === 'blocked_causal_loop'
+            || d?.outcome === 'paused_context_queue_full',
+        )
         if (pauseDecision) {
-          pollPauseReason = pauseDecision.pauseReason ?? (pauseDecision.outcome === 'paused_rate_limit' ? 'rate_limit' : 'causal_loop')
+          pollPauseReason = pauseDecision.pauseReason ?? (
+            pauseDecision.outcome === 'paused_rate_limit'
+              ? 'rate_limit'
+              : (pauseDecision.outcome === 'paused_context_queue_full' ? 'context_queue_full' : 'causal_loop')
+          )
           pollPauseDetail = pauseDecision.reason ?? `Watch paused (${pollPauseReason})`
           // Preserve all trailing events from this poll batch into ledger + DLQ so advancing
           // rtState cursor/seen-markers never silently drops remaining events from the batch.

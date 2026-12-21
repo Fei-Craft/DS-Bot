@@ -53,6 +53,8 @@ const RECEIVED_KEYS_MAX = 4_000
 const MAX_CANDIDATE_PART_SESSIONS = 4
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/
 const QUIET_DRAIN_MS = 30_000
+const COALESCE_STATUS_RETRY_BASE_MS = 1_000
+const COALESCE_STATUS_RETRY_MAX_MS = 30_000
 
 const newWatchId = () => `wch_${randomBytes(4).toString('hex')}`
 const newDlqId = () => `dlq_${randomBytes(4).toString('hex')}`
@@ -276,6 +278,28 @@ export function createEventRouter(rt, eventLedger, {
     return { items: [], receivedKeys: new Set() }
   }
 
+  function loadContextQueue(path) {
+    const raw = readJson(path, [])
+    if (Array.isArray(raw)) {
+      return { items: raw, consumedKeys: new Set() }
+    }
+    if (raw && typeof raw === 'object') {
+      const items = Array.isArray(raw.items) ? raw.items : []
+      const consumedKeys = new Set()
+      if (Array.isArray(raw.consumedKeys)) {
+        for (const k of raw.consumedKeys) rememberBoundedKey(consumedKeys, k)
+      } else if (Array.isArray(raw.receivedKeys)) {
+        // Legacy v2 migration: keys no longer in `items` were previously consumed.
+        const activeKeys = new Set(items.map(item => item?.deliveryKey).filter(Boolean))
+        for (const k of raw.receivedKeys) {
+          if (!activeKeys.has(k)) rememberBoundedKey(consumedKeys, k)
+        }
+      }
+      return { items, consumedKeys }
+    }
+    return { items: [], consumedKeys: new Set() }
+  }
+
   function loadInitialWatches() {
     if (existsSync(watchesPath)) {
       const raw = readJson(watchesPath, [])
@@ -295,9 +319,9 @@ export function createEventRouter(rt, eventLedger, {
   let watches = loadInitialWatches()
   let deadLetters = readJson(dlqPath, [])
   if (!Array.isArray(deadLetters)) deadLetters = []
-  const initialContext = loadKeyedQueue(contextQueuePath)
+  const initialContext = loadContextQueue(contextQueuePath)
   let contextQueue = initialContext.items
-  let contextReceivedKeys = initialContext.receivedKeys
+  let contextConsumedKeys = initialContext.consumedKeys
   const initialNotify = loadKeyedQueue(notifyAlertsPath)
   let notifyAlerts = initialNotify.items
   let notifyReceivedKeys = initialNotify.receivedKeys
@@ -357,6 +381,10 @@ export function createEventRouter(rt, eventLedger, {
   const maxCoalesceGlobal = () => clampBound(rt.config?.events?.maxCoalesceGlobal, DEFAULT_MAX_COALESCE_GLOBAL, 1, 2048)
   const maxDeferredPerWatch = () => clampBound(rt.config?.events?.maxDeferredPerWatch, DEFAULT_MAX_DEFERRED_PER_WATCH, 1, 500)
   const maxDeferredGlobal = () => clampBound(rt.config?.events?.maxDeferredGlobal, DEFAULT_MAX_DEFERRED_GLOBAL, 1, 2000)
+  const maxContextPerTarget = () => clampBound(rt.config?.events?.maxContextQueuePerTarget, CONTEXT_QUEUE_MAX_PER_TARGET, 1, 500)
+  const maxContextTotal = () => clampBound(rt.config?.events?.maxContextQueueTotal, CONTEXT_QUEUE_TOTAL_MAX, 1, 5000)
+  const quietDrainMs = () => clampBound(rt.config?.events?.quietDrainMs, QUIET_DRAIN_MS, 10, 300_000)
+  const statusRetryBaseMs = () => clampBound(rt.config?.events?.statusRetryMs, COALESCE_STATUS_RETRY_BASE_MS, 10, 60_000)
 
   const writes = () => rt.readOnly?.() === undefined
   const captureToken = (explicitToken) => {
@@ -403,9 +431,9 @@ export function createEventRouter(rt, eventLedger, {
   const saveDlq = (token) => { writeFenced(dlqPath, deadLetters, token) }
   const saveContextQueue = (token) => {
     writeFenced(contextQueuePath, {
-      version: 2,
+      version: 3,
       items: contextQueue,
-      receivedKeys: [...contextReceivedKeys],
+      consumedKeys: [...contextConsumedKeys],
     }, token)
   }
   const saveNotifyAlerts = (token) => {
@@ -437,9 +465,9 @@ export function createEventRouter(rt, eventLedger, {
       watches = loadInitialWatches()
       const d = readJson(dlqPath, [])
       if (Array.isArray(d)) deadLetters = d
-      const cq = loadKeyedQueue(contextQueuePath)
+      const cq = loadContextQueue(contextQueuePath)
       contextQueue = cq.items
-      contextReceivedKeys = cq.receivedKeys
+      contextConsumedKeys = cq.consumedKeys
       const na = loadKeyedQueue(notifyAlertsPath)
       notifyAlerts = na.items
       notifyReceivedKeys = na.receivedKeys
@@ -517,9 +545,9 @@ export function createEventRouter(rt, eventLedger, {
     syncClaimedOneShotFromWatches()
     const d = readJson(dlqPath, [])
     deadLetters = Array.isArray(d) ? d : []
-    const cq = loadKeyedQueue(contextQueuePath)
+    const cq = loadContextQueue(contextQueuePath)
     contextQueue = cq.items
-    contextReceivedKeys = cq.receivedKeys
+    contextConsumedKeys = cq.consumedKeys
     const na = loadKeyedQueue(notifyAlertsPath)
     notifyAlerts = na.items
     notifyReceivedKeys = na.receivedKeys
@@ -900,7 +928,11 @@ export function createEventRouter(rt, eventLedger, {
     const isCircuitPaused = Boolean(
       existing
       && existing.status === 'paused'
-      && (existing.pauseReason === 'rate_limit' || existing.pauseReason === 'causal_loop'),
+      && (
+        existing.pauseReason === 'rate_limit'
+        || existing.pauseReason === 'causal_loop'
+        || existing.pauseReason === 'context_queue_full'
+      ),
     )
     const enabled = isCircuitPaused
       ? false
@@ -909,8 +941,8 @@ export function createEventRouter(rt, eventLedger, {
     let pauseReason = existing?.pauseReason ?? null
     let lastError = existing?.lastError ?? null
     if (isCircuitPaused) {
-      // Circuit-broken watches (rate_limit / causal_loop) stay paused across edits
-      // and require an explicit resumeWatch() or toggleWatch(id, true) transition.
+      // Circuit-broken watches (rate_limit / causal_loop / context_queue_full) stay paused
+      // across edits and require an explicit resumeWatch() or toggleWatch(id, true) transition.
       status = 'paused'
       pauseReason = existing.pauseReason
     } else if (enabled) {
@@ -924,6 +956,19 @@ export function createEventRouter(rt, eventLedger, {
       }
     }
 
+    // When the user attaches/approves a user-level secret onto an existing Bot-created
+    // Watch, transfer ownership to `'user'` so runtime secret verification succeeds and
+    // the Bot can no longer mutate or exfiltrate a Watch carrying user secrets.
+    const transferredToUser = Boolean(
+      isUser
+      && existing
+      && existing.createdBy !== 'user'
+      && config?.secretApprovedBy === 'user',
+    )
+    const createdBy = transferredToUser
+      ? 'user'
+      : (existing?.createdBy ?? (isUser ? 'user' : (callerBotId ?? 'system')))
+
     const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 100) || `${kind} watch (${targetKey(target)})`
     const record = {
       id: existing?.id ?? (typeof input.id === 'string' && input.id.trim() !== '' ? input.id.trim() : newWatchId()),
@@ -935,7 +980,7 @@ export function createEventRouter(rt, eventLedger, {
       target,
       config,
       intervalSec,
-      createdBy: existing?.createdBy ?? (isUser ? 'user' : (callerBotId ?? 'system')),
+      createdBy,
       status,
       pauseReason,
       lastCheckedAt: existing?.lastCheckedAt ?? null,
@@ -1304,13 +1349,38 @@ export function createEventRouter(rt, eventLedger, {
   }
 
   function enqueueContext(event, watch, envelope, sourceMeta, { privateBotId, nowMs = Date.now(), deliveryKey, token } = {}) {
-    if (deliveryKey && (contextReceivedKeys.has(deliveryKey) || contextQueue.some(item => item.deliveryKey === deliveryKey))) {
-      return {
-        entry: contextQueue.find(item => item.deliveryKey === deliveryKey) ?? null,
-        deduplicated: true,
+    if (deliveryKey) {
+      const existingEntry = contextQueue.find(item => item.deliveryKey === deliveryKey)
+      if (existingEntry || contextConsumedKeys.has(deliveryKey)) {
+        return {
+          entry: existingEntry ?? null,
+          deduplicated: true,
+          overflow: false,
+        }
       }
     }
     const tKey = targetKey(watch.target)
+    const perTargetCap = maxContextPerTarget()
+    const totalCap = maxContextTotal()
+    const sameTargetCount = contextQueue.reduce((n, item) => n + (item.targetKey === tKey ? 1 : 0), 0)
+    // Fail closed at capacity instead of silently evicting unconsumed context items:
+    // caller pauses the Watch, writes DLQ, and surfaces an alert so no event is ever silently lost.
+    if (sameTargetCount >= perTargetCap) {
+      return {
+        entry: null,
+        deduplicated: false,
+        overflow: true,
+        reason: `Context queue for ${tKey} is full (${sameTargetCount}/${perTargetCap} pending items); event saved to dead-letter queue`,
+      }
+    }
+    if (contextQueue.length >= totalCap) {
+      return {
+        entry: null,
+        deduplicated: false,
+        overflow: true,
+        reason: `Global context queue is full (${contextQueue.length}/${totalCap} pending items); event saved to dead-letter queue`,
+      }
+    }
     const entry = {
       id: newCtxId(),
       ...(deliveryKey ? { deliveryKey } : {}),
@@ -1327,18 +1397,8 @@ export function createEventRouter(rt, eventLedger, {
       createdAt: nowMs,
     }
     contextQueue.push(entry)
-    if (deliveryKey) rememberBoundedKey(contextReceivedKeys, deliveryKey)
-    // Bound per-target queue to prevent unbounded memory growth.
-    const sameTarget = contextQueue.filter(item => item.targetKey === tKey)
-    if (sameTarget.length > CONTEXT_QUEUE_MAX_PER_TARGET) {
-      const dropIds = new Set(sameTarget.slice(0, sameTarget.length - CONTEXT_QUEUE_MAX_PER_TARGET).map(item => item.id))
-      contextQueue = contextQueue.filter(item => !dropIds.has(item.id))
-    }
-    if (contextQueue.length > CONTEXT_QUEUE_TOTAL_MAX) {
-      contextQueue = contextQueue.slice(contextQueue.length - CONTEXT_QUEUE_TOTAL_MAX)
-    }
     saveContextQueue(token)
-    return { entry, deduplicated: false }
+    return { entry, deduplicated: false, overflow: false }
   }
 
   function recordDeadLetter(event, watch, { privateBotId, reason, pauseReason, nowMs = Date.now(), token: explicitToken } = {}) {
@@ -1500,7 +1560,8 @@ export function createEventRouter(rt, eventLedger, {
       const nextClaims = item.claims && typeof item.claims === 'object' ? { ...item.claims } : {}
       delete nextClaims[sessionId]
       if (typeof item.targetKey === 'string' && item.targetKey.startsWith('bot:')) {
-        // Bot DM context item is durably committed to the session log -> remove from queue.
+        // Bot DM context item is durably committed to the session log -> mark consumed & remove from queue.
+        if (item.deliveryKey) rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
         continue
       }
       // Room context item: mark this session as consumed; keep until room session or all active members consumed.
@@ -1512,6 +1573,8 @@ export function createEventRouter(rt, eventLedger, {
       })
       if (!roomDone) {
         remaining.push({ ...item, consumedBy: nextSeen, claims: nextClaims })
+      } else if (item.deliveryKey) {
+        rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
       }
     }
 
@@ -1678,6 +1741,7 @@ export function createEventRouter(rt, eventLedger, {
       }
       if (tKey.startsWith('bot:')) {
         matched.push(item)
+        if (item.deliveryKey) rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
         mutated = true
       } else {
         // Room context: each member session sees it once; remove once room session or all active members saw it.
@@ -1692,6 +1756,7 @@ export function createEventRouter(rt, eventLedger, {
             openClaimsCount: Object.keys(nextClaims).length,
           })
           if (!roomDone) remaining.push({ ...item, consumedBy: nextSeen, claims: nextClaims })
+          else if (item.deliveryKey) rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
           mutated = true
         } else {
           remaining.push(item)
@@ -1747,6 +1812,7 @@ export function createEventRouter(rt, eventLedger, {
             activeInFlightContextClaims.delete(contextClaimFlightKey(restored.id, sessionId, oldClaimId))
           }
         }
+        if (restored.deliveryKey) contextConsumedKeys.delete(restored.deliveryKey)
         contextQueue.push(restored)
         byId.set(restored.id, restored)
         mutated = true
@@ -1863,7 +1929,7 @@ export function createEventRouter(rt, eventLedger, {
     const mode = watch?.mode === 'drive' ? 'wake' : (watch?.mode ?? 'wake')
 
     if (mode === 'context') {
-      if (contextReceivedKeys.has(deliveryKey) || contextQueue.some(item => item.deliveryKey === deliveryKey)) {
+      if (contextQueue.some(item => item.deliveryKey === deliveryKey) || contextConsumedKeys.has(deliveryKey)) {
         return { outcome: 'context_queued', sessionId: liveSessionIdForTarget(watch?.target) }
       }
       if (targetAccepted?.outcome) return targetAccepted
@@ -1931,14 +1997,24 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     if (mode === 'context') {
-      const { deduplicated } = enqueueContext(event, watch, envelope, sourceMeta, {
+      const enq = enqueueContext(event, watch, envelope, sourceMeta, {
         privateBotId,
         nowMs,
         deliveryKey: idemKey,
         token,
       })
+      if (enq.overflow) {
+        return {
+          outcome: 'paused_context_queue_full',
+          overflow: true,
+          reason: enq.reason,
+          pauseReason: 'context_queue_full',
+          sessionId: undefined,
+          deduplicated: false,
+        }
+      }
       const sessionId = liveSessionIdForTarget(watch.target)
-      return { outcome: 'context_queued', sessionId, deduplicated }
+      return { outcome: 'context_queued', sessionId, deduplicated: enq.deduplicated }
     }
 
     // mode === 'wake'
@@ -2281,7 +2357,7 @@ export function createEventRouter(rt, eventLedger, {
 
       const outgoingChain = extendCausalChain(event.causalChain, liveWatch, event)
       try {
-        const { outcome, sessionId, deduplicated = false } = await deliverToTarget(event, liveWatch, {
+        const delivery = await deliverToTarget(event, liveWatch, {
           coalescedCount,
           privateBotId: decisionPrivateBotId,
           nowMs,
@@ -2292,6 +2368,46 @@ export function createEventRouter(rt, eventLedger, {
         if (!isTokenValid(activeToken)) {
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
+        if (delivery.overflow) {
+          rollbackQuotaSlot(liveWatch.id, quotaSlot, { token: activeToken, nowMs })
+          const detail = delivery.reason || 'Context queue limit reached'
+          if (!isVirtual) {
+            pauseWatch(liveWatch.id, 'context_queue_full', {
+              status: 'paused',
+              lastError: detail,
+              nowMs,
+              token: activeToken,
+            })
+            recordDeadLetter(event, liveWatch, {
+              privateBotId: decisionPrivateBotId,
+              reason: detail,
+              pauseReason: 'context_queue_full',
+              nowMs,
+              token: activeToken,
+            })
+          }
+          await eventLedger.recordDecision({
+            eventId: event.id,
+            deliveryKey: dKey,
+            watchId: liveWatch.id,
+            subId: liveWatch.id,
+            outcome: 'paused_context_queue_full',
+            reason: detail,
+            target: liveWatch.target,
+          }, { privateBotId: decisionPrivateBotId, nowMs })
+          removePending(dKey, activeToken)
+          if (!isVirtual) {
+            await onCircuitBreak?.(liveWatch, event, detail)
+          }
+          return {
+            outcome: 'paused_context_queue_full',
+            reason: detail,
+            pauseReason: 'context_queue_full',
+            overflow: true,
+            privateTarget: targetPrivate,
+          }
+        }
+        const { outcome, sessionId, deduplicated = false } = delivery
         markPendingTargetAccepted(dKey, { outcome, sessionId, at: nowMs }, activeToken)
         if (!isVirtual && !deduplicated) {
           recordWatchHit(liveWatch.id, { nowMs, token: activeToken })
@@ -2369,7 +2485,7 @@ export function createEventRouter(rt, eventLedger, {
     quietTimer = setInterval(() => {
       if (!isTokenValid(token)) return
       void drainDeferred(Date.now(), { token }).catch(err => rt.warn?.('ds-bot: quiet-hour drain failed: %s', err))
-    }, QUIET_DRAIN_MS)
+    }, quietDrainMs())
     quietTimer.unref?.()
   }
 
@@ -2436,9 +2552,11 @@ export function createEventRouter(rt, eventLedger, {
           deliveryKey: item.deliveryKey,
           deliveryKeys: keys,
           folded,
+          rawItems: [...(prev?.rawItems ?? []), item],
           count: (prev?.count ?? 0) + 1,
         })
       }
+      const unresolvedRawItems = []
       for (const item of byEntity.values()) {
         if (!isTokenValid(token)) break
         const recoveryAccess = createRecoveryAccessChecker(item.event)
@@ -2482,7 +2600,9 @@ export function createEventRouter(rt, eventLedger, {
           coalescedCount: item.count,
           token,
         })
-        if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown') {
+        if (res?.outcome === 'deferred_status_unknown') {
+          unresolvedRawItems.push(...item.rawItems)
+        } else if (res?.outcome !== 'aborted_lease_lost') {
           for (const prevItem of item.folded ?? []) {
             if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
               eventId: prevItem.eventId,
@@ -2503,15 +2623,64 @@ export function createEventRouter(rt, eventLedger, {
             }
           }
           removePendingKeys(item.deliveryKeys, token)
+          drained += 1
         }
-        drained += 1
+      }
+      if (unresolvedRawItems.length > 0 && isTokenValid(token)) {
+        const newlyQueued = deferredQueue.get(watchId) ?? []
+        deferredQueue.set(watchId, [...unresolvedRawItems, ...newlyQueued])
       }
     }
-    if (deferredQueue.size === 0 && quietTimer !== null) {
+    if (deferredQueue.size > 0) {
+      ensureQuietDrainTimer(token)
+    } else if (quietTimer !== null) {
       clearInterval(quietTimer)
       quietTimer = null
     }
     return drained
+  }
+
+  function requeueCoalescedForStatusRetry(entry, activeToken) {
+    if (disposed || !isTokenValid(activeToken) || !entry?.coalesceKey) return
+    const key = entry.coalesceKey
+    const current = coalesceMap.get(key)
+    if (current) {
+      // A newer event for the same (watchId, entityKey) arrived while deliverNow was awaiting:
+      // fold the unresolved older event(s) into the live coalesced entry so nothing is lost.
+      if (!Array.isArray(current.folded)) current.folded = []
+      const existingFoldedKeys = new Set(current.folded.map(f => f?.deliveryKey).filter(Boolean))
+      if (current.deliveryKey) existingFoldedKeys.add(current.deliveryKey)
+      for (const prevItem of entry.folded ?? []) {
+        if (prevItem?.deliveryKey && !existingFoldedKeys.has(prevItem.deliveryKey)) {
+          current.folded.push(prevItem)
+          existingFoldedKeys.add(prevItem.deliveryKey)
+        }
+      }
+      if (entry.latestEvent?.id && entry.deliveryKey && !existingFoldedKeys.has(entry.deliveryKey)) {
+        current.folded.push({
+          eventId: entry.latestEvent.id,
+          deliveryKey: entry.deliveryKey,
+          privateBotId: entry.privateBotId ?? null,
+        })
+      }
+      current.count = (current.count ?? 1) + (entry.count ?? 1)
+      return
+    }
+    const attempt = Number.isInteger(entry.retryAttempt) ? entry.retryAttempt : 0
+    const retryMs = Math.min(COALESCE_STATUS_RETRY_MAX_MS, statusRetryBaseMs() * (2 ** Math.min(attempt, 5)))
+    const nextDueAt = Date.now() + retryMs
+    const nextEntry = {
+      ...entry,
+      retryAttempt: attempt + 1,
+      dueAt: nextDueAt,
+      token: activeToken,
+      timer: setTimeout(() => {
+        if (!isTokenValid(activeToken)) return
+        void flushCoalesced(key, { token: activeToken }).catch(err => rt.warn?.('ds-bot: coalesce retry flush failed: %s', err))
+      }, retryMs),
+    }
+    nextEntry.timer.unref?.()
+    coalesceMap.set(key, nextEntry)
   }
 
   async function flushCoalescedEntry(entry, { token: explicitToken, nowMs = Date.now() } = {}) {
@@ -2596,7 +2765,9 @@ export function createEventRouter(rt, eventLedger, {
       coalescedCount: entry.count,
       token,
     })
-    if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown') {
+    if (res?.outcome === 'deferred_status_unknown') {
+      requeueCoalescedForStatusRetry(entry, token)
+    } else if (res?.outcome !== 'aborted_lease_lost') {
       for (const prevItem of entry.folded ?? []) {
         if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
           eventId: prevItem.eventId,
@@ -3543,7 +3714,7 @@ export function createEventRouter(rt, eventLedger, {
             : (item.targetKey?.startsWith('bot:') ? { kind: 'bot', botId: item.targetKey.slice(4) } : null))
           const syntheticWatch = { id: item.watchId, mode: item.mode ?? 'wake', target: fallbackTarget }
           let reconciled = item.targetAccepted ?? null
-          if (!reconciled && contextReceivedKeys.has(item.deliveryKey)) {
+          if (!reconciled && (contextQueue.some(q => q.deliveryKey === item.deliveryKey) || contextConsumedKeys.has(item.deliveryKey))) {
             reconciled = { outcome: 'context_queued' }
           } else if (!reconciled && notifyReceivedKeys.has(item.deliveryKey)) {
             reconciled = { outcome: 'notified' }
@@ -3575,7 +3746,7 @@ export function createEventRouter(rt, eventLedger, {
           // that terminal outcome without redelivering; otherwise deny retries now that
           // the API principal is revoked or narrowed.
           let reconciled = item.targetAccepted ?? null
-          if (!reconciled && contextReceivedKeys.has(item.deliveryKey)) {
+          if (!reconciled && (contextQueue.some(q => q.deliveryKey === item.deliveryKey) || contextConsumedKeys.has(item.deliveryKey))) {
             reconciled = { outcome: 'context_queued' }
           } else if (!reconciled && notifyReceivedKeys.has(item.deliveryKey)) {
             reconciled = { outcome: 'notified' }

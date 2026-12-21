@@ -183,6 +183,18 @@ export function canWatchReceiveEvent(rt, watch, event) {
 export function canBotReadEvent(rt, botId, event) {
   if (!botId || !event) return { allowed: false, reason: 'Missing bot or event' }
   const scope = inferSourceScope(rt, event)
+  const sourceKind = String(event.source?.kind ?? '').toLowerCase()
+  const isInternal = scope !== null || normalizeTrust(event.trust, sourceKind) === 'internal' || INTERNAL_SOURCE_KINDS.has(sourceKind)
+  const originatingWatch = event.watchId ? rt?.events?.router?.getWatch?.(event.watchId) : null
+
+  // 1. Mail connector offFor isolation (enforced live regardless of target/creator).
+  if (sourceKind === 'mail' || originatingWatch?.kind === 'mail') {
+    const offFor = Array.isArray(rt?.state?.connectors?.mail?.offFor) ? rt.state.connectors.mail.offFor : []
+    if (offFor.includes(botId)) {
+      return { allowed: false, reason: `Mail connector access is disabled for Bot "${botId}"` }
+    }
+  }
+
   const liveBotPrivate = scope?.botId && rt?.botOf?.(scope.botId)?.private === true
   const isPrivateWork = scope?.kind === 'work' && (scope.private === true || liveBotPrivate)
   const privateBotId = !isPrivateWork
@@ -209,10 +221,54 @@ export function canBotReadEvent(rt, botId, event) {
   }
   if (event.target?.kind === 'room') {
     const room = rt?.roomOf?.(event.target.roomId)
-    if (!rt?.isMain?.(botId) && (!room || !room.members.includes(botId))) {
+    if (!room) {
+      return { allowed: false, reason: 'Cannot read events targeting a deleted group chat' }
+    }
+    if (!isInternal) {
+      if (!room.members.includes(botId)) {
+        return { allowed: false, reason: 'Cannot read external events targeting a group chat you do not belong to' }
+      }
+    } else if (!rt?.isMain?.(botId) && !room.members.includes(botId)) {
       return { allowed: false, reason: 'Cannot read events targeting a group chat you do not belong to' }
     }
   }
+
+  // 2. User-only notify (`target === null`) and unscoped events:
+  //    - If tied to a watch, only that watch's creator Bot may read `target: null`.
+  //    - If an unscoped push/API event (`target == null` and no `watchId`), allow only
+  //      when at least one non-denied routing decision delivered it to this Bot (directly
+  //      or via a group chat it currently belongs to, or a watch it created).
+  if (event.target === null || event.target === undefined) {
+    if (event.watchId) {
+      if (!originatingWatch || originatingWatch.createdBy !== botId) {
+        return { allowed: false, reason: 'Cannot read user-only notify or another owner\'s watch event' }
+      }
+    } else if (!isInternal) {
+      const decisions = Array.isArray(event.decisions) ? event.decisions : []
+      const deliveredToBot = decisions.some((d) => {
+        if (!d || d.outcome === 'denied_source_scope') return false
+        if (d.target?.kind === 'bot' && d.target.botId === botId) return true
+        if (d.target?.kind === 'room') {
+          const room = rt?.roomOf?.(d.target.roomId)
+          return Boolean(room && room.members.includes(botId))
+        }
+        if (d.target === null && d.watchId) {
+          const w = rt?.events?.router?.getWatch?.(d.watchId)
+          return Boolean(w && w.createdBy === botId)
+        }
+        return false
+      })
+      if (!deliveredToBot) {
+        return { allowed: false, reason: 'Cannot read unscoped external event not delivered to this Bot' }
+      }
+    }
+  }
+
+  // 3. External events targeting a specific Bot are readable only by that target Bot.
+  if (!isInternal && event.target?.kind === 'bot' && event.target.botId !== botId) {
+    return { allowed: false, reason: 'Cannot read external events targeting another Bot' }
+  }
+
   return { allowed: true }
 }
 

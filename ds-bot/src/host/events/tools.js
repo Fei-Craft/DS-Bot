@@ -148,12 +148,16 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         delete safeEvent.deliveryPlan
         if (Array.isArray(safeEvent.decisions)) {
           safeEvent.decisions = safeEvent.decisions.filter((d) => {
-            if (d?.target?.kind === 'bot' && rt.botOf?.(d.target.botId)?.private === true && d.target.botId !== botId) {
+            if (d?.target?.kind === 'bot' && d.target.botId !== botId) {
               return false
+            }
+            if (d?.target === null) {
+              const w = d.watchId ? router.getWatch(d.watchId) : null
+              if (!w || w.createdBy !== botId) return false
             }
             if (d?.target?.kind === 'room') {
               const r = rt.roomOf?.(d.target.roomId)
-              if (!rt.isMain?.(botId) && (!r || !r.members.includes(botId))) return false
+              if (!r || (!rt.isMain?.(botId) && !r.members.includes(botId))) return false
             }
             return true
           })

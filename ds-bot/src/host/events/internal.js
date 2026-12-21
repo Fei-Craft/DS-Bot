@@ -401,16 +401,37 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
 
   // --- Baseline initialization (prevents historical floods) ---
 
+  // Read own-chat session ID directly from state rather than invoking `rt.chatOf`
+  // on every routine save so non-ownership saves never trigger usage owner-map probes.
+  const botOwnChatId = bot => (typeof bot?.sessionId === 'string' && bot.sessionId !== '' ? bot.sessionId : bot?.id)
+
   function seedBaselines() {
+    const liveBotIds = new Set()
     for (const bot of valuesOf(rt.state?.bots)) {
-      const chatId = rt.chatOf?.(bot.id)
-      if (chatId) knownChatSessions.set(bot.id, chatId)
+      liveBotIds.add(bot.id)
+      if (!knownChatSessions.has(bot.id)) {
+        const chatId = botOwnChatId(bot)
+        if (chatId) knownChatSessions.set(bot.id, chatId)
+      }
     }
+    for (const id of knownChatSessions.keys()) {
+      if (!liveBotIds.has(id)) knownChatSessions.delete(id)
+    }
+    const liveRoomIds = new Set()
     for (const room of valuesOf(rt.state?.rooms)) {
-      knownRoomGoals.set(room.id, goalFingerprint(room.goal))
+      liveRoomIds.add(room.id)
+      if (!knownRoomGoals.has(room.id)) {
+        knownRoomGoals.set(room.id, goalFingerprint(room.goal))
+      }
       if (!knownRoomTasks.has(room.id)) {
         knownRoomTasks.set(room.id, snapshotRoomTasks(room.tasks))
       }
+    }
+    for (const id of knownRoomGoals.keys()) {
+      if (!liveRoomIds.has(id)) knownRoomGoals.delete(id)
+    }
+    for (const id of knownRoomTasks.keys()) {
+      if (!liveRoomIds.has(id)) knownRoomTasks.delete(id)
     }
   }
 
@@ -796,7 +817,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     if (disposed || !writes()) return
     // 1. Detect `part_switch` on any Bot own-chat
     for (const bot of valuesOf(rt.state?.bots)) {
-      const current = rt.chatOf?.(bot.id)
+      const current = botOwnChatId(bot)
       if (!current) continue
       const prev = knownChatSessions.get(bot.id)
       knownChatSessions.set(bot.id, current)

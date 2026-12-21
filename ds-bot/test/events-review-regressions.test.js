@@ -2870,18 +2870,31 @@ test('R7-P1-5: watchVisibleTo and canBotReadEvent fail closed for deleted rooms,
   const privAfterWork = h.rt.events.router.listWatches({ isUser: false, callerBotId: 'priv1' })
   assert.equal(privAfterWork.some(w => w.id === privWorkW.id), true, 'private Bot itself can see its own private work watch')
 
-  // 3. External event targeting Bot b1, then b1 later becomes private:true -> b2 must be denied in canBotReadEvent!
+  // 3. External event targeting Bot b1 is always blocked for other Bots; internal event on b1 becomes blocked once b1 turns private.
   const extEvent = {
-    id: 'ev_later_priv',
+    id: 'ev_later_priv_ext',
     source: { kind: 'api', id: 'ext', name: 'Ext' },
     trust: 'external_untrusted',
     eventType: 'deploy.done',
     summary: 'External alert for b1',
     target: { kind: 'bot', botId: 'b1' },
   }
-  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', extEvent).allowed, true)
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', extEvent).allowed, false, 'other Bot cannot read external event targeting b1')
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b1', extEvent).allowed, true, 'target Bot can read its own external event')
+
+  const internalBotEvent = {
+    id: 'ev_later_priv_int',
+    source: { kind: 'session', id: 'b1', name: 'Chief' },
+    trust: 'internal',
+    sourceScope: { kind: 'bot', botId: 'b1' },
+    eventType: 'session.turn_done',
+    summary: 'Internal update from b1',
+    target: { kind: 'bot', botId: 'b1' },
+  }
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', internalBotEvent).allowed, true)
   h.rt.state.bots.b1.private = true
-  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', extEvent).allowed, false, 'later-private target Bot must block other Bots from reading event')
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', internalBotEvent).allowed, false, 'later-private target Bot must block other Bots from reading event')
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', extEvent).allowed, false, 'later-private target Bot still blocks other Bots from external event')
   assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b1', extEvent).allowed, true, 'target private Bot itself can still read its own event')
 })
 
@@ -3912,4 +3925,450 @@ test('R10-P2-1/P2-2: folder watch resolves target.id/name for private Bot direct
   await h.call('events-watch-poll', { id: mailWatchRes.value.watch.id })
   assert.equal(seenMailCalls.length, 1)
   assert.equal(seenMailCalls[0].unread, false, 'probeMail must pass unread: false when config.unreadOnly is false')
+})
+
+// =============================================================================
+// R11-P1-1: User attaching a secret to a Bot-created HTTP/GitHub Watch transfers
+// ownership to 'user' so runtime verification passes and the Bot cannot mutate it
+// =============================================================================
+test('R11-P1-1: User attaching a secret to a Bot-created HTTP/GitHub Watch transfers createdBy to user and passes runtime poll/resume', async (t) => {
+  const seenAuth = []
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    seenAuth.push({ path: req.url, auth: req.headers.authorization ?? null })
+    if (req.url === '/repos/acme/app/pulls?state=open&per_page=10') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify([]))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end('ok-body-v1')
+  })
+
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      lookup: async host => (host === 'api.github.com'
+        ? [{ address: '140.82.114.6', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }]),
+    },
+  })
+  await h.rt.load()
+
+  const vault = new Map([
+    ['HTTP_SECRET', { value: 'sk_http_user_only', scope: [] }],
+    ['GH_ENTERPRISE_TOKEN', { value: 'ghp_ent_user_only', scope: [] }],
+  ])
+  h.rt.canUseSecret = (name, botId) => {
+    const rec = vault.get(name)
+    if (!rec) return false
+    return !botId || rec.scope.includes(botId)
+  }
+  h.rt.secretValue = name => vault.get(name)?.value
+  h.rt.secretStoreStatus = () => ({ locked: false, unlocked: true })
+  h.rt.loadSecrets = async () => {}
+
+  // 1) Bot b1 creates an unauthenticated HTTP watch (createdBy: 'b1').
+  const botHttp = (await h.runTool('watch', {
+    kind: 'http',
+    name: 'Bot status check',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/status`, mode: 'change' },
+  }, 'b1')).watch
+  assert.equal(botHttp.createdBy, 'b1')
+
+  // User edits that watch to attach a user-only authSecret -> must transfer createdBy to 'user'!
+  const upgradedHttp = (await h.call('events-watch-save', {
+    watch: {
+      id: botHttp.id,
+      kind: 'http',
+      target: botHttp.target,
+      config: { ...botHttp.config, authSecret: 'HTTP_SECRET', authScheme: 'Bearer' },
+    },
+  })).value.watch
+  assert.equal(upgradedHttp.createdBy, 'user', 'attaching user secret must transfer watch ownership to user')
+  assert.equal(upgradedHttp.config.secretApprovedBy, 'user')
+
+  // Runtime poll MUST succeed (NOT authRevoked!) and send the secret header.
+  const httpPoll = await h.call('events-watch-poll', { id: upgradedHttp.id })
+  assert.equal(httpPoll.ok, true)
+  assert.equal(h.rt.events.router.getWatch(upgradedHttp.id).status, 'active')
+  assert.ok(seenAuth.some(r => r.path === '/status' && r.auth === 'Bearer sk_http_user_only'))
+
+  // Toggle off + re-enable + resume must also pass verifyWatchEnable!
+  assert.equal((await h.call('events-watch-toggle', { id: upgradedHttp.id, enabled: false })).ok, true)
+  assert.equal((await h.call('events-watch-toggle', { id: upgradedHttp.id, enabled: true })).ok, true)
+
+  // Original Bot b1 must NO LONGER be able to edit or delete a watch carrying user secrets!
+  await assert.rejects(
+    () => h.runTool('unwatch', { id: upgradedHttp.id }, 'b1'),
+    err => err?.code === 'bot/refused',
+    'Bot b1 must not delete a watch now carrying user secrets',
+  )
+
+  // 2) Same flow for Bot-created GitHub watch upgraded by user with user-only tokenSecret + custom apiBase.
+  const botGh = (await h.runTool('watch', {
+    kind: 'github',
+    name: 'Bot repo watch',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { repo: 'acme/app', events: ['pr_state'] },
+  }, 'b1')).watch
+  assert.equal(botGh.createdBy, 'b1')
+
+  const upgradedGh = (await h.call('events-watch-save', {
+    watch: {
+      id: botGh.id,
+      kind: 'github',
+      target: botGh.target,
+      config: { repo: 'acme/app', events: ['pr_state'], apiBase: baseUrl, tokenSecret: 'GH_ENTERPRISE_TOKEN' },
+    },
+  })).value.watch
+  assert.equal(upgradedGh.createdBy, 'user')
+
+  const ghPoll = await h.call('events-watch-poll', { id: upgradedGh.id })
+  assert.equal(ghPoll.ok, true)
+  assert.equal(h.rt.events.router.getWatch(upgradedGh.id).status, 'active')
+  assert.ok(seenAuth.some(r => r.path.startsWith('/repos/acme/app/pulls') && r.auth === 'Bearer ghp_ent_user_only'))
+})
+
+// =============================================================================
+// R11-P1-2: Periodic internal.reconcile() / seedBaselines() never clobbers
+// knownChatSessions or knownRoomGoals before onStateSaved() emits diffs
+// =============================================================================
+test('R11-P1-2: internal.reconcile() preserves knownChatSessions and knownRoomGoals so part_switch and goal_change are never dropped', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Track part switches',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { botId: 'b1', events: ['part_switch'], fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Track room goal changes',
+      kind: 'room',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { roomId: 'r1', events: ['goal_change'], ignoreSelf: false, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  // Baseline seeded during load/reconcile. Now mutate state in memory (as parts.js / groups.js
+  // do BEFORE rt.save() fires onStateSaved()), then trigger periodic reconcile() FIRST!
+  h.rt.state.bots.b1.sessionId = 'b1_part_2'
+  h.rt.state.rooms.r1.goal = { text: 'Ship PR #3705 cleanly', updatedAt: Date.now() }
+  h.rt.events.internal.reconcile()
+
+  // Now rt.save() completes and fires onStateSaved() -> BOTH events MUST still fire!
+  await h.rt.events.internal.onStateSaved()
+
+  const b2Texts = h.followups.filter(f => f.sessionId === 'b2').map(f => f.msg.content[0].text)
+  assert.ok(b2Texts.some(txt => /part_switch|switched to a new chat part/i.test(txt)), 'part_switch must not be swallowed by intervening reconcile()')
+  assert.ok(b2Texts.some(txt => /goal_change|Ship PR #3705 cleanly/i.test(txt)), 'goal_change must not be swallowed by intervening reconcile()')
+})
+
+// =============================================================================
+// R11-P1-3: canBotReadEvent and read_event enforce external event isolation
+// (mail.offFor, user-only notify, other-Bot target, unscoped API fan-out)
+// =============================================================================
+test('R11-P1-3: read_event enforces mail.offFor, user-only notify isolation, and per-Bot external watch isolation', async (t) => {
+  const mailRows = []
+  const h = createHost(t, {
+    eventsConfig: {
+      mailSearch: async () => mailRows,
+    },
+  })
+  await h.rt.load()
+
+  // 1) User-only mode:notify external watch (target: null) -> NO Bot can read via read_event!
+  const userNotifyW = (await h.call('events-watch-save', {
+    watch: {
+      name: 'User private inbox watch',
+      kind: 'mail',
+      mode: 'notify',
+      target: null,
+      config: { folder: 'INBOX' },
+    },
+  })).value.watch
+  await h.call('events-watch-poll', { id: userNotifyW.id }) // baseline
+  mailRows.push({ uid: 'u-r9-1', from: 'hr@example.com', subject: 'Board salary review', snippet: 'Confidential numbers' })
+  await h.call('events-watch-poll', { id: userNotifyW.id })
+  const notifyEv = h.rt.events.ledger.listEvents({ includeShared: true }).find(e => e.watchId === userNotifyW.id)
+  assert.ok(notifyEv, 'user notify mail event must be recorded in ledger')
+  await assert.rejects(() => h.runTool('read_event', { id: notifyEv.id }, 'b1'), err => err?.code === 'bot/refused')
+  await assert.rejects(() => h.runTool('read_event', { id: notifyEv.id }, 'b2'), err => err?.code === 'bot/refused')
+
+  // 2) Mail event targeting room r1 -> later add b2 to connectors.mail.offFor -> b2 is blocked while b1 can read!
+  const roomMailW = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Team mail watch',
+      kind: 'mail',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { folder: 'INBOX' },
+    },
+  })).value.watch
+  await h.call('events-watch-poll', { id: roomMailW.id }) // baseline includes u-r9-1
+  mailRows.push({ uid: 'u-r9-2', from: 'ops@example.com', subject: 'Team mail alert', snippet: 'Deploy green' })
+  await h.call('events-watch-poll', { id: roomMailW.id })
+  const roomMailEv = h.rt.events.ledger.listEvents({ includeShared: true }).find(e => e.watchId === roomMailW.id)
+  assert.ok(roomMailEv)
+
+  h.rt.state.connectors = { mail: { offFor: ['b2'] } }
+  await assert.rejects(
+    () => h.runTool('read_event', { id: roomMailEv.id }, 'b2'),
+    err => err?.code === 'bot/refused' && /mail/i.test(err.message),
+    'Bot in connectors.mail.offFor must not read mail events via read_event',
+  )
+  const b1RoomMail = await h.runTool('read_event', { id: roomMailEv.id }, 'b1')
+  assert.equal(b1RoomMail.event.id, roomMailEv.id)
+
+  // 3) External watch targeting Bot b1 -> b2 and b3 MUST be denied, b1 allowed.
+  const b1OnlyPush = (await h.call('events-watch-save', {
+    watch: {
+      name: 'b1 dedicated webhook',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'b1-only-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const directB1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'b1-only-src', name: 'SecretFeed' },
+    eventType: 'secret.alert',
+    summary: 'For b1 only',
+    dedupeKey: 'r9-p1-3-b1-direct',
+  }, { directTarget: { kind: 'bot', botId: 'b1' } })
+  assert.ok(b1OnlyPush.id)
+  await assert.rejects(() => h.runTool('read_event', { id: directB1.ledgerEventId }, 'b2'), err => err?.code === 'bot/refused')
+  await assert.rejects(() => h.runTool('read_event', { id: directB1.ledgerEventId }, 'b3'), err => err?.code === 'bot/refused')
+  const b1DirectRead = await h.runTool('read_event', { id: directB1.ledgerEventId }, 'b1')
+  assert.equal(b1DirectRead.event.id, directB1.ledgerEventId)
+
+  // 4) Unscoped external API event (target: null, no watchId) routed to b1 via push watch:
+  //    b1 (recipient) CAN read, b2 (non-recipient) CANNOT read!
+  const unscopedApi = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'b1-only-src', name: 'Webhook' },
+    eventType: 'webhook.ping',
+    summary: 'Routed only to b1',
+    dedupeKey: 'r9-p1-3-unscoped',
+  })
+  assert.equal((await h.runTool('read_event', { id: unscopedApi.ledgerEventId }, 'b1')).event.id, unscopedApi.ledgerEventId)
+  await assert.rejects(() => h.runTool('read_event', { id: unscopedApi.ledgerEventId }, 'b2'), err => err?.code === 'bot/refused')
+})
+
+// =============================================================================
+// R11-P1-4: Context queue capacity fails closed (no silent eviction): preserves
+// queued items, pauses Watch, writes DLQ + alert, and replays cleanly after drain
+// =============================================================================
+test('R11-P1-4: enqueueContext fails closed at capacity without silent eviction, writes DLQ + pauses Watch, and replays cleanly after drain', async (t) => {
+  const h = createHost(t, {
+    eventsConfig: {
+      maxContextQueuePerTarget: 3,
+      maxContextQueueTotal: 4,
+    },
+  })
+  await h.rt.load()
+
+  const wB1 = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Bounded context b1',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ctx-cap-b1' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })).value.watch
+  const wB2 = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Bounded context b2',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ctx-cap-b2' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })).value.watch
+
+  // Fill b1's per-target cap (3 items).
+  for (let i = 1; i <= 3; i += 1) {
+    const res = await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'ctx-cap-b1' },
+      eventType: 'note',
+      summary: `Queued item #${i}`,
+      dedupeKey: `r9-ctx-b1-${i}`,
+    })
+    assert.equal(res.decisions[0].outcome, 'context_queued')
+  }
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 3)
+
+  // 4th item hits per-target cap -> MUST NOT evict item #1! Must pause Watch, record DLQ + alert!
+  const overflowRes = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-cap-b1' },
+    eventType: 'note',
+    summary: 'Overflow item #4',
+    dedupeKey: 'r9-ctx-b1-4',
+  })
+  assert.equal(overflowRes.decisions[0].outcome, 'paused_context_queue_full')
+
+  const pendingAfterOverflow = h.rt.events.router.listPendingContext('bot:b1')
+  assert.equal(pendingAfterOverflow.length, 3, 'oldest queued items must NEVER be silently evicted')
+  assert.ok(pendingAfterOverflow[0].text.includes('Queued item #1'), 'item #1 must remain intact in queue')
+
+  const pausedW1 = h.rt.events.router.getWatch(wB1.id)
+  assert.equal(pausedW1.status, 'paused')
+  assert.equal(pausedW1.pauseReason, 'context_queue_full')
+  assert.equal(pausedW1.enabled, false)
+  assert.ok(h.rt.events.pauseAlerts.some(a => a.ref === wB1.id), 'context queue overflow must surface a user-visible pause alert')
+
+  const dlq = h.rt.events.router.listDeadLetters()
+  const overflowDlq = dlq.find(d => d.eventId === overflowRes.ledgerEventId)
+  assert.ok(overflowDlq, 'overflowed event must be durably written to dead-letters.json')
+  assert.equal(overflowDlq.pauseReason, 'context_queue_full')
+
+  // Global cap test: b2 accepts 1 item (total=4), 2nd item for b2 hits global cap (4) and fails closed too!
+  const b2First = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-cap-b2' },
+    eventType: 'note',
+    summary: 'b2 item #1',
+    dedupeKey: 'r9-ctx-b2-1',
+  })
+  assert.equal(b2First.decisions[0].outcome, 'context_queued')
+  const b2Overflow = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-cap-b2' },
+    eventType: 'note',
+    summary: 'b2 global overflow #2',
+    dedupeKey: 'r9-ctx-b2-2',
+  })
+  assert.equal(b2Overflow.decisions[0].outcome, 'paused_context_queue_full')
+  assert.equal(h.rt.events.router.getWatch(wB2.id).pauseReason, 'context_queue_full')
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 3, 'global cap overflow must not evict b1 items either')
+
+  // Replaying overflowDlq while b1's queue is STILL full keeps it in DLQ without adding duplicates.
+  const dlqLenBefore = h.rt.events.router.listDeadLetters().length
+  const fullReplay = await h.rt.events.router.replayDeadLetter(overflowDlq.id)
+  assert.equal(fullReplay.outcome, 'paused_context_queue_full')
+  assert.equal(h.rt.events.router.listDeadLetters().length, dlqLenBefore)
+
+  // Now Bot b1 runs a turn and commits all 3 original items -> queue drains!
+  const step1 = await h.runPreStep('b1', [])
+  const injected1 = step1.messages.filter(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.equal(injected1.length, 3)
+  assert.ok(injected1[0].content[0].text.includes('Queued item #1'))
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    for (const msg of injected1) {
+      fn({ id: 'b1' }, { type: 'user/message', data: { source: msg.source } })
+    }
+  }
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length, 0)
+
+  // Replaying overflowDlq now succeeds and queues item #4 cleanly -> b1 receives item #4 on next turn!
+  const okReplay = await h.rt.events.router.replayDeadLetter(overflowDlq.id)
+  assert.equal(okReplay.outcome, 'context_queued')
+  assert.equal(h.rt.events.router.listDeadLetters().some(d => d.id === overflowDlq.id), false)
+
+  const step2 = await h.runPreStep('b1', [])
+  const injected2 = step2.messages.filter(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.equal(injected2.length, 1)
+  assert.ok(injected2[0].content[0].text.includes('Overflow item #4'))
+})
+
+// =============================================================================
+// R11-P2-1: drainDeferred and flushCoalesced re-queue deferred_status_unknown
+// deliveries and automatically retry on the live host without restart
+// =============================================================================
+test('R11-P2-1: drainDeferred and flushCoalesced re-queue deferred_status_unknown and auto-retry live once status resolves', async (t) => {
+  const h = createHost(t, {
+    eventsConfig: {
+      quietDrainMs: 25,
+      statusRetryMs: 25,
+    },
+  })
+  await h.rt.load()
+
+  let statusMode = 'claimed'
+  h.rt.queryDeliveryStatus = async () => {
+    if (statusMode === 'error') throw new Error('transient disk I/O error')
+    if (statusMode === 'claimed') return { status: 'claimed', consumed: false, toolCalls: 0, interruptedTools: [] }
+    return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
+  }
+
+  // 1) Coalesced watch: flush hits `deferred_status_unknown` (claimed) -> must re-arm retry timer
+  //    and deliver automatically once status settles to `not_found` (without host restart!).
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesce retry watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r9-coal' }, fastPath: { coalesceMs: 20, maxPerHour: 50 } },
+    },
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r9-coal' },
+    eventType: 'ping',
+    entityKey: 'ent-1',
+    summary: 'Coalesced retry event',
+    dedupeKey: 'r9-coal-1',
+  })
+  // Wait past initial 20ms coalesce timer so first flush attempts deliverNow and hits `claimed`.
+  await delay(60)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0, 'must defer delivery while target status is claimed')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'unresolved coalesced entry must stay re-queued for live retry')
+
+  // Clear transient status block -> live backoff timer must flush and deliver automatically!
+  statusMode = 'not_found'
+  const coalDelivered = await (async () => {
+    const deadline = Date.now() + 2_000
+    while (Date.now() < deadline) {
+      if (h.followups.filter(f => f.sessionId === 'b1').length === 1 && h.rt.events.router.bufferStats().coalesceSize === 0) return true
+      await delay(20)
+    }
+    return false
+  })()
+  assert.equal(coalDelivered, true, 'live backoff retry timer must deliver previously deferred_status_unknown coalesced entry')
+
+  // 2) Deferred quiet-hours watch: live quietTimer runs drainDeferred(Date.now()), hits
+  //    `deferred_status_unknown` (error), re-queues into deferredQueue, and KEEPS quietTimer
+  //    active so it automatically retries and delivers once status clears (no manual drain or restart!).
+  statusMode = 'error'
+  const nowUtc = new Date()
+  const quietHour = (nowUtc.getUTCHours() + 2) % 24
+  const quietStart = `${String(quietHour).padStart(2, '0')}:00`
+  const quietEnd = `${String((quietHour + 1) % 24).padStart(2, '0')}:00`
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Deferred quiet retry watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: {
+        match: { sourceId: 'r9-quiet' },
+        fastPath: { coalesceMs: 0, quietHours: { start: quietStart, end: quietEnd, tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })
+  // Enqueue with a timestamp inside [quietStart, quietEnd] while wall-clock `Date.now()` is outside it.
+  const insideQuietMs = Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth(), nowUtc.getUTCDate(), quietHour, 30, 0)
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r9-quiet' },
+    eventType: 'ping',
+    summary: 'Deferred retry event',
+    dedupeKey: 'r9-quiet-1',
+  }, { nowMs: insideQuietMs })
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1)
+
+  // Wait for live quietTimer (25ms) to fire at least once while statusMode === 'error'.
+  await delay(80)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 0, 'must not deliver while queryDeliveryStatus throws')
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1, 'unresolved deferred entry must remain re-queued with active quietTimer')
+
+  // Clear transient error -> live quietTimer must automatically retry and deliver WITHOUT calling drainDeferred manually!
+  statusMode = 'not_found'
+  const quietDelivered = await (async () => {
+    const deadline = Date.now() + 2_000
+    while (Date.now() < deadline) {
+      if (h.followups.filter(f => f.sessionId === 'b2').length === 1 && h.rt.events.router.bufferStats().deferredItems === 0) return true
+      await delay(20)
+    }
+    return false
+  })()
+  assert.equal(quietDelivered, true, 'live quietTimer must stay active and auto-deliver previously deferred_status_unknown entry')
 })

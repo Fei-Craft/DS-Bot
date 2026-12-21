@@ -537,7 +537,9 @@ export function install(rt) {
       const sourceKind = String(ev.source?.kind ?? watchObj?.kind ?? 'external')
       const trust = normalizeTrust(ev.trust, sourceKind)
       const privateBotId = privateBotIdForTarget(target, watchObj?.createdBy, ev.sourceScope, watchObj?.config?.botId)
-      const outcome = pauseReason === 'causal_loop' ? 'blocked_causal_loop' : 'paused_rate_limit'
+      const outcome = pauseReason === 'causal_loop'
+        ? 'blocked_causal_loop'
+        : (pauseReason === 'context_queue_full' ? 'paused_context_queue_full' : 'paused_rate_limit')
       return await eventLedger.withDedupeGuard(ev.dedupeKey, { privateBotId, nowMs }, async () => {
         const record = await eventLedger.recordEvent({
           ...ev,
