@@ -68,7 +68,7 @@ export function McpToolWait({ block, sessionId, botId = null, turn = undefined, 
   const [wasHeld, setWasHeld] = useState(held)
   // State updates from useEffect land after the first render in which approval
   // clears. Treat that frame as still held so it cannot flash a stale warning.
-  const effectiveHeld = held || (wasHeld && !held)
+  const effectiveHeld = held || wasHeld
   useEffect(() => {
     if (held === wasHeld) return
     setWasHeld(held)
@@ -82,7 +82,7 @@ export function McpToolWait({ block, sessionId, botId = null, turn = undefined, 
   const start = pending && !effectiveHeld ? Math.max(block.time, resumedAt, resumedAtFor(approvalKey)) : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
-    if (start === null || effectiveHeld) return undefined
+    if (start === null) return undefined
     // Nothing shows before the threshold, so the per-second refresh starts there.
     let tick
     const timer = setTimeout(() => {
@@ -93,9 +93,8 @@ export function McpToolWait({ block, sessionId, botId = null, turn = undefined, 
       clearTimeout(timer)
       clearInterval(tick)
     }
-  }, [start, effectiveHeld])
-  const elapsed = start === null || effectiveHeld ? 0 : now - start
-  if (effectiveHeld) return null
+  }, [start])
+  const elapsed = start === null ? 0 : now - start
   if (!interrupted && elapsed < MCP_WAIT_MS) return null
   return h('div', { className: 'bt-event' },
     h('span', null, interrupted ? name : `${name} · ${elapsedLabel(elapsed)}`),

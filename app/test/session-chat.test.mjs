@@ -2355,11 +2355,16 @@ test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces int
     exchangeTurns: {},
   }
 
+  // A turn can end before the matching approval leaves the work snapshot.
+  const approval = { id: 'a1', sessionId: 'b1', callId: 'mcp-write', tool: 'mcp__github__issue_write' }
+  const useWork = select => select({ approvals: [approval] })
+
   // Bot DM mode (classic: false): no raw tool cards, no compaction pill, no run_code wrapper,
   // flat SpeakerHead still lands on the assistant reply (not stolen by hidden tools), and ask_user renders via ToolCell.
   const botInst = mount(SessionTranscript, {
     log,
     sessionId: 'b1',
+    useWork,
     bot,
     roster,
     actions: {},
@@ -2386,6 +2391,7 @@ test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces int
   const classicInst = mount(SessionTranscript, {
     log,
     sessionId: 'b1',
+    useWork,
     bot: undefined,
     roster,
     actions: {},
@@ -2399,6 +2405,7 @@ test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces int
     assert.match(rendered, /mcp__github__search_issues/)
     assert.match(rendered, /prepare_ds_bot_issue/)
     assert.match(rendered, /run_code/)
+    assert.match(rendered, /The outcome is unknown/)
   } finally {
     classicInst.unmount()
   }

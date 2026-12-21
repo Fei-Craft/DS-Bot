@@ -279,7 +279,8 @@ test('a pending MCP call warns after two minutes and an interruption leaves its 
 test('a pending MCP call is not timed while its approval waits, and the clock restarts when the approval clears (#2407)', () => {
   const h = createHarness()
   const { McpToolWait } = h.exports
-  let now = 1000
+  const releasedAt = 1000 + 5 * 60_000
+  let now = releasedAt
   h.sandbox.Date = { now: () => now }
   const timers = new Set()
   h.sandbox.setTimeout = (fn) => { timers.add(fn); return fn }
@@ -295,29 +296,24 @@ test('a pending MCP call is not timed while its approval waits, and the clock re
   const wait = h.mount(McpToolWait, props)
   const draw = () => h.textOf(wait.render(props))
   try {
-    draw()
-    now += 300_000
-    fire()
     assert.doesNotMatch(draw(), /Check the external service/, 'five minutes at the approval gate is not a stalled service')
+    assert.equal(timers.size, 0)
     approvals = []
-    draw() // React re-renders at once after the render-phase setState; the stub needs a second pass
+    assert.doesNotMatch(draw(), /Check the external service/, 'the release frame must not flash the pre-approval wait')
     assert.doesNotMatch(draw(), /Check the external service/, 'answering the approval restarts the clock')
-
-    // Virtualizing the row after approval must retain the post-approval start time.
-    wait.unmount()
-    now += 20 * 60_000
-    const remounted = h.mount(McpToolWait, props)
-    try {
-      assert.doesNotMatch(h.textOf(remounted.render(props)), /Check the external service/,
-        'remounting must not restore the time spent waiting for approval')
-      now += 120_000
-      fire()
-      const remountedStalled = h.textOf(remounted.render(props))
-      assert.match(remountedStalled, /Check the external service/)
-      assert.match(remountedStalled, /2m 0s/, 'remount keeps only post-approval elapsed time')
-    } finally { remounted.unmount() }
-
+    now += 120_000
+    fire()
+    assert.match(draw(), / · 2m 0s/)
   } finally { wait.unmount() }
+
+  // Virtualizing the row well after approval must retain the original release time.
+  now = releasedAt + 20 * 60_000
+  const remounted = h.mount(McpToolWait, props)
+  try {
+    const stalled = h.textOf(remounted.render())
+    assert.match(stalled, /Check the external service/)
+    assert.match(stalled, / · 20m 0s/, 'remount counts only the time since approval')
+  } finally { remounted.unmount() }
 
   // An approval for another tool or session does not hold this call.
   for (const other of [{ ...approval, tool: 'bash' }, { ...approval, sessionId: 's2' }]) {
