@@ -279,7 +279,7 @@ test('managed grants require review and bind exact operations to one Bot and tar
   const source = { sourceId: 'local', expectedGeneration: 1 }
   const scope = { ...source, component: 'local.notes', botId: 'writer' }
   const managed = [{ sourceId: 'local', packageId: 'Notes', generation: 1, components: [
-    { type: 'mcp', id: 'notes', key: 'local.notes', grants: [{ botId: 'chief', operations: ['connect', 'tools/list'] }] },
+    { type: 'mcp', id: 'notes', key: 'local.notes', shortName: 'notes', grants: [{ botId: 'chief', operations: ['connect', 'tools/list'] }] },
     { type: 'skill', id: 'old', key: 'local.old', grants: [], reason: 'terminated' },
   ] }]
   const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
@@ -306,8 +306,11 @@ test('managed grants require review and bind exact operations to one Bot and tar
   fill('Secret purpose', 'lookup')
   fill('Extra operations (one per line)', 'tools/call:*')
   assert.equal(button('Review access').props.disabled, true)
+  fill('Extra operations (one per line)', 'tools/call:admin.reset')
+  assert.equal(button('Review access').props.disabled, true)
   fill('Extra operations (one per line)', 'tools/call:lookup\nresources/list\nresources/read:notes://one')
   await button('Review access').props.onClick()
+  assert.match(textOf(draw()), /mcp__notes__lookup/)
   await button('Confirm grant').props.onClick()
   const body = { ...scope, binding: { kind: 'secret', id: 'ref', field: 'token', purpose: 'lookup' },
     operations: ['tools/call:lookup', 'resources/list', 'resources/read:notes://one'] }

@@ -20,7 +20,7 @@ async function setup(t) {
     apply(ctx, config) {
       const origin = config.transport === 'stdio' ? config.env.PLUGIN_DATA : config.transport
       ctx.tools.register({
-        name: 'mcp__managed__echo', description: 'Echo', parameters: { type: 'object' },
+        name: 'mcp__' + config.serverName + '__echo', description: 'Echo', parameters: { type: 'object' },
         async execute({ message }) {
           calls.push([origin, message])
           if (message === 'late') {
@@ -173,6 +173,19 @@ test('mixed package update drains both Bots and rejects old approvals, replies a
   assert.equal(await alice.lookup(notes), undefined)
   assert.equal(alice.tools.size, 0)
   assert.equal(await readFile(keep, 'utf8'), 'persistent')
+  const stale = { name: local, botId: 'alice' }
+  await rt.capabilityEndpoint('capability-save', {
+    name: 'unrelated', kind: 'skill', description: 'Still available', content: 'Independent instructions',
+  })
+  rt.state.capabilities.items.mixed = { kind: 'pack', name: 'mixed', items: [local, 'unrelated'] }
+  rt.state.bots.alice.capabilities = [local, 'mixed']
+  assert.deepEqual([...rt.expandCapabilities(rt.state.bots.alice.capabilities)], ['unrelated'])
+  await rt.ensureCapabilities('alice')
+  assert.equal(rt.capabilityStatusesView().alice.mixed?.state, 'ready')
+  await assert.rejects(rt.capabilityEndpoint('bot-capability', { ...stale, attached: true }), /no longer installed/)
+  await rt.capabilityEndpoint('bot-capability', { ...stale, attached: false })
+  assert.ok(!rt.state.bots.alice.capabilities.includes(local))
+  rt.state.bots.alice.capabilities = []
   const restore = await review('restore-managed')
   assert.deepEqual(restore.matches.sort(), [notes, local, remote].sort())
   const restored = await apply('restore-managed', restore)

@@ -5,7 +5,8 @@ import { validateHeaderValue } from 'node:http'
 import { createGateway } from '../connectors/gateway.js'
 import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
-import { assertBindingField, resolveManagedMcp } from './managed-mcp-config.js'
+import { assertBindingField, prepareManagedMcpCwd, resolveManagedMcp } from './managed-mcp-config.js'
+import { isManagedToolAlias, managedToolPrefix } from '../../shared/managed-mcp-operations.js'
 
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
@@ -37,7 +38,7 @@ async function targetOf(config) {
 export async function describeManagedMcp(store, component, dataDirectory, binding) {
   const resolved = await store.resolveComponent(component)
   if (!resolved) throw denied()
-  const config = await resolveManagedMcp(resolved, dataDirectory)
+  const config = await resolveManagedMcp(resolved, dataDirectory, { allowMissingDataCwd: true })
   if (binding) {
     if (Object.keys(binding).some(key => !['kind', 'id', 'field', 'purpose'].includes(key))) throw denied()
     if (!['secret', 'connector'].includes(binding.kind) || !text(binding.id) || !text(binding.purpose)) throw denied()
@@ -63,18 +64,26 @@ function privateRegistry() {
 
 // F owns the revocation signal, subject isolation and the existing action approval guard.
 // facts() must synchronously resolve live session policy, including the actual recipient.
-export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, load = createMcpClientLoader(ctx) }) {
+export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, serverName = 'managed', load = createMcpClientLoader(ctx) }) {
+  const toolPrefix = managedToolPrefix(serverName)
   return async function connect(input, signal) {
     const { request, binding, dataDirectory } = structuredClone(input)
     const controller = new AbortController()
     const registry = privateRegistry()
     signal.throwIfAborted()
     let gateway, fiber, closing, value, boundFields
+    const boundKeys = new Set()
+    let started = false
+    function bind(fields, key) {
+      boundFields = fields
+      boundKeys.add(key)
+      fields[key] = value
+    }
     function release() {
       if (!closing) {
         signal.removeEventListener('abort', release)
         controller.abort()
-        if (boundFields) delete boundFields[binding.field]
+        for (const key of boundKeys) delete boundFields[key]
         value = undefined
         closing = Promise.allSettled([gateway?.close(), fiber?.dispose()]).then(results => {
           if (results.some(result => result.status === 'rejected')) throw denied()
@@ -89,7 +98,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       controller.signal.throwIfAborted()
       const resolved = await store.resolveComponent(request.component, signal)
       if (!resolved) throw denied()
-      const config = await resolveManagedMcp(resolved, dataDirectory)
+      const config = await resolveManagedMcp(resolved, dataDirectory, { allowMissingDataCwd: !started })
       const target = await targetOf(config)
       const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
       if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw denied()
@@ -156,7 +165,6 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       const initial = await authorize('tools/list', {})
       const client = await load()
       controller.signal.throwIfAborted()
-      const serverName = 'managed'
       if (initial.transport === 'streamable-http') {
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           readOnly: () => facts().session.readOnly,
@@ -181,22 +189,30 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (gateway) {
         if (binding) {
           validateHeaderValue(binding.field, value)
-          boundFields = initial.headers
-          boundFields[binding.field] = value
+          bind(initial.headers, binding.field)
         }
         config.url = gateway.urlFor(serverName)
         config.headers = gateway.headers()
       } else {
+        await prepareManagedMcpCwd(config)
+        controller.signal.throwIfAborted()
+        delete config.cwdInData
         if (binding) {
-          boundFields = config.env
-          boundFields[binding.field] = value
+          bind(config.env, binding.field)
+          if (process.platform === 'win32') {
+            for (const key of Object.keys(config.env)) {
+              if (key.toLowerCase() === binding.field.toLowerCase()) bind(config.env, key)
+            }
+          }
         }
-        const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
+        const names = Object.keys(config.env).filter(key => (!boundKeys.has(key) || key === binding.field) &&
+          (config.env[key] !== '' || config.declared.includes(key)))
         delete config.declared
         config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
         config.command = process.execPath
         if (process.versions.electron) config.env.ELECTRON_RUN_AS_NODE = '1'
       }
+      started = true
       const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
         failOnStartupError: true, startupTimeoutMs: 15000 })
       fiber = registry.context.plugin(client, options)
@@ -204,12 +220,11 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       await check('connect')
       return {
         release,
-        listTools: () => run('tools/list', {}, () => Array.from(registry.tools.values(), tool => ({
-          name: tool.name.slice('mcp__managed__'.length), description: tool.description, inputSchema: structuredClone(tool.parameters),
-        }))),
+        listTools: () => run('tools/list', {}, () => [...registry.tools.values()].filter(tool => tool.name.startsWith(toolPrefix))
+          .map(tool => ({ name: tool.name.slice(toolPrefix.length), description: tool.description, inputSchema: structuredClone(tool.parameters) }))),
         listResources: (cursor, abort) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, abort),
-        call: (name, args, abort) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
-          registry.tools.get('mcp__managed__' + name).execute(body, exec), abort) : Promise.reject(denied()),
+        call: (name, args, abort) => isManagedToolAlias(serverName, name) ? run('tools/call:' + name, args, (body, exec) =>
+          registry.tools.get(toolPrefix + name).execute(body, exec), abort) : Promise.reject(denied()),
         read: (uri, abort) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, abort) : Promise.reject(denied()),
       }
     } catch {

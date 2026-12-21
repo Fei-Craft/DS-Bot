@@ -74052,7 +74052,12 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
         "label",
         { key: item.name, className: "bt-set-row bt-bs-row" },
         (0, import_react50.createElement)("span", { className: "bt-set-copy" }, (0, import_react50.createElement)("span", { className: "bt-bs-label" }, item.name)),
-        (0, import_react50.createElement)("input", { type: "checkbox", checked: draft.items.includes(item.name), onChange: (event) => set("items", event.target.checked ? [...draft.items, item.name] : draft.items.filter((name) => name !== item.name)) })
+        (0, import_react50.createElement)("input", {
+          type: "checkbox",
+          checked: draft.items.includes(item.name),
+          disabled: item.managed?.removed && !draft.items.includes(item.name),
+          onChange: (event) => set("items", event.target.checked ? [...draft.items, item.name] : draft.items.filter((name) => name !== item.name))
+        })
       ))
     ) : null,
     error ? (0, import_react50.createElement)("div", { className: "bt-set-row" }, (0, import_react50.createElement)("span", { className: "bt-danger bt-set-hint", role: "alert" }, error)) : null,
@@ -74205,6 +74210,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
       const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
+      if (item.managed?.removed && saved === "off" && sources.length === 0) return null;
       const options = [["catalog", "In catalog"], ["off", "Off"]];
       if (!catalogOnly) options.unshift(["always", "Always on"]);
       return (0, import_react50.createElement)(
@@ -74227,7 +74233,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
           key: value,
           type: "button",
           "aria-pressed": mode === value,
-          disabled,
+          disabled: disabled || item.managed?.removed && value !== "off",
           onClick: () => choose(item.name, saved, value)
         }, t(label))))
       );
@@ -97103,6 +97109,17 @@ function DelayedLoading({ children }) {
   return ready ? children : null;
 }
 
+// src/shared/managed-mcp-operations.js
+var managedToolPrefix = (name) => "mcp__" + name + "__";
+function isManagedToolAlias(name, alias) {
+  return typeof alias === "string" && /^[A-Za-z0-9_-]+$/u.test(alias) && managedToolPrefix(name).length + alias.length <= 64;
+}
+function isManagedMcpOperation(name, operation) {
+  if (typeof operation !== "string") return false;
+  if (operation.startsWith("tools/call:")) return isManagedToolAlias(name, operation.slice(11));
+  return /^(?:resources\/list|resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+)$/u.test(operation);
+}
+
 // src/client/plugins-page.js
 var import_react94 = require("react");
 init_i18n();
@@ -97794,7 +97811,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
   const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim();
   const binding = id || name || purpose ? { kind: "secret", id, field: name, purpose } : null;
   const operations = (draft.operations ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some((op) => op.includes("*") || !/^(tools\/call:[^\s]+|resources\/list|resources\/read:[^\s]+)$/.test(op));
+  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some((op) => !isManagedMcpOperation(component.shortName, op));
   const describe = async () => {
     const body = { ...scope, ...binding && { binding }, ...operations.length && { operations } };
     setError("");
@@ -97820,7 +97837,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
       field("id", t("Secret reference ID (optional)")),
       field("field", t("Secret field")),
       field("purpose", t("Secret purpose")),
-      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:name\nresources/list\nresources/read:uri" })
+      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:alias\nresources/list\nresources/read:file:///example" })
     ] }),
     error && (0, import_react94.createElement)(StatusAlert, { error }),
     review?.body && (0, import_react94.createElement)(
@@ -97832,7 +97849,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
         null,
         mcp ? t("Allow connection and tool discovery") : t("Skill"),
         " · ",
-        (mcp ? ["connect", "tools/list", ...operations] : ["skill.read"]).join(", ")
+        (mcp ? ["connect", "tools/list", ...operations.map((op) => op.startsWith("tools/call:") ? managedToolPrefix(component.shortName) + op.slice(11) : op)] : ["skill.read"]).join(", ")
       )
     ),
     (0, import_react94.createElement)(DeepViewActions, { actions: [

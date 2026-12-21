@@ -20,6 +20,7 @@ import { Segmented } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { isReservedCuaPlugin, isUnsupportedPlatform, pluginText as localizedField, shownPlugins } from './plugin-text.js'
 import { DelayedLoading } from './delayed-loading.js'
+import { isManagedMcpOperation, managedToolPrefix } from '../shared/managed-mcp-operations.js'
 
 const DISCOVER_PAGE_SIZE = 24
 
@@ -685,8 +686,8 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
   const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim()
   const binding = id || name || purpose ? { kind: 'secret', id, field: name, purpose } : null
   const operations = (draft.operations ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some(op =>
-    op.includes('*') || !/^(tools\/call:[^\s]+|resources\/list|resources\/read:[^\s]+)$/.test(op))
+  const invalid = Boolean(binding && !(id && name && purpose)) ||
+    operations.some(op => !isManagedMcpOperation(component.shortName, op))
   const describe = async () => {
     const body = { ...scope, ...(binding && { binding }), ...(operations.length && { operations }) }
     setError('')
@@ -704,13 +705,14 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
     h('strong', null, bot.name, ' · ', bot.id),
     mcp && !review && h(DeepViewFields, { dense: true, busy, fields: [
       field('id', t('Secret reference ID (optional)')), field('field', t('Secret field')), field('purpose', t('Secret purpose')),
-      field('operations', t('Extra operations (one per line)'), { kind: 'textarea', placeholder: 'tools/call:name\nresources/list\nresources/read:uri' }),
+      field('operations', t('Extra operations (one per line)'), { kind: 'textarea', placeholder: 'tools/call:alias\nresources/list\nresources/read:file:///example' }),
     ] }),
     error && h(StatusAlert, { error }),
     review?.body && h('div', null,
       h('div', null, review.body.target, ' · ', review.purpose),
       h('div', null, mcp ? t('Allow connection and tool discovery') : t('Skill'), ' · ',
-        (mcp ? ['connect', 'tools/list', ...operations] : ['skill.read']).join(', '))),
+        (mcp ? ['connect', 'tools/list', ...operations.map(op => op.startsWith('tools/call:')
+          ? managedToolPrefix(component.shortName) + op.slice(11) : op)] : ['skill.read']).join(', '))),
     h(DeepViewActions, { actions: [
       { label: t('Cancel'), disabled: busy || review?.pending, onClick: close },
       review?.body ? { label: t('Confirm grant'), variant: 'primary', disabled: busy || !review.body.target,

@@ -18,17 +18,18 @@ async function setup(t, hooks = {}) {
   const host = new Context()
   const calls = [], closed = []
   const client = {
-    name: 'fixture-mcp', Config: Object.assign(config => config, { '~standard': { validate: value => ({ value }) } }), inject: ['tools'],
+    name: 'fixture-mcp', Config: Object.assign(config => config, { '~standard': { validate: value => ({ value }) } }), inject: ['tools', 'mcpResources'],
     apply(ctx, config) {
       const data = config.env.PLUGIN_DATA
       ctx.tools.register({
-        name: 'mcp__managed__echo', description: 'Echo', parameters: { type: 'object' },
+        name: 'mcp__' + config.serverName + '__echo', description: 'Echo', parameters: { type: 'object' },
         async execute(args, exec) {
           calls.push([data, args])
           await hooks.execute?.(args, exec)
           return { content: [{ type: 'text', text: args.message }] }
         },
       })
+      hooks.start?.(ctx, config)
       ctx.effect(() => async () => {
         await new Promise(resolve => setImmediate(resolve))
         closed.push(data)
@@ -64,8 +65,8 @@ async function setup(t, hooks = {}) {
       operation: 'skill.read', target: skill.key, purpose: 'skill.read' })
     const data = dataDirectory(record, id)
     await mkdir(data, { recursive: true })
-    const summary = await describeManagedMcp(store, server.key, data)
-    for (const operation of ['connect', 'tools/list', 'tools/call:echo']) {
+    const summary = await describeManagedMcp(store, server.key, data, hooks.binding?.(id))
+    for (const operation of ['connect', 'tools/list', 'tools/call:echo', ...hooks.operations ?? []]) {
       grants.push({ ...summary, subject, generation, operation })
     }
   }
@@ -113,6 +114,7 @@ async function setup(t, hooks = {}) {
     roomOf: id => rooms[id], chatOf: id => id, groupSessionsOf: () => [], resolveAgent: async id => agents[id],
     readOnly: () => undefined, async load() {}, async loadSecrets() {}, warn: (...args) => t.diagnostic(args.join(' ')),
     requestActionApproval: async () => 'allowed-once',
+    ...hooks.runtime,
   }
   install(rt)
   return { rt, ...agents, bots, calls, closed, revoke, data: id => dataDirectory(record, id),
@@ -140,6 +142,54 @@ test('use_pack scopes managed skills and deduplicates inherited MCP tools across
   assert.deepEqual(closed.sort(), [data('alice'), data('bob')].sort())
   assert.equal(await alice.lookup(), undefined)
   assert.equal(alice.tools.size + bob.tools.size, 0)
+})
+
+test('resource wrappers ignore ungranted same-name tools but keep an authorized tool', async t => {
+  const { rt, alice, demo } = await setup(t, {
+    operations: ['resources/list', 'resources/read:file:///ok', 'tools/call:read_resource'],
+    start(ctx, config) {
+      for (const name of ['list_resources', 'read_resource']) {
+        ctx.tools.register({ name: 'mcp__' + config.serverName + '__' + name, description: 'server tool',
+          parameters: {}, execute: async () => 'server ' + name })
+      }
+      ctx.mcpResources.register(config.serverName, { request: async query => query.method })
+    },
+  })
+  await rt.usePack('alice', demo)
+  const prefix = 'mcp__' + demo + '__'
+  assert.equal(await alice.tools.get(prefix + 'list_resources').execute({}, { agent: alice }), 'resources/list')
+  assert.equal(await alice.tools.get(prefix + 'read_resource').execute({ uri: 'file:///ok' }, { agent: alice }), 'server read_resource')
+})
+
+test('managed credentials remount only the Bot using the changed binding', async t => {
+  const secrets = new Map([['ALICE_KEY', 'fixture-1'], ['BOB_KEY', 'fixture-2'], ['UNUSED', 'fixture-3']])
+  let changed
+  const { rt, alice, bob, demo, echo, closed, data } = await setup(t, {
+    binding: id => ({ kind: 'secret', id: id.toUpperCase() + '_KEY', field: 'MY_TOKEN', purpose: 'fixture' }),
+    runtime: {
+      canUseSecret: (name, botId) => name === botId.toUpperCase() + '_KEY',
+      secretValue: name => secrets.get(name),
+      onSecretsChanged: listener => { changed = listener },
+    },
+  })
+  await rt.usePack('alice', demo)
+  await rt.usePack('bob', demo)
+  const first = alice.tools.get(echo)
+  const other = bob.tools.get(echo)
+  assert.ok(first && other)
+  secrets.set('UNUSED', 'fixture-4')
+  changed()
+  await rt.ensureCapabilities('alice')
+  assert.equal(alice.tools.get(echo), first)
+  secrets.set('ALICE_KEY', 'fixture-5')
+  changed()
+  await rt.ensureCapabilities('alice')
+  await rt.ensureCapabilities('bob')
+  assert.ok(alice.tools.get(echo))
+  assert.notEqual(alice.tools.get(echo), first)
+  assert.equal(bob.tools.get(echo), other)
+  assert.deepEqual(closed, [data('alice')])
+  await assert.rejects(first.execute({}, { agent: alice }))
 })
 
 test('revoke during action approval blocks forwarding and invalidates retained tools across remount', async t => {

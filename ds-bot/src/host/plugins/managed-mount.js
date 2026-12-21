@@ -1,17 +1,26 @@
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { mountManagedSkill } from './managed-skill.js'
 import { createManagedMcpAdapter } from './managed-mcp.js'
+import { isManagedToolAlias, managedToolPrefix } from '../../shared/managed-mcp-operations.js'
 
 const unavailable = () => new Error('Managed capability unavailable for this session')
 
 export function addManagedCapabilities(library, managed) {
-  for (const record of managed?.records() ?? []) {
+  const records = managed?.records() ?? []
+  for (const record of records) {
     for (const { key, shortName, type, id, conflict } of record.components) {
       if (conflict || Object.hasOwn(library, shortName)) continue
       library[shortName] = {
         kind: type, name: shortName, description: record.packageId + ' / ' + id,
         managed: { sourceId: record.sourceId, component: key, generation: record.generation },
       }
+    }
+  }
+  for (const record of records) {
+    for (const { key, shortName, type, id } of record.tombstones ?? []) {
+      if (Object.hasOwn(library, shortName)) continue
+      library[shortName] = { kind: type, name: shortName, description: record.packageId + ' / ' + id,
+        managed: { sourceId: record.sourceId, component: key, generation: record.generation, removed: true } }
     }
   }
   return library
@@ -23,10 +32,27 @@ function grantFor(record, component, botId, operation) {
 }
 
 export function canSelectManaged(managed, item, botId) {
+  if (item?.managed?.removed) return false
   const { sourceId, component } = item.managed
   const record = managed.records().find(r => r.sourceId === sourceId)
   return !!grantFor(record, component, botId, item.kind === 'skill' ? 'skill.read' : 'connect') &&
     managed.enabled(record, component, botId) && !managed.terminated(record)
+}
+
+export function managedMcpBinding(managed, item, botId) {
+  if (item?.kind !== 'mcp' || !item.managed || !botId || !canSelectManaged(managed, item, botId)) return undefined
+  const { sourceId, component } = item.managed
+  const record = managed.records().find(r => r.sourceId === sourceId)
+  return secretBinding(grantFor(record, component, botId, 'connect'))
+}
+
+function secretBinding(grant) {
+  if (!grant || grant.purpose === 'anonymous') return undefined
+  try {
+    const [kind, id, field, purpose] = JSON.parse(grant.purpose)
+    if (kind === 'secret') return { kind, id, field, purpose }
+  } catch {}
+  return undefined
 }
 
 function managedSession(rt, agent, botId, kind) {
@@ -62,10 +88,11 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
   const record = recordOf()
   const skill = item.kind === 'skill'
   const request = grantFor(record, component, botId, skill ? 'skill.read' : 'connect')
-  if (!request || request.generation !== generation) throw unavailable()
+  if (item.managed.removed || !request || request.generation !== generation) throw unavailable()
   const controller = new AbortController()
   const { signal } = controller
   const removers = new Set()
+  const registered = new Set()
   let handle, binding
   const executorAllowed = () => rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
   const scripts = skill && executorAllowed()
@@ -89,7 +116,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
   }
   function register(name, description, parameters, run) {
     signal.throwIfAborted()
-    const remove = agent.ctx.tools.register({ name: 'mcp__' + item.name + '__' + name,
+    const remove = agent.ctx.tools.register({ name: managedToolPrefix(item.name) + name,
       description: description ?? name, parameters,
       output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute(args, exec) {
@@ -102,6 +129,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
         return result
       } })
     removers.add(remove)
+    registered.add(name)
   }
   async function mount() {
     if (skill) {
@@ -112,26 +140,25 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
       return
     }
     if (request.purpose !== 'anonymous') {
-      const [kind, id, field, purpose] = JSON.parse(request.purpose)
-      if (kind !== 'secret') throw unavailable()
-      binding = { kind, id, field, purpose }
+      binding = secretBinding(request)
+      if (!binding) throw unavailable()
     }
-    const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load,
+    const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load, serverName: item.name,
       credential: ({ id }) => rt.canUseSecret(id, botId) ? rt.secretValue(id) : undefined })
     const dataDirectory = await managed.resolveDataDirectory(record, botId)
     handle = await connect({ request, binding, dataDirectory }, signal)
     const allowed = op => grantFor(record, component, botId, op)
     const tools = await handle.listTools()
     for (const tool of tools) {
-      if (!allowed('tools/call:' + tool.name) || !/^[a-zA-Z0-9_-]+$/.test(tool.name)) continue
+      if (!isManagedToolAlias(item.name, tool.name) || !allowed('tools/call:' + tool.name)) continue
       register(tool.name, tool.description, tool.inputSchema, (args, abort) => handle.call(tool.name, args, abort))
     }
     const resources = record.grants.filter(g => g.subject.kind === 'bot' && g.subject.id === botId &&
       g.component === component && g.operation.startsWith('resources/read:')).map(g => g.operation.slice(15))
-    if (allowed('resources/list') && !tools.some(t => t.name === 'list_resources')) {
+    if (allowed('resources/list') && !registered.has('list_resources')) {
       register('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, (args, abort) => handle.listResources(args.cursor, abort))
     }
-    if (resources.length && !tools.some(t => t.name === 'read_resource')) {
+    if (resources.length && !registered.has('read_resource')) {
       register('read_resource', 'Read an approved resource', { type: 'object', required: ['uri'],
         properties: { uri: { type: 'string', enum: resources } } }, (args, abort) => handle.read(args.uri, abort))
     }

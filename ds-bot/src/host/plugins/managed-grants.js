@@ -6,16 +6,16 @@ import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plug
 import { reviewManagedChange } from './managed-review.js'
 import { describeManagedMcp } from './managed-mcp.js'
 import { canonicalParentPath, isManagedPath } from './managed-path.js'
+import { isManagedMcpOperation } from '../../shared/managed-mcp-operations.js'
 
 function refuse(message = 'Managed plugin authorization unavailable') {
   throw Object.assign(new Error(message), { code: 'bot/refused' })
 }
 
-function operationsFor(type, operations = []) {
+function operationsFor({ type, shortName }, operations = []) {
   if (!Array.isArray(operations)) refuse()
   if (type === 'skill' && !operations.length) return ['skill.read']
-  if (type !== 'mcp' || !operations.every(op => typeof op === 'string' &&
-    /^(?:tools\/call:[\w.-]+|resources\/list|resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+)$/u.test(op))) refuse()
+  if (type !== 'mcp' || !operations.every(op => isManagedMcpOperation(shortName, op))) refuse()
   return [...new Set(['connect', 'tools/list', ...operations])]
 }
 
@@ -357,7 +357,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       }
       return commit(denialInput(current, denial), lease, denial)
     }
-    const allowed = operationsFor(item.type, operations)
+    const allowed = operationsFor(item, operations)
     const summary = await describe(record, item, botId, binding, lease, action === 'describe-managed')
     if (action === 'describe-managed') return summary
     if (target !== summary.target || pending.has(sourceId) || !rt.botOf(botId)) refuse()

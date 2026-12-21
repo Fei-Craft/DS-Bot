@@ -44,6 +44,8 @@ test('only a local review of the exact managed target grants operations to a sin
   assert.deepEqual(summary, { target: url, purpose: 'anonymous' })
   await assert.rejects(rt.pluginEndpoint('grant-managed', { ...body, target: 'other' }))
   await assert.rejects(rt.pluginEndpoint('grant-managed', { ...body, target: url, operations: ['tools/call:*'] }))
+  await assert.rejects(rt.pluginEndpoint('describe-managed', { ...body, operations: ['tools/call:admin.reset'] }))
+  await assert.rejects(rt.pluginEndpoint('describe-managed', { ...body, operations: ['tools/call:' + 'a'.repeat(64)] }))
   const operations = ['tools/call:echo', 'resources/list', 'resources/read:file:///ok']
   const { managed: [first] } = await rt.pluginEndpoint('grant-managed', { ...body, target: url, operations })
   assert.deepEqual(first.components[0].grants, [{ botId: 'reader', operations: ['connect', 'tools/list', ...operations] }])
