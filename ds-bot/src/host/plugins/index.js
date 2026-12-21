@@ -2470,6 +2470,7 @@ function oversizedConsentMessage(hashError) {
         await activateFallback({ status: gate.blocked.status, desiredId: targetId, error: gate.blocked.error })
         return
       }
+      let effectiveGateInputs = gate?.inputs ?? null
       if (backing?.kind === 'disabled') {
         if (stopped || isReadOnly() || slotsSuspended()) return
         if (!enforcementDisabled.has(backing.pkgName) || typeof pluginManager()?.setBundleEnabled !== 'function') {
@@ -2480,6 +2481,28 @@ function oversizedConsentMessage(hashError) {
           })
           return
         }
+        const providerSpec = { activationKind: 'provider', descriptor: nativeDesc, entry, slot }
+        const providerPreInputs = gate?.inputs ?? {
+          kind: 'provider',
+          packageName: backing.pkgName,
+          nativeId: nativeDesc.id,
+          version: providerVersionOf(nativeDesc) ?? backing.bundle?.version ?? null,
+          contentHash: null,
+        }
+        const providerEnableInputs = await ensureHashInputsBeforeEnable(targetId, providerSpec, providerPreInputs, {
+          packageName: backing.pkgName,
+          nativeId: nativeDesc.id,
+        })
+        if (stopped || isReadOnly() || slotsSuspended()) return
+        const lateProviderBlock = syncKillBlockBeforeEnable(targetId, providerSpec, providerEnableInputs, {
+          packageName: backing.pkgName,
+          nativeId: providerEnableInputs?.nativeId ?? nativeDesc.id,
+        })
+        if (lateProviderBlock) {
+          await activateFallback({ status: lateProviderBlock.status, desiredId: targetId, error: lateProviderBlock.error })
+          return
+        }
+        effectiveGateInputs = providerEnableInputs ?? effectiveGateInputs
         let res = null
         try {
           res = await withReconcilePmMutation(() => pluginManager().setBundleEnabled(backing.pkgName, true))
@@ -2518,7 +2541,7 @@ function oversizedConsentMessage(hashError) {
             return
           }
           if (gate) {
-            mount.securityInputs = gate.inputs
+            mount.securityInputs = effectiveGateInputs ?? gate.inputs
             mount.securityFingerprint = gate.fingerprint ?? null
             recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? null)
           }
@@ -3031,10 +3054,18 @@ function oversizedConsentMessage(hashError) {
     if (Object.values(store.custom).some(entry => resolvedPackageForEntry(entry) === pkg)) return true
     if (Object.values(store.snapshots).some(entry => resolvedPackageForEntry(entry) === pkg)) return true
     if (Object.values(store.slots).some(target => packageForTarget(target, catalogEntries) === pkg)) return true
-    if (Object.values(store.slotPackages).some(entry => entry === pkg || entry?.packageName === pkg)) return true
-    if (own(store.enabled, `dsh:${pkg}`) !== undefined) return true
-    for (const enabledId of Object.keys(store.enabled)) {
-      if (packageForTarget(enabledId, catalogEntries) === pkg) return true
+    for (const [slot, slotPkg] of Object.entries(store.slotPackages)) {
+      const slotTarget = own(store.slots, slot)
+      if (!slotTarget || builtinPlugins.has(slotTarget)) continue
+      if (typeof slotPkg === 'string') {
+        if (slotPkg === pkg) return true
+      } else if (slotPkg && typeof slotPkg === 'object') {
+        if (slotPkg.packageName === pkg && (!slotPkg.id || slotPkg.id === slotTarget)) return true
+      }
+    }
+    if (own(store.enabled, `dsh:${pkg}`) === true) return true
+    for (const [enabledId, enabled] of Object.entries(store.enabled)) {
+      if (enabled === true && packageForTarget(enabledId, catalogEntries) === pkg) return true
     }
     return false
   }
@@ -4541,21 +4572,29 @@ function oversizedConsentMessage(hashError) {
   //     holding that lock (#4026), and
   // (3) a failure does not kick off an infinite self-retry loop (while preserving any
   //     overlapping `withHostMutation` self-heal).
+  function pmMutationEmitsChange(res) {
+    if (!res || typeof res !== 'object') return false
+    if (res.changed === false) return false
+    return res.application === 'applied'
+      || res.application === 'overridden'
+      || res.application === 'restart-required'
+  }
+
   async function withReconcilePmMutation(fn) {
     if (stopped || isReadOnly()) return null
     hostMutationDepth += 1
     pmLockCallInFlight += 1
     for (const wake of pmLockCallWaiters) wake()
     pmLockCallWaiters.clear()
-    let completedSelfCall = false
+    let mutatedSelfCall = false
     try {
       const res = await fn()
-      completedSelfCall = true
+      mutatedSelfCall = pmMutationEmitsChange(res)
       return res
     } finally {
       pmLockCallInFlight -= 1
       hostMutationDepth -= 1
-      if (completedSelfCall) expectedSelfPmEvents += 1
+      if (mutatedSelfCall) expectedSelfPmEvents += 1
       if (pmLockCallInFlight === 0) {
         if (pmEventsDuringLock > expectedSelfPmEvents) {
           hostMutationExternalChanged = true
@@ -5238,7 +5277,16 @@ function oversizedConsentMessage(hashError) {
         }
         activeTargetId = nextId
       } else {
-        store.custom[nextId] = { ...customEntry, packageName: actualPkg, installedPackageName: actualPkg }
+        store.custom[nextId] = {
+          ...customEntry,
+          packageName: actualPkg,
+          installedPackageName: actualPkg,
+          install: {
+            ...(customEntry.install && typeof customEntry.install === 'object' ? customEntry.install : {}),
+            spec: installSpec,
+            packageName: actualPkg,
+          },
+        }
         if (own(store.snapshots, nextId)?.installedPackageName && store.snapshots[nextId].installedPackageName !== actualPkg) {
           delete store.snapshots[nextId]
         }
@@ -5284,7 +5332,6 @@ function oversizedConsentMessage(hashError) {
       if (metaSlot) desiredSlot = metaSlot
     }
 
-    if (actualPkg) store.managedBundles[actualPkg] = true
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
     if (snapshotTarget && !customEntry && !(customMeta && typeof customMeta === 'object')) {
       const priorSnapBound = boundInstalledPackageOf(snapshotTarget.id, snapshotTarget)
@@ -5323,6 +5370,7 @@ function oversizedConsentMessage(hashError) {
         })
       }
       store.slots[desiredSlot] = activeTargetId
+      store.slotPackages[desiredSlot] = { id: activeTargetId, packageName: actualPkg }
     }
     const currentProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
     if (await installedFromUntrustedRegistry(registry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })) {
@@ -5477,6 +5525,7 @@ function oversizedConsentMessage(hashError) {
           : defaultTarget
         if (fallback && fallback !== targetId) return setSlotInternal(toggleSlot, fallback)
         delete store.slots[toggleSlot]
+        delete store.slotPackages[toggleSlot]
         lastSyncSignature = fingerprint(store)
         await rt.save()
         await reconcileSlot(toggleSlot)
@@ -5620,6 +5669,7 @@ function oversizedConsentMessage(hashError) {
       // so a failed removal never leaves half-mutated team state behind.
       let removedPkg = null
       let removalResult = null
+      let actuallyRemovedFromProfile = false
       let prefixes = cleanPrefixes(entry?.toolPrefixes)
       if (entry?.kind === 'dsh' || targetId.startsWith('dsh:') || isIsolatedPkgId) {
         const rawRemovePkg = targetId.replace(/^dsh(?:-pkg)?:/, '')
@@ -5655,6 +5705,12 @@ function oversizedConsentMessage(hashError) {
             }
             if (removalResult?.application === 'restart-required') {
               pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
+            } else if (removalResult?.application === 'applied' || removalResult?.application === 'overridden') {
+              await refreshBundles()
+              const remaining = cachedBundles.get(pkgName)
+              if (!remaining || !isBundleResolvable(remaining)) {
+                actuallyRemovedFromProfile = true
+              }
             }
           } else if (bundle?.enabled && pm && typeof pm.setBundleEnabled === 'function' && !isPackageNeededByActiveUse(pkgName, { excludeSlot: entry?.slot ?? findRetiredSlotBundle(pkgName)?.slot ?? null })) {
             removalResult = await pm.setBundleEnabled(pkgName, false)
@@ -5673,6 +5729,14 @@ function oversizedConsentMessage(hashError) {
           const fb = slotDefaults.get(slot)
           if (fb) store.slots[slot] = fb
           else delete store.slots[slot]
+          delete store.slotPackages[slot]
+        }
+      }
+      for (const [slot, slotPkg] of Object.entries(store.slotPackages)) {
+        const matchesId = slotPkg && typeof slotPkg === 'object' && slotPkg.id === targetId
+        const matchesPkg = Boolean(removedPkg && (slotPkg === removedPkg || slotPkg?.packageName === removedPkg))
+        if (matchesId || matchesPkg) {
+          delete store.slotPackages[slot]
         }
       }
       delete store.enabled[targetId]
@@ -5681,7 +5745,9 @@ function oversizedConsentMessage(hashError) {
       delete store.consent[targetId]
       if (removedPkg) {
         delete store.managedBundles[removedPkg]
-        delete store.customRegistries[removedPkg]
+        if (actuallyRemovedFromProfile) {
+          delete store.customRegistries[removedPkg]
+        }
       }
       if (custom) delete store.custom[targetId]
       if (targetId.startsWith('dsh:')) {
@@ -5784,10 +5850,17 @@ function oversizedConsentMessage(hashError) {
       if (res?.restore) {
         const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
         try {
-          if (await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })) {
-            const store = pluginStore()
+          const restoreUntrusted = await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })
+          const store = pluginStore()
+          if (restoreUntrusted) {
             if (store.customRegistries[bundle.name] !== true) {
               store.customRegistries[bundle.name] = true
+              lastSyncSignature = fingerprint(store)
+              await rt.save()
+            }
+          } else if (res.restore.application === 'applied' || res.restore.application === 'overridden' || res.restore.application === 'restart-required') {
+            if (own(store.customRegistries, bundle.name)) {
+              delete store.customRegistries[bundle.name]
               lastSyncSignature = fingerprint(store)
               await rt.save()
             }
@@ -5839,10 +5912,18 @@ function oversizedConsentMessage(hashError) {
     }
     await refreshBundles()
     const updateProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
-    if (await installedFromUntrustedRegistry(null, res?.result, pm, { packageName: bundle.name, profileDir: updateProfileDir })) {
+    const updateUntrusted = await installedFromUntrustedRegistry(null, res?.result, pm, { packageName: bundle.name, profileDir: updateProfileDir })
+    if (updateUntrusted) {
       const store = pluginStore()
       if (store.customRegistries[bundle.name] !== true) {
         store.customRegistries[bundle.name] = true
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+    } else if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
+      const store = pluginStore()
+      if (own(store.customRegistries, bundle.name)) {
+        delete store.customRegistries[bundle.name]
         lastSyncSignature = fingerprint(store)
         await rt.save()
       }
