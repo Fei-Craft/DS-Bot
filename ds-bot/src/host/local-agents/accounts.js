@@ -540,8 +540,9 @@ export class AccountManager {
     this.identityInflight = new Map() // route -> promise<{ accountLabel, plan }>
     this.identityEpoch = new Map() // route -> number
     this.globalIdentityEpoch = 0
-    this.children = new Set()    // live login/logout child processes, for host dispose
+    this.children = new Set()    // live login/logout/identity child processes, for host dispose
     this.activeLogouts = new Set() // live logout subprocesses, for lease-loss abort and host dispose
+    this.activeIdentityProbes = new Set() // live identity status probes, aborted and awaited in host dispose
     this.unsettledLogins = new Map() // route -> login ChildProcess whose process group could not be proven down
     this.unsettledLogouts = new Map() // route -> logout ChildProcess whose process group could not be proven down
     this.invalidationChains = new Map() // route -> in-flight invalidation promise chain
@@ -574,6 +575,10 @@ export class AccountManager {
         try { op.controller.abort() } catch {}
       }
     }
+    const activeIdentitySnapshot = [...this.activeIdentityProbes]
+    for (const op of activeIdentitySnapshot) {
+      try { op.controller.abort() } catch {}
+    }
     const deadline = this.now() + 8_000
     let unsettledProcs = 0
     const failedCleanupRoutes = new Set()
@@ -595,6 +600,26 @@ export class AccountManager {
       ]).finally(() => { clearTimeout(timer) })
       if (!settled) unsettledProcs += 1
       if (op.cleanupFailed === true) failedCleanupRoutes.add(op.route)
+      if (op.child !== undefined && (process.platform !== 'win32' ? processGroupAlive(op.child.pid) : (op.child.exitCode == null && op.child.signalCode == null))) {
+        try { terminateChild(op.child, { processGroup }) } catch {}
+        const leftChild = Math.max(0, deadline - this.now())
+        const childDown = leftChild === 0 ? false : await this.awaitChildSettled(op.child, leftChild)
+        if (!childDown) {
+          this.children.add(op.child)
+          if (settled) unsettledProcs += 1
+        }
+      }
+    }
+    for (const op of activeIdentitySnapshot) {
+      const left = Math.max(0, deadline - this.now())
+      let timer
+      const settled = left === 0 ? false : await Promise.race([
+        op.done.then(() => true, () => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), left)
+        }),
+      ]).finally(() => { clearTimeout(timer) })
+      if (!settled) unsettledProcs += 1
       if (op.child !== undefined && (process.platform !== 'win32' ? processGroupAlive(op.child.pid) : (op.child.exitCode == null && op.child.signalCode == null))) {
         try { terminateChild(op.child, { processGroup }) } catch {}
         const leftChild = Math.max(0, deadline - this.now())
@@ -2050,12 +2075,33 @@ export class AccountManager {
       }
       const statusArgs = this.adapterFor(spec)?.loginFlow?.statusArgs
       if (executable !== undefined && Array.isArray(statusArgs)) {
+        if (this.disposed) return { accountLabel: null, plan: null }
         const launch = launchOf(executable, statusArgs)
-        const result = await runProbeCommand(launch.file, launch.args, {
-          env: cleanEnv(spec.env ?? {}),
-          timeoutMs: 8_000,
-          spawnOptions: { ...launch.options, windowsHide: true },
-        }).catch(() => null)
+        const probeController = new AbortController()
+        const probeDone = Promise.withResolvers()
+        const probeOp = { controller: probeController, done: probeDone.promise, child: undefined }
+        this.activeIdentityProbes.add(probeOp)
+        let result = null
+        try {
+          result = await runProbeCommand(launch.file, launch.args, {
+            env: cleanEnv(spec.env ?? {}),
+            timeoutMs: 8_000,
+            signal: probeController.signal,
+            onSpawn: (child) => {
+              probeOp.child = child
+              this.children.add(child)
+              if (this.disposed) {
+                try { probeController.abort() } catch {}
+              }
+            },
+            spawnOptions: { ...launch.options, windowsHide: true },
+          }).catch(() => null)
+        } finally {
+          if (probeOp.child !== undefined && !this.disposed) this.children.delete(probeOp.child)
+          this.activeIdentityProbes.delete(probeOp)
+          probeDone.resolve()
+        }
+        if (this.disposed) return { accountLabel: null, plan: null }
         if (result?.ok) {
           const parsed = extractAccountIdentity(spec.id, `${result.stdout}\n${result.stderr}`)
           return commitIdentity(parsed)

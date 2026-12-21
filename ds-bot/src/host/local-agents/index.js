@@ -2684,9 +2684,9 @@ export function install(rt, {
         if (typeof ownerBot === 'string' && ownerBot !== '' && state.bots?.[ownerBot] !== undefined) {
           botIds.add(ownerBot)
         }
-        const ownerRoom = rt.roomOf?.(sid)
-        if (typeof ownerRoom === 'string' && ownerRoom !== '' && state.rooms?.[ownerRoom] !== undefined) {
-          roomIds.add(ownerRoom)
+        const ownerRoomId = rt.groupOwners?.get?.(sid)?.roomId ?? rt.taskOwners?.get?.(sid)?.roomId
+        if (typeof ownerRoomId === 'string' && ownerRoomId !== '' && state.rooms?.[ownerRoomId] !== undefined) {
+          roomIds.add(ownerRoomId)
         }
       }
     }

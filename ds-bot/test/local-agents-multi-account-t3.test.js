@@ -9404,14 +9404,61 @@ test('accountRefsOf counts active warm-failover Bot and room sessions on backup 
   const backup = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
 
   // Bot b1 is bound to global Codex, NOT backup, and participates in room r1;
-  // its active session s-warm-failover currently runs on backup via warm failover.
+  // its active session s-warm-failover currently runs on backup via warm failover,
+  // and room-only session s-room-failover belongs to room r2 via rt.groupOwners.
   rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default' }
   rt.state.rooms.r1 = { id: 'r1', name: 'Team', members: ['b1'] }
+  rt.state.rooms.r2 = { id: 'r2', name: 'RoomOnly', members: [] }
+  rt.groupOwners = new Map([['s-room-failover', { roomId: 'r2' }]])
   rt.state.localAgents.sessions['s-warm-failover'] = { route: backup.route, cliSessionId: 'cli-b-1', cwd: '/tmp' }
+  rt.state.localAgents.sessions['s-room-failover'] = { route: backup.route, cliSessionId: 'cli-r2-1', cwd: '/tmp' }
 
   const view = await rt.localAgentsEndpoint('local-agent-accounts', {})
   const backupRow = view.accounts.find(a => a.route === backup.route)
   assert.equal(backupRow?.refs?.bots, 1, 'backup account refs must include Bot running warm failover session on it')
-  assert.equal(backupRow?.refs?.rooms, 1, 'backup account refs must include room of that Bot')
-  assert.equal(backupRow?.refs?.total, 2)
+  assert.equal(backupRow?.refs?.rooms, 2, 'backup account refs must include rooms from both Bot membership and groupOwners')
+  assert.equal(backupRow?.refs?.total, 3)
+})
+
+test('AccountManager.dispose aborts and awaits in-flight readAccountIdentity probe subprocess (Dual-Review P2)', async (t) => {
+  if (process.platform === 'win32') return
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { chmodSync, writeFileSync } = await import('node:fs')
+  const home = mkdtempSync(join(tmpdir(), 'dsb-id-dispose-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const pidFile = join(home, 'probe.pid')
+  const fakeCli = join(home, 'fake-claude')
+  writeFileSync(fakeCli, `#!/bin/sh\necho $$ > "${pidFile}"\nsleep 30\n`)
+  chmodSync(fakeCli, 0o755)
+  const manager = new AccountManager({
+    home,
+    findExecutable: () => fakeCli,
+    executableForBase: () => fakeCli,
+    specForRoute: () => ({ id: 'claude-code', route: 'local-claude-code', name: 'Claude Code', command: 'claude', env: {} }),
+    probeSignIn: async () => true,
+    gateRoute: () => () => {},
+    closeRoute: async () => {},
+    clearRouteSessions: async () => {},
+    onAuthChanged: () => {},
+  })
+
+  const probePromise = manager.readAccountIdentity('local-claude-code', { force: true })
+  const { readFileSync } = await import('node:fs')
+  let pid = null
+  for (let i = 0; i < 60; i += 1) {
+    if (existsSync(pidFile)) {
+      const raw = readFileSync(pidFile, 'utf8').trim()
+      if (/^\d+$/.test(raw)) { pid = Number(raw); break }
+    }
+    await new Promise(r => setTimeout(r, 25))
+  }
+  assert.ok(pid !== null, 'identity probe subprocess should have started')
+
+  const verdict = await manager.dispose()
+  assert.equal(verdict.settled, true, 'dispose must settle cleanly after aborting identity probe')
+  const identity = await probePromise
+  assert.deepEqual(identity, { accountLabel: null, plan: null })
+  let alive = true
+  try { process.kill(pid, 0) } catch { alive = false }
+  assert.equal(alive, false, 'identity probe subprocess must be terminated before dispose resolves')
 })
