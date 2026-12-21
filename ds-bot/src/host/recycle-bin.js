@@ -371,6 +371,7 @@ function scanCommand(command, tool = 'bash') {
   let tokenAssignment = false
   let escapedFrom = null
   let redirecting = false
+  let herestring = false
   const resetToken = () => {
     token = ''
     tokenQuoted = false
@@ -444,8 +445,10 @@ function scanCommand(command, tool = 'bash') {
     if (tokenAssignment) built.assignment = true
     resetToken()
     if (redirecting) {
+      if (herestring) built.herestring = true
       current.redirections.push(built)
       redirecting = false
+      herestring = false
       return
     }
     current.tokens.push(built)
@@ -455,6 +458,7 @@ function scanCommand(command, tool = 'bash') {
     if (current.tokens.length > 0 || current.redirections.length > 0) segments.push(current)
     current = { tokens: [], redirections: [] }
     redirecting = false
+    herestring = false
   }
   const skipBreak = (index) => {
     const next = command[index + 1]
@@ -617,6 +621,7 @@ function scanCommand(command, tool = 'bash') {
       if (!windows && command.startsWith('<<', i)) {
         if (command[i + 2] === '<') {
           i += 2
+          herestring = true
         } else {
           const stripTabs = command[i + 2] === '-'
           const delimiter = readHeredocDelimiter(command, i + (stripTabs ? 3 : 2))
@@ -812,7 +817,8 @@ function nestedScriptToken(name, rest) {
       if (command[1] === '' || (!token.quoted && /^[abefhkmnptuvxBCEHPT]+$/.test(command[1]))) return rest[i + 1]
       return { ...token, text: command[1] }
     }
-    if (!token.text.startsWith('-') || token.text === '-') return undefined
+    if (token.text === '-' || token.text === '+') return undefined
+    if (!token.text.startsWith('-') && !token.text.startsWith('+')) return undefined
     if (token.text === '-o' || token.text === '+o' || token.text === '-O' || token.text === '+O') i += 1
   }
   return undefined
@@ -1717,11 +1723,12 @@ function classifySegment(segment, tool, depth) {
     return passthroughOrSubstitution(segment, tool, depth)
   }
   const heredocs = (segment.redirections ?? []).flatMap(token => token.heredoc === undefined ? [] : [token.heredoc])
+  const herestrings = (segment.redirections ?? []).filter(token => token.herestring === true)
   if (INTERPRETERS.has(name)) {
-    const blob = [name, ...rest.map(token => token.text), ...heredocs.map(body => body.text)].join('\n')
+    const blob = [name, ...rest.map(token => token.text), ...heredocs.map(body => body.text), ...herestrings.map(token => token.text)].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
-    if (rest.some(token => token.opaque === true)) return refuse('a quoted string could not be read literally, so it was not run')
-    if (rest.some(token => token.open === true)) return refuse('a command substitution was not closed, so it was not run')
+    if ([...rest, ...herestrings].some(token => token.opaque === true)) return refuse('a quoted string could not be read literally, so it was not run')
+    if ([...rest, ...herestrings].some(token => token.open === true)) return refuse('a command substitution was not closed, so it was not run')
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (NESTED_SHELLS.has(name)) {
@@ -1729,6 +1736,15 @@ function classifySegment(segment, tool, depth) {
     for (const body of heredocs) {
       if (classifyCommand(body.text, { tool: nestedTool }, depth + 1).action !== 'passthrough') {
         return refuse('a nested shell here-document contains a delete or is not literal, so it was not run')
+      }
+    }
+    for (const token of herestrings) {
+      if (token.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
+      if (token.open === true) return refuse('a command substitution was not closed, so it was not run')
+      const inner = classifyCommand(token.text, { tool: nestedTool }, depth + 1)
+      if (inner.action !== 'passthrough') return inner
+      if (nestedTool !== 'cmd' && !literalCommandWords(token.text, nestedTool)) {
+        return refuse('a nested shell script is not literal, so it was not run')
       }
     }
     const scriptToken = nestedScriptToken(name, rest)
@@ -2035,16 +2051,42 @@ function insideRoot(entry, roots) {
   return roots.some(root => path !== resolve(root) && within(path, root))
 }
 
-function resultOf(text, { error = false, exitCode = error ? 1 : 0 } = {}) {
+function resultOf(text, { error = false, exitCode = error ? 1 : 0, tool, moved, sessionId } = {}) {
+  const content = [{ type: 'text', text: error ? `Error: ${text}` : text }]
+  const base = error ? { isError: true, error: { message: text }, content } : { isError: false, content }
+  if (tool === 'vault_shell') return { ...base, value: text }
+  if (tool === 'apply_patch') {
+    const paths = (moved ?? []).filter(item => item.to !== undefined).map(item => item.from)
+    return {
+      ...base,
+      value: {
+        phase: 'commit',
+        cancelled: error,
+        affectedPaths: error ? [] : paths,
+        operations: error
+          ? []
+          : paths.map((path, index) => ({ index, kind: 'delete', path, patchLine: 0, status: 'completed' })),
+      },
+    }
+  }
+  if (tool === 'terminal_send') {
+    return {
+      ...base,
+      value: {
+        sessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined,
+        output: text,
+        status: { kind: error ? 'exited' : 'running' },
+      },
+    }
+  }
+  if (tool === 'terminal_open') return base
   return {
-    isError: error,
-    ...(error ? { error: { message: text } } : {}),
+    ...base,
     value: { kind: 'foreground', exitCode, stdout: { text: error ? '' : text }, stderr: { text: error ? text : '' } },
-    content: [{ type: 'text', text: error ? `Error: ${text}` : text }],
   }
 }
 
-async function place(absPath, { trashRoot, now, tool, sessionId }) {
+async function place(absPath, { trashRoot, now, tool, sessionId, from }) {
   const stamp = now.toISOString().replace(/[:.]/g, '')
   const dir = join(trashRoot, `${stamp}-${randomBytes(3).toString('hex')}`)
   const dest = join(dir, 'payload', basename(absPath))
@@ -2052,7 +2094,7 @@ async function place(absPath, { trashRoot, now, tool, sessionId }) {
   // group/other-readable on platforms that honor POSIX modes.
   await mkdir(join(dir, 'payload'), { recursive: true, mode: 0o700 })
   await writeFile(join(dir, 'entry.json'), `${JSON.stringify({
-    from: absPath,
+    from: from ?? absPath,
     to: dest,
     at: now.toISOString(),
     tool,
@@ -2140,7 +2182,7 @@ async function commitTargets(targets, context) {
       continue
     }
     try {
-      const to = await place(target.entry, context)
+      const to = await place(target.entry, { ...context, from: target.from })
       moved.push({ ...target, to })
       placed.push(target.entry)
     } catch (error) {
@@ -2273,7 +2315,12 @@ async function commitDelete(rt, exec, ops, trashRoot) {
     targets = latest
   }
   if (!writableNow(rt, exec)) throw new Error('The session is no longer writable, so nothing was moved.')
-  return resultOf(reportMoved(await commitTargets(targets, context)))
+  const moved = await commitTargets(targets, context)
+  return resultOf(reportMoved(moved), {
+    tool: exec.name,
+    moved,
+    sessionId: exec.arguments?.sessionId ?? exec.arguments?.session_id,
+  })
 }
 
 // Absolute, or a literal ~/ path: anything else in a terminal depends on the
@@ -2309,6 +2356,7 @@ export function install(rt, { platform = process.platform } = {}) {
     const name = exec?.name
     if (!recycleBinEnabled(rt.config) || !(await isBotExec(rt, exec))) return next()
     const terminalId = exec.arguments?.sessionId ?? exec.arguments?.session_id
+    const fail = text => resultOf(text, { error: true, tool: name, sessionId: terminalId })
     const terminalKey = typeof terminalId === 'string' && terminalId !== ''
       ? `${sessionIds(exec)[0] ?? ''}\0${terminalId}`
       : undefined
@@ -2326,11 +2374,11 @@ export function install(rt, { platform = process.platform } = {}) {
         if (operations === null) return next()
         const split = splitPatchDeletes(input, operations ?? undefined)
         if (split.stripped !== split.deletes.length) {
-          return resultOf('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.', { error: true })
+          return fail('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.')
         }
         if (split.deletes.length === 0) return next()
         if (split.hasOtherOps) {
-          return resultOf('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.', { error: true })
+          return fail('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.')
         }
         if (!writableNow(rt, exec)) return next()
         return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot())
@@ -2341,7 +2389,7 @@ export function install(rt, { platform = process.platform } = {}) {
       if (incoming === undefined && pending === '') return next()
       const submit = exec.arguments?.submit !== false
       const terminalInput = name === 'terminal_send' ? processTerminalInput(pending, incoming ?? '', submit) : undefined
-      if (terminalInput?.overflow) return resultOf('The terminal input is too long to verify, so it was not sent.', { error: true })
+      if (terminalInput?.overflow) return fail('The terminal input is too long to verify, so it was not sent.')
       const command = terminalInput?.checkText ?? incoming
       // vault_shell and the terminal tools run PowerShell on Windows. An
       // explicit bash tool stays bash.
@@ -2349,7 +2397,7 @@ export function install(rt, { platform = process.platform } = {}) {
       const decision = classifyCommand(command, { tool })
       if (decision.action === 'passthrough') {
         if (terminalInput?.nextPendingInput && terminalKey === undefined) {
-          return resultOf('A terminal session ID is required to verify partial input, so it was not sent.', { error: true })
+          return fail('A terminal session ID is required to verify partial input, so it was not sent.')
         }
         const result = await next()
         if (terminalInput !== undefined && !result?.isError) {
@@ -2359,22 +2407,29 @@ export function install(rt, { platform = process.platform } = {}) {
         return result
       }
       if (decision.action === 'refuse') {
-        return resultOf(`The recycle bin is on, so this delete was not run. ${decision.reason}.`, { error: true })
+        return fail(`The recycle bin is on, so this delete was not run. ${decision.reason}.`)
+      }
+      if (name === 'terminal_open') {
+        return fail('The recycle bin is on, so this delete was not run. Opening a terminal cannot carry a delete command, because it would not create a terminal session. Run the delete with bash, pwsh, or apply_patch, or send it after the terminal is open.')
       }
       if (name === 'terminal_send') {
         if (!submit || pending !== '' || terminalInput.nextPendingInput !== '') {
-          return resultOf('The recycle bin is on, so this delete was not run. Clear pending terminal input and send the delete as one submitted command.', { error: true })
+          return fail('The recycle bin is on, so this delete was not run. Clear pending terminal input and send the delete as one submitted command.')
         }
         const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token)))
         if (relative) {
-          return resultOf('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.', { error: true })
+          return fail('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.')
         }
       }
       if (!writableNow(rt, exec)) return next()
       return await commitDelete(rt, exec, decision.ops, trashRoot())
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, { error: true })
+      return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, {
+        error: true,
+        tool: name,
+        sessionId: exec.arguments?.sessionId ?? exec.arguments?.session_id,
+      })
     }
   })
 
