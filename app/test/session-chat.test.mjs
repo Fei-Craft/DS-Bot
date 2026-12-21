@@ -96,7 +96,7 @@ const entryCode = `
   export { createSlotRegistry, SlotErrorBoundary, TOOL_VIEW_SLOT, CHAT_NODE_SLOT } from './ui/src/slots.js'
   export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
-  export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
+  export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -267,7 +267,7 @@ const {
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
   buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow, Chat, createTeam,
+  SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow, Chat, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -3992,8 +3992,9 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
     for (let i = 0; i < rows.length; i += 1) rows[i].nextElementSibling = rows[i + 1] ?? null
     return { firstElementChild: rows[0] ?? null }
   }
-  const makeScroller = (scrollTop, top = 100, bottom = 900) => ({
+  const makeScroller = (scrollTop, top = 100, bottom = 900, scrollHeight = 12000) => ({
     scrollTop,
+    scrollHeight,
     getBoundingClientRect: () => ({ top, bottom, height: bottom - top }),
   })
 
@@ -4009,6 +4010,7 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   assert.equal(anchor?.el, visible)
   assert.equal(anchor?.viewportTop, 140)
   assert.equal(anchor?.docTop, 5140)
+  assert.equal(anchor?.scrollHeight, 12000)
 
   // 3. Pure layout growth above anchor (+280px) returns +280 so scrollTop compensates cleanly.
   visible._setTop(240 + 280)
@@ -4037,6 +4039,136 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   // 8. Disconnected anchor returns 0.
   visible.isConnected = false
   assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 9. Tall row starting above scrollerTop (e.g. multiple images in one bubble/deliverables row)
+  // descends into structural containers to hold the block at the viewport top edge so:
+  // (a) intra-row expansion ABOVE that block compensates scrollTop, and
+  // (b) expansion BELOW the reading point inside that block leaves drift at 0.
+  const makeInner = (id, top, height, tagName = 'DIV') => ({
+    id,
+    tagName,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    className: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const tallImgAbove = makeInner('img-0', -360, 40, 'P')
+  const tallReadingSpan = makeInner('p-reading', -20, 320, 'P')
+  const tallBelow = makeInner('p-next', 310, 420, 'P')
+  tallImgAbove.nextElementSibling = tallReadingSpan
+  tallReadingSpan.nextElementSibling = tallBelow
+  const tallWrap = makeInner('md-wrap', -400, 1200, 'DIV')
+  tallWrap.firstElementChild = tallImgAbove
+  const tallRow = makeRow('r-tall', -400, 1200)
+  tallRow.firstElementChild = tallWrap
+  const tallScroller = makeScroller(7500)
+  const tallAnchor = captureViewportAnchor(tallScroller, link([tallRow]))
+  // Anchors to the spanning reading paragraph at viewport top edge, NOT the later sibling below it.
+  assert.equal(tallAnchor?.el, tallReadingSpan)
+  assert.equal(tallAnchor?.rowEl, tallRow)
+  assert.equal(tallAnchor?.viewportTop, -120)
+  assert.equal(tallAnchor?.docTop, 7380)
+  // (b) Image expanding at the bottom of tallReadingSpan pushes only tallBelow (+300px);
+  // tallReadingSpan.top stays at -20 -> drift is 0 (reading text is not yanked off-screen).
+  tallBelow._setTop(310 + 300)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 0)
+  // (a) Intra-row expansion above tallReadingSpan (+422px) leaves tallRow.top unchanged (-400)
+  // while pushing tallReadingSpan down by +422px -> computeAnchorDrift returns +422.
+  tallReadingSpan._setTop(-20 + 422)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 422)
+  // If the inner element disconnects, computeAnchorDrift falls back cleanly to rowEl.
+  tallReadingSpan.isConnected = false
+  tallRow._setTop(-400 + 180)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 180)
+
+  // 10. Anchor also covers `.bt-earlier` (showTopEarlierParts) and live `.dsb-vrow` rows without data-bt-vrow.
+  const makeClassRow = (id, cls, top, height) => ({
+    id,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    classList: { contains: (name) => name === cls },
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const earlierBlock = makeClassRow('earlier', 'bt-earlier', 120, 400)
+  const earlierAnchor = captureViewportAnchor(makeScroller(50), link([earlierBlock]))
+  assert.equal(earlierAnchor?.el, earlierBlock)
+  const liveRow = makeClassRow('live-0', 'dsb-vrow', 140, 300)
+  const liveAnchor = captureViewportAnchor(makeScroller(9000), link([liveRow]))
+  assert.equal(liveAnchor?.el, liveRow)
+})
+
+test('computeVirtualListTop accounts for leading EarlierParts prefix and ignores trailing tail rows', () => {
+  const makeNode = ({ attrs = {}, classes = [], top = 0, height = 0, width = 600, visible = true } = {}) => ({
+    nextElementSibling: null,
+    classList: { contains: c => classes.includes(c) },
+    hasAttribute: name => Object.hasOwn(attrs, name),
+    getClientRects: () => (visible ? [{ top, bottom: top + height, height, width }] : []),
+    getBoundingClientRect: () => ({ top, bottom: top + height, height, width }),
+  })
+  const link = (nodes, flowTop = 76) => {
+    for (let i = 0; i < nodes.length; i += 1) nodes[i].nextElementSibling = nodes[i + 1] ?? null
+    return {
+      offsetTop: flowTop,
+      firstElementChild: nodes[0] ?? null,
+      getBoundingClientRect: () => ({ top: flowTop, bottom: flowTop + 1000, height: 1000, width: 600 }),
+    }
+  }
+  const makeScroller = (scrollTop, top = 0) => ({
+    scrollTop,
+    getBoundingClientRect: () => ({ top, bottom: top + 720, height: 720 }),
+  })
+
+  // 1. Plain flow starting directly with committed vrows returns flow top (scroll-invariant).
+  const firstRow = makeNode({ attrs: { 'data-bt-vrow': 'u:1' }, classes: ['dsb-vrow'], top: -424, height: 48 })
+  const flowPlain = link([firstRow], -424)
+  assert.equal(computeVirtualListTop(makeScroller(500), flowPlain), 76)
+
+  // 2. Leading EarlierParts sibling before __vtop / committed rows shifts list top past EarlierParts + 6px gap.
+  const earlier = makeNode({ classes: ['bt-earlier'], top: -7924, height: 6800 })
+  const vtop = makeNode({ attrs: { 'data-bt-vspacer': 'top' }, classes: ['dsb-vspacer'], top: -1118, height: 400 })
+  const flowWithEarlier = link([earlier, vtop], -7924)
+  assert.equal(computeVirtualListTop(makeScroller(8000), flowWithEarlier), 6882)
+
+  // 3. Trailing tail rows (`pendingInbox` `.bt-umsg`, `RequestTail` `[data-bt-tail]`, `[data-bt-running]`) are never miscounted as prefix, while `data-bt-history-reloaded` and visible `.bt-earlier` are included.
+  const hiddenEarlier = makeNode({ classes: ['bt-earlier'], top: 0, height: 0, width: 0, visible: false })
+  const pendingMsg = makeNode({ classes: ['bt-umsg'], attrs: { 'data-pending-steering': '' }, top: 200, height: 48 })
+  const reqTail = makeNode({ classes: ['bt-tail'], attrs: { 'data-bt-tail': '' }, top: 260, height: 52 })
+  const runningTail = makeNode({ attrs: { 'data-bt-running': '' }, top: 400, height: 36 })
+  const flowEmptyCommitted = link([hiddenEarlier, pendingMsg, reqTail, runningTail], 76)
+  assert.equal(computeVirtualListTop(makeScroller(0), flowEmptyCommitted), 76)
+
+  const reloadSep = makeNode({ classes: ['bt-time-sep'], attrs: { 'data-bt-history-reloaded': '' }, top: 76, height: 28 })
+  const firstRowAtReload = makeNode({ attrs: { 'data-bt-vrow': 'u:1' }, classes: ['dsb-vrow'], top: 110, height: 48 })
+  const flowReloaded = link([reloadSep, firstRowAtReload], 76)
+  assert.equal(computeVirtualListTop(makeScroller(0), flowReloaded), 110)
+
+  // 4. findOffsetEndIndex advances past runs of zero-height rows sitting at `bottom`.
+  const flatOffsets = new Float64Array([0, 100, 100, 100, 100, 340])
+  assert.equal(findOffsetEndIndex(flatOffsets, 100), 5)
+  assert.equal(findOffsetEndIndex(flatOffsets, 99), 1)
+  assert.equal(findOffsetEndIndex(flatOffsets, 340), 5)
+
+  // 5. findLeadingPartStartIndex skips leading hidden compaction/context rows in Bot DM, stays -1 in Classic mode.
+  assert.equal(findLeadingPartStartIndex([{ kind: 'compaction' }, { kind: 'context' }, { kind: 'part-start', key: 'part:2' }], false), 2)
+  assert.equal(findLeadingPartStartIndex([{ kind: 'user' }, { kind: 'part-start', key: 'part:1' }], false), -1)
+  assert.equal(findLeadingPartStartIndex([{ kind: 'part-start', key: 'part:0' }], true), -1)
+
+  // 6. Desktop app.css collapses empty/claimed tool `.dsb-vrow` wrappers (including Suspense `:empty` and `[data-bt-emptied]` `.dsb-tool-wrap`), keeps `.bt-earlier` bubbles visible inside virtual scrollers, and delays initial loading shimmer.
+  const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  assert.match(css, /\.dsb-tool-wrap:empty\b/)
+  assert.match(css, /\.dsb-tool-wrap\[data-bt-emptied\]/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child:empty\)/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child\[data-bt-emptied\]\)/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child > \[data-bt-empty\]\):not\(:has\(> \.dsb-tool-wrap > :not\(\[data-bt-empty\]\)\)\)/)
+  assert.match(css, /\.dsb-scroll\[data-bt-virtual\] \.bt-earlier :is\([^)]*\.bt-bubble[^)]*\)\{content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none\}/)
+  assert.match(css, /\.dsb-initial-loading\{[^}]*animation:bt-veil-in\b/)
 })
 
 test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {
