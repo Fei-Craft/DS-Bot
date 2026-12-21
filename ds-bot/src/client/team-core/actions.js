@@ -11,7 +11,7 @@ import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
 import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
 import { dropSession } from '../side-file-registry.js'
-import { countCards, createSource, heldCardKey } from '../sources.js'
+import { countCards, createSource, heldCardKey, roomOfMemberSession } from '../sources.js'
 import { currentPart } from '../text.js'
 
 export function sectionFoldWrites() {
@@ -36,7 +36,7 @@ export function sectionFoldWrites() {
 export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
-  const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
+  const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? roomOfMemberSession(snap, id)?.id ?? id
   // Cards of long pastes, numbered as they come; each waits for the shell's attachment.
   let pastes = 0
   const pasteState = (state, sessionId, blocks) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks } })
@@ -176,7 +176,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set((state) => {
         if (!state.details || state.details === id) return state
         const snap = roster.getSnapshot()
-        const hasSubject = snap.byId[id] !== undefined || snap.roomsById?.[id] !== undefined
+        const hasSubject = snap.byId[id] !== undefined || snap.roomsById?.[id] !== undefined || roomOfMemberSession(snap, id) !== undefined
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0
         if (!hasSubject) {
           if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, renaming: false, tab: null, side: null }

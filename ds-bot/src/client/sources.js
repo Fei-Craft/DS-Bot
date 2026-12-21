@@ -174,6 +174,16 @@ export function isAgentSession(roster, cache, sessionId) {
   return cache.has(sessionId)
 }
 
+// A group member's hidden worker Session (or archived part of one) belongs to its
+// group for details/panel ownership without entering `roomsById`, which indexes
+// only the group's own transcript parts so `partForRoster` and message cells stay scoped.
+export function roomOfMemberSession(roster, sessionId) {
+  if (!roster || !sessionId) return undefined
+  return (roster.rooms ?? []).find(room =>
+    Object.values(room.memberSessions ?? {}).includes(sessionId)
+    || (room.parts ?? []).includes(sessionId))
+}
+
 // A request can reuse a call id; question and secret ids belong to separate kinds.
 export const heldCardKey = (kind, requestId) => JSON.stringify([kind, requestId])
 

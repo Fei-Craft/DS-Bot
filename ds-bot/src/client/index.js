@@ -89,7 +89,7 @@ import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
 import { newPartSource } from './new-part-source.js'
-import { RIGHTBAR_ATTRIBUTES, columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from './right-panel.js'
+import { RIGHTBAR_ATTRIBUTES, columnOpened, createChangesReviewOpener, createSwitchWindow, drawerOpened, rightColumnOpen } from './right-panel.js'
 import { ErrorToast, FEEDBACK_CSS } from './feedback.js'
 import { PRIVACY_CSS } from './privacy-page.js'
 import { ABOUT_CSS } from './about.js'
@@ -531,38 +531,19 @@ export function apply(ctx) {
     clearEarlierJump()
     earlierMounted.clear()
   }, 'ds-bot: message jump')
-  let changesReviewTimer = 0
-  const cancelChangesReview = () => {
-    if (changesReviewTimer !== 0) clearInterval(changesReviewTimer)
-    changesReviewTimer = 0
-  }
-  ctx.effect(() => cancelChangesReview, 'ds-bot: changes review')
   // The one jump into the review: DSH's tab belongs to the Session the shell shows, so the
-  // member's Session opens first, and the tab is asked for once its column is mounted.
-  // Keeping it here means a future review that can stay in the group replaces one function.
-  const openChangesReview = (changes, tries = 60) => {
-    cancelChangesReview()
-    actions.openSession(changes.sessionId)
-    let left = tries
-    const finish = (timer) => {
-      if (changesReviewTimer === timer) changesReviewTimer = 0
-      clearInterval(timer)
-    }
-    const timer = setInterval(() => {
-      if (mainView() === changes.sessionId) {
-        try {
-          openReview(changes)
-          finish(timer)
-          return
-        } catch { /* the Session's column is still mounting */ }
-      }
-      if ((left -= 1) <= 0) {
-        finish(timer)
-        actions.notice(t('This window cannot open the change review'))
-      }
-    }, 100)
-    changesReviewTimer = timer
-  }
+  // Bot panel closes first, the member's Session opens, and the tab is asked for once its
+  // column is mounted. Keeping it here means a future review that can stay in the group
+  // replaces one function.
+  const changesReview = createChangesReviewOpener({
+    closePanel: () => actions.closePanel(),
+    openSession: id => actions.openSession(id),
+    mainView: () => mainView(),
+    openReview: changes => openReview(changes),
+    onUnavailable: () => actions.notice(t('This window cannot open the change review')),
+  })
+  ctx.effect(() => changesReview.cancel, 'ds-bot: changes review')
+  const openChangesReview = (changes, tries = 60) => changesReview.open(changes, tries)
 
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
   // Sessions owned by an Agent, including ones adopted before the roster caught up.

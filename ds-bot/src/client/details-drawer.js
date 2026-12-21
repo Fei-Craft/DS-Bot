@@ -1,5 +1,5 @@
 import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { isMainOf } from './sources.js'
+import { isMainOf, roomOfMemberSession } from './sources.js'
 import { currentPart, runStatsOf, usageOf } from './text.js'
 import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotMark, BotAvatar } from './mark.js'
@@ -243,11 +243,11 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
       : startTab === 'browser' && owner ? 'browser'
       : 'details',
   )
-  const room = roster.roomsById[sessionId]
+  const room = roster.roomsById[sessionId] ?? roomOfMemberSession(roster, sessionId)
   // The info pane swaps its overview for the Bot or group settings view in place.
   const [view, setView] = useState(startTab === 'settings' && (owner || room) ? 'settings' : 'overview')
-  const [editing, setEditing] = useState(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])))
-  const [draftName, setDraftName] = useState(roster.byId[sessionId]?.name ?? (roster.roomsById[sessionId]?.named ? roster.roomsById[sessionId].name : ''))
+  const [editing, setEditing] = useState(Boolean(startRenaming && (owner || room)))
+  const [draftName, setDraftName] = useState(owner?.name ?? (room?.named ? room.name : ''))
   const cancellingRename = useRef(false)
   const cancelRename = () => { cancellingRename.current = true; setEditing(false) }
   useEscape(cancelRename, editing)

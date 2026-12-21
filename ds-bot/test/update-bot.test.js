@@ -29,11 +29,12 @@ const TEAM = {
 }
 
 let rt
-function start(team = TEAM) {
+function start(team = TEAM, { resolveError } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-update-'))
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const sent = []
   const notes = []
+  const renamed = []
   const agents = new Map()
   const agentFor = (sessionId) => {
     if (!agents.has(sessionId)) {
@@ -54,10 +55,13 @@ function start(team = TEAM) {
       resolveModelInfo: async () => ({}),
     },
     sessionController: {
-      resolveAgent: async sessionId => ({ agent: agentFor(sessionId) }),
+      resolveAgent: async (sessionId) => {
+        if (resolveError?.has?.(sessionId)) return { error: { code: 'session/not-found', message: `session "${sessionId}" not found` } }
+        return { agent: agentFor(sessionId) }
+      },
       selectModel: async () => {},
     },
-    sessionTitle: { rename: async () => {} },
+    sessionTitle: { rename: async (session, title) => { renamed.push({ sessionId: session.id, title }) } },
     sessions: { flush: async () => {} },
     workspaceRegistry: { archiveSession: async () => {} },
   })
@@ -72,7 +76,7 @@ function start(team = TEAM) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, tool, call, state, sent, notes, stop }
+  return { ctx, tool, call, state, sent, notes, renamed, stop }
 }
 
 test('a Bot changes itself by leaving out bot, or by naming itself', async (t) => {
@@ -173,4 +177,28 @@ test('a role label over 24 characters is refused with its limit, and nothing cha
   assert.equal(Object.values(state().bots).some(bot => bot.name === 'Reviewer'), false)
   assert.equal(await tool('update_bot', { bot: 'Writer', role: `  ${'x'.repeat(24)}  ` }, 'm1'), 'Updated Writer.')
   assert.equal(state().bots.b2.role, 'x'.repeat(24))
+})
+
+test('renaming a group chat also retitles its member worker Sessions, tolerating missing ones (#4432)', async (t) => {
+  const team = JSON.parse(JSON.stringify(TEAM))
+  team.rooms.r1.sessions = { b2: 'g2-missing', b3: 'g3' }
+  const { call, renamed, stop } = start(team, { resolveError: new Set(['g2-missing']) })
+  t.after(stop)
+  const res = await call('update-room', { id: 'r1', name: 'Shipped' })
+  assert.equal(res.ok, true)
+  assert.deepEqual(renamed, [
+    { sessionId: 'r1', title: 'Shipped' },
+    { sessionId: 'g3', title: 'Coder · Shipped' },
+  ])
+})
+
+test('renaming a Bot also retitles its member worker Session in named groups (#4432)', async (t) => {
+  const { call, renamed, stop } = start()
+  t.after(stop)
+  const res = await call('update-bot', { id: 'b3', name: 'Builder' })
+  assert.equal(res.ok, true)
+  assert.deepEqual(renamed, [
+    { sessionId: 'b3', title: 'Builder' },
+    { sessionId: 'g3', title: 'Builder · Launch' },
+  ])
 })

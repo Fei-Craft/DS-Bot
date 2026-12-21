@@ -1127,6 +1127,13 @@ export function install(rt) {
       await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
     }
     for (const room of renamedRooms) await retitleRoom(room)
+    if (bot.name !== nameBefore) {
+      const retitled = new Set(renamedRooms.map(room => room.id))
+      for (const room of Object.values(state.rooms)) {
+        if (retitled.has(room.id) || !room.members.includes(id)) continue
+        await retitleMemberGroupSession(room, id, room.sessions?.[id])
+      }
+    }
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
     // lands; notify the Bot's chat so the next turn honors the new profile.
@@ -1590,12 +1597,27 @@ export function install(rt) {
     return next
   }
 
+  async function retitleMemberGroupSession(room, botId, sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const member = rt.botOf(botId)
+    if (member === undefined) return
+    try {
+      const agent = await rt.resolveAgent(sessionId)
+      await ctx.sessionTitle.rename(agent.session, `${member.name} · ${room.name}`)
+    } catch (error) {
+      rt.warn('ds-bot: group member title for %s in %s not updated: %s', member.name, room.name, error)
+    }
+  }
+
   async function retitleRoom(room) {
     try {
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
       await ctx.sessionTitle.rename(agent.session, room.name)
     } catch (error) {
       rt.warn('ds-bot: group title for %s not updated: %s', room.name, error)
+    }
+    for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) {
+      await retitleMemberGroupSession(room, botId, sessionId)
     }
   }
 

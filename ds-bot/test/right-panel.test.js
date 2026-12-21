@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from '../src/client/right-panel.js'
+import { columnOpened, createChangesReviewOpener, createSwitchWindow, drawerOpened, rightColumnOpen } from '../src/client/right-panel.js'
+import { indexRoster, partForRoster } from '../src/client/team-core/roster.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -387,4 +388,67 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
   assert.match(line, /Context 41%/)
   // Moving to another part clears the previous part's figures until the new read finishes.
   assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => ({ then() {} }) } }), null)
+})
+
+test('DetailsDrawer resolves hidden group member Sessions and archived parts to their group without indexing them in roomsById (#4432)', () => {
+  const indexed = indexRoster({
+    bots: [{ id: 'a', name: 'Chief', sessionId: 'a', parts: ['a'] }],
+    rooms: [{
+      id: 'g',
+      sessionId: 'g-main',
+      ownParts: ['g'],
+      name: 'Shipped',
+      named: true,
+      members: ['a'],
+      memberSessions: { a: 'g-member-a' },
+      parts: ['g-member-a', 'g-member-a-old'],
+    }],
+  })
+  // Hidden member worker Sessions must stay out of roomsById so partForRoster still opens them directly.
+  assert.equal(indexed.roomsById['g-member-a'], undefined)
+  assert.equal(indexed.roomsById['g-member-a-old'], undefined)
+  assert.equal(partForRoster(indexed, 'g-member-a'), 'g-member-a')
+  for (const sid of ['g-member-a', 'g-member-a-old']) {
+    const tree = drawer(sid, {}, indexed)
+    const rendered = textOf(tree)
+    assert.doesNotMatch(rendered, /not part of your Bot team/)
+    assert.match(rendered, /Shipped/)
+  }
+})
+
+test('createChangesReviewOpener closes the drawer before switching Sessions so the review column is not collapsed in the switch window (#4432)', () => {
+  const order = []
+  let drawerOpen = true
+  let current = 'g-main'
+  const settles = []
+  const switchWindow = createSwitchWindow(done => settles.push(done))
+  const ticks = []
+  let nextTimerId = 1
+  const cleared = []
+  const opener = createChangesReviewOpener({
+    closePanel: () => {
+      order.push('closePanel')
+      drawerOpen = false
+    },
+    openSession: (sid) => {
+      order.push(`openSession:${sid}`)
+      current = sid
+      switchWindow.moved()
+    },
+    mainView: () => current,
+    openReview: (changes) => {
+      order.push(`openReview:${changes.sessionId}:${changes.seq}`)
+      // Inside the 400ms Session-switch window, the right-panel MutationObserver evaluates columnOpened.
+      assert.equal(switchWindow.pending, true)
+      assert.equal(columnOpened(drawerOpen, switchWindow.pending), null)
+    },
+    onUnavailable: () => { order.push('unavailable') },
+    setTimer: (fn) => { const id = nextTimerId++; ticks.push({ id, fn }); return id },
+    clearTimer: (id) => { cleared.push(id) },
+  })
+  opener.open({ sessionId: 'g-member-a', seq: 7, turn: 3 })
+  assert.deepEqual(order, ['closePanel', 'openSession:g-member-a'])
+  ticks[0].fn()
+  assert.deepEqual(order, ['closePanel', 'openSession:g-member-a', 'openReview:g-member-a:7'])
+  assert.deepEqual(cleared, [1])
 })

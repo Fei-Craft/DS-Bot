@@ -30804,6 +30804,10 @@ function isAgentSession(roster, cache2, sessionId) {
   if (roster.ready) return roster.agentOf[sessionId] !== void 0;
   return cache2.has(sessionId);
 }
+function roomOfMemberSession(roster, sessionId) {
+  if (!roster || !sessionId) return void 0;
+  return (roster.rooms ?? []).find((room2) => Object.values(room2.memberSessions ?? {}).includes(sessionId) || (room2.parts ?? []).includes(sessionId));
+}
 var heldCardKey = (kind, requestId) => JSON.stringify([kind, requestId]);
 function countCards(state, sessionId, callIds, delta) {
   const own = { ...state[sessionId] };
@@ -40533,7 +40537,7 @@ function sectionFoldWrites() {
 }
 function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
-  const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
+  const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? roomOfMemberSession(snap, id)?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
@@ -40684,7 +40688,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => {
         if (!state.details || state.details === id) return state;
         const snap = roster.getSnapshot();
-        const hasSubject = snap.byId[id] !== void 0 || snap.roomsById?.[id] !== void 0;
+        const hasSubject = snap.byId[id] !== void 0 || snap.roomsById?.[id] !== void 0 || roomOfMemberSession(snap, id) !== void 0;
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0;
         if (!hasSubject) {
           if (hasWorkspace) return { ...state, details: id, view: "workspace", task: null, renaming: false, tab: null, side: null };
@@ -122377,10 +122381,10 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   const [tab, setTab] = (0, import_react141.useState)(
     startTab === "computer" && owner && roster.computer?.enabled === true ? "computer" : startTab === "browser" && owner ? "browser" : "details"
   );
-  const room2 = roster.roomsById[sessionId];
+  const room2 = roster.roomsById[sessionId] ?? roomOfMemberSession(roster, sessionId);
   const [view, setView] = (0, import_react141.useState)(startTab === "settings" && (owner || room2) ? "settings" : "overview");
-  const [editing, setEditing] = (0, import_react141.useState)(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])));
-  const [draftName, setDraftName] = (0, import_react141.useState)(roster.byId[sessionId]?.name ?? (roster.roomsById[sessionId]?.named ? roster.roomsById[sessionId].name : ""));
+  const [editing, setEditing] = (0, import_react141.useState)(Boolean(startRenaming && (owner || room2)));
+  const [draftName, setDraftName] = (0, import_react141.useState)(owner?.name ?? (room2?.named ? room2.name : ""));
   const cancellingRename = (0, import_react141.useRef)(false);
   const cancelRename = () => {
     cancellingRename.current = true;
@@ -125694,7 +125698,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
 function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
   (0, import_react146.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
-  const roomSubject = roster.roomsById?.[pane.id];
+  const roomSubject = roster.roomsById?.[pane.id] ?? roomOfMemberSession(roster, pane.id);
   const subjectId = bot?.id ?? roomSubject?.id ?? pane.id;
   const hasSubjectDetails = Boolean(bot || roomSubject);
   const wsTabs = workspace?.tabs ?? [];
@@ -126713,6 +126717,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   }, [canAutoRelease, rnCurrent, actions]);
   const paletteToken = ui.palette?.token;
   const groupSearchToken = ui.groupSearch?.token;
+  const paneSubjectId = pane ? roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? roomOfMemberSession(roster, pane.id)?.id ?? pane.id : null;
   return (0, import_react149.createElement)(
     import_react149.Fragment,
     null,
@@ -126735,10 +126740,10 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       name: "panel",
       active: shown !== null,
       notify: shown !== null,
-      reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
+      reset: `${paneSubjectId}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[paneSubjectId] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react149.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -127575,6 +127580,48 @@ function createSwitchWindow(settle) {
       return token !== null;
     }
   };
+}
+function createChangesReviewOpener({
+  closePanel,
+  openSession,
+  mainView,
+  openReview,
+  onUnavailable,
+  setTimer = setInterval,
+  clearTimer = clearInterval,
+  intervalMs = 100
+}) {
+  let timer3 = 0;
+  const cancel = () => {
+    if (timer3 !== 0) clearTimer(timer3);
+    timer3 = 0;
+  };
+  const open = (changes, tries = 60) => {
+    cancel();
+    closePanel?.();
+    openSession(changes.sessionId);
+    let left = tries;
+    const finish = (active2) => {
+      if (timer3 === active2) timer3 = 0;
+      clearTimer(active2);
+    };
+    const active = setTimer(() => {
+      if (mainView() === changes.sessionId) {
+        try {
+          openReview(changes);
+          finish(active);
+          return;
+        } catch {
+        }
+      }
+      if ((left -= 1) <= 0) {
+        finish(active);
+        onUnavailable?.();
+      }
+    }, intervalMs);
+    timer3 = active;
+  };
+  return { open, cancel };
 }
 
 // src/client/user-text-rule.js
@@ -129269,36 +129316,15 @@ ${rules.join("\n")}` : rules.join("\n");
     clearEarlierJump();
     earlierMounted.clear();
   }, "ds-bot: message jump");
-  let changesReviewTimer = 0;
-  const cancelChangesReview = () => {
-    if (changesReviewTimer !== 0) clearInterval(changesReviewTimer);
-    changesReviewTimer = 0;
-  };
-  ctx.effect(() => cancelChangesReview, "ds-bot: changes review");
-  const openChangesReview = (changes, tries = 60) => {
-    cancelChangesReview();
-    actions.openSession(changes.sessionId);
-    let left = tries;
-    const finish = (timer4) => {
-      if (changesReviewTimer === timer4) changesReviewTimer = 0;
-      clearInterval(timer4);
-    };
-    const timer3 = setInterval(() => {
-      if (mainView() === changes.sessionId) {
-        try {
-          openReview(changes);
-          finish(timer3);
-          return;
-        } catch {
-        }
-      }
-      if ((left -= 1) <= 0) {
-        finish(timer3);
-        actions.notice(t("This window cannot open the change review"));
-      }
-    }, 100);
-    changesReviewTimer = timer3;
-  };
+  const changesReview = createChangesReviewOpener({
+    closePanel: () => actions.closePanel(),
+    openSession: (id) => actions.openSession(id),
+    mainView: () => mainView(),
+    openReview: (changes) => openReview(changes),
+    onUnavailable: () => actions.notice(t("This window cannot open the change review"))
+  });
+  ctx.effect(() => changesReview.cancel, "ds-bot: changes review");
+  const openChangesReview = (changes, tries = 60) => changesReview.open(changes, tries);
   const after = (promise) => promise.then(async (value) => {
     await pull().catch(() => {
     });
