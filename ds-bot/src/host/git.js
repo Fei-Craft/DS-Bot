@@ -111,7 +111,7 @@ const parseRootFor = (target, platform = process.platform) => (
 const splitRelativeSegments = (anchor, target, platform = process.platform) => {
   const rel = platform === 'win32' ? win32Path.relative(anchor, target) : relative(anchor, target)
   if (rel === '') return []
-  return rel.split(/[\\/]+/).filter(Boolean)
+  return rel.split(platform === 'win32' ? /[\\/]+/ : /\/+/).filter(Boolean)
 }
 
 const deepestContainingRoot = (target, roots, platform = process.platform) => {
@@ -194,6 +194,9 @@ const SAFE_GIT_ARGS = [
   '-c', 'status.submoduleSummary=false',
   '-c', 'safe.bareRepository=explicit',
   '-c', 'gc.auto=0',
+  '-c', 'protocol.http.allow=never',
+  '-c', 'protocol.https.allow=never',
+  '-c', 'protocol.git.allow=never',
 ]
 
 // Dynamic config keys (local, worktree, or included) that can invoke external commands
@@ -801,7 +804,7 @@ const parseGitConfigPathEntries = (rawText) => {
           continue
         }
         if (!inQuote && (c === ' ' || c === '\t')) {
-          pendingSpace += c
+          if (out !== '') pendingSpace += c
           index += 1
           continue
         }
@@ -933,9 +936,10 @@ const followSymrefChain = async (rt, roots, self, storeDirs, startRef, signal, {
         throw refused(STORE_OUTSIDE)
       }
       if (!checked.isFile) throw refused(STORE_OUTSIDE)
-      if (hops === 0 && allowMetadataCollision) {
-        if (GIT_NON_REF_FILES.has(refName.toLowerCase()) || checked.size > GIT_POINTER_MAX_BYTES) continue
-      }
+      const inspectPrefix = hops === 0 && allowMetadataCollision && (
+        GIT_NON_REF_FILES.has(refName.toLowerCase()) || checked.size > GIT_POINTER_MAX_BYTES
+      )
+      if (inspectPrefix && !(await readFilePrefix(checked.real, 'ref:'.length)).startsWith('ref:')) continue
       const raw = await readBoundedText(checked.real, GIT_POINTER_MAX_BYTES)
       if (!raw.startsWith('ref:')) continue
       const nextRef = raw.slice('ref:'.length).trim()
@@ -1074,6 +1078,9 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
   }
   const alternatesPath = joinFor(realObjects, join('info', 'alternates'), platform)
   const altEntry = await assertEntryReadable(rt, roots, self, alternatesPath, STORE_OUTSIDE, { platform })
+  const httpAlternatesPath = joinFor(realObjects, join('info', 'http-alternates'), platform)
+  const httpAltEntry = await assertEntryReadable(rt, roots, self, httpAlternatesPath, STORE_OUTSIDE, { platform })
+  if (httpAltEntry !== null) throw refused(STORE_OUTSIDE)
   if (altEntry === null) return
   if (!altEntry.isFile) throw refused(STORE_OUTSIDE)
   const rawAlternates = await readBoundedText(altEntry.real, GIT_CONFIG_MAX_BYTES)

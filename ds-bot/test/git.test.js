@@ -713,7 +713,13 @@ test('objects/info/alternates outside allowed roots, recursive hops, private bot
   const eMalformed = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'alt-malformed' }))
   assert.equal(eMalformed?.code, 'bot/refused')
 
-  // 6. Alternate pointing to a private Bot repo inside the workspace stays closed.
+  // 6. HTTP alternates are refused before Git can make an outbound object request.
+  const httpAlt = makeProxy('alt-http', '', '')
+  writeFileSync(join(httpAlt, '.git', 'objects', 'info', 'http-alternates'), 'https://attacker.invalid/objects\n')
+  const eHttp = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'alt-http' }))
+  assert.equal(eHttp?.code, 'bot/refused')
+
+  // 7. Alternate pointing to a private Bot repo inside the workspace stays closed.
   const privateRepo = join(workspace, 'private-bot-repo')
   mkdirSync(privateRepo, { recursive: true })
   git(privateRepo, 'init', '-q', '-b', 'main')
@@ -918,10 +924,23 @@ test('pre-fencing rejects external .git pointers and config [include]/[includeIf
   const plain = join(workspace, 'plain-dir')
   mkdirSync(plain)
 
+  const configCases = [
+    ['inc-empty-quote', `"" ${JSON.stringify(join(outside, '.git', 'config'))}`],
+    ['inc-continuation', `\\\n  ${JSON.stringify(join(outside, '.git', 'config'))}`],
+    ['inc-posix-backslash', JSON.stringify('../missing\\config')],
+  ]
+  for (const [name, value] of configCases) {
+    const dir = join(workspace, name)
+    mkdirSync(dir)
+    git(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, '.git', 'config'), `[include]\n  path = ${value}\n`)
+    if (name === 'inc-posix-backslash') symlinkSync(join(outside, '.git', 'config'), join(dir, 'missing\\config'))
+  }
+
   const spawnMarker = join(workspace, 'git-spawned.marker')
   await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
     const routes = gitRoutes(rtFor(workspace))
-    for (const relPath of ['unc-backslash', 'sym-git', 'bad-commondir', 'inc-outside', 'inc-unc', 'inc-if', 'inc-chain']) {
+    for (const relPath of ['unc-backslash', 'sym-git', 'bad-commondir', 'inc-outside', 'inc-unc', 'inc-if', 'inc-chain', ...configCases.map(([name]) => name)]) {
       const err = await failure(call(routes, 'git-repo', { sessionId: 's1', path: relPath }))
       assert.equal(err?.code, 'bot/refused', relPath)
     }
@@ -1127,6 +1146,11 @@ test('arbitrary top-level $GIT_DIR symlinks, sharedindex.* symlinks and $GIT_DIR
   const rSharedIdx = makeRepo('top-sharedindex')
   symlinkSync(join(outside, '.git', 'index'), join(rSharedIdx, '.git', 'sharedindex.deadbeef'))
 
+  const rMetadata = makeRepo('metadata-ref')
+  writeFileSync(join(rMetadata, '.git', 'description'), 'ref: invalid ref name\n')
+  const rOversized = makeRepo('oversized-ref')
+  writeFileSync(join(rOversized, '.git', 'LARGE'), `ref: refs/heads/main\n${'x'.repeat(70 * 1024)}`)
+
   // 5. Real subdirectory `.git/evil_dir/` containing symlink leaf & symref -> outside.
   const rSubRef = makeRepo('sub-ref-escape')
   mkdirSync(join(rSubRef, '.git', 'evil_dir'))
@@ -1136,6 +1160,8 @@ test('arbitrary top-level $GIT_DIR symlinks, sharedindex.* symlinks and $GIT_DIR
   const spawnMarker = join(workspace, 'git-spawned.marker')
   await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
     const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'metadata-ref', ref: 'description' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'oversized-ref', ref: 'LARGE' })))?.code, 'bot/refused')
     for (const name of ['top-evil', 'top-evil-unc', 'top-evil-dir', 'top-sharedindex']) {
       assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: name })))?.code, 'bot/refused', `git-repo ${name}`)
     }
