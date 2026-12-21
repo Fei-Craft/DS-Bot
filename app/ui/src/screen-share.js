@@ -35,6 +35,7 @@ function pickerLists(sources) {
 export function ScreenSharePickerDialog({ controller, snapshot, roster = null, sessionId = null }) {
   const pick = snapshot?.pick ?? null
   const error = snapshot?.error ?? null
+  const confirming = snapshot?.confirming === true
   const [kind, setKind] = useState('screen')
   const [selectedId, setSelectedId] = useState('')
   const listRef = useRef(null)
@@ -43,8 +44,8 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
   // What the dialog last had to show, kept for the exit animation after the controller
   // has already dropped `pick` or `error`.
   const held = useRef(null)
-  const mode = pick !== null ? 'pick' : (error === 'permission' || error === 'failed') ? 'error' : null
-  if (mode !== null) held.current = { mode, pick, denied: error === 'permission' }
+  const mode = confirming ? 'confirm' : pick !== null ? 'pick' : error !== null ? 'error' : null
+  if (mode !== null) held.current = { mode, pick, error, permission: snapshot?.permission }
   const [shown, leaving] = useLinger(mode, EXIT_MS)
   const view = shown === null ? null : held.current
   const active = view?.mode === 'pick' ? view.pick : null
@@ -71,7 +72,14 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
 
   if (view === null) return null
 
-  if (view.mode === 'error') {
+  const disclosure = [
+    h('p', { key: 'privacy', className: 'dsb-screen-share-privacy' },
+      t('This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.', { name: shareName || t('this chat') })),
+    isRoom ? h('p', { key: 'room', className: 'dsb-screen-share-note' }, t('In group chats, the screenshot is attached as a group message image.')) : null,
+    modelWarning ? h('p', { key: 'model', className: 'dsb-screen-share-warning', role: 'status' }, modelWarning) : null,
+  ]
+
+  if (view.mode === 'confirm') {
     return h(Dialog, {
       open: true,
       leaving,
@@ -79,7 +87,26 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
       focusTrap: true,
       size: 'sm',
       label: t('Screen sharing'),
-      title: view.denied ? t('Screen recording permission is blocked') : t('Screen sharing failed. Try again.'),
+      title: t('Share screen'),
+      onClose: () => controller.cancelPick(),
+      footer: [
+        h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => controller.cancelPick() }, t('Cancel')),
+        h('button', { key: 'continue', type: 'button', className: 'bt-send bt-soft-sm', onClick: () => controller.confirmBrowserPick() }, t('Continue')),
+      ],
+    }, h('div', { className: 'dsb-screen-share-dialog-body' }, disclosure))
+  }
+
+  if (view.mode === 'error') {
+    const browserPermission = view.error === 'browser-permission'
+    const denied = view.error === 'permission' || (browserPermission && view.permission === 'denied')
+    return h(Dialog, {
+      open: true,
+      leaving,
+      portal: true,
+      focusTrap: true,
+      size: 'sm',
+      label: t('Screen sharing'),
+      title: denied ? t('Screen recording permission is blocked') : t('Screen sharing failed. Try again.'),
       onClose: () => controller.clearError(),
       footer: [
         h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => controller.clearError() }, t('Close')),
@@ -87,7 +114,9 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
       ],
     },
     h('div', { className: 'dsb-screen-share-dialog-body' },
-      view.denied
+      browserPermission
+        ? h('p', { className: 'dsb-screen-share-privacy' }, t('If screen sharing is blocked, check your browser site permissions.'))
+        : denied
         ? h('p', { className: 'dsb-screen-share-privacy' }, t('Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.'))
         : null))
   }
@@ -119,12 +148,11 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
     ],
   },
   h('div', { className: 'dsb-screen-share-dialog-body' },
-    h('p', { className: 'dsb-screen-share-privacy' },
-      t('This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.', { name: shareName || t('this chat') })),
-    isRoom ? h('p', { className: 'dsb-screen-share-note' }, t('In group chats, the screenshot is attached as a group message image.')) : null,
-    modelWarning ? h('p', { className: 'dsb-screen-share-warning', role: 'status' }, modelWarning) : null,
+    disclosure,
     snapshot?.permission === 'denied' || snapshot?.permission === 'restricted'
-      ? h('p', { className: 'dsb-screen-share-warning', role: 'alert' }, t('Screen recording permission is blocked'))
+      ? h('div', { className: 'dsb-screen-share-warning', role: 'alert' },
+        t('Screen recording permission is blocked'), ' ',
+        t('Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.'))
       : null,
     h(Segmented, { label: t('Source type'), value: kind, className: 'dsb-screen-share-seg' },
       h('button', { type: 'button', 'aria-pressed': kind === 'screen', onClick: () => switchKind('screen') }, kindLabel('screen', screens.length)),

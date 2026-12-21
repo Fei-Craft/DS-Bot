@@ -90,6 +90,7 @@ test('screenShareModeOf: electron bridge, browser fallback, otherwise hidden', (
 test('electron picker: pick list, choose, live, pause/resume, stop', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   assert.equal(controller.getSnapshot().phase, 'idle')
   assert.equal(controller.getSnapshot().supported, true)
 
@@ -126,6 +127,7 @@ test('electron picker: pick list, choose, live, pause/resume, stop', async () =>
 test('track ended stops the share; setContext mismatch or blocked stops it', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state)
   await controller.choose('r1', 's1')
@@ -160,6 +162,7 @@ test('track ended stops the share; setContext mismatch or blocked stops it', asy
 test('cancel pick, timeout auto-close and permission error stay safe', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env, timeoutMs: 60 })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state)
   assert.equal(controller.cancelPick(), true)
@@ -196,6 +199,7 @@ test('cancel pick, timeout auto-close and permission error stay safe', async () 
 test('switching source keeps the old stream on cancel and replaces once a new one arrives', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state, 'r1')
   await controller.choose('r1', 's1')
@@ -227,6 +231,7 @@ test('switching source keeps the old stream on cancel and replaces once a new on
 test('switching source publishes the new generation only once the new stream is adopted', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state, 'r1')
   await controller.choose('r1', 's1')
@@ -251,6 +256,7 @@ test('switching source publishes the new generation only once the new stream is 
 test('a switch cancelled while its request is in flight never replaces the live stream', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state, 'r1')
   await controller.choose('r1', 's1')
@@ -273,6 +279,7 @@ test('a switch cancelled while its request is in flight never replaces the live 
 test('replacing a paused source binds the new video track disabled until resume', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state, 'r1')
   await controller.choose('r1', 's1')
@@ -304,6 +311,7 @@ test('replacing a paused source binds the new video track disabled until resume'
 test('rapid source switching keeps the active request and ignores a stale chooser reply', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   const begin = () => controller.begin({ chatId: 'b1', sessionId: 's1' })
   begin()
   pickEvent(state, 'r1')
@@ -341,6 +349,7 @@ test('rapid source switching keeps the active request and ignores a stale choose
 test('a late stream after stop is released and never becomes live', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   controller.stop()
   const late = fakeStream()
@@ -351,7 +360,7 @@ test('a late stream after stop is released and never becomes live', async () => 
   assert.equal(controller.getStream(), null)
 })
 
-test('browser fallback uses getDisplayMedia directly and pagehide stops', async () => {
+test('browser fallback waits for explicit consent before requesting media and pagehide stops', async () => {
   let handler = null
   let options = null
   const stream = fakeStream()
@@ -362,8 +371,17 @@ test('browser fallback uses getDisplayMedia directly and pagehide stops', async 
     removeEventListener() {},
   }
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'r1', sessionId: 'r1' })
   assert.equal(controller.getSnapshot().supported, true)
   assert.equal(controller.begin({ chatId: 'r1', sessionId: 'r1' }), true)
+  assert.equal(controller.getSnapshot().confirming, true)
+  assert.equal(options, null)
+  assert.equal(controller.cancelPick(), true)
+  assert.equal(controller.confirmBrowserPick(), false)
+  assert.equal(controller.getSnapshot().error, null)
+  assert.equal(controller.begin(), true)
+  assert.equal(controller.confirmBrowserPick(), true)
+  assert.deepEqual(options, { video: true, audio: false }, 'call within the confirmation gesture')
   await flush()
   assert.deepEqual(options, { video: true, audio: false })
   assert.equal(controller.getSnapshot().phase, 'live')
@@ -376,6 +394,7 @@ test('browser fallback uses getDisplayMedia directly and pagehide stops', async 
 test('switching context clears an idle permission error', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
   await flush()
@@ -395,6 +414,7 @@ test('switching context clears an idle permission error', async () => {
 test('a late pick event after its context is gone is cancelled in the main process', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
   assert.equal(controller.getSnapshot().phase, 'idle')
@@ -404,7 +424,7 @@ test('a late pick event after its context is gone is cancelled in the main proce
   assert.equal(controller.getSnapshot().phase, 'idle')
 })
 
-test('browser fallback treats a picker cancel as a silent cancel', async () => {
+test('browser fallback reports ambiguous picker rejection and confirmed site denial', async () => {
   const env = {
     navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('cancel'), { name: 'NotAllowedError' })) } } },
     document: fakeDocument(),
@@ -412,10 +432,21 @@ test('browser fallback treats a picker cancel as a silent cancel', async () => {
     removeEventListener() {},
   }
   const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'r1', sessionId: 'r1' })
   assert.equal(controller.begin({ chatId: 'r1', sessionId: 'r1' }), true)
+  assert.equal(controller.confirmBrowserPick(), true)
   await flush()
   assert.equal(controller.getSnapshot().phase, 'idle')
-  assert.equal(controller.getSnapshot().error, null, 'a browser cancel must not show the macOS permission guide')
+  assert.equal(controller.getSnapshot().error, 'browser-permission')
+  assert.equal(controller.getSnapshot().permission, null)
+  env.navigator.permissions = { query: async ({ name }) => {
+    assert.equal(name, 'display-capture')
+    return { state: 'denied' }
+  } }
+  assert.equal(controller.begin(), true)
+  assert.equal(controller.confirmBrowserPick(), true)
+  await flush()
+  assert.equal(controller.getSnapshot().permission, 'denied')
 
   const failing = {
     navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('no source'), { name: 'NotFoundError' })) } } },
@@ -424,7 +455,9 @@ test('browser fallback treats a picker cancel as a silent cancel', async () => {
     removeEventListener() {},
   }
   const failed = createScreenShareController({ env: failing })
+  failed.setContext({ chatId: 'r1', sessionId: 'r1' })
   failed.begin({ chatId: 'r1', sessionId: 'r1' })
+  failed.confirmBrowserPick()
   await flush()
   assert.equal(failed.getSnapshot().error, 'failed')
 })
@@ -435,4 +468,45 @@ test('refreshPermission records the bridge permission state', async () => {
   const controller = createScreenShareController({ env })
   assert.equal(await controller.refreshPermission(), 'denied')
   assert.equal(controller.getSnapshot().permission, 'denied')
+})
+
+test('the first Electron picker shows recording permission before a source is chosen', async () => {
+  const { env, state } = electronEnv()
+  state.permission = 'restricted'
+  const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
+  assert.equal(controller.begin(), true)
+  pickEvent(state)
+  await flush()
+  assert.equal(controller.getSnapshot().pick.requestId, 'r1')
+  assert.equal(controller.getSnapshot().permission, 'restricted')
+  controller.dispose()
+})
+
+test('blocked or stale contexts reject start, clearing either identity stops, and dispose removes the video', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  const context = { chatId: 'b1', sessionId: 's1' }
+  assert.equal(controller.begin(context), false)
+  controller.setContext({ ...context, blocked: true })
+  assert.equal(controller.begin(context), false)
+  assert.equal(state.media.length, 0)
+  let removals = 0
+  env.document.video.remove = () => { removals += 1 }
+  for (const field of ['chatId', 'sessionId']) {
+    controller.setContext(context)
+    assert.equal(controller.begin({ ...context, sessionId: 'stale' }), false)
+    assert.equal(controller.begin(), true)
+    const stream = fakeStream()
+    state.resolve(stream)
+    await flush()
+    assert.equal(controller.getVideo(), env.document.video)
+    controller.setContext({ ...context, [field]: null })
+    assert.equal(controller.getSnapshot().phase, 'idle')
+    assert.equal(stream.track.stopped, true)
+  }
+  controller.dispose()
+  controller.dispose()
+  assert.equal(removals, 1)
+  assert.equal(controller.getVideo(), null)
 })

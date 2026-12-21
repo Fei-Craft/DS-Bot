@@ -7,7 +7,8 @@ import { build } from 'esbuild'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: `export { Composer } from './app/ui/src/composer-area.js'`,
+    contents: `export { Composer } from './app/ui/src/composer-area.js'
+    export { ScreenSharePickerDialog } from './app/ui/src/screen-share.js'`,
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
     loader: 'js',
   },
@@ -49,6 +50,14 @@ const { outputFiles } = await build({
         if (args.importer.endsWith('composer-area.js')) return { path: 'screen-share-stub.js', namespace: 'ss-ui' }
         return null
       })
+      bundler.onResolve({ filter: /\/(dialog|style-install)\.js$/ }, args => {
+        if (!args.importer.endsWith('/screen-share.js')) return null
+        return { path: args.path, namespace: 'ss-picker-deps' }
+      })
+      bundler.onLoad({ filter: /.*/, namespace: 'ss-picker-deps' }, () => ({
+        contents: 'export const Dialog = props => ({ type: "screen-share-dialog", props }); export const installStyles = () => {}',
+        loader: 'js',
+      }))
       bundler.onLoad({ filter: /.*/, namespace: 'ss-ui' }, () => ({
         contents: `
           const shotFiles = new WeakSet()
@@ -131,7 +140,7 @@ const sandbox = {
 }
 sandbox.__ssState = { calls: 0, args: [], next: null, snapshot: null }
 runInNewContext(outputFiles[0].text, sandbox)
-const { Composer } = mod.exports
+const { Composer, ScreenSharePickerDialog } = mod.exports
 
 function mount(Component, initialProps) {
   const states = new Map()
@@ -368,14 +377,46 @@ test('the screen-share injection point sits after slash handling and before draf
   assert.match(src, /now\.generation !== gen/)
 })
 
-test('the lazy screen-share import is guarded and its dialog mounts only for a pick or error', () => {
+test('the lazy screen-share import is guarded and its dialog stays mounted after activation', () => {
   const src = readFileSync(new URL('../ui/src/composer-area.js', import.meta.url), 'utf8')
   const load = src.indexOf("await import('./screen-share.js')")
   assert.ok(load >= 0, 'the frame module import must exist')
   const tryAt = src.lastIndexOf('try {', load)
   const catchAt = src.indexOf('} catch (failure)', load)
   assert.ok(tryAt >= 0 && tryAt < load && catchAt > load, 'the lazy import must sit inside the capture try/catch')
-  assert.match(src, /screenShare && \(screenShareState\?\.pick \|\| screenShareState\?\.error\) \? h\(ScreenShareDialog/)
+  assert.match(src, /ScreenShareDialog = createLazyGate\([\s\S]*?snapshot\?\.pick \|\| snapshot\?\.error \|\| snapshot\?\.confirming/)
+  assert.match(src, /screenShare \? h\(ScreenShareDialog/)
+})
+
+test('browser preflight discloses per-message capture and retains the dialog during exit', () => {
+  let continued = 0
+  const controller = { confirmBrowserPick: () => { continued += 1 } }
+  const roster = makeRoster()
+  roster.byId.b1.model = 'text-only'
+  roster.models = [{ ref: 'text-only', input: ['text'] }]
+  const props = { controller, roster, sessionId: 'b1', snapshot: { confirming: true } }
+  const inst = mount(ScreenSharePickerDialog, props)
+  const tree = inst.render()
+  assert.match(textOf(tree), /Each time you send a message/)
+  assert.match(textOf(tree), /current model does not accept images/)
+  const dialog = all(tree, n => n.type === 'screen-share-dialog')[0]
+  dialog.props.footer.find(button => textOf(button) === 'Continue').props.onClick()
+  assert.equal(continued, 1)
+  const leaving = inst.render({ ...props, snapshot: {} })
+  assert.equal(all(leaving, n => n.type === 'screen-share-dialog')[0].props.leaving, true)
+})
+
+test('browser permission errors use browser guidance and Electron picker warnings use system guidance', () => {
+  const props = { controller: {}, snapshot: { error: 'browser-permission' } }
+  const inst = mount(ScreenSharePickerDialog, props)
+  const ambiguous = inst.render()
+  assert.match(textOf(ambiguous), /browser site permissions/)
+  assert.match(all(ambiguous, n => n.type === 'screen-share-dialog')[0].props.title, /failed/)
+  const denied = inst.render({ ...props, snapshot: { ...props.snapshot, permission: 'denied' } })
+  assert.match(all(denied, n => n.type === 'screen-share-dialog')[0].props.title, /permission is blocked/)
+  assert.doesNotMatch(textOf(denied), /System Settings/)
+  const electron = inst.render({ ...props, snapshot: { pick: { requestId: 'first', sources: [] }, permission: 'restricted' } })
+  assert.match(textOf(electron), /System Settings/)
 })
 
 test('the six screen-share dedupe rules are guarded in the send path', () => {
@@ -401,7 +442,7 @@ test('the six screen-share dedupe rules are guarded in the send path', () => {
 
 test('HeaderPill wires the screen-share pod through extraPods and activeExtraPod', () => {
   const src = readFileSync(new URL('../../ds-bot/src/client/header.js', import.meta.url), 'utf8')
-  assert.match(src, /screenShareState\?\.chatId === subjectId/)
+  assert.match(src, /screenShareState && subjectId && screenShareState\.chatId === subjectId/)
   assert.match(src, /activeExtraPod === 'screen-share'/)
   assert.match(src, /const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare/)
   assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| memberWorkOpen \|\| screenShareOpen/)
@@ -409,7 +450,7 @@ test('HeaderPill wires the screen-share pod through extraPods and activeExtraPod
   // source name stay out of the cold bundle.
   assert.match(src, /h\(screenSharePod, \{/)
   assert.doesNotMatch(src, /MonitorIcon/)
-  assert.match(src, /screenShareState\.phase !== 'picking'/)
+  assert.match(src, /screenShareState\.phase === 'live' \|\| screenShareState\.phase === 'paused'/)
 })
 
 test('the screen-share pod, picker and panel live in the lazy chunk and keep the cold bundle free of their CSS', () => {

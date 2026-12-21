@@ -21,6 +21,7 @@ export const KO = {
   "Choose what to share": "공유할 화면 선택",
   "Screen recording permission is blocked": "화면 기록 권한이 차단되었습니다",
   "Screen sharing failed. Try again.": "화면 공유에 실패했습니다. 다시 시도하세요.",
+  "If screen sharing is blocked, check your browser site permissions.": "화면 공유가 차단되면 브라우저의 사이트 권한을 확인하세요.",
   "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 DS Bot의 화면 기록을 허용한 뒤 다시 시도하세요.",
   "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "이 화면은 {name} 님과 공유됩니다. 메시지를 보낼 때마다 현재 화면이 이미지로 첨부됩니다.",
   "In group chats, the screenshot is attached as a group message image.": "그룹 채팅에서는 스크린샷이 그룹 메시지 이미지로 전송됩니다.",

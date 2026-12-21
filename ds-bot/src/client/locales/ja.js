@@ -21,6 +21,7 @@ export const JA = {
   "Choose what to share": "共有する画面を選択",
   "Screen recording permission is blocked": "画面収録の権限が許可されていません",
   "Screen sharing failed. Try again.": "画面共有に失敗しました。もう一度お試しください。",
+  "If screen sharing is blocked, check your browser site permissions.": "画面共有がブロックされている場合は、ブラウザーのサイト権限を確認してください。",
   "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "システム設定 → プライバシーとセキュリティ → 画面収録とシステム音声収録 で DS Bot に画面収録を許可してから、もう一度お試しください。",
   "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "この画面は {name} と共有されます。メッセージを送信するたびに、現在の画面が画像として添付されます。",
   "In group chats, the screenshot is attached as a group message image.": "グループチャットでは、スクリーンショットはグループメッセージの画像として送信されます。",

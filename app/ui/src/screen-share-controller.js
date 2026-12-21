@@ -31,6 +31,7 @@ const idleSnapshot = supported => Object.freeze({
   sourceKind: '',
   generation: 0,
   pick: null,
+  confirming: false,
   permission: null,
   error: null,
   supported,
@@ -134,13 +135,14 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   }
 
   const refreshPermission = () => {
-    const permission = env?.dsBotApp?.screenShare?.permission
-    if (typeof permission !== 'function') return Promise.resolve(null)
+    const gen = generation
     return Promise.resolve()
-      .then(() => permission())
+      .then(() => mode === 'browser'
+        ? env.navigator.permissions?.query?.({ name: 'display-capture' })
+        : env.dsBotApp?.screenShare?.permission?.())
       .then((result) => {
-        const state = typeof result?.state === 'string' ? result.state : 'unknown'
-        if (!disposed) publish({ permission: state })
+        const state = typeof result?.state === 'string' ? result.state : null
+        if (!disposed && generation === gen) publish({ permission: state })
         return state
       })
       .catch(() => null)
@@ -152,23 +154,21 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     pending = null
     clearPickTimer()
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
-    if (cancelled || (mode === 'browser' && error?.name === 'NotAllowedError')) {
+    if (cancelled) {
       if (switching) publish({ pick: null })
       else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: null })
       return
     }
-    if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
-      void refreshPermission()
-      if (switching) publish({ pick: null, error: 'permission' })
-      else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: 'permission' })
-      return
-    }
-    if (switching) publish({ pick: null, error: 'failed' })
-    else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: 'failed' })
+    const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError'
+    const failure = denied ? (mode === 'browser' ? 'browser-permission' : 'permission') : 'failed'
+    if (denied) void refreshPermission()
+    if (switching) publish({ pick: null, error: failure })
+    else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: failure })
   }
 
   const begin = ({ chatId = context.chatId, sessionId = context.sessionId } = {}) => {
-    if (disposed || mode === null || chatId == null || sessionId == null) return false
+    if (disposed || mode === null || context.blocked || chatId == null || sessionId == null
+      || chatId !== context.chatId || sessionId !== context.sessionId) return false
     if (pending !== null) return false
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     const gen = ++generation
@@ -176,7 +176,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     // While switching, the published generation keeps describing the stream that is still
     // live; adoptStream publishes the new one. Publishing it here would bind the preview to
     // the old stream and hide a stream swap from a frame capture that is already running.
-    if (switching) publish({ error: null })
+    const confirming = mode === 'browser'
+    if (switching) publish({ error: null, confirming, permission: null })
     else publish({
       phase: SCREEN_SHARE_PHASES.PICKING,
       chatId,
@@ -185,8 +186,15 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       sourceKind: '',
       generation: gen,
       pick: null,
+      confirming,
+      permission: null,
       error: null,
     })
+    return confirming || requestMedia(gen)
+  }
+
+  const requestMedia = (gen) => {
+    if (pending?.gen !== gen || disposed || context.blocked) return false
     let request
     try {
       request = env.navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
@@ -212,6 +220,13 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     return true
   }
 
+  const confirmBrowserPick = () => {
+    if (!snapshot.confirming || pending === null) return false
+    const { gen } = pending
+    publish({ confirming: false })
+    return requestMedia(gen)
+  }
+
   const onPick = (payload) => {
     if (disposed) return
     if (payload === null || typeof payload !== 'object' || typeof payload.requestId !== 'string') return
@@ -221,6 +236,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
     const sources = Array.isArray(payload.sources) ? payload.sources : []
     publish({ pick: { requestId: payload.requestId, sources } })
+    void refreshPermission()
     clearPickTimer()
     pickTimer = setTimeout(() => { void cancelPick() }, timeoutMs)
   }
@@ -249,6 +265,12 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   }
 
   const cancelPick = () => {
+    if (snapshot.confirming) {
+      pending = null
+      if (snapshot.phase === SCREEN_SHARE_PHASES.PICKING) return stop()
+      publish({ confirming: false })
+      return true
+    }
     const pick = snapshot.pick
     if (pick === null) return false
     clearPickTimer()
@@ -299,6 +321,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       sourceKind: '',
       generation,
       pick: null,
+      confirming: false,
       error: null,
     })
     return true
@@ -311,15 +334,11 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       sessionId: next.sessionId ?? null,
       blocked: Boolean(next.blocked),
     }
-    const chatMismatch = context.chatId !== null && snapshot.chatId !== context.chatId
-    const sessionMismatch = context.sessionId !== null && snapshot.sessionId !== context.sessionId
-    if (!(context.blocked || chatMismatch || sessionMismatch)) return
-    if (snapshot.phase !== SCREEN_SHARE_PHASES.IDLE || snapshot.pick !== null || pending !== null) {
+    const moved = previous.chatId !== context.chatId || previous.sessionId !== context.sessionId
+    if (!(context.blocked || moved)) return
+    if (snapshot.phase !== SCREEN_SHARE_PHASES.IDLE || pending !== null || snapshot.error !== null) {
       stop()
-      return
     }
-    const moved = previous.chatId !== context.chatId || previous.sessionId !== context.sessionId || context.blocked
-    if (snapshot.error !== null && moved) stop()
   }
 
   const clearError = () => { if (snapshot.error !== null) publish({ error: null }) }
@@ -328,6 +347,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     disposed = true
     listeners.clear()
     stop()
+    try { video?.remove?.() } catch { /* gone */ }
+    video = null
     try { offPick?.() } catch { /* gone */ }
     offPick = null
     if (onPageHide !== null) {
@@ -354,6 +375,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     getSnapshot: () => snapshot,
     subscribe,
     begin,
+    confirmBrowserPick,
     choose,
     cancelPick,
     pause,

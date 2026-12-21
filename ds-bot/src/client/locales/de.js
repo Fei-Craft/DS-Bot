@@ -21,6 +21,7 @@ export const DE = {
   "Choose what to share": "Auswählen, was geteilt wird",
   "Screen recording permission is blocked": "Die Berechtigung zur Bildschirmaufnahme ist blockiert",
   "Screen sharing failed. Try again.": "Bildschirmfreigabe fehlgeschlagen. Bitte erneut versuchen.",
+  "If screen sharing is blocked, check your browser site permissions.": "Wenn die Bildschirmfreigabe blockiert ist, prüfe die Website-Berechtigungen im Browser.",
   "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Erlaube DS Bot die Bildschirmaufnahme unter Systemeinstellungen → Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme und versuche es dann erneut.",
   "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Dieser Bildschirm wird mit {name} geteilt. Bei jeder Nachricht wird das aktuelle Bild als Bild angehängt.",
   "In group chats, the screenshot is attached as a group message image.": "In Gruppenchats wird der Screenshot als Gruppen-Nachrichtenbild gesendet.",

@@ -63,11 +63,12 @@ import { DesktopQueueDock } from './queue-dock.js'
 import { CardErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
-import { createChunkLoader, createLazyPass } from './retryable-lazy.js'
+import { createChunkLoader, createLazyGate } from './retryable-lazy.js'
 
-const ScreenShareDialog = createLazyPass(
+const ScreenShareDialog = createLazyGate(
   createChunkLoader(() => import('./screen-share.js'), /screen-share/),
   'ScreenSharePickerDialog',
+  ({ snapshot }) => Boolean(snapshot?.pick || snapshot?.error || snapshot?.confirming),
 )
 
 
@@ -3248,7 +3249,7 @@ export const Composer = memo(function Composer({
       caption: `${zoomedAttachment.name} · ${fileSizeText(zoomedAttachment.size)}`,
       onClose: () => setZoomedAttachment(null),
     }) : null,
-    screenShare && (screenShareState?.pick || screenShareState?.error) ? h(ScreenShareDialog, {
+    screenShare ? h(ScreenShareDialog, {
       controller: screenShare,
       snapshot: screenShareState,
       roster,

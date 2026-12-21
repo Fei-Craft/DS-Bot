@@ -432,10 +432,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // A first pick opens the dialog alone, so the pod belongs to a chat that already holds a
   // stream. The pod itself (dot, copy, source name, preview panel) is composed by the lazy
   // screen-share module, so none of its look reaches the cold bundle.
-  const showScreenShare = screenShareState?.chatId === subjectId && !away && screenShareState.phase !== 'picking'
+  const showScreenShare = Boolean(screenShareState && subjectId && screenShareState.chatId === subjectId
+    && !away && (screenShareState.phase === 'live' || screenShareState.phase === 'paused'))
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
-  const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
+  const activeExtraPod = !externalPodOpen && openExtraPod && openExtraPod.sessionId === sessionId ? openExtraPod.id : null
   useEffect(() => {
     if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
   }, [openExtraPod, sessionId])

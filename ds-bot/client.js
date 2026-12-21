@@ -70,6 +70,7 @@ var init_zh = __esm({
       "Choose what to share": "选择要共享的内容",
       "Screen recording permission is blocked": "屏幕录制权限被阻止",
       "Screen sharing failed. Try again.": "屏幕共享失败，请重试。",
+      "If screen sharing is blocked, check your browser site permissions.": "如果屏幕共享被阻止，请检查浏览器的网站权限。",
       "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中允许 DS Bot 录制屏幕，然后重试。",
       "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "这块屏幕会与 {name} 共享。你每次发送消息时，当前画面都会作为图片附带发送。",
       "In group chats, the screenshot is attached as a group message image.": "在群聊中，截图会作为群消息图片发送。",
@@ -4367,6 +4368,7 @@ var init_ja = __esm({
       "Choose what to share": "共有する画面を選択",
       "Screen recording permission is blocked": "画面収録の権限が許可されていません",
       "Screen sharing failed. Try again.": "画面共有に失敗しました。もう一度お試しください。",
+      "If screen sharing is blocked, check your browser site permissions.": "画面共有がブロックされている場合は、ブラウザーのサイト権限を確認してください。",
       "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "システム設定 → プライバシーとセキュリティ → 画面収録とシステム音声収録 で DS Bot に画面収録を許可してから、もう一度お試しください。",
       "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "この画面は {name} と共有されます。メッセージを送信するたびに、現在の画面が画像として添付されます。",
       "In group chats, the screenshot is attached as a group message image.": "グループチャットでは、スクリーンショットはグループメッセージの画像として送信されます。",
@@ -9064,6 +9066,7 @@ var init_ko = __esm({
       "Choose what to share": "공유할 화면 선택",
       "Screen recording permission is blocked": "화면 기록 권한이 차단되었습니다",
       "Screen sharing failed. Try again.": "화면 공유에 실패했습니다. 다시 시도하세요.",
+      "If screen sharing is blocked, check your browser site permissions.": "화면 공유가 차단되면 브라우저의 사이트 권한을 확인하세요.",
       "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 DS Bot의 화면 기록을 허용한 뒤 다시 시도하세요.",
       "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "이 화면은 {name} 님과 공유됩니다. 메시지를 보낼 때마다 현재 화면이 이미지로 첨부됩니다.",
       "In group chats, the screenshot is attached as a group message image.": "그룹 채팅에서는 스크린샷이 그룹 메시지 이미지로 전송됩니다.",
@@ -13806,6 +13809,7 @@ var init_es = __esm({
       "Choose what to share": "Elige qué compartir",
       "Screen recording permission is blocked": "El permiso de grabación de pantalla está bloqueado",
       "Screen sharing failed. Try again.": "Error al compartir pantalla. Inténtalo de nuevo.",
+      "If screen sharing is blocked, check your browser site permissions.": "Si se bloquea la pantalla compartida, revisa los permisos del sitio en tu navegador.",
       "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Permite la grabación de pantalla para DS Bot en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema y vuelve a intentarlo.",
       "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Esta pantalla se comparte con {name}. Cada vez que envíes un mensaje, el fotograma actual se adjunta como imagen.",
       "In group chats, the screenshot is attached as a group message image.": "En los chats de grupo, la captura se envía como imagen del mensaje grupal.",
@@ -18548,6 +18552,7 @@ var init_fr = __esm({
       "Choose what to share": "Choisissez ce que vous voulez partager",
       "Screen recording permission is blocked": "L'autorisation d'enregistrement de l'écran est bloquée",
       "Screen sharing failed. Try again.": "Le partage d'écran a échoué. Réessayez.",
+      "If screen sharing is blocked, check your browser site permissions.": "Si le partage d’écran est bloqué, vérifiez les autorisations du site dans votre navigateur.",
       "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Autorisez l'enregistrement de l'écran pour DS Bot dans Réglages Système → Confidentialité et sécurité → Enregistrement de l'écran et de l'audio du système, puis réessayez.",
       "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Cet écran est partagé avec {name}. Chaque fois que vous envoyez un message, l'image actuelle est jointe en tant qu'image.",
       "In group chats, the screenshot is attached as a group message image.": "Dans les discussions de groupe, la capture est envoyée comme image du message de groupe.",
@@ -23245,6 +23250,7 @@ var init_de = __esm({
       "Choose what to share": "Auswählen, was geteilt wird",
       "Screen recording permission is blocked": "Die Berechtigung zur Bildschirmaufnahme ist blockiert",
       "Screen sharing failed. Try again.": "Bildschirmfreigabe fehlgeschlagen. Bitte erneut versuchen.",
+      "If screen sharing is blocked, check your browser site permissions.": "Wenn die Bildschirmfreigabe blockiert ist, prüfe die Website-Berechtigungen im Browser.",
       "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Erlaube DS Bot die Bildschirmaufnahme unter Systemeinstellungen → Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme und versuche es dann erneut.",
       "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Dieser Bildschirm wird mit {name} geteilt. Bei jeder Nachricht wird das aktuelle Bild als Bild angehängt.",
       "In group chats, the screenshot is attached as a group message image.": "In Gruppenchats wird der Screenshot als Gruppen-Nachrichtenbild gesendet.",
@@ -114389,10 +114395,10 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkExpandable = memberWorkItems > 1;
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
-  const showScreenShare = screenShareState?.chatId === subjectId && !away && screenShareState.phase !== "picking";
+  const showScreenShare = Boolean(screenShareState && subjectId && screenShareState.chatId === subjectId && !away && (screenShareState.phase === "live" || screenShareState.phase === "paused"));
   const [openExtraPod, setOpenExtraPod] = (0, import_react123.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
-  const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
+  const activeExtraPod = !externalPodOpen && openExtraPod && openExtraPod.sessionId === sessionId ? openExtraPod.id : null;
   (0, import_react123.useEffect)(() => {
     if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
   }, [openExtraPod, sessionId]);

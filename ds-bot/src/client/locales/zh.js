@@ -21,6 +21,7 @@ export const ZH = {
   "Choose what to share": "选择要共享的内容",
   "Screen recording permission is blocked": "屏幕录制权限被阻止",
   "Screen sharing failed. Try again.": "屏幕共享失败，请重试。",
+  "If screen sharing is blocked, check your browser site permissions.": "如果屏幕共享被阻止，请检查浏览器的网站权限。",
   "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中允许 DS Bot 录制屏幕，然后重试。",
   "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "这块屏幕会与 {name} 共享。你每次发送消息时，当前画面都会作为图片附带发送。",
   "In group chats, the screenshot is attached as a group message image.": "在群聊中，截图会作为群消息图片发送。",

@@ -21,6 +21,7 @@ export const ES = {
   "Choose what to share": "Elige qué compartir",
   "Screen recording permission is blocked": "El permiso de grabación de pantalla está bloqueado",
   "Screen sharing failed. Try again.": "Error al compartir pantalla. Inténtalo de nuevo.",
+  "If screen sharing is blocked, check your browser site permissions.": "Si se bloquea la pantalla compartida, revisa los permisos del sitio en tu navegador.",
   "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Permite la grabación de pantalla para DS Bot en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema y vuelve a intentarlo.",
   "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Esta pantalla se comparte con {name}. Cada vez que envíes un mensaje, el fotograma actual se adjunta como imagen.",
   "In group chats, the screenshot is attached as a group message image.": "En los chats de grupo, la captura se envía como imagen del mensaje grupal.",
