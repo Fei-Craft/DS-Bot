@@ -536,7 +536,8 @@ test('folded user messages, URL credentials, group chats, and earlier parts neve
 })
 
 test('desktop messages keep API routes literal alongside real and explicit file references', () => {
-  const prose = 'GET /api/v1/users，/api/v1.0，/v1/models/gpt-4.1，/v1beta/models/list，/v1alpha/models，/apis/apps/v1/deployments，/login/callback?file=a.json，/tmp/users.md and /v2/teams/42?file=a.json'
+  // A query token may contain CJK punctuation; separate the real file with whitespace.
+  const prose = 'GET /api/v1/users，/api/v1.0，/v1/models/gpt-4.1，/v1beta/models/list，/v1alpha/models，/apis/apps/v1/deployments，/login/callback?file=a.json， /tmp/users.md and /v2/teams/42?file=a.json'
   for (const path of ['/api/users.js', '/api/tools/README', '/api/tools/build:7', '/usr/local/bin/node', './api/v1/users']) {
     assert.equal(isInlineCodeFilePath(path)?.display, path)
     assert.deepEqual(plain(extractProseFileRefs(path).map(ref => ref.target.display)), [path])
@@ -553,7 +554,7 @@ test('desktop messages keep API routes literal alongside real and explicit file 
     try {
       const chips = Array.from(view.host.querySelectorAll('.dsb-file-ref'))
       const refs = chips.map(el => el.getAttribute('data-file-ref'))
-      assert.deepEqual(refs, Component === MarkdownText ? ['/tmp/users.md', '/api/tools/build'] : ['/api/tools/build'])
+      assert.deepEqual(refs, ['/tmp/users.md', '/api/tools/build'])
       assert.ok(view.host.textContent.includes('GET /api/v1/users，'))
       assert.ok(view.host.textContent.includes('/api/posts/'))
     } finally {
