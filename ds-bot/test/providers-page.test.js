@@ -1613,3 +1613,75 @@ test('configured presets preserve saved models on edit and ChatGPT Plan redirect
   render()
   assert.equal(byClass('bt-pv-savebar').length, 0)
 })
+
+
+test('native-auth key removal does not preview a provider switch when deleting a pinned model', () => {
+  const provider = { id: 'anthropic', name: 'Anthropic', nativeAuth: { env: ['ANTHROPIC_API_KEY'] }, key: { configured: false } }
+  const roster = {
+    bots: [writer({ model: 'anthropic/claude-a', appliedModel: 'anthropic/claude-b' })],
+    models: [
+      { ref: 'anthropic/claude-a', provider: 'anthropic', id: 'claude-a', name: 'Claude A' },
+      { ref: 'anthropic/claude-b', provider: 'anthropic', id: 'claude-b', name: 'Claude B' },
+      { ref: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', id: 'deepseek-flash', name: 'DeepSeek' },
+    ],
+    defaultModel: 'deepseek-official/deepseek-flash',
+  }
+  const draft = {
+    keyEdited: true,
+    rows: [
+      { id: 'claude-a', model: { ref: 'anthropic/claude-a' }, existing: true, selected: false },
+      { id: 'claude-b', model: { ref: 'anthropic/claude-b' }, existing: true, selected: true },
+    ],
+  }
+  assert.deepEqual(fallbacksFor(provider, draft, roster).switching, [])
+})
+
+test('key-only edits warn when an applied fallback becomes usable or unusable', () => {
+  const roster = {
+    bots: [writer({ model: 'deepseek-official/retired', appliedModel: 'relay/manual' })],
+    models: [
+      { ref: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', id: 'deepseek-flash', name: 'DeepSeek' },
+      { ref: 'relay/manual', provider: 'relay', id: 'manual', name: 'manual', needsKey: true },
+    ],
+    defaultModel: 'deepseek-official/deepseek-flash',
+  }
+  const addKey = fallbacksFor(
+    { id: 'relay', name: 'Relay', key: { configured: true } },
+    { keyEdited: true, rows: [{ id: 'manual', model: { ref: 'relay/manual' }, existing: true, selected: true }] },
+    roster,
+  )
+  assert.equal(addKey.switching.length, 1)
+  assert.equal(addKey.switching[0].target.ref, 'relay/manual')
+
+  const removeKey = fallbacksFor(
+    { id: 'relay', name: 'Relay', key: { configured: false } },
+    { keyEdited: true, rows: [{ id: 'manual', model: { ref: 'relay/manual' }, existing: true, selected: true }] },
+    { ...roster, models: roster.models.map(entry => ({ ...entry, needsKey: undefined })) },
+  )
+  assert.equal(removeKey.switching.length, 1)
+  assert.equal(removeKey.switching[0].target.ref, 'deepseek-official/deepseek-flash')
+})
+
+test('removing the applied fallback warns even when the fixed model remains absent', () => {
+  const roster = {
+    bots: [writer({ model: 'deepseek-official/retired', appliedModel: 'relay/manual' })],
+    models: [
+      { ref: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', id: 'deepseek-flash', name: 'DeepSeek' },
+      { ref: 'relay/a', provider: 'relay', id: 'a', name: 'A' },
+      { ref: 'relay/manual', provider: 'relay', id: 'manual', name: 'manual' },
+    ],
+    defaultModel: 'deepseek-official/deepseek-flash',
+  }
+  const result = fallbacksFor(
+    { id: 'relay', name: 'Relay', key: { configured: true } },
+    {
+      rows: [
+        { id: 'a', model: { ref: 'relay/a' }, existing: true, selected: true },
+        { id: 'manual', model: { ref: 'relay/manual' }, existing: true, selected: false },
+      ],
+    },
+    roster,
+  )
+  assert.equal(result.switching.length, 1)
+  assert.equal(result.switching[0].target.ref, 'deepseek-official/deepseek-flash')
+})
