@@ -12,6 +12,7 @@ import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
 import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
+import { isCallRoute, resolveOpeningCall, roomCall, roomResult, roomVisible } from './room-message.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
 import { mentionSpans } from '../shared/mentions.js'
@@ -24,17 +25,40 @@ import {
   roomMemberAddress,
   taskAddress,
 } from './threads.js'
+import { HOST_BLOCKING_CODES, PAUSED_CODES } from './turn-failure-codes.js'
 
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
 
 // Share the repair card's lifetime across model and local-agent Bots. A transient
 // turn failure alone (e.g. an overloaded provider) does not close the inbox.
-function botFaulted(bot) {
-  return bot?.blocked != null || (bot?.sessionMissing != null && bot.sessionMissing === currentSession(bot))
+function botFaulted(bot, roomId) {
+  if (bot?.sessionMissing != null && bot.sessionMissing === currentSession(bot)) return true
+  const blocked = bot?.blocked
+  if (blocked == null || PAUSED_CODES.has(blocked.code)) return false
+  return !HOST_BLOCKING_CODES.has(blocked.code) || blocked.roomId === roomId
 }
 
-export function assertBotCanReceive(bot) {
-  if (!botFaulted(bot)) return
+export function checkGroupPostRoute(rt, room, opener) {
+  let route = opener.route
+  if (!route && (opener.done || opener.stopped || opener.failed || opener.resumed)) {
+    route = opener.askedBy && !opener.quiet ? roomResult(opener.askedBy, opener.parentWorkId) : roomVisible()
+  }
+  if (!route && opener.mentions && opener.quiet !== true) {
+    const { speakers, ordered } = resolveOpeningCall(rt, room, opener)
+    route = speakers.length
+      ? { ...roomCall(speakers.map(bot => bot.id)), ...(ordered ? { ordered: true } : {}) }
+      : roomVisible()
+  }
+  if (isCallRoute(route)) {
+    for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
+      assertBotCanReceive(target, room.id)
+    }
+  }
+  return route ?? roomVisible()
+}
+
+export function assertBotCanReceive(bot, roomId) {
+  if (!botFaulted(bot, roomId)) return
   const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
   error.requestOutcome = 'unsent'
   throw error

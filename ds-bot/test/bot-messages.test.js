@@ -11,7 +11,7 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { install as installParts } from '../src/host/parts.js'
-import { HANDOFF_ACK, SOURCE_KIND } from '../src/host/constants.js'
+import { HANDOFF_ACK, MESSAGE_INLINE_MAX, SOURCE_KIND } from '../src/host/constants.js'
 import { estimateTokens } from '../src/host/text.js'
 
 let rt
@@ -198,6 +198,83 @@ test('group calls reject faulted recipients before posting, including implicit a
   assert.equal(rt.coordDb.listCalls({}).length, 0)
   assert.equal(rt.roomOf('r1').log?.length ?? 0, 0)
   assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer FYI', intent: 'notice' }, 'a'), /as a notice/)
+  assert.equal(agentOf('r1').calls.length, 1)
+})
+
+const teamWithTwoGroups = () => {
+  const seed = team({ group: true })
+  seed.rooms.r1.sessions.a = 'ga'
+  seed.rooms.r2 = { ...seed.rooms.r1, id: 'r2', name: 'Planning', sessions: { a: 'pa', b: 'pb' } }
+  return seed
+}
+
+for (const code of ['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'PART_SWITCH_FAILED']) {
+  test(`a group ${code} never faults other conversations or clears on a DM turn`, async (t) => {
+    const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
+    t.after(stop)
+    assert.equal(rt.blockBot('gb', undefined, { code }), true)
+    assert.equal(rt.statusOf('b'), 'idle')
+    assert.match(await tool('note_bot', { to: 'Writer', note: 'read later' }, 'a'), /^Left a silent note/)
+    emit('b', 'turn/start', { turn: 1 })
+    emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    assert.equal(rt.botOf('b').blocked?.code, code)
+
+    const post = group => tool('post_to_group', { group, message: '@Writer plan', intent: 'request', report_back: false }, 'a')
+    if (code === 'PART_SWITCH_FAILED') {
+      await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'draft' }, 'ga'), /Writer is faulted/)
+      assert.match(await post('Ops'), /Writer is faulted/)
+    } else {
+      assert.match(await post('Ops'), /^Posted in "Ops"/)
+    }
+    assert.match(await post('Planning'), /^Posted in "Planning"/)
+    assert.equal(rt.botOf('b').blocked?.code, code)
+  })
+}
+
+test('a group model or ACP fault blocks every conversation until a successful turn in another chat', async (t) => {
+  const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+  const note = () => tool('note_bot', { to: 'Writer', note: 'read later' }, 'a')
+  const post = () => tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a')
+  for (const [code, session] of [['LOCAL_AGENT_EXIT', 'b'], ['QUOTA', 'pb']]) {
+    assert.equal(rt.blockBot('gb', undefined, { code }), true)
+    assert.match(rt.statusOf('b'), /^faulted/)
+    await assert.rejects(note(), /Writer is faulted/)
+    assert.match(await post(), /Writer is faulted/)
+    emit(session, 'turn/start', { turn: 1 })
+    emit(session, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    assert.equal(rt.botOf('b').blocked, undefined)
+    assert.match(await note(), /^Left a silent note/)
+  }
+  assert.match(await post(), /^Posted in "Planning"/)
+})
+
+test('long group requests check implicit and explicit recipients before saving an attachment and recheck after saving', async (t) => {
+  const seed = team({ group: true })
+  seed.rooms.r1.admin = 'b'
+  const { rt, ctx, tool, agentOf, stop } = await start(seed)
+  t.after(stop)
+  const store = fakeAttachments()
+  const originalGet = ctx.get.bind(ctx)
+  ctx.get = name => name === 'attachments' ? store : originalGet(name)
+  const post = (prefix, intent = 'request') => tool('post_to_group', {
+    group: 'Ops', message: prefix + 'draft '.repeat(MESSAGE_INLINE_MAX), intent,
+  }, 'a')
+  rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' })
+  for (const prefix of ['', '@Writer ', '@all ']) assert.match(await post(prefix), /Writer is faulted/)
+  assert.equal(store.files.size, 0)
+  assert.deepEqual(agentOf('r1').calls, [])
+  assert.match(await post('@Writer ', 'notice'), /as a notice/)
+  assert.equal(store.files.size, 1)
+  await rt.dismissBlocked('b')
+  const saveFile = store.saveFile
+  store.saveFile = async (file) => {
+    const ref = await saveFile(file)
+    rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' })
+    return ref
+  }
+  assert.match(await post('@Writer '), /Writer is faulted/)
+  assert.equal(store.files.size, 2)
   assert.equal(agentOf('r1').calls.length, 1)
 })
 

@@ -9,6 +9,7 @@ import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
+import { BLOCKING_CODES, HOST_BLOCKING_CODES, PAUSED_CODES } from './turn-failure-codes.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
@@ -17,16 +18,7 @@ import { usageChunk } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
-// Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
-// until it is fixed (`bot.blocked`, for the repair card). Temporary overload codes
-// (`LOCAL_AGENT_BUSY`, `SERVER`, `RATE_LIMIT`) stay out of this set (#2555).
-export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR'])
-// Automatic loop/runaway pauses: stop visibly so the user can steer or click Continue,
-// without auto-waking queued inbox messages behind them.
-export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
-// Host-originated structural recovery failures that require user intervention or retry
-// once bounded automatic retries are exhausted (e.g. a stalled part rollover).
-export const HOST_BLOCKING_CODES = new Set(['PART_SWITCH_FAILED'])
+export { BLOCKING_CODES, HOST_BLOCKING_CODES, PAUSED_CODES }
 // Failures where the session itself cannot safely run a deferred coordination handback
 // without user repair/unpause or fresh part recovery (which already ran via `switched`).
 const UNRECOVERABLE_SESSION_FAILURE_CODES = new Set([
@@ -2295,9 +2287,11 @@ export function install(rt) {
     return true
   }
   rt.blockBot = blockBot
-  const unblockBot = (bot, sessionId, roomId) => {
+  const unblockBot = (bot, sessionId, roomId, { recovered = false } = {}) => {
     const blocked = bot?.blocked
-    if (blocked == null || blocked.roomId !== roomId || (roomId !== undefined && blocked.sessionId !== sessionId)) return
+    if (blocked == null) return
+    if (!(recovered && BLOCKING_CODES.has(blocked.code))
+      && (blocked.roomId !== roomId || blocked.sessionId !== sessionId)) return
     if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId) === true) return
     delete bot.blocked
     void rt.save().catch(() => {})
@@ -3721,7 +3715,7 @@ export function install(rt) {
           rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
-          unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
+          unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId, { recovered: true })
           // Reasoning markup a gateway inlined comes off before the pass test:
           // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
           const rawReply = stripReasoning(texts.join('\n\n').trim())

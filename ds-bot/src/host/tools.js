@@ -21,7 +21,7 @@ import {
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
-import { assertBotCanReceive } from './handoffs.js'
+import { assertBotCanReceive, checkGroupPostRoute } from './handoffs.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
@@ -423,10 +423,10 @@ export function install(rt) {
 
   // Long messages can yield while an attachment is written. Recheck the
   // current roster before the caller makes any durable coordination changes.
-  async function prepareBotMessage(target, text, filename) {
-    assertBotCanReceive(target)
+  async function prepareBotMessage(target, text, filename, roomId) {
+    assertBotCanReceive(target, roomId)
     const long = await rt.attachLong(text, filename)
-    assertBotCanReceive(rt.botOf(target.id))
+    assertBotCanReceive(rt.botOf(target.id), roomId)
     return long
   }
 
@@ -1057,7 +1057,7 @@ export function install(rt) {
         const seen = await rt.knownRequest(request)
         if (seen !== undefined) return answer(seen)
       }
-      assertBotCanReceive(target)
+      assertBotCanReceive(target, room?.id)
       const fromResult = (trigger?.role === 'reply' || Boolean(trigger?.resultRef)) && !trigger?.work
       const userTurn = rt.live.get(exec.agent?.id)?.userInput === true
       if (fromResult && !userTurn && resultRef !== undefined) {
@@ -1154,7 +1154,10 @@ export function install(rt) {
       const caller = rt.botOf(resolved.work.from)
       if (caller === undefined) refuse('The calling Bot is no longer on the team.')
       const body = absoluteLinks(question, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`)
+      const call = resolved.work.callId === undefined ? undefined : rt.existingCoordDb?.()?.getCall(resolved.work.callId)
+      const callerWorkId = call?.parentWorkId ?? resolved.work.parent
+      const callerRoomId = callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work.room
+      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, callerRoomId)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
       const outcome = rt.askBackWork?.(resolved.id, question, {
@@ -1240,7 +1243,7 @@ export function install(rt) {
       const worker = rt.botOf(resolved.work.to)
       if (worker === undefined) refuse('The assigned Bot is no longer on the team.')
       const body = absoluteLinks(answerText, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await prepareBotMessage(worker, body, `Answer from ${sender.name}.txt`)
+      const long = await prepareBotMessage(worker, body, `Answer from ${sender.name}.txt`, resolved.work.room)
       if (long === undefined) return tooLong(body)
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }) ?? foregroundAddress(sender.id)
       const answerExchangeId = randomUUID()
@@ -2003,6 +2006,19 @@ export function install(rt) {
       const groupId = rt.sessionOfRoom(room)
       const overflow = text.length > MESSAGE_INLINE_MAX
       if (overflow && rt.groupVaultUnavailable?.()) return 'Unlock the vault in Settings → Secrets before sending a long group post.'
+      const postRouting = {
+        mentions,
+        externalPost: true,
+        ...(notice ? { route: roomNote(), quiet: true } : named.length > 0 ? { route: roomRequest(named) } : {}),
+        ...(member ? { member: true } : {}),
+      }
+      if (overflow) {
+        try {
+          checkGroupPostRoute(rt, room, { ...postRouting, botId: self })
+        } catch (failure) {
+          return `Could not post in "${room.name}": ${failure.message}`
+        }
+      }
       const publicText = overflow ? rt.redactGroupVault?.(groupId, text) ?? text : text
       const mentionBots = overflow ? Object.values(rt.state.bots) : undefined
       const postMentionRefs = mentionBots === undefined ? undefined : captureMentionRefs(stripToolCallTags(publicText), mentionBots)
@@ -2026,9 +2042,7 @@ export function install(rt) {
       let posted
       try {
         posted = await rt.postToRoom(room, sender, long.text, {
-          mentions,
-          externalPost: true,
-          ...(notice ? { route: roomNote(), quiet: true } : named.length > 0 ? { route: roomRequest(named) } : {}),
+          ...postRouting,
           ...(claims ? { claims } : {}),
           ...(callerOrigin ? { callerOrigin } : {}),
           ...(reportBack ? {
@@ -2041,7 +2055,6 @@ export function install(rt) {
             ...callerRoom(exec),
             ...callerPart(exec),
           } : {}),
-          ...(member ? { member: true } : {}),
           ...(sub ? { sub } : {}),
           ...(long.length ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}), fullText: publicText } : {}),
           ...(postMentionRefs === undefined ? {} : { postMentionRefs }),

@@ -156,13 +156,16 @@ test('a blocking group failure stays in its member session through Inbox Retry a
     for (const listener of ctx.listeners.get('session/event')) listener(session, { type: 'turn/start', data: { turn: number } })
     for (const listener of ctx.listeners.get('session/event')) listener(session, { type: 'turn/end', data: { turn: number, reason } })
   }
-  turn('desk-writer', { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'Agent exited unexpectedly' } })
+  const failure = { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'Agent exited unexpectedly' } }
+  turn('desk-writer', failure)
   assert.equal(bot.blocked?.code, 'LOCAL_AGENT_ERROR')
   assert.deepEqual([bot.blocked.roomId, bot.blocked.sessionId], ['desk', 'desk-writer'])
   const item = rt.inboxView().items.find(entry => entry.id === 'blocked:writer')
   assert.deepEqual([item.roomId, item.sessionId], ['desk', 'desk-writer'])
   turn('writer', { kind: 'completed' })
-  assert.equal(bot.blocked.roomId, 'desk', 'a DM completion must not clear a group block')
+  assert.equal(bot.blocked, undefined, 'a DM completion also recovers a Bot-wide agent fault')
+  assert.ok(!rt.inboxView().items.some(entry => entry.id === 'blocked:writer'))
+  turn('desk-writer', failure)
 
   const deliveries = []
   let checkEnqueueAfterRemoval = false

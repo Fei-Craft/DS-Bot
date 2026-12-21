@@ -36,19 +36,17 @@ import {
 } from './constants.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
 import { searchGroupBook } from './group-search.js'
-import { assertBotCanReceive, extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
+import { checkGroupPostRoute, extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
 import { parseBook } from './ledger.js'
 import {
   addressedMembers,
   buildRelayRunCode,
   classifyBotGroupSpeech,
-  explicitCallees,
   isCallRoute,
-  isInviteRoute,
-  isResultRoute,
   isVisibleRoute,
+  mentionsIn,
+  resolveOpeningCall,
   resolveUserInvite,
-  roomCall,
   roomResult,
   roomVisible,
   waitsOnMember,
@@ -63,7 +61,7 @@ import { GROUP_REF, output } from './tools.js'
 import { failureLine, PAUSED_CODES } from './turns.js'
 import { REPLY_ELISION, parseReplies, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { viaIsIm, viaOf } from '../shared/im-platforms.js'
-import { captureMentionRefs, mentionSpans, referenceSpans, speakerOf } from '../shared/mentions.js'
+import { captureMentionRefs, referenceSpans, speakerOf } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 
 const ROOM_LOG_MAX = 60
@@ -159,37 +157,7 @@ export const isPass = text => text === '' || /^\s*[[【(（]\s*pass\s*[\]】)）
 // every room, so a bare seq would make two rooms share one entry in this host-wide table.
 export const lineWriteKeyOf = (roomId, seq) => `group-${roomId}:${seq}`
 
-// Who "@" names in order, using the same span rules as the chat bubbles.
-export const mentionsIn = (text, members, references = []) => {
-  const found = []
-  let all = false
-  for (const span of mentionSpans(text, members, { references: references.flatMap(reference => reference.labels) })) {
-    if (span.all) all = true
-    else if (!found.includes(span.bot)) found.push(span.bot)
-  }
-  return { all, found }
-}
-
-function mentionsOf(opener, everyone) {
-  if (opener.route) {
-    if (isVisibleRoute(opener.route)) return { all: false, found: [] }
-    if (isCallRoute(opener.route) && !opener.mentions) {
-      return { all: false, found: explicitCallees(opener.route, everyone, opener.botId) }
-    }
-    if (isResultRoute(opener.route) || isInviteRoute(opener.route)) {
-      return { all: false, found: addressedMembers(opener.route, everyone, opener.botId) }
-    }
-  }
-  const saved = opener?.mentions
-  if (saved === undefined || !Array.isArray(saved.ids)) return undefined
-  const byId = new Map(everyone.map(bot => [bot.id, bot]))
-  const found = []
-  for (const id of saved.ids) {
-    const bot = byId.get(id)
-    if (bot !== undefined && !found.includes(bot)) found.push(bot)
-  }
-  return { all: saved.all === true, found }
-}
+export { mentionsIn }
 
 export const referenceNote = references => (references?.length
   ? `Conversations the user referenced in this round:\n\n${references.map(reference => reference.text).join('\n\n')}`
@@ -8556,50 +8524,7 @@ export function install(rt) {
   // - Explicit Bot `call`/`request` -> `call`
   // - Settled `result` -> wakes fixed caller ONLY
   // - `visible`/`note` / `quiet` / plain Bot message without explicit call -> `[]` (0 wakes)
-  function openingCall(room, opener) {
-    const everyone = room.members.map(rt.botOf).filter(Boolean)
-    const members = everyone.filter(bot => bot.id !== opener.botId)
-    const admin = members.find(bot => rt.isAdminOf(room, bot.id))
-    const at = (speakers, kind = 'invite', ordered = false) => ({ speakers, kind, ordered })
-    if (opener.kickoff) return at(admin ? [admin] : [], 'invite')
-    if (opener.quiet) return at([], 'visible')
-    if (opener.route) {
-      if (isVisibleRoute(opener.route)) return at([], 'visible')
-      if (isResultRoute(opener.route)) return at(addressedMembers(opener.route, everyone, opener.botId), 'result')
-      if (isCallRoute(opener.route)) return at(explicitCallees(opener.route, everyone, opener.botId), opener.externalPost ? 'invite' : 'call', opener.route.ordered === true)
-      if (isInviteRoute(opener.route)) return at(addressedMembers(opener.route, everyone, opener.botId), 'invite', opener.route.ordered === true)
-    }
-    if (opener.done || opener.stopped || opener.failed) {
-      return at(members.filter(bot => bot.id === opener.askedBy), 'result')
-    }
-    if (opener.goal !== undefined) return at(admin ? [admin] : [], 'invite')
-
-    // Bot-authored post without an explicit `call` or `result` envelope:
-    // Only `post_to_group` carrying explicit `mentions` (non-notice request) can open work;
-    // ordinary Bot replies / progress / late posts never parse body `@Name` into new wakes.
-    if (opener.botId !== undefined) {
-      if (opener.late || opener.progress) {
-        return at(opener.askedBy ? members.filter(bot => bot.id === opener.askedBy) : [], opener.askedBy ? 'result' : 'visible')
-      }
-      const saved = mentionsOf(opener, everyone)
-      if (saved !== undefined) {
-        const postKind = opener.externalPost ? 'invite' : 'call'
-        const found = saved.found.filter(bot => bot.id !== opener.botId)
-        if (found.length > 0 && !saved.all) return at(found, postKind)
-        if (saved.all && !opener.member) return at(members, postKind)
-        if (opener.member) return at(found, postKind)
-        if (room.mode === 'admin' && admin) return at([admin], postKind)
-        const ordered = admin ? [admin, ...members.filter(bot => bot !== admin)] : members
-        return at(ordered, postKind, ordered.length > 1)
-      }
-      return at([], 'visible')
-    }
-
-    // User message -> `invite`.
-    const mentions = mentionsIn(opener.text ?? '', everyone, opener.references)
-    const invite = resolveUserInvite({ members: everyone, adminId: room.admin, mode: room.mode, mentions })
-    return at(addressedMembers(invite, everyone), 'invite', invite.ordered === true)
-  }
+  const openingCall = (room, opener) => resolveOpeningCall(rt, room, opener)
   const openingSpeakers = (room, opener) => openingCall(room, opener).speakers
 
   function callPost(room, round, sender, text, extra) {
@@ -10196,23 +10121,7 @@ export function install(rt) {
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
-    if (!postExtra.route && (postExtra.done || postExtra.stopped || postExtra.failed || postExtra.resumed)) {
-      postExtra.route = postExtra.askedBy && !postExtra.quiet ? roomResult(postExtra.askedBy, postExtra.parentWorkId) : roomVisible()
-    }
-    if (!postExtra.route && postExtra.mentions && postExtra.quiet !== true) {
-      const { speakers, ordered } = openingCall(room, { ...postExtra, botId: sender.id, text })
-      postExtra.route = speakers.length
-        ? { ...roomCall(speakers.map(bot => bot.id)), ...(ordered ? { ordered: true } : {}) }
-        : roomVisible()
-    }
-    if (!postExtra.route) postExtra.route = roomVisible()
-    // Resolve implicit admin/everyone posts first. Reject the entire call before
-    // recording a line, opening waits or waking even one of its recipients.
-    if (isCallRoute(postExtra.route)) {
-      for (const target of openingSpeakers(room, { ...postExtra, botId: sender.id })) {
-        assertBotCanReceive(target)
-      }
-    }
+    postExtra.route = checkGroupPostRoute(rt, room, { ...postExtra, botId: sender.id, text })
 
     const postOrigin = imOrigin ?? callerOrigin
     const noticeOnly = postExtra.resumed === true || (postExtra.stopped === true && !postExtra.askedBy) || (postExtra.failed !== undefined && !postExtra.askedBy)
