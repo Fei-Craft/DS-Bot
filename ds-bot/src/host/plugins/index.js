@@ -2358,13 +2358,16 @@ function oversizedConsentMessage(hashError) {
   }
 
   // Reconcile all non-slot custom/catalog MCP & native plugins that are enabled.
-  async function reconcileGeneralPluginsInner() {
+  // When `onlyPackage` is set (targeted post-recovery remount from enforceBundleGateAlignment),
+  // touch only non-slot native descriptors backed by that package so unrelated blocked
+  // plugins keep their recorded security status (e.g. `consent-required`).
+  async function reconcileGeneralPluginsInner({ onlyPackage = null } = {}) {
     if (stopped || isReadOnly()) return
     const store = pluginStore()
     const catalogEntries = peekCatalog().entries
     const desiredActive = new Set()
 
-    for (const [id, enabled] of Object.entries(store.enabled)) {
+    if (!onlyPackage) for (const [id, enabled] of Object.entries(store.enabled)) {
       if (enabled !== true) continue
       const entry = findKnownEntry(id, catalogEntries)
       if (entry && !entry.slot && entry.kind === 'mcp') {
@@ -2419,6 +2422,7 @@ function oversizedConsentMessage(hashError) {
 
     for (const [id, desc] of nativePlugins) {
       if (desc.slot) continue
+      if (onlyPackage && desc.packageName !== onlyPackage) continue
       const backing = nativeBackingBundleState(desc)
       if (backing) {
         await unmountKey(`plugin:${id}`)
@@ -2498,6 +2502,11 @@ function oversizedConsentMessage(hashError) {
     for (const mountKey of activeMounts.keys()) {
       if (!mountKey.startsWith('plugin:')) continue
       const id = mountKey.slice('plugin:'.length)
+      if (onlyPackage) {
+        const mount = activeMounts.get(mountKey)
+        const mountPkg = mount?.descriptor?.packageName ?? mount?.packageName ?? nativePlugins.get(id)?.packageName ?? null
+        if (mountPkg !== onlyPackage) continue
+      }
       if (!desiredActive.has(id)) {
         await unmountKey(mountKey)
         runtimeStatus.delete(mountKey)
@@ -2938,7 +2947,7 @@ function oversizedConsentMessage(hashError) {
                 if (stopped) return
               }
               if (!stopped && !isReadOnly() && nativeIdsForPackage(bundle.name).some(id => !nativePlugins.get(id)?.slot)) {
-                await reconcileGeneralPluginsInner()
+                await reconcileGeneralPluginsInner({ onlyPackage: bundle.name })
                 if (stopped) return
               }
             }

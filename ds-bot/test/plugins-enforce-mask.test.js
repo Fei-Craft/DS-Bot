@@ -731,16 +731,24 @@ test('pluginDeniedRules still masks knownTools and knownPrefixes for a pending-r
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'suspbr_open'), true, 'section 3 knownPrefixes must still block pending-restart slot bundle')
 })
 
-test('live auto re-enable in enforceBundleGateAlignment remounts non-slot native plugins in the same reconcile', async (t) => {
-  const dir = tempDir(t, 'ds-bot-enforce-mask-general-native-')
-  const original = 'export const rev = 1\n'
-  writeFileSync(join(dir, 'index.js'), original)
-  const pkg = 'general-native-pkg'
-  const nativeId = 'ext:general-native'
-  const bundles = [makeBundle(pkg, dir, true)]
+test('live auto re-enable in enforceBundleGateAlignment remounts non-slot native plugins in the same reconcile without clobbering unrelated consent blocks', async (t) => {
+  const dirA = tempDir(t, 'ds-bot-enforce-mask-general-native-a-')
+  const dirB = tempDir(t, 'ds-bot-enforce-mask-general-native-b-')
+  const originalA = 'export const revA = 1\n'
+  const originalB = 'export const revB = 1\n'
+  writeFileSync(join(dirA, 'index.js'), originalA)
+  writeFileSync(join(dirB, 'index.js'), originalB)
+  const pkgA = 'general-native-blocked-pkg'
+  const pkgB = 'general-native-pkg'
+  const nativeIdA = 'ext:general-native-blocked'
+  const nativeIdB = 'ext:general-native'
+  // Order pkgA before pkgB so enforceBundleGateAlignment visits pkgA (blocked)
+  // before pkgB (recovering live) in the same pass.
+  const bundles = [makeBundle(pkgA, dirA, true), makeBundle(pkgB, dirB, true)]
   const calls = []
   const pm = makePluginManager(bundles, calls, { enableApplication: 'applied' })
-  let mountCount = 0
+  let mountCountA = 0
+  let mountCountB = 0
   const h = startRuntime({
     state: pluginState({}),
     services: { pluginManager: pm },
@@ -748,36 +756,58 @@ test('live auto re-enable in enforceBundleGateAlignment remounts non-slot native
   t.after(h.stop)
   await h.rt.load()
   h.rt.plugins.registerNative(defineBotPlugin({
-    id: nativeId,
+    id: nativeIdA,
+    name: 'Earlier Blocked Native Plugin',
+    packageName: pkgA,
+    toolPrefixes: ['genblk_'],
+    mount() {
+      mountCountA += 1
+      return { dispose() {} }
+    },
+  }))
+  h.rt.plugins.registerNative(defineBotPlugin({
+    id: nativeIdB,
     name: 'General Native Plugin',
-    packageName: pkg,
+    packageName: pkgB,
     toolPrefixes: ['gennat_'],
     mount() {
-      mountCount += 1
+      mountCountB += 1
       return { dispose() {} }
     },
   }))
   await h.rt.reconcilePlugins()
-  assert.equal(mountCount, 1)
-  assert.ok(h.rt.plugins.getActiveMount(`plugin:${nativeId}`))
+  assert.equal(mountCountA, 1)
+  assert.equal(mountCountB, 1)
+  assert.ok(h.rt.plugins.getActiveMount(`plugin:${nativeIdA}`))
+  assert.ok(h.rt.plugins.getActiveMount(`plugin:${nativeIdB}`))
 
-  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  // Both bundles drift and are enforcement-disabled with restart-required.
+  writeFileSync(join(dirA, 'index.js'), 'export const revA = 2 // tampered\n')
+  writeFileSync(join(dirB, 'index.js'), 'export const revB = 2 // tampered\n')
   await h.rt.reconcilePlugins()
-  assert.equal(h.rt.plugins.getActiveMount(`plugin:${nativeId}`), null)
+  assert.equal(h.rt.plugins.getActiveMount(`plugin:${nativeIdA}`), null)
+  assert.equal(h.rt.plugins.getActiveMount(`plugin:${nativeIdB}`), null)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'genblk_run'), true)
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'gennat_run'), true)
 
-  // Restore original bytes: live auto re-enable must remount the non-slot native plugin
-  // inside the SAME reconcilePlugins() pass instead of leaving it `unavailable`.
-  writeFileSync(join(dir, 'index.js'), original)
+  // Restore ONLY pkgB: live auto re-enable must remount nativeIdB inside the SAME
+  // reconcilePlugins() pass while leaving nativeIdA's `consent-required` intact
+  // (never overwritten with `unavailable`, which would hide Approve in Settings).
+  writeFileSync(join(dirB, 'index.js'), originalB)
   await h.rt.reconcilePlugins()
-  assert.equal(mountCount, 2, 'non-slot native plugin must remount in the same reconcile pass')
-  assert.ok(h.rt.plugins.getActiveMount(`plugin:${nativeId}`))
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(mountCountA, 1)
+  assert.equal(mountCountB, 2, 'non-slot native plugin must remount in the same reconcile pass')
+  assert.equal(h.rt.plugins.getActiveMount(`plugin:${nativeIdA}`), null)
+  assert.ok(h.rt.plugins.getActiveMount(`plugin:${nativeIdB}`))
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'gennat_run'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'genblk_run'), true)
   const view = await h.rt.plugins.buildPluginsView()
-  const item = view.plugins.find(p => p.id === nativeId)
-  assert.equal(item?.status, 'ready')
-  assert.equal(item?.active, true)
+  const itemA = view.plugins.find(p => p.id === nativeIdA)
+  const itemB = view.plugins.find(p => p.id === nativeIdB)
+  assert.equal(itemB?.status, 'ready')
+  assert.equal(itemB?.active, true)
+  assert.equal(itemA?.status, 'consent-required', 'unrelated blocked native plugin must keep consent-required instead of unavailable')
+  assert.equal(itemA?.consentRequired, true, 'Settings must still offer Approve for the unrelated blocked native plugin')
 })
 
 test('legacy entries with only top-level packageName preserve declared toolPrefixes on restart-required disable', async (t) => {
