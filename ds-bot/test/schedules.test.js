@@ -2523,4 +2523,69 @@ test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or has
     assert.equal(res.error?.code, 'bot/refused')
     assert.deepEqual(bundleCalls, [], 'schedule-enable must NEVER call setBundleEnabled when directory verification fails')
   }
+
+  // Case D (R5-P1): in a shared DSH host, clean schedule-enable on an unmanaged host automation
+  // bundle performs one-shot gating without adopting it into managedBundles/consent, so a later
+  // DSH host upgrade of that bundle is NOT disabled by reconcileAll.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-r5-p1-sched-unmanaged-'))
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r5-p1-profile-'))
+    const pkgDir = join(profileDir, 'node_modules', ...pkg.split('/'))
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'dsh-shared-profile', dependencies: { [pkg]: '0.2.1' } }))
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.1' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+    let bundleEnabled = false
+    let bundleVersion = '0.2.1'
+    const bundleCalls = []
+    const pluginManager = {
+      async listPlugins() { return [] },
+      async listBundles() {
+        return [{
+          name: pkg,
+          version: bundleVersion,
+          source: `${pkg}@${bundleVersion}`,
+          availability: 'profile',
+          installed: true,
+          enabled: bundleEnabled,
+          removable: true,
+          official: true,
+        }]
+      },
+      async setBundleEnabled(name, next) {
+        bundleCalls.push([name, next])
+        bundleEnabled = next
+        return { changed: true, application: 'applied' }
+      },
+    }
+    const ctx = fakeContext({
+      services: {
+        pluginManager,
+        profileContext: { name: 'dsh-shared', dir: profileDir, installAnchor: join(profileDir, 'package.json') },
+      },
+    })
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+    const rt = createRuntime(ctx, { home, ownWindow: false, pluginFetch: async () => { throw new Error('offline in test') } })
+    const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    const enableRes = await call('schedule-enable')
+    assert.equal(enableRes.ok, true, JSON.stringify(enableRes.error))
+    assert.deepEqual(bundleCalls, [[pkg, true]])
+    assert.equal(rt.state.plugins?.managedBundles?.[pkg], undefined, 'schedule-enable must not adopt an unmanaged shared-host automation bundle into managedBundles')
+    assert.equal(rt.state.plugins?.consent?.[`dsh:${pkg}`], undefined, 'schedule-enable must not pin consent baseline for an unmanaged shared-host bundle')
+
+    // Host upgrades the automation bundle in-place -> reconcileAll must leave it enabled and untouched.
+    bundleVersion = '0.2.2'
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.2' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+    await rt.plugins.reconcileAll()
+    assert.equal(bundleEnabled, true, 'DS Bot reconcile must not disable host-upgraded unmanaged automation bundle')
+    assert.deepEqual(bundleCalls, [[pkg, true]], 'reconcile must not call setBundleEnabled on unmanaged host bundle')
+  }
 })

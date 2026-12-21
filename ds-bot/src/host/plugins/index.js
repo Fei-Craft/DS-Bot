@@ -3400,6 +3400,14 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (enforcementDisabled.has(bundle.name) && bundle.enabled === false && !stopped && !isReadOnly()) {
+          // In a shared DSH host, emergency kill-list intervention on an unmanaged
+          // external third-party bundle is strictly disable-only: once the kill
+          // condition lifts, clear the session marker and leave re-enablement to the
+          // host or user instead of reclaiming the external bundle's lifecycle.
+          if (!hostTrusted && !isOwnAppProfile()) {
+            enforcementDisabled.delete(bundle.name)
+            continue
+          }
           const slotBoundKeys = resolvedSpecs
             .filter(({ key, spec }) => Boolean(spec?.slot || findKnownEntry(key, catalogEntries)?.slot || nativePlugins.get(key)?.slot || slotOfTarget(key)))
             .map(({ key }) => key)
@@ -6922,7 +6930,7 @@ function oversizedConsentMessage(hashError) {
   // `schedule-enable`): enforces the offline kill-list (id/version and hash-only),
   // synchronous pre-enable kill guard, and consent gate (when governed) right before
   // calling `pm.setBundleEnabled(pkgName, true)`, wrapped in `withHostMutation`.
-  async function enableDshBundleGated(pkgName, { bundle: hintBundle = null } = {}) {
+  async function enableDshBundleGated(pkgName, { bundle: hintBundle = null, manage = false } = {}) {
     return withHostMutation(async () => {
       ensureWritable()
       const cleanPkg = String(pkgName ?? '').trim()
@@ -7005,7 +7013,10 @@ function oversizedConsentMessage(hashError) {
 
       const res = await pm.setBundleEnabled(cleanPkg, true)
       if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
-        if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
+        const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
+        if (gate && shouldRecordOwnership) {
+          recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
+        }
         clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
         enforcementDisabled.delete(cleanPkg)
         if (res.application === 'restart-required') {
@@ -7013,7 +7024,7 @@ function oversizedConsentMessage(hashError) {
         } else {
           pendingRestartPackages.delete(cleanPkg)
         }
-        if (!hostTrusted) {
+        if (!hostTrusted && manage === true) {
           const store = pluginStore()
           markManagedBundle(cleanPkg, bundle)
           lastSyncSignature = fingerprint(store)

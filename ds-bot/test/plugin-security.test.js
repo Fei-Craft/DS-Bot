@@ -8198,4 +8198,62 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     const item = view.plugins.find(p => p.packageName === 'restart-reenable-plugin')
     assert.equal(item?.status, 'restart-required', 'auto-re-enable restart-required must surface status=restart-required in buildPluginsView')
   }
+
+  // 4. Shared DSH host unmanaged third-party bundle disabled by kill-list is NOT auto-re-enabled
+  //    by reconcileAll once the kill condition clears (leaves re-enablement to host/user).
+  {
+    const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-r5-p2-unmanaged-kill-'))
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'ext-unmanaged-kill', version: '1.0.0' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+    t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const bundle = {
+      name: 'ext-unmanaged-kill',
+      version: '1.0.0',
+      source: `link:${pkgDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }
+    const toggles = []
+    const { rt, call, stop } = startRuntime({
+      config: {
+        ownWindow: false,
+        pluginFetch: async () => new Response(JSON.stringify({
+          schemaVersion: 1,
+          killList: {
+            schemaVersion: 1,
+            issuedAt: new Date().toISOString(),
+            entries: [{ id: 'dsh:ext-unmanaged-kill', versions: ['1.0.0'], reason: 'bad 1.0.0' }],
+          },
+          plugins: [],
+        }), { status: 200 }),
+      },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...bundle }] },
+          async setBundleEnabled(name, enabled) {
+            toggles.push([name, enabled])
+            bundle.enabled = enabled
+            return { changed: true, application: 'applied', target: name, enabled }
+          },
+        },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+    await call('plugins-list', { refresh: true })
+    await rt.plugins.reconcileAll()
+    assert.deepEqual(toggles, [['ext-unmanaged-kill', false]], 'kill-list must still disable unmanaged third-party bundle')
+    assert.equal(bundle.enabled, false)
+
+    // Host/user upgrades unmanaged bundle to 1.0.1 outside DS Bot (inheriting disabled state).
+    bundle.version = '1.0.1'
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'ext-unmanaged-kill', version: '1.0.1' }))
+    await rt.plugins.reconcileAll()
+    assert.deepEqual(toggles, [['ext-unmanaged-kill', false]], 'reconcile must NOT auto-re-enable unmanaged external bundle in shared DSH host after kill condition clears')
+    assert.equal(bundle.enabled, false)
+  }
 })

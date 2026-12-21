@@ -632,7 +632,7 @@ export function install(rt) {
         const { bundle } = target
         if (bundle.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function'
+          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function' && typeof rt.plugins?.enableDshBundleGated === 'function'
         } else if (diagnosticOf(bundle) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(bundle)
@@ -708,7 +708,7 @@ export function install(rt) {
           if (typeof pm.setBundleEnabled !== 'function' || typeof rt.plugins?.enableDshBundleGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await rt.plugins.enableDshBundleGated(bundle.name, { bundle })
+          outcome = await rt.plugins.enableDshBundleGated(bundle.name, { bundle, manage: false })
         }
         if (outcome?.application === 'overridden' || outcome?.outcome === 'overridden') {
           throw refused('Scheduled tasks are locked by your configuration.')
