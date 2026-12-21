@@ -23,9 +23,9 @@ async function setup(t, hooks = {}) {
       const data = config.env.PLUGIN_DATA
       ctx.tools.register({
         name: 'mcp__managed__echo', description: 'Echo', parameters: { type: 'object' },
-        async execute(args) {
+        async execute(args, exec) {
           calls.push([data, args])
-          await hooks.execute?.()
+          await hooks.execute?.(args, exec)
           return { content: [{ type: 'text', text: args.message }] }
         },
       })
@@ -74,7 +74,7 @@ async function setup(t, hooks = {}) {
   const listeners = new Set()
   let records, pending
   const managed = {
-    store, dataDirectory, records: () => records, terminated: () => hooks.terminated === true,
+    store, resolveDataDirectory: dataDirectory, records: () => records, terminated: () => hooks.terminated === true,
     async refresh() { records = await store.list(); return records },
     enabled: (item, key, id) => item.generation === records[0].generation && pending !== id &&
       item.grants.some(g => g.subject.id === id && g.component === key),
@@ -179,6 +179,32 @@ test('read-only group cannot mount a managed MCP granted for the same Bot in pri
   assert.equal(group.tools.size, 0)
 })
 
+test('cancelling one managed call preserves the mount and other active calls', async t => {
+  const entered = Promise.withResolvers(), sibling = Promise.withResolvers()
+  const explicitlyCancelled = new AbortController()
+  const { rt, alice, echo, demo, closed } = await setup(t, {
+    execute(args, { signal }) {
+      if (args.message === 'sibling') return sibling.promise.then(() => signal.throwIfAborted())
+      if (args.message !== 'cancel') return
+      entered.resolve()
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    },
+  })
+  await rt.usePack('alice', demo)
+  const tool = alice.tools.get(echo)
+  const pending = assert.rejects(tool.execute({ message: 'cancel' }, { agent: alice, signal: explicitlyCancelled.signal }))
+  const other = tool.execute({ message: 'sibling' }, { agent: alice })
+  await entered.promise
+  explicitlyCancelled.abort()
+  await pending
+  sibling.resolve()
+  assert.equal((await other).content[0].text, 'sibling')
+  await assert.rejects(tool.execute({ message: 'never' }, { agent: alice, signal: explicitlyCancelled.signal }))
+  assert.equal((await tool.execute({ message: 'next' }, { agent: alice })).content[0].text, 'next')
+  assert.equal(alice.tools.get(echo), tool)
+  assert.deepEqual(closed, [])
+})
+
 test('runtime smoke: grants stay with the recipient across group tasks, delegation and rollover', async t => {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-runtime-'))
   const host = new Context()
@@ -192,7 +218,8 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
     id, name: id, sessionId: id, createdAt: 1, capabilities: [], packs: [],
   }]))
   await writeFile(join(home, 'state.json'), JSON.stringify({ version: 1, bots, mainBotIds: ['chief'],
-    rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, revision: 1 }))
+    rooms: { room: { id: 'room', permission: 'read-only', members: ['reader'], sessionId: 'room-chat', sessions: { reader: 'room-reader' } } },
+    agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, revision: 1 }))
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, pluginFetch: async () => { throw new Error('offline') } })
   const agents = new Map()
   await host.plugin(SkillRegistry).await()
@@ -205,6 +232,8 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
   }).await()
   rt.resolveAgent = async id => agents.get(id)
   await rt.load()
+  assert.deepEqual(rt.groupOwners.get('room-reader'), { botId: 'reader', roomId: 'room' })
+  assert.equal(rt.roomOwners.get('room-chat'), 'room')
   const path = join(home, 'source')
   await mkdir(join(path, 'skills', 'notes'), { recursive: true })
   await writeFile(join(path, 'plugin.json'), JSON.stringify({

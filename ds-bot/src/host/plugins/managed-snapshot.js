@@ -1,12 +1,13 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { isManagedPath } from './managed-path.js'
 
 export async function stagePlugin(source, destination, signal, { data = false } = {}) {
   let entries = 0
   let total = 0
   async function copy(dir, target, depth) {
-    if (depth > 32 || relative(dir, await realpath(dir))) throw new Error('Unsafe plugin directory')
+    if (depth > 32 || !await isManagedPath(dir, true)) throw new Error('Unsafe plugin directory')
     for await (const { name } of await opendir(dir)) {
       signal?.throwIfAborted()
       if (!data && ++entries > 2048) throw new Error('Too many plugin entries')

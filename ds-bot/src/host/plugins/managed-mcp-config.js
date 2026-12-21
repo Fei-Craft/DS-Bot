@@ -1,9 +1,10 @@
 import { constants } from 'node:fs'
 import { access, realpath, stat } from 'node:fs/promises'
 import { validateHeaderName } from 'node:http'
-import { delimiter, extname, isAbsolute, join, relative } from 'node:path'
+import { delimiter, extname, isAbsolute, join, resolve } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
 import { previewPluginDirectory } from './preview-directory.js'
+import { isManagedPath } from './managed-path.js'
 
 const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|ELECTRON_RUN_AS_NODE)$/i
 const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
@@ -28,10 +29,9 @@ export function assertBindingField(config, field) {
 }
 
 async function checkedPath(path, directory) {
-  const actual = await realpath(path)
-  const info = await stat(actual)
-  if (relative(path, actual) || !(directory ? info.isDirectory() : info.isFile())) throw new Error('Unsafe MCP path')
-  return actual
+  path = resolve(path)
+  if (!await isManagedPath(path, directory)) throw new Error('Unsafe MCP path')
+  return path
 }
 
 async function executable(root, command) {

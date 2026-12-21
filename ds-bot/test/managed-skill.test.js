@@ -10,7 +10,7 @@ import { createManagedInstallStore } from '../src/host/plugins/managed-install.j
 import { mountManagedSkill } from '../src/host/plugins/managed-skill.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 
-async function setup(t, scripts = false) {
+async function setup(t, scripts = false, aliasStore = false) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-skill-'))
   t.after(() => rm(home, { recursive: true, force: true }))
   const path = join(home, 'source')
@@ -26,7 +26,9 @@ async function setup(t, scripts = false) {
     await mkdir(join(dir, 'scripts'))
     await writeFile(join(dir, 'scripts', 'run.js'), 'throw Error()')
   }
-  const store = createManagedInstallStore({ root, assertWritable() {} })
+  const alias = join(home, 'alias')
+  if (aliasStore) await symlink(home, alias, 'junction')
+  const store = createManagedInstallStore({ root: aliasStore ? join(alias, 'installed') : root, assertWritable() {} })
   const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
   const { key, shortName } = record.components[0]
   const request = {
@@ -130,8 +132,9 @@ test('an aborted session removes the registration and invalidates captured reade
 })
 
 test('a replaced reference directory cannot redirect a previously issued handle', async t => {
-  const { mount, dir, home } = await setup(t)
+  const { mount, dir, home } = await setup(t, false, true)
   const handle = await mount()
+  assert.equal((await handle.readResource('references/guide.md')).toString(), 'original')
   const refs = join(dir, 'references')
   const outside = join(home, 'outside')
   await rename(refs, outside)

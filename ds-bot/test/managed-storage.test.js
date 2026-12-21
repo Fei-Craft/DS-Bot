@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
@@ -53,6 +53,26 @@ test('stop can resolve a component while the durable transition denies mounts an
   assert.deepEqual(await open().resume(() => false), [result])
   assert.equal((await store.resolveComponent(key)).revision, input.fingerprint)
   assert.deepEqual((await readdir(root)).filter(n => n.startsWith('snapshot-')), [result.snapshot])
+})
+
+test('managed data backs up and purges through an ancestor alias, not a linked data tree', async t => {
+  const { root, data, open, record, candidate } = await fixture(t)
+  const alias = join(root, '..', 'alias')
+  await symlink(join(root, '..'), alias, 'junction')
+  const store = open({ root: join(alias, 'managed') })
+  const updated = await store.change(change(record, 'update-managed', await candidate('2')))
+  assert.equal(await readFile(join(data, 'history'), 'utf8'), 'saved')
+  const dataRoot = join(root, 'data')
+  const external = join(root, '..', 'external')
+  await rename(dataRoot, external)
+  await symlink(external, dataRoot, 'junction')
+  await assert.rejects(store.change(change(updated, 'uninstall-managed', { purgeData: true })), /Unsafe managed data directory/)
+  assert.equal(await readFile(join(external, basename(data), 'history'), 'utf8'), 'saved')
+  await rm(dataRoot, { recursive: true })
+  await rename(external, dataRoot)
+  const [pending] = await store.list()
+  await store.change(change(pending, 'retry-cleanup-managed'))
+  await assert.rejects(readdir(data), { code: 'ENOENT' })
 })
 
 test('failed update rechecks the old snapshot and filters concurrent denials per Bot', async t => {

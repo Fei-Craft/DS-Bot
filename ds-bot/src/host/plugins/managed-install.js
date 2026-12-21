@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 import { createManagedStorage, legacyDataBots, validateStorage } from './managed-storage.js'
+import { canonicalParentPath, isManagedPath } from './managed-path.js'
 
 const writers = new Map()
 function serialize(root, operation) {
@@ -96,12 +97,23 @@ function checkGeneration(record, expected) {
 export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], botIds = () => [] }) {
   if (!isAbsolute(root)) throw new Error('Expected absolute managed plugin directory')
   root = resolve(root)
+  const withRoot = operation => async (...args) => {
+    const canonical = await canonicalParentPath(root)
+    return storeAt({ root: canonical, assertWritable, occupied, botIds })[operation](...args)
+  }
+  return {
+    list: withRoot('list'), change: withRoot('change'), resume: withRoot('resume'), install: withRoot('install'),
+    setGrants: withRoot('setGrants'), resolveComponent: withRoot('resolveComponent'), recover: withRoot('recover'),
+  }
+}
+
+function storeAt({ root, assertWritable, occupied, botIds }) {
   const index = join(root, 'index.json')
 
   async function list() {
     let text
     try {
-      if (relative(root, await realpath(root)) || !(await lstat(index)).isFile()) throw new Error('Unsafe managed plugin index')
+      if (!await isManagedPath(root, true) || !await isManagedPath(index, false)) throw new Error('Unsafe managed plugin index')
       text = await readFile(index, 'utf8')
     } catch (error) {
       if (error.code === 'ENOENT') return []
@@ -122,6 +134,8 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   async function commit(records, signal, check) {
     validateRecords(records)
     const temp = index + '.' + randomUUID()
+    assertWritable()
+    if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
     try {
       assertWritable()
       await writeFile(temp, JSON.stringify({ format: 1, records }), { flag: 'wx', mode: 0o600, flush: true, signal })
@@ -168,7 +182,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     sourceId = prior?.sourceId ?? randomUUID()
     assertWritable()
     await mkdir(root, { recursive: true, mode: 0o700 })
-    if (relative(root, await realpath(root))) throw new Error('Unsafe managed plugin directory')
+    if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
     const dir = await mkdtemp(join(root, 'snapshot-'))
     try {
       const record = await stage({ sourcePath, sourceId, fingerprint, generation: (prior?.generation ?? 0) + 1 },
@@ -215,8 +229,9 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
 
   async function verify(record, signal) {
     const directory = join(root, record.snapshot)
+    if (!await isManagedPath(directory, true)) throw new Error('Unsafe managed plugin directory')
     const preview = await previewPluginDirectory(directory, signal)
-    if (preview.fingerprint !== record.fingerprint || preview.name !== record.packageId || preview.version !== record.version ||
+    if (relative(directory, preview.sourceCandidate) || preview.fingerprint !== record.fingerprint || preview.name !== record.packageId || preview.version !== record.version ||
       preview.components.length !== record.components.length || preview.components.some(({ type, id, dependencies }, i) => {
         const component = record.components[i]
         return component.type !== type || component.id !== id || JSON.stringify(component.dependencies) !== JSON.stringify(dependencies)

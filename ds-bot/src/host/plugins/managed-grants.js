@@ -1,10 +1,11 @@
 import { dataName } from './managed-storage.js'
 import { existsSync } from 'node:fs'
-import { mkdir, realpath, rmdir } from 'node:fs/promises'
-import { relative, resolve } from 'node:path'
+import { mkdir, rmdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { reviewManagedChange } from './managed-review.js'
 import { describeManagedMcp } from './managed-mcp.js'
+import { canonicalParentPath, isManagedPath } from './managed-path.js'
 
 function refuse(message = 'Managed plugin authorization unavailable') {
   throw Object.assign(new Error(message), { code: 'bot/refused' })
@@ -78,6 +79,26 @@ export function createManagedGrants(rt, managedStore, kills) {
     return resolve(rt.home, 'managed-plugins', 'data', name)
   }
 
+  async function checkedDataDirectory(record, botId, create = false) {
+    const root = await canonicalParentPath(resolve(rt.home, 'managed-plugins'))
+    if (!await isManagedPath(root, true)) refuse()
+    const parent = join(root, 'data')
+    const dir = join(parent, dataName(record, botId))
+    let created = false
+    for (const path of [parent, dir]) {
+      if (create) {
+        try {
+          await mkdir(path, { mode: 0o700 })
+          if (path === dir) created = true
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error
+        }
+      }
+      if (!await isManagedPath(path, true)) refuse()
+    }
+    return { dir, created }
+  }
+
   async function notify(sourceId) {
     const results = await Promise.allSettled([...listeners].map(async fn => fn(sourceId)))
     const failed = results.find(result => result.status === 'rejected')
@@ -108,9 +129,9 @@ export function createManagedGrants(rt, managedStore, kills) {
   // and directories still used by sibling services survive revocation.
   async function releaseDirectory(record, botId) {
     if (record.grants.some(g => g.operation === 'connect' && g.subject.id === botId)) return
-    const dir = dataDirectory(record, botId)
     try {
-      if (!relative(dir, await realpath(dir))) await rmdir(dir)
+      const { dir } = await checkedDataDirectory(record, botId)
+      await rmdir(dir)
     } catch (error) {
       if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error
     }
@@ -121,11 +142,9 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (binding !== undefined && (binding?.kind !== 'secret' || item.type !== 'mcp')) refuse()
     let result
     if (item.type === 'mcp') {
-      const dir = dataDirectory(record, botId)
       rt.assertTeamWriteLease(lease, 'managed plugin data')
-      const created = await mkdir(dir, { recursive: true, mode: 0o700 })
+      const { dir, created } = await checkedDataDirectory(record, botId, true)
       try {
-        if (relative(dir, await realpath(dir))) refuse()
         result = await describeManagedMcp(store, item.key, dir, binding)
       } finally {
         if (created && (preview || !result)) await releaseDirectory(record, botId)
@@ -316,6 +335,7 @@ export function createManagedGrants(rt, managedStore, kills) {
   }
 
   const managed = { store, records: () => records, refresh, terminated, enabled, dataDirectory,
+    resolveDataDirectory: async (record, botId) => (await checkedDataDirectory(record, botId)).dir,
     ready: () => initialized ? undefined : refresh().catch(() => {}),
     pending: sourceId => pending.has(sourceId) || changing.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }

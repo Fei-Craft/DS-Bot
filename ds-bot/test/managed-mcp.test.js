@@ -70,7 +70,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
   return { open, regrant, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
 }
 
-async function endpoint(t, redirect) {
+async function endpoint(t, redirect, respond) {
   const requests = []
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
@@ -79,6 +79,7 @@ async function endpoint(t, redirect) {
     const rpc = JSON.parse(body)
     requests.push({ method: rpc.method, auth: req.headers.authorization, literal: req.headers['x-test'], url: req.url })
     if (redirect) return res.writeHead(307, { location: redirect }).end()
+    if (respond?.(rpc, res)) return
     if (rpc.id === undefined) return res.writeHead(202).end()
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, 'remote')))
   })
@@ -123,6 +124,65 @@ test('Streamable HTTP injects only selected account, leaves templates literal, d
   assert.ok(requests.every(r => r.auth === f.key && r.literal === '${credential:untrusted}' && r.url === '/rpc'))
   assert.deepEqual(f.reads, ['selected'])
   assert.equal((await readFile(join(f.root, 'index.json'), 'utf8')).includes(f.key), false)
+})
+
+test('action denial and execution failure do not close the connection', async t => {
+  const { server, requests } = await endpoint(t, undefined, (rpc, res) => {
+    if (rpc.method !== 'tools/call' || !rpc.params.arguments.fail) return false
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Fixture diagnostic' },
+    }))
+    return true
+  })
+  const f = await fixture(t, server)
+  const handle = await f.open({ approve: async (_, args) => !args?.deny })
+  await assert.rejects(handle.call('echo', { deny: true }), /Managed MCP/)
+  assert.equal(requests.filter(r => r.method === 'tools/call').length, 0)
+  await assert.rejects(handle.call('echo', { fail: true }), { message: 'Managed MCP unavailable or authorization expired' })
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
+  assert.equal(requests.filter(r => r.method === 'initialize').length, 1)
+})
+
+test('managed gateway handles upstream 401 without attempting a credential refresh', async t => {
+  const { server, requests } = await endpoint(t, undefined, (rpc, res) => {
+    if (rpc.method !== 'tools/call') return false
+    res.writeHead(401, { 'www-authenticate': 'Bearer' }).end('Unauthorized')
+    return true
+  })
+  const f = await fixture(t, server)
+  let config
+  await f.open({ load: async () => ({
+    Config: Object.assign(options => options, { '~standard': { validate: value => ({ value }) } }),
+    apply(_, options) { config = options },
+  }) })
+  const response = await fetch(config.url, { method: 'POST',
+    headers: { ...config.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'echo', arguments: {} } }) })
+  assert.equal(response.status, 200)
+  const error = await response.json()
+  assert.equal(error.id, 1)
+  assert.equal(error.error.code, -32001)
+  assert.equal(requests.filter(r => r.method === 'tools/call').length, 1)
+  assert.deepEqual(f.reads, ['selected'])
+})
+
+test('the Electron stdio wrapper enables node mode without adding it to the child environment', async t => {
+  const electron = Object.getOwnPropertyDescriptor(process.versions, 'electron')
+  const runAsNode = process.env.ELECTRON_RUN_AS_NODE
+  t.after(() => {
+    if (electron) Object.defineProperty(process.versions, 'electron', electron)
+    else delete process.versions.electron
+    if (runAsNode !== undefined) process.env.ELECTRON_RUN_AS_NODE = runAsNode
+  })
+  Object.defineProperty(process.versions, 'electron', { value: '44.0.0', configurable: true })
+  delete process.env.ELECTRON_RUN_AS_NODE
+  const f = await fixture(t, { type: 'stdio', command: 'node', args: [] })
+  let config
+  await assert.rejects(f.open({ load: async () => ({ Config: options => { config = options; throw new Error('Stop before launch') } }) }))
+  assert.equal(config.command, process.execPath)
+  assert.equal(config.args[0], '-e')
+  assert.equal(config.env.ELECTRON_RUN_AS_NODE, '1')
+  assert.ok(!JSON.parse(config.args[3]).includes('ELECTRON_RUN_AS_NODE'))
 })
 
 test('approval, target, account, purpose, subject and isolation changes deny before credential or connection', async t => {

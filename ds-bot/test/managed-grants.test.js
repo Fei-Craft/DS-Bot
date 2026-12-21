@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, stat, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, stat, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -58,6 +58,47 @@ test('only a local review of the exact managed target grants operations to a sin
   await rt.pluginEndpoint('disable-managed', { sourceId: record.sourceId, expectedGeneration: remaining.generation })
   assert.ok((await stat(join(otherDir, 'keep'))).isFile())
   assert.deepEqual((await managed.store.list())[0].grants, [])
+})
+
+test('managed stdio review and revocation use canonical data under a linked home', async t => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'managed-grants-'))
+  const realHome = join(base, 'team')
+  const home = join(base, 'alias')
+  await mkdir(realHome)
+  await symlink(realHome, home, 'junction')
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(base, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  rt.state.bots.reader = { id: 'reader' }
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+    mcpServers: { demo: { type: 'stdio', command: 'node', cwd: '${PLUGIN_DATA}' } } }))
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  const body = { sourceId: record.sourceId, expectedGeneration: record.generation, component: record.components[0].key, botId: 'reader' }
+  const { target } = await rt.pluginEndpoint('describe-managed', body)
+  const data = join(realHome, 'managed-plugins', 'data')
+  const dir = await realpath(data)
+  assert.equal(JSON.parse(target)[2], JSON.parse(target)[3])
+  assert.equal(JSON.parse(target)[3].startsWith(dir), true)
+  const { managed: [granted] } = await rt.pluginEndpoint('grant-managed', { ...body, target })
+  const resolved = await rt.plugins.managed.resolveDataDirectory(granted, 'reader')
+  assert.equal(resolved, JSON.parse(target)[3])
+  await rt.pluginEndpoint('revoke-managed', { ...body, expectedGeneration: granted.generation })
+  await assert.rejects(stat(resolved), { code: 'ENOENT' })
+  const outside = join(base, 'outside')
+  await mkdir(outside)
+  await rm(data, { recursive: true })
+  await symlink(outside, data, 'junction')
+  const [revoked] = await rt.plugins.managed.store.list()
+  await assert.rejects(rt.pluginEndpoint('describe-managed', { ...body, expectedGeneration: revoked.generation }), /Managed plugin authorization unavailable/)
 })
 
 test('a revoke blocks during a grant write and retains the newly granted other Bot', async t => {

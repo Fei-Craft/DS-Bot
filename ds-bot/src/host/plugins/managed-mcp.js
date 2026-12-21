@@ -84,7 +84,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       return closing
     }
     signal.addEventListener('abort', release, { once: true })
-    async function check(operation) {
+    async function mountAccess() {
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
       const resolved = await store.resolveComponent(request.component, signal)
@@ -97,35 +97,54 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (isolated !== true || session.intent !== 'execute') throw denied()
       // DSH synchronizes tools during startup and can refresh them on list changes.
       // Both grants must remain live for the lifetime of either transport.
-      for (const required of new Set(['connect', 'tools/list', operation])) {
+      const allowed = required => {
         const original = { ...request, operation: required }
         const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
           operation: required, target, purpose: request.purpose, subject, enabled, terminated }
-        if (!record.grants.some(grant =>
-          decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')) throw denied()
+        return record.grants.some(grant =>
+          decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')
       }
+      if (!allowed('connect') || !allowed('tools/list')) throw denied()
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
+      return { config, allowed }
+    }
+    async function check(operation, callSignal = controller.signal) {
+      callSignal.throwIfAborted()
+      const { config, allowed } = await mountAccess().catch(async () => {
+        await release()
+        throw denied()
+      })
+      callSignal.throwIfAborted()
+      if (!allowed(operation)) throw denied()
       return config
     }
-    async function authorize(operation, payload) {
-      await check(operation)
-      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), controller.signal) !== true) throw denied()
-      return check(operation)
+    async function authorize(operation, payload, callSignal = controller.signal) {
+      await check(operation, callSignal)
+      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), callSignal) !== true) throw denied()
+      return check(operation, callSignal)
     }
-    async function run(operation, payload, execute) {
+    async function run(operation, payload, execute, abort) {
+      const callSignal = abort ? AbortSignal.any([controller.signal, abort]) : controller.signal
       try {
         const snapshot = structuredClone(payload)
-        await authorize(operation, snapshot)
-        const result = await execute(snapshot, { signal: controller.signal })
-        await check(operation)
-        if (value) JSON.stringify(result, (key, part) => {
-          if (key.includes(value) || (typeof part === 'string' && part.includes(value))) throw denied()
-          return part
-        })
+        await authorize(operation, snapshot, callSignal)
+        callSignal.throwIfAborted()
+        const result = await execute(snapshot, { signal: callSignal })
+        await check(operation, callSignal)
+        if (value) {
+          let containsSecret = false
+          JSON.stringify(result, (key, part) => {
+            containsSecret ||= key.includes(value) || (typeof part === 'string' && part.includes(value))
+            return part
+          })
+          if (containsSecret) {
+            await release()
+            throw denied()
+          }
+        }
         return result
       } catch {
-        await release()
         throw denied()
       }
     }
@@ -141,6 +160,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (initial.transport === 'streamable-http') {
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           readOnly: () => facts().session.readOnly,
+          onUnauthorized: () => false,
           beforeForward: async (url, path) => {
             if (path !== '/' || url !== initial.url) throw denied()
             await check('connect')
@@ -175,6 +195,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         delete config.declared
         config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
         config.command = process.execPath
+        if (process.versions.electron) config.env.ELECTRON_RUN_AS_NODE = '1'
       }
       const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
         failOnStartupError: true, startupTimeoutMs: 15000 })
@@ -186,10 +207,10 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         listTools: () => run('tools/list', {}, () => Array.from(registry.tools.values(), tool => ({
           name: tool.name.slice('mcp__managed__'.length), description: tool.description, inputSchema: structuredClone(tool.parameters),
         }))),
-        listResources: cursor => run('resources/list', { method: 'resources/list', cursor }, registry.resource),
-        call: (name, args) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
-          registry.tools.get('mcp__managed__' + name).execute(body, exec)) : Promise.reject(denied()),
-        read: uri => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource) : Promise.reject(denied()),
+        listResources: (cursor, abort) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, abort),
+        call: (name, args, abort) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
+          registry.tools.get('mcp__managed__' + name).execute(body, exec), abort) : Promise.reject(denied()),
+        read: (uri, abort) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, abort) : Promise.reject(denied()),
       }
     } catch {
       await release()

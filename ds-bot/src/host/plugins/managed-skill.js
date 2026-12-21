@@ -5,6 +5,7 @@ import { join, relative } from 'node:path'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { parsePluginSkill } from './preview-manifest.js'
 import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
+import { isManagedPath } from './managed-path.js'
 
 function unavailable() {
   throw new Error('Managed skill unavailable')
@@ -75,6 +76,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   if (!owner?.grants.some(grant => decidePluginAuthorization({ request, current, grant, session }).decision === 'continue')) unavailable()
   const name = component.shortName
   const root = join(directory, 'skills', component.id)
+  if (!await isManagedPath(root, true)) unavailable()
   hasScripts = (await readdir(root)).some(entry => entry.toLowerCase() === 'scripts')
   // A scoped winner hides every global candidate, regardless of rank. Check the
   // workspace alone before returning bytes, including through captured handles.

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
+import { isManagedPath } from './managed-path.js'
 
 const update = 'update-managed'
 const restore = 'restore-managed'
@@ -31,12 +32,13 @@ export function validateStorage(records) {
 }
 
 async function directory(path) {
-  const stat = await lstat(path).catch(error => {
-    if (error.code !== 'ENOENT') throw error
-  })
-  if (!stat) return false
-  if (!stat.isDirectory() || relative(path, await realpath(path))) throw new Error('Unsafe managed data directory')
-  return true
+  try {
+    if (!await isManagedPath(path, true)) throw new Error('Unsafe managed data directory')
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
 }
 
 export async function legacyDataBots(root, record, botIds) {

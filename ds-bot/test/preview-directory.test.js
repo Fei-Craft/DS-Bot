@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { link, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 
 async function fixture(t, version = '1.1.0') {
@@ -41,6 +41,16 @@ test('hooks alone give an empty preview, malformed root rejects the package', as
   assert.deepEqual(result.diagnostics, ['Skipped unsupported hooks.json', 'No usable components'])
   await writeFile(join(root, 'plugin.json'), '{}')
   await assert.rejects(previewPluginDirectory(root), /schema/)
+})
+
+test('preview resolves an ancestor alias but refuses a linked plugin root', async t => {
+  const root = await fixture(t)
+  const parent = join(dirname(root), 'alias')
+  await symlink(dirname(root), parent, 'junction')
+  assert.deepEqual(await previewPluginDirectory(join(parent, 'demo')), await previewPluginDirectory(root))
+  const linkedRoot = join(parent, 'root-link')
+  await symlink(root, linkedRoot, 'junction')
+  await assert.rejects(previewPluginDirectory(linkedRoot), /links/)
 })
 
 test('rejects linked files, directory junctions and non-local inputs', async t => {

@@ -58,6 +58,23 @@ test('legacy directory installs once across concurrent writers and recovers offl
   await assert.rejects(open().recover(), /snapshot changed/)
 })
 
+test('store aliases share the same writer and cannot hide source overlap or a linked store root', async t => {
+  const { home, root, store, open, candidate } = await fixture(t)
+  const alias = join(home, 'alias')
+  await symlink(home, alias, 'junction')
+  const aliased = open({ root: join(alias, 'managed') })
+  assert.deepEqual(await aliased.list(), [])
+  const source = await candidate('source')
+  const [record, same] = await Promise.all([store.install(source), aliased.install({ ...source, path: join(alias, 'source') })])
+  assert.deepEqual(same, record)
+  assert.deepEqual(await aliased.recover(), [record])
+  const inside = await candidate('managed/inside')
+  await assert.rejects(aliased.install(inside), /Unsafe managed plugin source/)
+  const linked = join(home, 'linked-store')
+  await symlink(root, linked, 'junction')
+  await assert.rejects(open({ root: linked }).list(), /Unsafe managed plugin index/)
+})
+
 test('preview mismatch, replaced directory and empty package cannot publish a record', async t => {
   const { candidate, store, home } = await fixture(t)
   const input = await candidate('a')
