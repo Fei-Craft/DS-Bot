@@ -1984,9 +1984,50 @@ export function install(rt) {
 
   // A Bot's turn can only start on a Session DSH can reach, so its start is a good
   // moment for the one retry a recorded failure is waiting for (#1937). No record, no
-  // work: a team whose models are applied never pays for this.
-  async function retryModel(botId) {
-    if (readOnly() || botId === undefined || !botHasRetry(botId)) return
+  // work: a team whose models are applied never pays for this. When `sessionId` is
+  // given, only that Session is retried so unrelated failures (e.g. a damaged DM
+  // Session) never block or slow down a group member wake.
+  async function retryModel(botId, sessionId) {
+    if (readOnly() || botId === undefined) return
+    if (sessionId !== undefined) {
+      const record = sessionRetry.get(sessionId)
+      if (record === undefined) return
+      const bot = state.bots?.[botId]
+      if (bot === undefined) {
+        clearBotRetries(botId)
+        return
+      }
+      if (record.botId !== botId || llm() === undefined) return
+      const ref = await desiredModel(bot).catch(() => undefined)
+      if (ref === undefined || llm() === undefined || readOnly()) return
+      const owner = rt.groupOwners?.get(sessionId)
+      const fallback = owner === undefined ? { cwd: bot.workDir } : { cwd: rt.workDirOf?.(owner) }
+      let sessionForced = record.force === true
+      try {
+        const picked = await botSessionRoute(bot, ref, sessionId, fallback)
+        if (picked === undefined) return
+        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        const applied = sessionSelections.get(sessionId)
+        if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) {
+          settleSessionRetry(sessionId, false)
+          return
+        }
+        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
+        if (llm() === undefined || readOnly()) return
+        settleSessionRetry(sessionId, sessionForced)
+      } catch (error) {
+        if (isMissingSessionError(error)) {
+          sessionRetry.delete(sessionId)
+          goneParts.add(sessionId)
+          rt.warn('ds-bot: group member Session %s for %s no longer exists; stopped retrying model selection: %s', sessionId, bot.name, error)
+          return
+        }
+        noteSessionRetry(bot.id, sessionId, sessionForced)
+        rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
+      }
+      return
+    }
+    if (!botHasRetry(botId)) return
     const bot = state.bots?.[botId]
     if (bot === undefined) {
       clearBotRetries(botId)

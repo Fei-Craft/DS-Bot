@@ -1186,3 +1186,152 @@ test('multi-account sticky failover returns to preferred account when the Bot sw
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('aside quota exhaustion on one model scopes cooldown to that model and never blocks another healthy model', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-aside-model-quota-'))
+  const records = new Map()
+  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
+  const routes = ['local-antigravity']
+  let lastOpenedModel
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        if (lastOpenedModel === 'claude-opus-4-6-thinking') {
+          session.push({ type: 'error', error: new Error('Individual quota reached. Resets in 3h.') })
+        } else {
+          session.push({ type: 'text', text: `stream-ok:${lastOpenedModel}` })
+          session.push({ type: 'done' })
+        }
+      })
+      const origOpen = eng.open.bind(eng)
+      eng.open = async (sid, opts) => {
+        lastOpenedModel = opts.model
+        return origOpen(sid, opts)
+      }
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  try {
+    // Aside request hits quota on opus: collect() reports exhaustion with model='claude-opus-4-6-thinking'.
+    await assert.rejects(
+      () => adapter.ask('aside-sess-1', {
+        route: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        system: 'sys',
+        prompt: 'quick aside',
+      }),
+      error => error.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true)
+    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-3-pro' }), false)
+
+    // A group Bot on the same account using gemini-3-pro must still succeed immediately.
+    const chunks = await collectStream(adapter.stream({
+      sessionId: 'group-after-aside',
+      provider: 'local-antigravity',
+      model: 'gemini-3-pro',
+      messages: [{ id: 'a1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    }))
+    assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'stream-ok:gemini-3-pro')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('switching back to CLI default resets context window and compaction metadata instead of inheriting the old model limits', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-default-context-reset-'))
+  const records = new Map()
+  const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
+  let lastOpenedModel
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        if (lastOpenedModel === 'claude-opus-4-6-thinking') {
+          session.push({ type: 'context', used: 30_000, size: 64_000 })
+          session.push({ type: 'text', text: 'first' })
+          session.push({ type: 'done' })
+        } else {
+          // Usage-only context event without a size must NOT inherit the old 64K size.
+          session.push({ type: 'context', used: 1_200 })
+          session.push({ type: 'text', text: 'second' })
+          session.push({ type: 'done' })
+        }
+      })
+      const origOpen = eng.open.bind(eng)
+      eng.open = async (sid, opts) => {
+        lastOpenedModel = opts.model
+        return origOpen(sid, opts)
+      }
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-antigravity'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  try {
+    await collectStream(adapter.stream({
+      sessionId: 'ctx-reset-1',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [{ id: 'c1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    }))
+    const prevRec = records.get('ctx-reset-1')
+    assert.equal(prevRec?.context?.size, 64_000)
+    records.set('ctx-reset-1', { ...prevRec, compactions: 3 })
+
+    await collectStream(adapter.stream({
+      sessionId: 'ctx-reset-1',
+      provider: 'local-antigravity',
+      model: 'default',
+      messages: [
+        { id: 'c1', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        { id: 'c2', role: 'user', content: [{ type: 'text', text: 'now default' }] },
+      ],
+    }))
+    const afterRec = records.get('ctx-reset-1')
+    assert.equal(afterRec?.context?.used, 1_200)
+    assert.equal(afterRec?.context?.size, undefined, 'fresh default thread must not inherit the discarded model size')
+    assert.equal(afterRec?.compactions, undefined, 'fresh default thread must not inherit prior compaction count')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

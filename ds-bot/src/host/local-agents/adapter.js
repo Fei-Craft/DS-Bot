@@ -921,13 +921,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       cwd: record?.cwd,
       model,
       preset: effectivePreset,
-      forkFrom: sameRouteRecord?.forkFrom === true,
-      forkFallbackContext: typeof sameRouteRecord?.forkFallbackContext === 'string' && sameRouteRecord.forkFallbackContext !== '' ? sameRouteRecord.forkFallbackContext : undefined,
+      forkFrom: resumableRecord?.forkFrom === true,
+      forkFallbackContext: typeof resumableRecord?.forkFallbackContext === 'string' && resumableRecord.forkFallbackContext !== '' ? resumableRecord.forkFallbackContext : undefined,
       // What the CLI reported of its own context ({used, size, stale}) and how often
       // it condensed in this Session; the parts module decides with them.
-      context: sameRouteRecord?.context,
+      context: resumableRecord?.context,
       contextDirty: false,
-      compactions: sameRouteRecord?.compactions ?? 0,
+      compactions: resumableRecord?.compactions ?? 0,
       // Output of a request DS Bot made for itself may trail its end (Devin's
       // "Context compacted"); until the next prompt, text, thoughts and activity drop.
       mute: false,
@@ -4978,7 +4978,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         throw toLlmError(error, { spec, route })
       })
       effectiveSignal.throwIfAborted()
-      const side = { state: 'running', pending: new Map(), spec, route }
+      const side = { state: 'running', pending: new Map(), spec, route, model: requestedModel }
       // A decision needs no long thinking: the least the model offers, when it lists any.
       const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
       const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id

@@ -129,3 +129,62 @@ test('ensureGroupMemberSession awaits pending retryModel before waking an existi
   assert.equal(ensuredSecond.id, groupMemberSid)
   assert.equal(selected.includes(`${groupMemberSid}:deepseek/v4-pro`), true, `expected retried group model selection, got: ${selected.join(', ')}`)
 })
+
+test('ensureGroupMemberSession retries only the target group session and is not blocked by an unrelated private session failure', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-group-isolated-retry-')))
+  const home = join(root, 'bot')
+  mkdirSync(home)
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  const selected = []
+  let dmSelectCalls = 0
+  let sessions = 0
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+      ],
+      resolveModelInfo: async () => ({}),
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (sessionId === 'b' && model === 'v4-pro') {
+          dmSelectCalls += 1
+          throw new Error('corrupt private DM session')
+        }
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const ensuredFirst = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  const groupMemberSid = ensuredFirst.id
+
+  // Switching Bot b fails on its private DM session ('b') while succeeding on its group session.
+  await assert.rejects(() => rt.updateBot('b', { model: 'deepseek/v4-pro' }), /corrupt private DM session/)
+  assert.equal(selected.includes(`${groupMemberSid}:deepseek/v4-pro`), true)
+  const dmAttemptsBeforeGroupWake = dmSelectCalls
+
+  // Next group wake must succeed without re-attempting the failing private DM session.
+  const ensuredSecond = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  assert.equal(ensuredSecond.id, groupMemberSid)
+  assert.equal(dmSelectCalls, dmAttemptsBeforeGroupWake, 'group wake must not retry unrelated private session failures')
+})
