@@ -6,7 +6,7 @@
 // refused instead of being handed to the real tool.
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { expandHome, within } from './folders.js'
 import { processTerminalInput } from './privacy.js'
 import { unquote } from './text.js'
@@ -39,6 +39,8 @@ const PATCH_WHITE = /\p{White_Space}/u
 const MAX_SHELL_DEPTH = 4
 const MAX_PARENT_DEPTH = 16
 const CONTROL_PREFIXES = new Set(['if', 'while', 'until', 'then', 'do', 'else', 'elif', '!'])
+const CONDITIONAL_WORDS = new Set(['if', 'then', 'else', 'elif', '!'])
+const COMPOUND_SEPARATORS = new Set(['||', '&&', '|', '|&', '&'])
 const COMPOUND_STARTERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', '}', 'time'])
 // Reserved words that still leave the next word in command position. `((` there
 // is an arithmetic command, the same as at the start of a segment.
@@ -62,8 +64,9 @@ function hasGlob(value) {
   return value.includes('*') || value.includes('?') || value.includes('[')
 }
 
-function takePath(paths, value) {
+function takePath(paths, value, { posix = false } = {}) {
   if (typeof value !== 'string' || value.trim() === '' || value === '-') return 'a delete is missing a path'
+  if (posix && /(?:^|\/)\.{1,2}\/*$/.test(value)) return 'cannot remove a path ending in . or ..'
   if (value.startsWith('~') && value !== '~' && !/^~[\\/]/.test(value)) return `cannot expand ${value}`
   if (hasGlob(value)) return 'wildcards are not moved; pass one explicit path at a time'
   if (/[$`]/.test(value)) return 'a delete path is not literal'
@@ -99,8 +102,7 @@ function parseUnix(verb, rest) {
       if (value.includes('d')) dirOnly = true
       continue
     }
-    if (/(?:^|\/)\.{1,2}\/*$/.test(value)) return refuse('cannot remove a path ending in . or ..')
-    const problem = takePath(paths, value)
+    const problem = takePath(paths, value, { posix: true })
     if (problem) return refuse(problem)
   }
   if (verb === 'unlink') dirOnly = false
@@ -364,6 +366,7 @@ function scanCommand(command, tool = 'bash') {
   let token = ''
   let quote = null
   let tokenQuoted = false
+  let tokenQuoteAt
   let tokenSingleQuoted = true
   let tokenCommands = []
   let tokenOpen = false
@@ -371,11 +374,14 @@ function scanCommand(command, tool = 'bash') {
   let tokenArithmetic = false
   let tokenAssignment = false
   let tokenEscaped = false
+  let tokenBraceText = ''
+  let tokenProcess = false
   let escapedFrom = null
   let redirecting
   const resetToken = () => {
     token = ''
     tokenQuoted = false
+    tokenQuoteAt = undefined
     tokenSingleQuoted = true
     tokenCommands = []
     tokenOpen = false
@@ -383,6 +389,8 @@ function scanCommand(command, tool = 'bash') {
     tokenArithmetic = false
     tokenAssignment = false
     tokenEscaped = false
+    tokenBraceText = ''
+    tokenProcess = false
   }
   const takeSubstitution = (start, inDoubleQuote) => {
     const end = substitutionEnd(command, start, { windows, powershell })
@@ -445,6 +453,10 @@ function scanCommand(command, tool = 'bash') {
     }
     if (tokenArithmetic) built.arithmetic = true
     if (tokenAssignment) built.assignment = true
+    if (tokenEscaped) built.escaped = true
+    if (tokenQuoteAt !== undefined) built.quoteAt = tokenQuoteAt
+    if (tokenProcess) built.process = true
+    if (!windows && /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(tokenBraceText)) built.braceExpansion = true
     resetToken()
     if (redirecting) {
       current.redirections.push({ ...built, ...redirecting })
@@ -453,10 +465,17 @@ function scanCommand(command, tool = 'bash') {
     }
     current.tokens.push(built)
   }
-  const pushSegment = () => {
+  const pipeGroups = []
+  const pushSegment = (separator) => {
     pushToken()
-    if (current.tokens.length > 0 || current.redirections.length > 0) segments.push(current)
-    current = { tokens: [], redirections: [] }
+    const hasContent = current.tokens.length > 0 || current.redirections.length > 0
+    current.separator = separator
+    if (hasContent) segments.push(current)
+    if (separator === '(' || separator === '{') pipeGroups.push(!hasContent && current.piped)
+    if (separator === ')' || separator === '}') pipeGroups.pop()
+    const piped = separator === '|' || separator === '|&' || pipeGroups.some(Boolean)
+      || (!hasContent && current.piped && separator !== ')' && separator !== '}')
+    current = { tokens: [], redirections: [], piped }
     redirecting = undefined
   }
   const skipBreak = (index) => {
@@ -572,6 +591,8 @@ function scanCommand(command, tool = 'bash') {
     if (!windows && char === '$' && command[i + 1] === "'") {
       quote = "$'"
       tokenQuoted = true
+      tokenQuoteAt ??= token.length
+      tokenBraceText += '\0'
       i += 1
       continue
     }
@@ -579,11 +600,20 @@ function scanCommand(command, tool = 'bash') {
     if (!windows && char === '$' && command[i + 1] === '"') {
       quote = '"'
       tokenQuoted = true
+      tokenQuoteAt ??= token.length
       tokenSingleQuoted = false
+      tokenBraceText += '\0'
       i += 1
       continue
     }
-    if (char === '"' || char === "'") { quote = char; tokenQuoted = true; if (char === '"') tokenSingleQuoted = false; continue }
+    if (char === '"' || char === "'") {
+      quote = char
+      tokenQuoted = true
+      tokenQuoteAt ??= token.length
+      tokenBraceText += '\0'
+      if (char === '"') tokenSingleQuoted = false
+      continue
+    }
     if (powershell && char === '`') {
       const skipped = skipBreak(i)
       tokenSingleQuoted = false
@@ -598,6 +628,7 @@ function scanCommand(command, tool = 'bash') {
       tokenSingleQuoted = false
       if (skipped !== undefined) { i = skipped; continue }
       tokenEscaped = true
+      tokenBraceText += '\0'
       i += 1
       if (i < command.length) token += command[i]
       continue
@@ -616,6 +647,20 @@ function scanCommand(command, tool = 'bash') {
       continue
     }
     if ((windows ? /\s/ : SHELL_WHITE).test(char)) { pushToken(); continue }
+    if (!windows && (char === '<' || char === '>') && command[i + 1] === '(') {
+      const end = substitutionEnd(command, i, { windows, powershell })
+      tokenProcess = true
+      tokenSingleQuoted = false
+      if (end === -1) {
+        tokenOpen = true
+        token += command.slice(i)
+        break
+      }
+      tokenCommands.push(command.slice(i + 2, end))
+      token += command.slice(i, end + 1)
+      i = end
+      continue
+    }
     if (char === '>' || char === '<' || (!windows && command.startsWith('&>', i))) {
       const explicitFd = !redirecting && char !== '&' && !tokenEscaped && !tokenQuoted && /^\d+$/.test(token) ? Number(token) : undefined
       if (explicitFd !== undefined) resetToken()
@@ -665,9 +710,14 @@ function scanCommand(command, tool = 'bash') {
       pushToken()
       continue
     }
-    if (char === ';' || char === '|' || char === '&' || char === '(' || char === ')') { pushSegment(); continue }
-    if (char === '{' && token === '' && !tokenQuoted) { pushSegment(); continue }
-    if (char === '}' && wordEdge(command[i + 1])) { pushSegment(); continue }
+    if (char === '|' || char === '&') {
+      const next = command[i + 1]
+      const separator = char === next || (char === '|' && next === '&') ? char + command[++i] : char
+      pushSegment(separator)
+      continue
+    }
+    if (char === ';' || char === '(' || char === ')') { pushSegment(char); continue }
+    if ((char === '{' || char === '}') && token === '' && !tokenQuoted && wordEdge(command[i + 1])) { pushSegment(char); continue }
     // a[sub]= and a[sub]+= evaluate sub as arithmetic. echo foo[bar does not.
     if (!windows && char === '[' && !tokenQuoted && tokenCommands.length === 0 && !tokenOpen && !tokenOpaque
       && /^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) {
@@ -687,6 +737,7 @@ function scanCommand(command, tool = 'bash') {
     }
     tokenSingleQuoted = false
     token += char
+    tokenBraceText += char
   }
   if (quote !== null) tokenOpen = true
   pushSegment()
@@ -698,13 +749,15 @@ function assignmentPrefix(token) {
   return token?.assignment === true || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(token?.text ?? '')
 }
 
-function peel(tokens) {
+const controlWord = token => !token.quoted && !token.escaped && CONTROL_PREFIXES.has(token.text)
+
+function peel(tokens, tool) {
   let i = 0
   while (i < tokens.length) {
     const text = tokens[i].text
     if (assignmentPrefix(tokens[i])) { i += 1; continue }
     const name = commandName(text)
-    if (CONTROL_PREFIXES.has(name)) { i += 1; continue }
+    if (controlWord(tokens[i])) { i += 1; continue }
     if (name === 'sudo') {
       i += 1
       let chdir = false
@@ -742,7 +795,14 @@ function peel(tokens) {
       continue
     }
     if (name === 'nice' || name === 'time') {
+      const keyword = name === 'time' && tool === 'bash' && text === 'time' && !tokens[i].quoted && !tokens[i].escaped
+        && tokens.slice(0, i).every(controlWord)
       i += 1
+      if (keyword) {
+        if (tokens[i]?.text === '-p') i += 1
+        if (tokens[i]?.text === '--') i += 1
+        continue
+      }
       while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
         const option = tokens[i].text
         if (option === '--') { i += 1; break }
@@ -829,7 +889,7 @@ function nestedScriptSource(name, rest) {
       const token = rest[i]
       const colon = token.text.indexOf(':')
       const flag = (colon < 0 ? token.text : token.text.slice(0, colon)).toLowerCase()
-      if (flag === '-' || !flag.startsWith('-')) return { stdin: flag === '-' }
+      if (flag === '-' || !flag.startsWith('-')) return { stdin: stdinScriptOperand(token), process: token.process }
       if (flag === '-ec' || (flag !== '-' && ('-encodedcommand'.startsWith(flag) || '-file'.startsWith(flag)))) {
         return { problem: 'an encoded command or script file could not be checked, so it was not run' }
       }
@@ -844,57 +904,79 @@ function nestedScriptSource(name, rest) {
     return { stdin: true }
   }
   let stdin = false
+  let hasCommand = false
+  const missing = { problem: 'a nested shell is missing its command operand' }
+  const operand = token => hasCommand ? (token === undefined ? missing : { token })
+    : { stdin: stdin || stdinScriptOperand(token), process: token?.process }
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i]
-    if (token.text === '--') return { stdin: stdin || rest[i + 1] === undefined || rest[i + 1].text === '-' }
-    if (token.text === '--command') return { token: rest[i + 1] }
-    if (token.text === '--rcfile' || token.text === '--init-file') { i += 1; continue }
-    const command = /^-[a-zA-Z]*?c([\s\S]*)$/.exec(token.text)
-    if (command) {
-      if (command[1] === '' || (!token.quoted && /^[abefhkmnptuvxBCEHPT]+$/.test(command[1]))) return { token: rest[i + 1] }
-      return { token: { ...token, text: command[1] } }
+    const { text } = token
+    if (text === '--' || text === '-' || text === '+') return operand(rest[i + 1])
+    if (text === '--command') { hasCommand = true; continue }
+    if (text === '--rcfile' || text === '--init-file') {
+      if (rest[++i] === undefined) return { problem: `missing value for nested shell option ${text}` }
+      continue
     }
-    if (token.text === '-' || token.text === '+') return { stdin: stdin || rest[i + 1] === undefined }
-    if (!token.text.startsWith('-') && !token.text.startsWith('+')) return { stdin }
-    if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(token.text)) stdin = true
-    if (token.text === '-o' || token.text === '+o' || token.text === '-O' || token.text === '+O') i += 1
+    if (text === '--help' || text === '--version') return {}
+    if (/^--(?:debugger|dump-po-strings|dump-strings|login|noediting|noprofile|norc|posix|pretty-print|restricted|verbose)$/.test(text)) continue
+    if (!text.startsWith('-') && !text.startsWith('+')) return operand(token)
+    const attached = /^-[a-zA-Z]*?c([\s\S]+)$/.exec(text)
+    if (attached !== null && token.quoteAt === text.length - attached[1].length) return { token: { ...token, text: attached[1] } }
+    const shortFlags = /^[+-]([abcefghiklmnoprstuvxBCEHOPT]+)$/.exec(text)
+    if (shortFlags === null) {
+      return { problem: `unsupported nested shell option ${text}` }
+    }
+    const flags = shortFlags[1]
+    if (text.startsWith('-')) {
+      hasCommand ||= flags.includes('c')
+      stdin ||= flags.includes('s')
+    }
+    if (/[oO]$/.test(flags) && rest[i + 1] !== undefined && !/^[+-]/.test(rest[i + 1].text)) i += 1
+  }
+  return hasCommand ? missing : { stdin: true }
+}
+
+function stdinScriptOperand(token) {
+  return token === undefined || ['-', '/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'].includes(token.text)
+}
+
+function interpreterScriptSource(name, rest) {
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]
+    const { text } = token
+    const operand = text === '--' || ((name === 'deno' || name === 'bun') && text === 'run') ? rest[i + 1] : token
+    if (text === '--' || text === '-' || !text.startsWith('-')) {
+      return { stdin: stdinScriptOperand(operand), process: operand?.process }
+    }
+    if (name.startsWith('python')) {
+      if (text === '-W' || text === '-X') i += 1
+      else if (/^-[a-zA-Z]*[cm]/.test(text) && !/^-[WX]/.test(text)) return {}
+    } else if (/^(?:--eval(?:=|$)|--print(?:=|$)|-[eE])/.test(text)
+      || ((name === 'node' || name === 'nodejs') && text.startsWith('-p'))
+      || (name === 'php' && /^-[rf]/.test(text))) {
+      return {}
+    } else if (/^(?:--(?:input-type|require|import|loader|experimental-loader|conditions|env-file|env-file-if-exists|icu-data-dir|openssl-config|redirect-warnings|diagnostic-dir|inspect-port|debug-port|experimental-config-file|watch-path|test-name-pattern|test-skip-pattern|test-reporter|test-reporter-destination)|-[IMrC])$/.test(text)) {
+      i += 1
+    }
   }
   return { stdin: true }
 }
 
-function interpreterReadsCodeFromStdin(name, rest) {
-  for (let i = 0; i < rest.length; i += 1) {
-    const { text } = rest[i]
-    if (text === '--') return rest[i + 1] === undefined || rest[i + 1].text === '-'
-    if (text === '-') return true
-    if (!text.startsWith('-')) return (name === 'deno' || name === 'bun') && text === 'run' && rest[i + 1]?.text === '-'
-    if (name.startsWith('python')) {
-      if (text === '-W' || text === '-X') i += 1
-      else if (/^-[a-zA-Z]*[cm]/.test(text) && !/^-[WX]/.test(text)) return false
-    } else if (/^(?:--eval(?:=|$)|--print(?:=|$)|-[eE])/.test(text)
-      || ((name === 'node' || name === 'nodejs') && text.startsWith('-p'))
-      || (name === 'php' && /^-[rf]/.test(text))) {
-      return false
-    } else if (/^(?:--(?:input-type|require|import|loader)|-[IM])$/.test(text)) {
-      i += 1
-    }
-  }
-  return true
-}
-
-function stdinRedirect(redirections) {
-  if (!redirections?.length) return undefined
+function stdinRedirect({ redirections, piped }) {
+  const opaque = { opaqueInput: true }
+  if (!redirections?.length) return piped ? opaque : undefined
   const sources = new Map()
+  if (piped) sources.set(0, opaque)
   for (const redirect of redirections) {
     if (redirect.herestring || redirect.heredoc) sources.set(redirect.fd, redirect)
     else if (redirect.duplicate && /^\d+-?$/.test(redirect.text)) {
       const source = Number.parseInt(redirect.text, 10)
-      const payload = sources.get(source)
+      const payload = sources.has(source) ? sources.get(source) : opaque
       if (redirect.text.endsWith('-')) sources.delete(source)
       sources.set(redirect.fd, payload)
     } else {
-      sources.delete(redirect.fd)
-      if (redirect.stderr) sources.delete(2)
+      sources.set(redirect.fd, redirect.duplicate && redirect.text === '-' ? undefined : opaque)
+      if (redirect.stderr) sources.set(2, opaque)
     }
   }
   return sources.get(0)
@@ -906,7 +988,7 @@ function literalCommandWords(script, tool) {
   for (const segment of scanCommand(script, tool)) {
     const tokens = segment.tokens ?? []
     if (tokens.length === 0 || isSyntaxMarker(tokens)) continue
-    const command = peel(tokens).token
+    const command = peel(tokens, tool).token
     if (command === undefined || command.arithmetic === true) continue
     if (command.substitution === true || command.open === true || command.opaque === true || (command.commands?.length ?? 0) > 0) return false
   }
@@ -1719,7 +1801,7 @@ function xargsCommandStart(rest) {
 
 function indirectCommandIsUnsafe(tokens, tool, depth) {
   if (tokens.length === 0) return false
-  const peeled = peel(tokens)
+  const peeled = peel(tokens, tool)
   const decision = classifySegment({ tokens }, tool, depth + 1)
   return decision.action !== 'passthrough' || peeled.token !== tokens[0]
     || NESTED_SHELLS.has(peeled.name) || INTERPRETERS.has(peeled.name)
@@ -1729,19 +1811,19 @@ function classifySegment(segment, tool, depth) {
   const tokens = segment.tokens ?? []
   if (tokens.length === 0) return passthroughOrSubstitution(segment, tool, depth)
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
-  const peeled = peel(tokens)
+  const peeled = peel(tokens, tool)
   if (peeled.problem) return refuse(peeled.problem)
   if (peeled.wrap === 'split') {
     const split = scanCommand(peeled.splitToken.text, tool)
     if (peeled.splitToken.substitution || /[\\$]/.test(peeled.splitToken.text)
       || split.length > 1 || split.some(part => part.redirections.length > 0)
-      || classifySegment({ tokens: [{ text: 'env' }, ...(split[0]?.tokens ?? []), ...peeled.rest], redirections: segment.redirections }, tool, depth + 1).action !== 'passthrough') {
+      || classifySegment({ ...segment, tokens: [{ text: 'env' }, ...(split[0]?.tokens ?? []), ...peeled.rest] }, tool, depth + 1).action !== 'passthrough') {
       return refuse('env -S around a delete or an opaque command was not run')
     }
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (peeled.wrap === 'chdir') {
-    const inner = classifySegment({ tokens: peeled.rest, redirections: segment.redirections }, tool, depth + 1)
+    const inner = classifySegment({ ...segment, tokens: peeled.rest }, tool, depth + 1)
     if (inner.action !== 'passthrough') return refuse(`${peeled.name} changing directories around a delete was not run`)
     return passthroughOrSubstitution(segment, tool, depth)
   }
@@ -1755,7 +1837,7 @@ function classifySegment(segment, tool, depth) {
       ?? refuse('a command name is not literal, so it was not run')
   }
   if (name === 'timeout') {
-    const inner = classifySegment({ tokens: rest, redirections: segment.redirections }, tool, depth + 1)
+    const inner = classifySegment({ ...segment, tokens: rest }, tool, depth + 1)
     return refuseSubstitutions(segmentParts(segment), tool, depth) ?? inner
   }
   if (name === 'coproc') return refuse('an asynchronous coprocess was not run')
@@ -1801,9 +1883,11 @@ function classifySegment(segment, tool, depth) {
     }
     return passthroughOrSubstitution(segment, tool, depth)
   }
-  const stdin = stdinRedirect(segment.redirections)
+  const stdin = (INTERPRETERS.has(name) || NESTED_SHELLS.has(name)) ? stdinRedirect(segment) : undefined
   if (INTERPRETERS.has(name)) {
-    const code = interpreterReadsCodeFromStdin(name, rest) ? stdin?.heredoc?.text ?? (stdin?.herestring ? stdin.text : '') : ''
+    const source = interpreterScriptSource(name, rest)
+    if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('interpreter code from a pipe or file could not be checked, so it was not run')
+    const code = source.stdin ? stdin?.heredoc?.text ?? (stdin?.herestring ? stdin.text : '') : ''
     const blob = [name, ...rest.map(token => token.text), code].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
     return passthroughOrSubstitution(segment, tool, depth)
@@ -1812,6 +1896,7 @@ function classifySegment(segment, tool, depth) {
     const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
     const source = nestedScriptSource(name, rest)
     if (source.problem) return refuse(source.problem)
+    if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('nested shell code from a pipe or file could not be checked, so it was not run')
     const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)
     if (hidden) return hidden
     if (source.stdin && stdin?.heredoc && classifyCommand(stdin.heredoc.text, { tool: nestedTool }, depth + 1).action !== 'passthrough') {
@@ -1837,6 +1922,7 @@ function classifySegment(segment, tool, depth) {
   const style = shellStyle(tool, name, rest)
   if (style === 'ps') return parsePowerShell(rest)
   if (style === 'cmd') return parseCmd(name, rest)
+  if (rest.some(token => token.braceExpansion)) return refuse('brace expansions are not moved; pass one explicit path at a time')
   return parseUnix(name, rest)
 }
 
@@ -1846,7 +1932,7 @@ function isSyntaxMarker(tokens) {
     const text = token.text
     if (/^[(){}]+$/.test(text)) return true
     const name = commandName(text)
-    return CONTROL_PREFIXES.has(name) || TERMINATORS.has(name)
+    return !token.quoted && !token.escaped && text === name && (CONTROL_PREFIXES.has(name) || TERMINATORS.has(name))
   })
 }
 
@@ -1866,14 +1952,14 @@ function refuseLoop(segments, tool, depth) {
       if (decision.action === 'trash' || decision.action === 'refuse') {
         return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
       }
-      const command = peel(tokens).token
+      const command = peel(tokens, tool).token
       // `(( ... ))` is arithmetic, not a command name. Substitutions inside it
       // were already refused by classifySegment.
       if (command !== undefined && command.arithmetic !== true && command.substitution === true) {
         return refuse('a loop command is not a literal name, so it was not run')
       }
     }
-    if (depthLoop > 0 && commandName(peel(tokens).name) === 'done') depthLoop -= 1
+    if (depthLoop > 0 && commandName(peel(tokens, tool).name) === 'done') depthLoop -= 1
   }
   return undefined
 }
@@ -1889,8 +1975,11 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (loop !== undefined) return loop
   const ops = []
   let other = false
+  let compound = false
   for (const segment of segments) {
     const tokens = segment.tokens ?? []
+    const first = tokens[0]
+    compound ||= COMPOUND_SEPARATORS.has(segment.separator) || (first && !first.quoted && !first.escaped && CONDITIONAL_WORDS.has(first.text))
     if (isSyntaxMarker(tokens) && (segment.redirections ?? []).length === 0) continue
     const decision = classifySegment(segment, tool, depth)
     if (decision.action === 'refuse') return decision
@@ -1899,6 +1988,7 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   }
   if (ops.length === 0) return passthrough()
   if (other) return refuse('a delete is mixed with other commands; run the delete on its own so it can go to the recycle bin')
+  if (compound) return refuse('a delete in a conditional or compound command was not run; run the delete on its own')
   return { action: 'trash', ops }
 }
 
@@ -2053,6 +2143,29 @@ async function isBotExec(rt, exec) {
   return (await rootBotSessionId(rt, exec)) !== undefined
 }
 
+async function resolveDeletePath(base, path) {
+  const separator = sep === '\\' ? /[\\/]/ : '/'
+  const parts = path.split(separator)
+  if (!parts.includes('..')) return resolve(base, path)
+
+  const { root } = parse(path)
+  if (root && !isAbsolute(path)) throw new Error('use a full path instead of a drive-relative path containing ..')
+  let entry = root || base
+  for (const part of (root ? path.slice(root.length).split(separator) : parts)) {
+    if (part === '..') {
+      const parent = dirname(entry)
+      const physical = await realpath(entry)
+      if (!(await lstat(physical)).isDirectory() || dirname(physical) !== await realpath(parent)) {
+        throw new Error('a path with .. crosses a symbolic link or is not a directory; use its explicit path')
+      }
+      entry = parent
+    } else if (part && part !== '.') {
+      entry = join(entry, part)
+    }
+  }
+  return entry
+}
+
 // Where a relative delete resolves. The live folder the host tracks for the
 // Session (rt.sessionFolder follows working_directory changes) outranks the
 // static cwd written when the Session was created; the header is only the
@@ -2060,21 +2173,21 @@ async function isBotExec(rt, exec) {
 // the way the shell tool resolves a relative workdir. A persistent terminal runs
 // its own shell with its own current directory, which the host cannot observe,
 // so terminal_send refuses relative delete paths instead of guessing.
-function cwdOf(rt, exec) {
+async function cwdOf(rt, exec) {
   const session = exec.agent?.session
   const id = session?.id ?? exec.agent?.id
   const folder = rt.sessionFolder?.(session ?? { id })
   const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd !== '' ? session.header.cwd : undefined
   const base = (typeof folder === 'string' && folder !== '' ? folder : undefined) ?? headerCwd
-  if (!SHELL_TOOLS.has(exec?.name)) return base
+  if (!SHELL_TOOLS.has(exec?.name)) return base && resolveDeletePath('.', base)
   const args = exec.arguments ?? {}
   const raw = typeof args.workdir === 'string' && args.workdir !== ''
     ? args.workdir
     : typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : undefined
-  if (raw === undefined) return base
+  if (raw === undefined) return base && resolveDeletePath('.', base)
   const expanded = expandHome(raw)
-  if (isAbsolute(expanded)) return expanded
-  return base ? resolve(base, expanded) : undefined
+  if (isAbsolute(expanded)) return resolveDeletePath('.', expanded)
+  return base ? resolveDeletePath(await resolveDeletePath('.', base), expanded) : undefined
 }
 
 // Trusted delete roots. A local agent's own folder wins over the sandbox
@@ -2189,7 +2302,7 @@ async function place(absPath, { trashRoot, now, tool, sessionId, from }) {
 }
 
 async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
-  const absPath = resolve(cwd, expandHome(token))
+  const absPath = await resolveDeletePath(cwd, expandHome(token))
   let parentReal
   const missingParents = []
   const followedLinks = new Set()
@@ -2385,7 +2498,7 @@ async function askApproval(rt, exec, targets, primaryRoot) {
 
 async function commitDelete(rt, exec, ops, trashRoot) {
   const getContext = async () => {
-    const cwd = cwdOf(rt, exec)
+    const cwd = await cwdOf(rt, exec)
     const { roots, primary } = await rootsFor(rt, exec)
     if (typeof cwd !== 'string' || cwd === '' || roots.length === 0) throw new Error('This delete has no working folder.')
     return { rt, cwd, roots, primary, trashRoot, tool: exec.name, sessionId: sessionIds(exec)[0], now: new Date() }

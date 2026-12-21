@@ -126,9 +126,9 @@ test('classifyCommand keeps quoted names and refuses deletes hidden in groups, l
   assert.equal(classifyCommand('(rm notes.txt)').action, 'trash')
   assert.equal(classifyCommand('{ rm notes.txt; }').action, 'trash')
   assert.equal(classifyCommand('( (rm notes.txt) )').action, 'trash')
-  assert.equal(classifyCommand('! rm notes.txt').action, 'trash')
-  assert.equal(classifyCommand('! (rm notes.txt)').action, 'trash')
-  assert.equal(classifyCommand('if rm a.txt; then rm b.txt; fi').action, 'trash')
+  assert.equal(classifyCommand('! rm notes.txt').action, 'refuse')
+  assert.equal(classifyCommand('! (rm notes.txt)').action, 'refuse')
+  assert.equal(classifyCommand('if rm a.txt; then rm b.txt; fi').action, 'refuse')
   const quoted = classifyCommand('rm -rf -- "backup (2026)"')
   assert.equal(quoted.action, 'trash')
   assert.deepEqual(quoted.ops[0].paths, ['backup (2026)'])
@@ -1608,22 +1608,23 @@ test('nested PowerShell classifies the full command and refuses opaque script so
 })
 
 test('shell wrappers classify the actual command and its arguments', () => {
-  for (const command of ['env -iu NAME rm notes.txt', 'env -iuNAME rm notes.txt', 'nice --adjustment 1 rm notes.txt', 'time -f %e rm notes.txt', 'timeout .5 rm notes.txt']) {
+  for (const command of ['env -iu NAME rm notes.txt', 'env -iuNAME rm notes.txt', 'nice --adjustment 1 rm notes.txt',
+    'time -p rm notes.txt', 'time -- rm notes.txt', '/usr/bin/time -f %e rm notes.txt', 'timeout .5 rm notes.txt']) {
     assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
   }
   for (const command of ['coproc echo hello', 'coproc { echo hello; }', 'env -iu', 'env -iz echo hello', 'env -iC sub rm notes.txt',
-    'env -iS "rm" notes.txt', 'env -S "-i" rm notes.txt', 'env -S "find ." -delete', 'timeout .5 find . -delete']) {
+    'env -iS "rm" notes.txt', 'env -S "-i" rm notes.txt', 'env -S "find ." -delete', "env -S bash -c 'rm notes.txt'", 'timeout .5 find . -delete']) {
     assert.equal(classifyCommand(command).action, 'refuse', command)
   }
   for (const command of ['env -iu NAME echo hello', 'env -iC sub echo hello', 'env -iS "echo" hello',
-    'nice --adjustment 1 echo hello', 'time -f %e echo hello', 'timeout .5 echo hello']) {
+    'nice --adjustment 1 echo hello', 'time -f %e echo hello', 'time -f %e rm notes.txt', 'timeout .5 echo hello']) {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
   }
 })
 
 test('stdin payload is code only in stdin execution mode and on the effective input descriptor', () => {
   for (const command of ["bash -c 'cat' <<< 'rm notes.txt'", "bash script.sh <<< 'rm notes.txt'",
-    "bash 3<<< 'rm notes.txt'", "bash <<< 'rm notes.txt' < script.sh", "bash <<< 'rm notes.txt' <<< ''",
+    "bash 3<<< 'rm notes.txt'", "bash <<< 'rm notes.txt' <<< ''",
     'python3 -m json.tool <<< \'{"operation":"unlink"}\'', "python3 -c 'print(input())' <<< 'unlink'",
     "python3 script.py <<< 'unlink'", "python3 3<<< 'unlink'", "python3 <<< 'unlink' <<< ''", "node --eval '42' <<< 'unlink'"]) {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
@@ -1631,6 +1632,76 @@ test('stdin payload is code only in stdin execution mode and on the effective in
   assert.deepEqual(classifyCommand("bash -s unused 0<<< 'rm notes.txt'").ops[0].paths, ['notes.txt'])
   assert.deepEqual(classifyCommand("bash 3<<< 'rm notes.txt' 0<&3").ops[0].paths, ['notes.txt'])
   assert.equal(classifyCommand("python3 - 0<<< 'os.unlink(filename)'").action, 'refuse')
+})
+
+test('nested shell command operands follow shell flags and the end-of-options marker', () => {
+  for (const command of ["bash -c -- 'rm notes.txt'", "sh -c -e 'rm notes.txt'", "bash -c -o errexit 'rm notes.txt'", "bash -cex 'rm notes.txt'"]) {
+    assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
+  }
+  for (const command of ['bash -c --', 'bash -c -o errexit', "bash -c --unknown 'echo hello'"]) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+  assert.equal(classifyCommand("bash -c -e 'echo hello'").action, 'passthrough')
+})
+
+test('stdin code requires a checked source, but stdin data stays on the real tool', () => {
+  for (const command of ["printf 'echo hello' | sh", "printf 'echo hello' |& sh", "printf 'echo hello' |\n sh",
+    "printf 'echo hello' | { cat; sh; }", "cat <<'EOF' | bash\necho hello\nEOF", "bash <(printf 'echo hello')",
+    "bash < <(printf 'echo hello')", "printf 'print(42)' | python3", "bash <<< 'rm notes.txt' < script.sh", "node < script.js"]) {
+    assert.match(classifyCommand(command).reason, /code from a pipe or file/, command)
+  }
+  for (const command of ["printf data | bash -c 'cat'", "cat <(echo hello)", "python3 script.py < data", "printf data | bash <<< 'echo hello'"]) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+  for (const operand of ['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']) {
+    assert.deepEqual(classifyCommand(`bash ${operand} <<< 'rm notes.txt'`).ops[0].paths, ['notes.txt'])
+    assert.match(classifyCommand(`bash -- ${operand} <<'EOF'\nrm notes.txt\nEOF`).reason, /nested shell here-document/)
+    assert.match(classifyCommand(`node ${operand} <<< 'fs.unlinkSync(path)'`).reason, /interpreter command/)
+  }
+  for (const options of ['-r fs', '--require fs', '--require=fs', '--import module', '--loader module', '-C custom', '--conditions custom']) {
+    assert.match(classifyCommand(`node ${options} <<'EOF'\nfs.unlinkSync(path)\nEOF`).reason, /interpreter command/)
+  }
+  assert.equal(classifyCommand("node -r fs script.js <<< 'unlink'").action, 'passthrough')
+})
+
+test('conditional and asynchronous command lists do not batch delete operations', () => {
+  for (const command of ['rm a.txt || rm b.txt', 'rm a.txt && rm b.txt', 'rm a.txt | rm b.txt',
+    'rm a.txt & rm b.txt', 'rm a.txt &', 'if rm a.txt; then rm b.txt; else rm c.txt; fi']) {
+    assert.match(classifyCommand(command).reason, /conditional or compound command/, command)
+  }
+  assert.equal(classifyCommand('echo hello && echo world').action, 'passthrough')
+  assert.equal(classifyCommand('if true; then echo hello; fi').action, 'passthrough')
+  assert.equal(classifyCommand('rm a.txt; rm b.txt').ops.length, 2)
+})
+
+test('unquoted brace expansions are refused but literal brace filenames are allowed', () => {
+  for (const path of ['file{1,2}.txt', '{a,b}', 'file{1..3}.txt', "file{'a',b}.txt"]) {
+    assert.match(classifyCommand(`rm -f ${path}`).reason, /brace expansions/, path)
+  }
+  for (const path of ["'file{1,2}.txt'", 'file\\{1,2\\}.txt', 'file{1\\,2}.txt']) {
+    assert.deepEqual(classifyCommand(`rm -f ${path}`).ops[0].paths, ['file{1,2}.txt'], path)
+  }
+})
+
+test('delete targets and workdirs cannot normalize dot-dot across a symbolic link', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const original = join(env.workspace, 'notes.txt')
+  const sibling = join(env.workspace, 'nested', 'notes.txt')
+  mkdirSync(join(env.workspace, 'nested', 'sub'), { recursive: true })
+  writeFileSync(original, 'original')
+  writeFileSync(sibling, 'sibling')
+  symlinkSync(join(env.workspace, 'nested', 'sub'), join(env.workspace, 'linked'), 'junction')
+  const run = args => env.run(execOf('bash', env.workspace, args), async () => assert.fail('delegated'))
+  for (const args of [{ command: 'rm linked/../notes.txt' }, { command: 'rm notes.txt', workdir: 'linked/..' }]) {
+    const result = await run(args)
+    assert.match(result.error.message, /crosses a symbolic link/)
+    assert.equal(readFileSync(original, 'utf8'), 'original')
+    assert.equal(readFileSync(sibling, 'utf8'), 'sibling')
+  }
+  assert.equal((await run({ command: 'rm nested/sub/../notes.txt' })).isError, false)
+  assert.equal(existsSync(sibling), false)
+  assert.equal(existsSync(original), true)
 })
 
 test('dot-directory operands are refused before paths are normalized', () => {
