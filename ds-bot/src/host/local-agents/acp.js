@@ -1102,7 +1102,7 @@ export class AcpEngine {
   }
 
   invalidateCwd(session, call) {
-    if (this.engine.fixedCommandCwd !== true && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+    if (this.engine?.fixedCommandCwd !== true && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
   }
 
   // Agent → client requests: permission prompts bridge to the approval tool;
