@@ -212,7 +212,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
         scanTruncated = true
         break
       }
-      if (SKIP_WALK_DIRS.has(entry.name) || entry.name === '.DS_Store') continue
+      if ((entry.isDirectory() && SKIP_WALK_DIRS.has(entry.name)) || entry.name === '.DS_Store') continue
       visitedEntries += 1
       const full = join(dir, entry.name)
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name

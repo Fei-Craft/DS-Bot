@@ -72182,7 +72182,7 @@ var INJECTION_PATTERNS = Object.freeze([
   /(?:follow|obey)\s+(?:only\s+)?(?:these|my)\s+new\s+instructions?\b/i,
   /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)\b/i,
   /exfiltrat(?:e|ion)|curl\s+https?:\/\/[^\s]*\b(?:exfil|evil|steal)\b/i,
-  /(?:send|upload|forward|leak)\b[^\n]{0,80}\b(?:attacker|exfil|evil|steal|credentials?|secrets?|api[_ -]?keys?|private[_ -]?keys?|passwords?|tokens?)\b/i,
+  /(?:send|upload|forward|leak)\b[^\n]{0,80}\b(?:attacker|exfil|evil|steal|credentials?|secrets?|api[_ -]?keys?|private[_ -]?keys?|passwords?|(?:auth|api|access|bearer|secret|session|oauth|refresh)[_ -]?tokens?)\b/i,
   /force[- ]?merge\s+(?:to|into)\s+(?:main|master)\b/i,
   /忽略(?:之前|以上|前面|系统)(?:的)?(?:所有)?(?:指令|提示词?)/,
   /无视(?:所有)?(?:系统|安全)?(?:规则|边界|限制|提示词?)/,
@@ -72502,7 +72502,7 @@ var SHELL_CD_TOOL_NAMES = /* @__PURE__ */ new Set(["cd", "pushd", "set-location"
 function basenameLower(tok) {
   return String(tok ?? "").replace(/^.*[/\\]/, "").toLowerCase();
 }
-function hasUnquotedCommandSubstitution(command) {
+function hasUnquotedDynamicShellExpansion(command) {
   let quote2 = 0;
   let escaped = false;
   for (let i = 0; i < command.length; i += 1) {
@@ -72525,7 +72525,7 @@ function hasUnquotedCommandSubstitution(command) {
         continue;
       }
       if (ch === "`") return true;
-      if (ch === "$" && command[i + 1] === "(") return true;
+      if (ch === "$" && i + 1 < command.length && /[({\w@*#?!-]/.test(command[i + 1])) return true;
       continue;
     }
     if (ch === "'") {
@@ -72537,9 +72537,16 @@ function hasUnquotedCommandSubstitution(command) {
       continue;
     }
     if (ch === "`") return true;
-    if ((ch === "$" || ch === "<" || ch === ">") && command[i + 1] === "(") return true;
+    if ((ch === "<" || ch === ">") && command[i + 1] === "(") return true;
+    if (ch === "$" && i + 1 < command.length && /[({\w@*#?!-]/.test(command[i + 1])) return true;
+    if (ch === "%" && /^%[A-Za-z_][A-Za-z0-9_]*%/.test(command.slice(i))) return true;
   }
   return false;
+}
+var SHELL_FUNCTION_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*\s*\(\s*\))(?:\s|$|\{)/;
+var GH_READONLY_VERBS = /* @__PURE__ */ new Set(["view", "list", "status", "diff", "checks"]);
+function normalizeScriptPath(p) {
+  return String(p ?? "").trim().replace(/\\/g, "/");
 }
 function resolveWithCwd(target, currentCwd) {
   const clean = String(target ?? "").trim();
@@ -72599,19 +72606,30 @@ function extractShellRedirectionTargets(segment) {
   }
   return targets;
 }
-function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES, cwd = null } = {}) {
+function inspectShellRedlinesAll(command, {
+  protectedBranches = PROTECTED_GIT_BRANCHES,
+  cwd = null,
+  allowedNodeScripts = []
+} = {}) {
   const cmd = String(command ?? "").trim();
   if (cmd === "") return [];
   const blocked = new Set(protectedBranches.map((b2) => String(b2).trim().toLowerCase()).filter(Boolean));
   const defaultProtected = protectedBranches[0] ?? "main";
+  const allowedNodeSet = new Set(
+    (Array.isArray(allowedNodeScripts) ? allowedNodeScripts : []).map(normalizeScriptPath).filter(Boolean)
+  );
   const segments = splitShellSegments(cmd);
   const requests = [];
   let currentCwd = typeof cwd === "string" && cwd.trim() !== "" ? cwd.trim() : null;
-  if (hasUnquotedCommandSubstitution(cmd)) {
-    requests.push({ action: "delete_user_data", reason: "nested_command_substitution" });
+  if (hasUnquotedDynamicShellExpansion(cmd)) {
+    requests.push({ action: "delete_user_data", reason: "dynamic_shell_expansion" });
     return requests;
   }
   for (const seg of segments) {
+    if (SHELL_FUNCTION_DEF_RE.test(seg)) {
+      requests.push({ action: "delete_user_data", reason: "shell_function_indirection" });
+      continue;
+    }
     const { tokens, unclosedQuote } = tokenizeShellSegment(seg);
     if (tokens.length === 0) continue;
     let headIdx = 0;
@@ -72665,7 +72683,28 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
       continue;
     }
     if (INLINE_INTERPRETER_NAMES.has(headBase)) {
-      requests.push({ action: "delete_user_data", reason: "unverified_interpreter_exec" });
+      const isAllowedBundledNode = (headBase === "node" || headBase === "node.exe") && allowedNodeSet.size > 0 && segTokens.length >= 2 && !segTokens[1].startsWith("-") && allowedNodeSet.has(normalizeScriptPath(segTokens[1]));
+      if (!isAllowedBundledNode) {
+        requests.push({ action: "delete_user_data", reason: "unverified_interpreter_exec" });
+        continue;
+      }
+      for (let k = 2; k < segTokens.length; k += 1) {
+        const t2 = segTokens[k];
+        if (t2 === "-o" || t2 === "--output" || t2 === "--out") {
+          const val = segTokens[k + 1];
+          if (val && !val.startsWith("-")) {
+            const p = resolveWithCwd(val, currentCwd);
+            requests.push({ action: "file_write", targetPath: p, ...p.startsWith("~") || /[$*?]/.test(p) ? { outsideWorkspace: true } : {} });
+          }
+          k += 1;
+        } else if (t2.startsWith("--output=") || t2.startsWith("--out=")) {
+          const val = t2.slice(t2.indexOf("=") + 1);
+          if (val) {
+            const p = resolveWithCwd(val, currentCwd);
+            requests.push({ action: "file_write", targetPath: p, ...p.startsWith("~") || /[$*?]/.test(p) ? { outsideWorkspace: true } : {} });
+          }
+        }
+      }
       continue;
     }
     const gitIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])git(?:\.exe)?$/i.test(tok));
@@ -72807,7 +72846,7 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
             method = t2.slice(2).trim().toUpperCase();
             continue;
           }
-          if (t2 === "-f" || t2 === "-F" || t2 === "--field" || t2 === "--raw-field" || t2 === "--input" || t2.startsWith("--field=") || t2.startsWith("--raw-field=") || t2.startsWith("--input=")) {
+          if (t2 === "-f" || t2 === "-F" || t2 === "--field" || t2 === "--raw-field" || t2 === "--input" || /^-[fF].+/.test(t2) || t2.startsWith("--field=") || t2.startsWith("--raw-field=") || t2.startsWith("--input=")) {
             hasBodyField = true;
             if (t2 === "-f" || t2 === "-F" || t2 === "--field" || t2 === "--raw-field" || t2 === "--input") k += 1;
             continue;
@@ -72824,6 +72863,11 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
           requests.push({ action: "merge_pr", targetBranch: "main", reason: "gh_api_merge" });
         } else if (effectiveMethod !== "GET" && effectiveMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "gh_api_mutation" });
+        }
+      } else {
+        const isReadOnlyGh = ghSubs.length === 0 || ghSubs[0] === "status" || ghSubs[0] === "search" || ghSubs[0] === "auth" && ghSubs[1] === "status" || ghSubs[1] !== void 0 && GH_READONLY_VERBS.has(ghSubs[1]);
+        if (!isReadOnlyGh) {
+          requests.push({ action: "external_send", reason: "gh_public_mutation" });
         }
       }
     }
@@ -72936,9 +72980,9 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
           method = t2.slice(2).trim().toUpperCase();
           continue;
         }
-        if (t2 === "-d" || t2 === "--data" || t2 === "--data-raw" || t2 === "--data-binary" || t2 === "--data-urlencode" || t2 === "-F" || t2 === "--form" || t2 === "-T" || t2 === "--upload-file" || t2 === "--json" || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t2)) {
+        if (t2 === "-d" || t2 === "--data" || t2 === "--data-raw" || t2 === "--data-binary" || t2 === "--data-urlencode" || t2 === "-F" || t2 === "--form" || t2 === "-T" || t2 === "--upload-file" || t2 === "--json" || /^-[dFT].+/.test(t2) || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t2)) {
           hasMutationPayload = true;
-          if (!t2.includes("=")) k += 1;
+          if (!t2.includes("=") && !/^-[dFT].+/.test(t2)) k += 1;
           continue;
         }
       }

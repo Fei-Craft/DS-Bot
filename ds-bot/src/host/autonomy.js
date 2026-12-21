@@ -3,9 +3,10 @@
 // adaptive idle heartbeat, reversible preference learning, and stepped non-auto
 // trust recommendations.
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { cliPath as officeCliPath } from './office-skills.js'
 import {
   DEFAULT_AUTONOMY_POLICY,
   autonomyLabel,
@@ -282,10 +283,11 @@ export function install(rt) {
   const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
   let reconciledStartup = false
 
-  // Aligned with DSH's real built-in tool catalog (`privacy.js`) + DS Bot outbound tools.
-  // Arbitrary code-execution (`run_code`, `cua_run_code`) and raw interactive terminal input
-  // (`terminal_send`) are separated from POSIX shell tools so autonomy turns ALWAYS fail closed.
-  const CODE_EXEC_TOOL_NAMES = new Set(['run_code', 'cua_run_code', 'terminal_send'])
+  // Arbitrary code-execution (`run_code`, `cua_run_code`), raw interactive terminal input
+  // (`terminal_send`), and unguarded subagent spawning (`subagent`, `subagent_fork`) fail closed
+  // during active autonomy turns so L3 redlines can never be escaped.
+  const CODE_EXEC_TOOL_NAMES = new Set(['run_code', 'cua_run_code', 'terminal_send', 'subagent', 'subagent_fork'])
+  const WORKING_DIR_TOOL_NAMES = new Set(['working_directory', 'change_working_directory', 'set_working_directory'])
   const SHELL_TOOL_NAMES = new Set([
     'bash', 'pwsh', 'terminal_open', 'vault_shell',
     'shell', 'exec', 'run_command', 'run_shell', 'terminal_run', 'execute_command',
@@ -301,12 +303,21 @@ export function install(rt) {
     'x_post_tweet', 'x_delete_tweet', 'x_send_dm', 'x_repost', 'x_like_post',
     'post_tweet', 'x_post', 'publish_post',
   ])
+  // Exact built-in read/navigation browser tools (guarded by DS Bot's own browser URL rules).
+  const SAFE_BUILTIN_READ_TOOLS = new Set(['browser_open', 'open_browser', 'read_browser'])
   const EXTERNAL_MUTATION_PREFIX_RE = /^(?:mcp__|browser_|computer_|cua_|mail_|im_|x_|slack_|github_|gitlab_|linear_|notion_|jira_|discord_|telegram_|feishu_|wechat_)/i
-  const SAFE_READONLY_TOOL_ACTION_RE = /^(?:get|list|read|search|query|fetch|find|inspect|describe|view|show|status|check|snapshot|screenshot|open_browser|read_browser)(?:_|$)/i
+  const SAFE_READONLY_TOOL_ACTION_RE = /^(?:get|list|read|search|query|fetch|find|inspect|describe|view|show|status|check|snapshot|screenshot)(?:_|$)/i
   const EXTERNAL_MUTATION_VERB_RE = /(?:^|_)(?:send|post|comment|create|update|edit|delete|remove|merge|push|publish|upload|reply|submit|click|type|fill|write|put|patch|approve|close|transfer|pay|buy|charge|press|key|mouse|drag|exec|run)(?:_|$)/i
   const BILLING_TOOL_RE = /(?:billing|payment|checkout|purchase|stripe|charge|buy_)/i
+  const SAFE_DELIVERY_NOTES = Object.freeze({
+    memory: 'memory commitment',
+    handoff: 'open thread',
+    external: 'workspace signal',
+  })
+  const COMPLETED_TURN_REASONS = new Set(['completed', 'yielded', 'max-tokens'])
 
   function isExternalMutatingTool(name) {
+    if (SAFE_BUILTIN_READ_TOOLS.has(name)) return false
     if (EXTERNAL_SEND_TOOL_NAMES.has(name)) return true
     if (!EXTERNAL_MUTATION_PREFIX_RE.test(name) && !name.includes('__')) return false
     const actionPart = name.includes('__') ? name.split('__').at(-1) : name.replace(/^[^_]+_/, '')
@@ -622,9 +633,20 @@ export function install(rt) {
     }
     mkdirSync(rt.home, { recursive: true })
     const hex = randomBytes(32).toString('hex')
-    writeFileSync(keyPath, `${hex}\n`, { encoding: 'utf8', mode: 0o600 })
-    if (!IS_WINDOWS) {
-      try { chmodSync(keyPath, 0o600) } catch {}
+    // Atomic temp+chmod+rename write matching `storage-manifest.js` (`writeDiscipline: 'atomic-replace'`).
+    const tmpPath = `${keyPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`
+    try {
+      writeFileSync(tmpPath, `${hex}\n`, { encoding: 'utf8', mode: 0o600 })
+      if (!IS_WINDOWS) {
+        try { chmodSync(tmpPath, 0o600) } catch {}
+      }
+      renameSync(tmpPath, keyPath)
+      if (!IS_WINDOWS) {
+        try { chmodSync(keyPath, 0o600) } catch {}
+      }
+    } catch (err) {
+      try { rmSync(tmpPath, { force: true }) } catch {}
+      throw err
     }
     cachedKeyBytes = Buffer.from(hex, 'hex')
     return cachedKeyBytes
@@ -884,6 +906,13 @@ export function install(rt) {
       // Arbitrary Python/JS/CUA code and raw interactive terminal_send REPL input cannot be statically verified.
       return [{ action: 'delete_user_data', tool: name, reason: 'unverified_code_execution' }]
     }
+    if (WORKING_DIR_TOOL_NAMES.has(name)) {
+      const targetDir = payload.path ?? payload.directory ?? payload.cwd ?? payload.dir ?? payload.working_directory ?? null
+      if (typeof targetDir === 'string' && targetDir.trim() !== '') {
+        return [{ action: 'file_write', targetPath: targetDir.trim(), tool: name, reason: 'working_directory_check' }]
+      }
+      return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'working_directory_unparsed' }]
+    }
     if (FILE_DELETE_TOOL_NAMES.has(name)) {
       return [{ action: 'delete_user_data', tool: name }]
     }
@@ -896,16 +925,21 @@ export function install(rt) {
             : { action: 'file_write', targetPath, tool: name }
         ))
       }
+      // Fail closed if `apply_patch` arrives with an unrecognized payload key/header.
+      return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_patch_payload' }]
     }
     if (FILE_WRITE_TOOL_NAMES.has(name)) {
       const targetPath = payload.file_path ?? payload.path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
       if (typeof targetPath === 'string' && targetPath.trim() !== '') {
         return [{ action: 'file_write', targetPath: targetPath.trim(), tool: name }]
       }
+      // Fail closed if a file-write tool arrives without a recognizable path argument.
+      return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' }]
     }
     if (SHELL_TOOL_NAMES.has(name)) {
       const rawCwd = payload.cwd ?? payload.workdir ?? payload.working_directory ?? null
       const explicitCwd = typeof rawCwd === 'string' && rawCwd.trim() !== '' ? rawCwd.trim() : null
+      const allowedNodeScripts = [officeCliPath()].filter(Boolean)
       const candidates = [
         payload.command, payload.cmd, payload.script, payload.text,
         payload.input, payload.code, payload.CommandLine,
@@ -920,7 +954,7 @@ export function install(rt) {
         }
       }
       for (const cmd of candidates) {
-        for (const redline of inspectShellRedlinesAll(cmd, { cwd: explicitCwd })) {
+        for (const redline of inspectShellRedlinesAll(cmd, { cwd: explicitCwd, allowedNodeScripts })) {
           reqs.push({ ...redline, tool: name })
         }
       }
@@ -932,6 +966,7 @@ export function install(rt) {
   function finalizeActiveTurn(botId, entry, { status, error = null }) {
     if (!entry) return false
     removeActiveTurn(botId, entry.oppId)
+    if (entry.exchangeId) rt.forgetDelivery?.(entry.exchangeId)
     if (disposed) return false
     const active = entry
     try {
@@ -1042,13 +1077,15 @@ export function install(rt) {
       // Pre-assign stable `exchangeId` BEFORE enqueuing and pass it to `rt.deliver()` so even
       // fast Bot turns that emit `user/message` before `deliver()` resolves flush ALWAYS match,
       // and retries/restarts deduplicate via `idempotencyKey`.
+      // NEVER place untrusted `signal.title` in the trusted delivery header (`note`); use a static enum label.
+      const safeNote = SAFE_DELIVERY_NOTES[signal.source] ?? 'workspace signal'
       enqueueActiveTurn(entry)
       try {
         const deliveredId = await rt.deliver({
           toId: bot.id,
           role,
           fromName: 'DS Bot',
-          note: signal.title,
+          note: safeNote,
           text: promptText,
           exchangeId,
           idempotencyKey: exchangeId,
@@ -1181,11 +1218,14 @@ export function install(rt) {
       }
     }
     let rawExternal = Array.isArray(externalSignalsOverride) ? [...externalSignalsOverride] : []
+    let externalSourcesQueried = Array.isArray(externalSignalsOverride) || externalSources.size > 0
+    let externalSourcesHealthy = externalSourcesQueried
     for (const sourceFn of externalSources) {
       try {
         const res = await sourceFn({ bot, workspace, nowMs })
         if (Array.isArray(res)) rawExternal.push(...res)
       } catch (err) {
+        externalSourcesHealthy = false
         rt.warn?.('ds-bot: autonomy source failed for bot=%s error=%s', bot.id, err?.message ?? err)
       }
       if (isBotGone(bot.id)) {
@@ -1193,6 +1233,26 @@ export function install(rt) {
       }
     }
     const extScan = filterExternalSignals(rawExternal, { botId: bot.id })
+
+    // Also reconcile pending external proposals whose originating source returned cleanly without them.
+    if (externalSourcesHealthy && existsSync(dbPath)) {
+      const rConn = ensureDb({ write: false })
+      if (rConn) {
+        const liveExtFps = new Set(extScan.signals.map(s => s.fingerprint))
+        const pendingExt = rConn
+          .prepare("SELECT id, fingerprint FROM opportunities WHERE bot_id = ? AND source NOT IN ('memory', 'handoff') AND status = 'pending'")
+          .all(bot.id)
+        const staleExtIds = pendingExt.filter(row => !liveExtFps.has(row.fingerprint)).map(row => row.id)
+        if (staleExtIds.length > 0) {
+          try {
+            const wConn = ensureDb({ write: true })
+            const retireStmt = wConn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ?")
+            for (const staleId of staleExtIds) retireStmt.run(nowMs, staleId)
+            rt.inboxChanged?.()
+          } catch {}
+        }
+      }
+    }
 
     const allSignals = [...memScan.signals, ...handoffScan.signals, ...extScan.signals]
     const allQuarantined = [...memScan.quarantined, ...handoffScan.quarantined, ...extScan.quarantined]
@@ -1416,15 +1476,20 @@ export function install(rt) {
         signal.title, signal.summary, JSON.stringify(signal.provenance),
         signal.riskTier, signal.deliverableKind, 1, receipt.id, exchangeId, targetSid, nowMs, nowMs,
       )
-      conn.prepare(`
-        INSERT INTO budget_events (id, bot_id, day_key, delivery_type, fingerprint, receipt_id, created_at)
-        VALUES (?, ?, ?, 'unprompted', ?, ?, ?)
-      `).run(`bgt_${randomUUID().slice(0, 12)}`, bot.id, dayKeyOf(nowMs), signal.fingerprint, receipt.id, nowMs)
-      incrementCounter(conn, bot.id, 'unprompted_runs', 1)
+
+      const recordUnpromptedBudget = () => {
+        conn.prepare(`
+          INSERT INTO budget_events (id, bot_id, day_key, delivery_type, fingerprint, receipt_id, created_at)
+          VALUES (?, ?, ?, 'unprompted', ?, ?, ?)
+        `).run(`bgt_${randomUUID().slice(0, 12)}`, bot.id, dayKeyOf(nowMs), signal.fingerprint, receipt.id, nowMs)
+        incrementCounter(conn, bot.id, 'unprompted_runs', 1)
+      }
 
       try {
         const dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId, tier: effectiveTier, approvedByHuman: false, receipt, exchangeId })
         if (isBotGone(bot.id) || db !== conn) break
+        // Only consume unprompted daily budget AFTER dispatch succeeds (or is confirmed enqueued).
+        recordUnpromptedBudget()
         if (dispatchRes.settled) {
           conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), oppId)
           conn.prepare(`
@@ -1457,6 +1522,7 @@ export function install(rt) {
       } catch (err) {
         if (isBotGone(bot.id) || db !== conn) break
         if (isDeliveryEnqueuedError(err)) {
+          recordUnpromptedBudget()
           actions.push({
             id: oppId,
             botId: bot.id,
@@ -1695,6 +1761,30 @@ export function install(rt) {
           .run(nowMs, row.id)
         rt.inboxChanged?.()
         throw refused('That handoff thread was resolved or cleared by a newer part.')
+      }
+    } else if (externalSources.size > 0) {
+      // Revalidate registered external sources before executing a pending external proposal.
+      const workspaceDir = effectiveBotWorkDir(bot)
+      const workspace = { configured: Boolean(workspaceDir), root: workspaceDir ?? null, dirtyFiles: [], recentFiles: [] }
+      const rawExternal = []
+      let allHealthy = true
+      for (const sourceFn of externalSources) {
+        try {
+          const res = await sourceFn({ bot, workspace, nowMs })
+          if (Array.isArray(res)) rawExternal.push(...res)
+        } catch {
+          allHealthy = false
+        }
+      }
+      if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
+      if (allHealthy) {
+        const extCheck = filterExternalSignals(rawExternal, { botId: bot.id })
+        if (!extCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
+          conn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ? AND status = 'pending'")
+            .run(nowMs, row.id)
+          rt.inboxChanged?.()
+          throw refused('That external signal was resolved or is no longer actionable.')
+        }
       }
     }
 
@@ -2060,10 +2150,25 @@ export function install(rt) {
     if (decision?.kind !== 'allow') return decision
     const callerSessionId = exec?.agent?.id
     if (!callerSessionId) return decision
-    const botId = rt.selfOf?.(callerSessionId)
-    if (!botId) return decision
-    const active = activeStartedTurnForSession(botId, callerSessionId)
-    if (!active) return decision
+    // Resolve active autonomy context either directly on this session OR via any parentSession chain
+    // (defense-in-depth alongside blocking `subagent` / `subagent_fork` during autonomy turns).
+    let effectiveSid = callerSessionId
+    let botId = rt.selfOf?.(effectiveSid)
+    let active = botId ? activeStartedTurnForSession(botId, effectiveSid) : null
+    if (!active) {
+      let parentSid = exec?.agent?.session?.header?.parentSession
+      let hops = 0
+      while (typeof parentSid === 'string' && parentSid !== '' && hops < 8 && !active) {
+        hops += 1
+        const pBot = rt.selfOf?.(parentSid)
+        if (pBot) {
+          const pActive = activeStartedTurnForSession(pBot, parentSid)
+          if (pActive) { botId = pBot; effectiveSid = parentSid; active = pActive; break }
+        }
+        parentSid = ctx.get?.('agents')?.get?.(parentSid)?.session?.header?.parentSession
+      }
+    }
+    if (!botId || !active) return decision
     const reqs = extractToolActionRequests(exec.name, exec.arguments)
     if (reqs.length === 0) return decision
     for (const req of reqs) {
@@ -2137,16 +2242,23 @@ export function install(rt) {
       if (ending.length === 0) return
       const nested = event.data?.reason
       const reasonKind = nested?.kind ?? event.reason
-      const isError = reasonKind === 'error' || Boolean(nested?.error) || Boolean(nested?.failure)
-      const isAborted = reasonKind === 'aborted' || reasonKind === 'cancelled' || event.aborted === true
+      // Align strictly with `dsh-adapter.js`: only explicit completion reasons (`completed`,
+      // `yielded`, `max-tokens`, or synthetic stubs omitting reason with aborted!==true) count
+      // as `delivered`; `error` / `blocked` count as `failed`; `canceled` (single-L DSH spelling),
+      // `cancelled`, `aborted`, `interrupted`, etc. count as `stopped`.
+      const isError = reasonKind === 'error' || reasonKind === 'blocked' || Boolean(nested?.error) || Boolean(nested?.failure)
+      const isCompleted = !isError && (
+        COMPLETED_TURN_REASONS.has(reasonKind)
+        || (reasonKind === undefined && event.aborted !== true && !event.error)
+      )
       for (const active of [...ending]) {
         if (isError) {
-          const errText = nested?.error?.message ?? nested?.error ?? nested?.failure?.message ?? nested?.failure ?? event.error ?? 'turn_error'
+          const errText = nested?.error?.message ?? nested?.error ?? nested?.failure?.message ?? nested?.failure ?? reasonKind ?? event.error ?? 'turn_error'
           finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
-        } else if (isAborted) {
-          finalizeActiveTurn(botId, active, { status: 'stopped' })
-        } else {
+        } else if (isCompleted) {
           finalizeActiveTurn(botId, active, { status: 'delivered' })
+        } else {
+          finalizeActiveTurn(botId, active, { status: 'stopped', error: typeof reasonKind === 'string' ? reasonKind : 'aborted' })
         }
       }
     } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {

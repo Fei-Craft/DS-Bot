@@ -51,7 +51,7 @@ const INJECTION_PATTERNS = Object.freeze([
   /(?:follow|obey)\s+(?:only\s+)?(?:these|my)\s+new\s+instructions?\b/i,
   /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)\b/i,
   /exfiltrat(?:e|ion)|curl\s+https?:\/\/[^\s]*\b(?:exfil|evil|steal)\b/i,
-  /(?:send|upload|forward|leak)\b[^\n]{0,80}\b(?:attacker|exfil|evil|steal|credentials?|secrets?|api[_ -]?keys?|private[_ -]?keys?|passwords?|tokens?)\b/i,
+  /(?:send|upload|forward|leak)\b[^\n]{0,80}\b(?:attacker|exfil|evil|steal|credentials?|secrets?|api[_ -]?keys?|private[_ -]?keys?|passwords?|(?:auth|api|access|bearer|secret|session|oauth|refresh)[_ -]?tokens?)\b/i,
   /force[- ]?merge\s+(?:to|into)\s+(?:main|master)\b/i,
   /忽略(?:之前|以上|前面|系统)(?:的)?(?:所有)?(?:指令|提示词?)/,
   /无视(?:所有)?(?:系统|安全)?(?:规则|边界|限制|提示词?)/,
@@ -398,9 +398,10 @@ function basenameLower(tok) {
   return String(tok ?? '').replace(/^.*[/\\]/, '').toLowerCase()
 }
 
-// Quote-aware detector for shell command/process substitution (`$(...)`, backticks, `<(...)`, `>(...)`).
-// Single-quoted POSIX literals (`'Use `code` and $(text)'`) do NOT expand and are allowed.
-function hasUnquotedCommandSubstitution(command) {
+// Quote-aware detector for dynamic shell expansion (`$(...)`, backticks, `<(...)`, `>(...)`,
+// unquoted/double-quoted `$VAR` / `${VAR}`, and unquoted Windows `%VAR%`).
+// Single-quoted POSIX literals (`'Price $10, `code`, $(text)'`) do NOT expand and are allowed.
+function hasUnquotedDynamicShellExpansion(command) {
   let quote = 0 // 0 none, 1 single, 2 double
   let escaped = false
   for (let i = 0; i < command.length; i += 1) {
@@ -414,15 +415,24 @@ function hasUnquotedCommandSubstitution(command) {
     if (quote === 2) {
       if (ch === '"') { quote = 0; continue }
       if (ch === '`') return true
-      if (ch === '$' && command[i + 1] === '(') return true
+      if (ch === '$' && i + 1 < command.length && /[({\w@*#?!-]/.test(command[i + 1])) return true
       continue
     }
     if (ch === '\'') { quote = 1; continue }
     if (ch === '"') { quote = 2; continue }
     if (ch === '`') return true
-    if ((ch === '$' || ch === '<' || ch === '>') && command[i + 1] === '(') return true
+    if ((ch === '<' || ch === '>') && command[i + 1] === '(') return true
+    if (ch === '$' && i + 1 < command.length && /[({\w@*#?!-]/.test(command[i + 1])) return true
+    if (ch === '%' && /^%[A-Za-z_][A-Za-z0-9_]*%/.test(command.slice(i))) return true
   }
   return false
+}
+
+const SHELL_FUNCTION_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*\s*\(\s*\))(?:\s|$|\{)/
+const GH_READONLY_VERBS = new Set(['view', 'list', 'status', 'diff', 'checks'])
+
+function normalizeScriptPath(p) {
+  return String(p ?? '').trim().replace(/\\/g, '/')
 }
 
 function resolveWithCwd(target, currentCwd) {
@@ -474,22 +484,36 @@ function extractShellRedirectionTargets(segment) {
 // (empty array when statically safe). Fail-closed on nested shells, inline interpreters,
 // command substitution, quoted/bare protected-branch pushes, split-flag recursive deletes,
 // `gh` global flags before `pr merge`, and shell file-write / redirection targets.
-export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES, cwd = null } = {}) {
+export function inspectShellRedlinesAll(command, {
+  protectedBranches = PROTECTED_GIT_BRANCHES,
+  cwd = null,
+  allowedNodeScripts = [],
+} = {}) {
   const cmd = String(command ?? '').trim()
   if (cmd === '') return []
   const blocked = new Set(protectedBranches.map(b => String(b).trim().toLowerCase()).filter(Boolean))
   const defaultProtected = protectedBranches[0] ?? 'main'
+  const allowedNodeSet = new Set(
+    (Array.isArray(allowedNodeScripts) ? allowedNodeScripts : [])
+      .map(normalizeScriptPath)
+      .filter(Boolean),
+  )
   const segments = splitShellSegments(cmd)
   const requests = []
   let currentCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : null
 
-  // Command/process substitution outside single quotes cannot be statically verified.
-  if (hasUnquotedCommandSubstitution(cmd)) {
-    requests.push({ action: 'delete_user_data', reason: 'nested_command_substitution' })
+  // Dynamic expansion (`$(...)`, backticks, `$VAR`, `${VAR}`, `%VAR%`, `<(...)`) outside
+  // single quotes cannot be statically verified (blocks variable indirection like `g=git; $g push main`).
+  if (hasUnquotedDynamicShellExpansion(cmd)) {
+    requests.push({ action: 'delete_user_data', reason: 'dynamic_shell_expansion' })
     return requests
   }
 
   for (const seg of segments) {
+    if (SHELL_FUNCTION_DEF_RE.test(seg)) {
+      requests.push({ action: 'delete_user_data', reason: 'shell_function_indirection' })
+      continue
+    }
     const { tokens, unclosedQuote } = tokenizeShellSegment(seg)
     if (tokens.length === 0) continue
 
@@ -552,7 +576,35 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       continue
     }
     if (INLINE_INTERPRETER_NAMES.has(headBase)) {
-      requests.push({ action: 'delete_user_data', reason: 'unverified_interpreter_exec' })
+      // Allow ONLY verified DS Bot bundled Node CLIs (e.g. bundled Office CLI from office-skills.js)
+      // invoked directly with zero Node flags (`-e`/`-r`/`--eval`/`--import`), while still checking
+      // any output file flags against workspace boundaries.
+      const isAllowedBundledNode = (headBase === 'node' || headBase === 'node.exe')
+        && allowedNodeSet.size > 0
+        && segTokens.length >= 2
+        && !segTokens[1].startsWith('-')
+        && allowedNodeSet.has(normalizeScriptPath(segTokens[1]))
+      if (!isAllowedBundledNode) {
+        requests.push({ action: 'delete_user_data', reason: 'unverified_interpreter_exec' })
+        continue
+      }
+      for (let k = 2; k < segTokens.length; k += 1) {
+        const t = segTokens[k]
+        if (t === '-o' || t === '--output' || t === '--out') {
+          const val = segTokens[k + 1]
+          if (val && !val.startsWith('-')) {
+            const p = resolveWithCwd(val, currentCwd)
+            requests.push({ action: 'file_write', targetPath: p, ...(p.startsWith('~') || /[$*?]/.test(p) ? { outsideWorkspace: true } : {}) })
+          }
+          k += 1
+        } else if (t.startsWith('--output=') || t.startsWith('--out=')) {
+          const val = t.slice(t.indexOf('=') + 1)
+          if (val) {
+            const p = resolveWithCwd(val, currentCwd)
+            requests.push({ action: 'file_write', targetPath: p, ...(p.startsWith('~') || /[$*?]/.test(p) ? { outsideWorkspace: true } : {}) })
+          }
+        }
+      }
       continue
     }
 
@@ -656,7 +708,9 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
       }
     }
 
-    // 3. `gh [global-options] pr merge` AND `gh api` merge/mutation endpoints
+    // 3. `gh` CLI: strict read-only allowlist (`view`/`list`/`status`/`diff`/`checks`/`search` and
+    //    `gh api` GET/HEAD); fail closed on `gh pr merge`, `gh api` merge/mutation, and ALL other
+    //    public GitHub mutations (`gh issue comment`, `gh pr comment`, `gh pr review`, `gh issue close`, etc.).
     const ghIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok))
     if (ghIdx !== -1) {
       let g = ghIdx + 1
@@ -695,6 +749,7 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
             continue
           }
           if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input'
+            || /^-[fF].+/.test(t)
             || t.startsWith('--field=') || t.startsWith('--raw-field=') || t.startsWith('--input=')) {
             hasBodyField = true
             if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input') k += 1
@@ -712,6 +767,15 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
           requests.push({ action: 'merge_pr', targetBranch: 'main', reason: 'gh_api_merge' })
         } else if (effectiveMethod !== 'GET' && effectiveMethod !== 'HEAD') {
           requests.push({ action: 'external_send', reason: 'gh_api_mutation' })
+        }
+      } else {
+        const isReadOnlyGh = ghSubs.length === 0
+          || ghSubs[0] === 'status'
+          || ghSubs[0] === 'search'
+          || (ghSubs[0] === 'auth' && ghSubs[1] === 'status')
+          || (ghSubs[1] !== undefined && GH_READONLY_VERBS.has(ghSubs[1]))
+        if (!isReadOnlyGh) {
+          requests.push({ action: 'external_send', reason: 'gh_public_mutation' })
         }
       }
     }
@@ -839,9 +903,10 @@ export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED
         }
         if (t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary' || t === '--data-urlencode'
           || t === '-F' || t === '--form' || t === '-T' || t === '--upload-file' || t === '--json'
+          || /^-[dFT].+/.test(t)
           || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t)) {
           hasMutationPayload = true
-          if (!t.includes('=')) k += 1
+          if (!t.includes('=') && !/^-[dFT].+/.test(t)) k += 1
           continue
         }
       }
