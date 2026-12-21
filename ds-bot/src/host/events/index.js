@@ -12,7 +12,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { mergeCausalChains, normalizeTrust } from './envelope.js'
 import { createInternalWatchRunner, INTERNAL_WATCH_KINDS } from './internal.js'
-import { createEventLedger } from './ledger.js'
+import { createEventLedger, MAX_EVENT_PAYLOAD_BYTES, normalizeEventPayload, sliceUtf8 } from './ledger.js'
 import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
 import { createEventRouter, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
@@ -690,23 +690,26 @@ export function install(rt) {
 
     const hasRawBody = payload.body !== undefined && payload.body !== null && (typeof payload.body !== 'string' || payload.body.trim() !== '')
     const hasStructuredPayload = payload.payload !== undefined
-    let serializedPayload = ''
+    let normalizedPayload = { hasPayload: false, payload: undefined, serialized: '', truncated: false, originalBytes: 0 }
     if (hasStructuredPayload) {
       try {
-        serializedPayload = typeof payload.payload === 'string'
-          ? payload.payload
-          : JSON.stringify(payload.payload)
+        normalizedPayload = normalizeEventPayload(payload.payload, { maxBytes: MAX_EVENT_PAYLOAD_BYTES })
       } catch {
         throw apiInvalid('payload must be JSON-serializable')
       }
-      if (typeof serializedPayload !== 'string') serializedPayload = ''
-      serializedPayload = serializedPayload.slice(0, 200_000)
     }
-    const body = typeof payload.body === 'string'
-      ? payload.body.slice(0, 200_000)
-      : (payload.body !== undefined && payload.body !== null
-        ? JSON.stringify(payload.body).slice(0, 200_000)
-        : serializedPayload)
+    let body = ''
+    if (typeof payload.body === 'string') {
+      body = sliceUtf8(payload.body, MAX_EVENT_PAYLOAD_BYTES)
+    } else if (payload.body !== undefined && payload.body !== null) {
+      try {
+        body = sliceUtf8(JSON.stringify(payload.body), MAX_EVENT_PAYLOAD_BYTES)
+      } catch {
+        throw apiInvalid('body must be JSON-serializable')
+      }
+    } else {
+      body = normalizedPayload.serialized
+    }
 
     let summary = String(payload.summary ?? payload.title ?? '').trim().slice(0, 500)
     if (summary === '') {
@@ -785,7 +788,7 @@ export function install(rt) {
       title: String(payload.title || summary).slice(0, 240),
       summary,
       body,
-      ...(hasStructuredPayload ? { payload: payload.payload } : {}),
+      ...(normalizedPayload.hasPayload ? { payload: normalizedPayload.payload } : {}),
       meta: {
         ...(payload.url ? { url: String(payload.url).slice(0, 500) } : {}),
         ...(principal?.keyId || keyId ? { keyId: String(principal?.keyId ?? keyId).trim() } : {}),

@@ -10,6 +10,55 @@ const DEDUPE_CACHE_MAX = 4_000
 const COMPLETED_DELIVERY_CACHE_MAX = 8_000
 const DEFAULT_LIST_LIMIT = 50
 const MAX_LIST_LIMIT = 200
+export const MAX_EVENT_PAYLOAD_BYTES = 200_000
+const MAX_TRUNCATED_PAYLOAD_PREVIEW_BYTES = 4_000
+
+export function sliceUtf8(str, maxBytes) {
+  const s = String(str ?? '')
+  if (maxBytes <= 0 || s === '') return ''
+  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s
+  let lo = 0
+  let hi = Math.min(s.length, maxBytes)
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (Buffer.byteLength(s.slice(0, mid), 'utf8') <= maxBytes) lo = mid
+    else hi = mid - 1
+  }
+  if (lo > 0) {
+    const code = s.charCodeAt(lo - 1)
+    if (code >= 0xD800 && code <= 0xDBFF) lo -= 1
+  }
+  return s.slice(0, lo)
+}
+
+export function normalizeEventPayload(rawPayload, { maxBytes = MAX_EVENT_PAYLOAD_BYTES } = {}) {
+  if (rawPayload === undefined) {
+    return { hasPayload: false, payload: undefined, serialized: '', truncated: false, originalBytes: 0 }
+  }
+  const serialized = typeof rawPayload === 'string'
+    ? rawPayload
+    : JSON.stringify(rawPayload)
+  if (typeof serialized !== 'string') {
+    return { hasPayload: false, payload: undefined, serialized: '', truncated: false, originalBytes: 0 }
+  }
+  const originalBytes = Buffer.byteLength(serialized, 'utf8')
+  if (originalBytes <= maxBytes) {
+    return { hasPayload: true, payload: rawPayload, serialized, truncated: false, originalBytes }
+  }
+  const preview = sliceUtf8(serialized, Math.min(maxBytes, MAX_TRUNCATED_PAYLOAD_PREVIEW_BYTES))
+  return {
+    hasPayload: true,
+    payload: {
+      truncated: true,
+      originalBytes,
+      maxBytes,
+      preview,
+    },
+    serialized: sliceUtf8(serialized, maxBytes),
+    truncated: true,
+    originalBytes,
+  }
+}
 
 export const TERMINAL_DECISION_OUTCOMES = new Set([
   'delivered',
@@ -142,6 +191,23 @@ export function createEventLedger(rt) {
     const summary = String(input.summary ?? title).slice(0, 500)
     const sourceScope = normalizeSourceScope(input.sourceScope)
     const causalChain = normalizeCausalChain(input.causalChain)
+    let normalizedPayload = { hasPayload: false, payload: undefined }
+    if (input.payload !== undefined) {
+      try {
+        normalizedPayload = normalizeEventPayload(input.payload)
+      } catch {
+        const fallback = sliceUtf8(String(input.payload), MAX_TRUNCATED_PAYLOAD_PREVIEW_BYTES)
+        normalizedPayload = {
+          hasPayload: true,
+          payload: {
+            truncated: true,
+            originalBytes: Buffer.byteLength(String(input.payload), 'utf8'),
+            maxBytes: MAX_EVENT_PAYLOAD_BYTES,
+            preview: fallback,
+          },
+        }
+      }
+    }
     const record = {
       recordKind: 'event',
       seq,
@@ -162,14 +228,14 @@ export function createEventLedger(rt) {
       entityKey: String(input.entityKey ?? input.threadKey ?? id),
       title,
       summary,
-      body: String(input.body ?? ''),
+      body: sliceUtf8(String(input.body ?? ''), MAX_EVENT_PAYLOAD_BYTES),
       target: input.target ?? null,
       ...(sourceScope ? { sourceScope } : {}),
       ...(causalChain ? { causalChain } : {}),
       ...(typeof input.dedupeKey === 'string' && input.dedupeKey !== '' ? { dedupeKey: input.dedupeKey } : {}),
       ...(Array.isArray(input.deliveryPlan) ? { deliveryPlan: input.deliveryPlan } : {}),
       ...(input.meta !== undefined ? { meta: input.meta } : {}),
-      ...(input.payload !== undefined ? { payload: input.payload } : {}),
+      ...(normalizedPayload.hasPayload ? { payload: normalizedPayload.payload } : {}),
       ...(privateBotId ? { privateBotId } : {}),
       ...(input.dryRun === true ? { dryRun: true } : {}),
       ...(input.auditOnly === true ? { auditOnly: true } : {}),

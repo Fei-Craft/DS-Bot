@@ -4719,3 +4719,437 @@ test('R11-6: idle work stale, lowercase w2 private check, folder max_files trunc
   const { TERMINAL_DECISION_OUTCOMES } = await import('../src/host/events/ledger.js')
   assert.equal(TERMINAL_DECISION_OUTCOMES.has('paused_context_queue_full'), true)
 })
+
+// =============================================================================
+// R12-P1-1a: Circuit-break pause during quietHours drainDeferred must preserve
+// ALL post-threshold buffered & folded events in DLQ (zero skipped_stale_watch)
+// =============================================================================
+test('R12-P1-1a: drainDeferred rate_limit and context_queue_full preserve remaining deferred and folded events in DLQ without skipped_stale_watch', async (t) => {
+  // Part 1: rate_limit during quiet-hours drain with 5 distinct entities (including folded events)
+  {
+    const h = createHost(t)
+    await h.rt.load()
+
+    const watch = (await h.call('events-watch-save', {
+      watch: {
+        name: 'Quiet burst rate limit',
+        kind: 'push',
+        mode: 'wake',
+        target: { kind: 'bot', botId: 'b1' },
+        config: {
+          match: { sourceId: 'quiet-burst' },
+          fastPath: {
+            maxPerHour: 2,
+            coalesceMs: 0,
+            quietHours: { start: '01:00', end: '02:00', tz: 'UTC', action: 'defer' },
+          },
+        },
+      },
+    })).value.watch
+
+    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
+    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+
+    const inputs = [
+      { entityKey: 'ent-1', summary: 'Quiet E1' },
+      { entityKey: 'ent-2', summary: 'Quiet E2' },
+      { entityKey: 'ent-3', summary: 'Quiet E3 folded-old' },
+      { entityKey: 'ent-3', summary: 'Quiet E3 latest-trigger' },
+      { entityKey: 'ent-4', summary: 'Quiet E4 folded-old' },
+      { entityKey: 'ent-4', summary: 'Quiet E4 latest' },
+      { entityKey: 'ent-5', summary: 'Quiet E5' },
+    ]
+    const recordedIds = new Map()
+    for (let i = 0; i < inputs.length; i += 1) {
+      const res = await h.rt.events.acceptEvent({
+        source: { kind: 'api', id: 'quiet-burst', name: 'QuietBurst' },
+        eventType: 'burst.item',
+        entityKey: inputs[i].entityKey,
+        title: inputs[i].summary,
+        summary: inputs[i].summary,
+        body: inputs[i].summary,
+      }, { nowMs: inQuiet + i * 1000 })
+      assert.equal(res.decisions[0].outcome, 'deferred_quiet_hours')
+      recordedIds.set(inputs[i].summary, res.event.id)
+    }
+
+    await h.rt.events.router.drainDeferred(outsideQuiet)
+
+    const pausedWatch = h.rt.events.router.getWatch(watch.id)
+    assert.equal(pausedWatch.status, 'paused')
+    assert.equal(pausedWatch.pauseReason, 'rate_limit')
+    assert.equal(h.followups.length, 2, 'only the first 2 entities should wake before maxPerHour=2')
+
+    const dlq = h.rt.events.router.listDeadLetters()
+    const expectedDlqSummaries = [
+      'Quiet E3 folded-old',
+      'Quiet E3 latest-trigger',
+      'Quiet E4 folded-old',
+      'Quiet E4 latest',
+      'Quiet E5',
+    ]
+    for (const summary of expectedDlqSummaries) {
+      const entry = dlq.find(item => item.eventId === recordedIds.get(summary) && item.watchId === watch.id)
+      assert.ok(entry, `buffered event "${summary}" must be preserved in DLQ on rate_limit circuit break`)
+      assert.equal(entry.pauseReason, 'rate_limit')
+    }
+
+    const decisions = [...recordedIds.values()].flatMap(
+      evId => h.rt.events.ledger.readEvent(evId, { nowMs: outsideQuiet })?.decisions ?? [],
+    ).filter(d => d.watchId === watch.id)
+    assert.equal(
+      decisions.filter(d => d.outcome === 'skipped_stale_watch').length,
+      0,
+      'post-threshold deferred events must NEVER be dropped as skipped_stale_watch',
+    )
+    for (const summary of expectedDlqSummaries) {
+      const evId = recordedIds.get(summary)
+      assert.ok(
+        decisions.some(d => d.eventId === evId && d.outcome === 'paused_rate_limit'),
+        `ledger must record paused_rate_limit decision for "${summary}"`,
+      )
+    }
+    assert.equal(
+      h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === watch.id).length,
+      0,
+      'pendingDeliveries for paused watch must be cleanly drained after DLQ persistence',
+    )
+
+    // Verify DLQ entries for post-threshold entities are replayable
+    const dlqE4Latest = dlq.find(item => item.eventId === recordedIds.get('Quiet E4 latest'))
+    const dlqE5 = dlq.find(item => item.eventId === recordedIds.get('Quiet E5'))
+    assert.equal((await h.rt.events.router.replayDeadLetter(dlqE4Latest.id)).outcome, 'delivered')
+    assert.equal((await h.rt.events.router.replayDeadLetter(dlqE5.id)).outcome, 'delivered')
+    assert.equal(h.followups.length, 4)
+  }
+
+  // Part 2: context_queue_full during quiet-hours drain preserves remaining deferred entities in DLQ
+  {
+    const h = createHost(t, { eventsConfig: { maxContextQueuePerTarget: 2, maxContextQueueTotal: 4 } })
+    await h.rt.load()
+
+    const watch = (await h.call('events-watch-save', {
+      watch: {
+        name: 'Quiet context queue full',
+        kind: 'push',
+        mode: 'context',
+        target: { kind: 'bot', botId: 'b1' },
+        config: {
+          match: { sourceId: 'quiet-ctx' },
+          fastPath: {
+            maxPerHour: 50,
+            coalesceMs: 0,
+            quietHours: { start: '01:00', end: '02:00', tz: 'UTC', action: 'defer' },
+          },
+        },
+      },
+    })).value.watch
+
+    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
+    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    const ids = []
+    for (let i = 1; i <= 4; i += 1) {
+      const res = await h.rt.events.acceptEvent({
+        source: { kind: 'api', id: 'quiet-ctx', name: 'QuietCtx' },
+        eventType: 'ctx.item',
+        entityKey: `ctx-ent-${i}`,
+        title: `Ctx ${i}`,
+        summary: `Ctx ${i}`,
+        body: `Ctx ${i}`,
+      }, { nowMs: inQuiet + i * 1000 })
+      ids.push(res.event.id)
+    }
+
+    await h.rt.events.router.drainDeferred(outsideQuiet)
+
+    const pausedWatch = h.rt.events.router.getWatch(watch.id)
+    assert.equal(pausedWatch.status, 'paused')
+    assert.equal(pausedWatch.pauseReason, 'context_queue_full')
+    assert.equal(h.rt.events.router.listPendingContext().length, 2)
+
+    const dlq = h.rt.events.router.listDeadLetters()
+    for (const evId of [ids[2], ids[3]]) {
+      const entry = dlq.find(item => item.eventId === evId && item.watchId === watch.id)
+      assert.ok(entry, `overflow context event ${evId} must be preserved in DLQ`)
+      assert.equal(entry.pauseReason, 'context_queue_full')
+    }
+    const decisions = ids.flatMap(
+      evId => h.rt.events.ledger.readEvent(evId, { nowMs: outsideQuiet })?.decisions ?? [],
+    ).filter(d => d.watchId === watch.id)
+    assert.equal(decisions.filter(d => d.outcome === 'skipped_stale_watch').length, 0)
+    for (const evId of [ids[2], ids[3]]) {
+      assert.ok(decisions.some(d => d.eventId === evId && d.outcome === 'paused_context_queue_full'))
+    }
+    assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === watch.id).length, 0)
+  }
+})
+
+// =============================================================================
+// R12-P1-1b: Coalesced buffer siblings, folded events, and incoming event must
+// be preserved in DLQ when pauseWatch('rate_limit') fires during eviction/flush
+// =============================================================================
+test('R12-P1-1b: coalesceMap rate_limit circuit break preserves buffered siblings, folded events, and incoming event in DLQ', async (t) => {
+  const h = createHost(t, { eventsConfig: { maxCoalescePerWatch: 3, maxCoalesceGlobal: 10 } })
+  await h.rt.load()
+
+  const watch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesce burst rate limit',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'coal-burst' },
+        fastPath: { maxPerHour: 1, coalesceMs: 60_000 },
+      },
+    },
+  })).value.watch
+
+  const t0 = Date.UTC(2026, 11, 21, 10, 0, 0)
+  const push = async (entityKey, summary, offsetMs) => {
+    const res = await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'coal-burst', name: 'CoalBurst' },
+      eventType: 'coal.item',
+      entityKey,
+      title: summary,
+      summary,
+      body: summary,
+    }, { nowMs: t0 + offsetMs })
+    return res
+  }
+
+  // Buffer 3 entities (cap=3) in coalesceMap, with folded events on ent-2 and ent-3
+  const r1 = await push('ent-1', 'Coal E1', 100)
+  const r2a = await push('ent-2', 'Coal E2 folded-old', 200)
+  const r2b = await push('ent-2', 'Coal E2 latest-trigger', 300)
+  const r3a = await push('ent-3', 'Coal E3 folded-old', 400)
+  const r3b = await push('ent-3', 'Coal E3 latest', 500)
+  assert.equal(r1.decisions[0].outcome, 'coalescing')
+  assert.equal(r2b.decisions[0].outcome, 'coalesced')
+  assert.equal(r3b.decisions[0].outcome, 'coalesced')
+
+  // 4th entity evicts ent-1 -> ent-1 delivers (1/1 hourly quota used); ent-2, ent-3, ent-4 sit in coalesceMap
+  const r4 = await push('ent-4', 'Coal E4 sibling', 600)
+  assert.equal(h.followups.length, 1, 'evicted ent-1 should consume the 1/hour quota')
+  assert.equal(r4.decisions[0].outcome, 'coalescing')
+
+  // 5th entity evicts ent-2 -> ent-2 trips maxPerHour=1 -> pauseWatch('rate_limit') MUST preserve
+  // ent-2's latest + folded, ent-3's latest + folded, ent-4 (buffered sibling), AND incoming ent-5!
+  const r5 = await push('ent-5', 'Coal E5 incoming', 700)
+  assert.equal(r5.decisions[0].outcome, 'paused_rate_limit')
+  assert.equal(h.followups.length, 1)
+
+  const pausedWatch = h.rt.events.router.getWatch(watch.id)
+  assert.equal(pausedWatch.status, 'paused')
+  assert.equal(pausedWatch.pauseReason, 'rate_limit')
+
+  const dlq = h.rt.events.router.listDeadLetters()
+  const mustBeInDlq = [
+    ['Coal E2 folded-old', r2a.event.id],
+    ['Coal E2 latest-trigger', r2b.event.id],
+    ['Coal E3 folded-old', r3a.event.id],
+    ['Coal E3 latest', r3b.event.id],
+    ['Coal E4 sibling', r4.event.id],
+    ['Coal E5 incoming', r5.event.id],
+  ]
+  for (const [label, evId] of mustBeInDlq) {
+    const entry = dlq.find(item => item.eventId === evId && item.watchId === watch.id)
+    assert.ok(entry, `"${label}" (${evId}) must be preserved in DLQ on coalesce rate_limit`)
+    assert.equal(entry.pauseReason, 'rate_limit')
+  }
+
+  const allIds = [r1.event.id, r2a.event.id, r2b.event.id, r3a.event.id, r3b.event.id, r4.event.id, r5.event.id]
+  const decisions = allIds.flatMap(
+    evId => h.rt.events.ledger.readEvent(evId, { nowMs: t0 + 1000 })?.decisions ?? [],
+  ).filter(d => d.watchId === watch.id)
+  assert.equal(
+    decisions.filter(d => d.outcome === 'skipped_stale_watch').length,
+    0,
+    'no coalesced sibling or incoming event may be dropped as skipped_stale_watch',
+  )
+  for (const [label, evId] of mustBeInDlq) {
+    assert.ok(
+      decisions.some(d => d.eventId === evId && d.outcome === 'paused_rate_limit'),
+      `ledger must record paused_rate_limit for "${label}"`,
+    )
+  }
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === watch.id).length, 0)
+})
+
+// =============================================================================
+// R12-P2-1: POST /v1/events structured payload.payload > 200KB is bounded at
+// ingest AND in ledger defense-in-depth (never passes raw large object downstream)
+// =============================================================================
+test('R12-P2-1: eventsIngest and eventLedger enforce 200KB cap on structured payload.payload', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const principal = {
+    keyId: 'k-payload-cap',
+    name: 'PayloadCapTester',
+    canAccessBot: () => true,
+    canAccessRoom: () => true,
+  }
+
+  // 1) Oversized ASCII structured payload (> 200KB) via eventsIngest
+  const bigObj = { blob: 'A'.repeat(260_000), tag: 'oversized' }
+  const bigRes = await h.rt.eventsIngest({
+    sourceId: 'ci-hook',
+    eventType: 'build.output',
+    title: 'Huge build payload',
+    payload: bigObj,
+  }, { keyId: principal.keyId, tokenName: principal.name, principal })
+
+  assert.equal(bigRes.status, 'accepted')
+  assert.equal(bigRes.event.payload?.truncated, true)
+  assert.ok(bigRes.event.payload.originalBytes > 200_000)
+  assert.equal(bigRes.event.payload.maxBytes, 200_000)
+  assert.equal(typeof bigRes.event.payload.preview, 'string')
+  assert.ok(Buffer.byteLength(JSON.stringify(bigRes.event.payload), 'utf8') <= 200_000)
+  assert.ok(Buffer.byteLength(bigRes.event.body, 'utf8') <= 200_000)
+  assert.equal(bigRes.event.payload.blob, undefined, 'raw oversized object must not pass through')
+
+  const storedBig = h.rt.events.ledger.readEvent(bigRes.event.id)
+  assert.equal(storedBig.payload?.truncated, true)
+  assert.ok(Buffer.byteLength(JSON.stringify(storedBig.payload), 'utf8') <= 200_000)
+  assert.equal(storedBig.payload.blob, undefined)
+
+  // 2) Multi-byte UTF-8 payload (100k CJK chars = 300KB > 200KB even though char length < 200k)
+  const cjkRes = await h.rt.eventsIngest({
+    sourceId: 'ci-hook',
+    eventType: 'build.cjk',
+    payload: { text: '中'.repeat(100_000) },
+  }, { keyId: principal.keyId, tokenName: principal.name, principal })
+  assert.equal(cjkRes.event.payload?.truncated, true)
+  assert.ok(cjkRes.event.payload.originalBytes >= 300_000)
+  assert.ok(Buffer.byteLength(JSON.stringify(cjkRes.event.payload), 'utf8') <= 200_000)
+  assert.ok(Buffer.byteLength(cjkRes.event.body, 'utf8') <= 200_000)
+
+  // 3) Direct eventLedger.recordEvent defense-in-depth cap
+  const directRec = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'direct-test', name: 'Direct' },
+    eventType: 'direct.big',
+    title: 'Direct big',
+    summary: 'Direct big',
+    body: 'Z'.repeat(250_000),
+    payload: { raw: 'Y'.repeat(250_000) },
+  })
+  assert.equal(directRec.payload?.truncated, true)
+  assert.ok(Buffer.byteLength(JSON.stringify(directRec.payload), 'utf8') <= 200_000)
+  assert.ok(Buffer.byteLength(directRec.body, 'utf8') <= 200_000)
+
+  // 4) Normal small structured payload stays completely intact
+  const smallRes = await h.rt.eventsIngest({
+    sourceId: 'ci-hook',
+    eventType: 'build.ok',
+    payload: { sha: 'deadbeef', ok: true, count: 3 },
+  }, { keyId: principal.keyId, tokenName: principal.name, principal })
+  assert.deepEqual(smallRes.event.payload, { sha: 'deadbeef', ok: true, count: 3 })
+})
+
+// =============================================================================
+// R12-P2-2: replayDeadLetter must NOT wipe original Watch's hourHits window
+// =============================================================================
+test('R12-P2-2: replayDeadLetter preserves original Watch hourHits rate window instead of resetting it', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const rateHitsFile = join(h.rt.home, 'events', 'rate-hits.json')
+  const readHitsFor = (watchId) => {
+    const raw = JSON.parse(readFileSync(rateHitsFile, 'utf8'))
+    return Array.isArray(raw?.hits?.[watchId]) ? raw.hits[watchId] : []
+  }
+
+  // Case 1: Watch paused on rate_limit (maxPerHour: 2) -> replayDeadLetter succeeds
+  // WITHOUT deleting the Watch's 2 recorded hits from rate-hits.json
+  const w1 = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Rate limited watch',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-replay-1' }, fastPath: { maxPerHour: 2, coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const now = Date.now()
+  for (let i = 1; i <= 3; i += 1) {
+    await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'rl-replay-1', name: 'RL1' },
+      eventType: 'ping',
+      entityKey: `e-${i}`,
+      title: `Ping ${i}`,
+      summary: `Ping ${i}`,
+      body: `Ping ${i}`,
+    }, { nowMs: now + i * 100 })
+  }
+  assert.equal(h.rt.events.router.getWatch(w1.id).pauseReason, 'rate_limit')
+  assert.equal(readHitsFor(w1.id).length, 2, 'Watch must have 2 hourly hits before replay')
+
+  const dlq1 = h.rt.events.router.listDeadLetters().find(d => d.watchId === w1.id)
+  assert.ok(dlq1)
+  const replay1 = await h.rt.events.router.replayDeadLetter(dlq1.id)
+  assert.equal(replay1.outcome, 'delivered')
+  assert.equal(readHitsFor(w1.id).length, 2, 'replayDeadLetter must NOT delete or mutate original Watch hourHits')
+
+  // Case 2: Active Watch with 1/2 hourly quota used + DLQ replay must STILL enforce maxPerHour=2
+  const w2 = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Active watch with prior hit',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-replay-2' }, fastPath: { maxPerHour: 2, coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Hit #1 on active w2
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-replay-2', name: 'RL2' },
+    eventType: 'ping',
+    entityKey: 'w2-1',
+    title: 'W2 Hit 1',
+    summary: 'W2 Hit 1',
+    body: 'W2 Hit 1',
+  }, { nowMs: now + 1_000 })
+  assert.equal(readHitsFor(w2.id).length, 1)
+
+  // Replay an independent DLQ item belonging to w2
+  const dlqEv = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'rl-replay-2', name: 'RL2' },
+    eventType: 'ping',
+    entityKey: 'w2-dlq',
+    title: 'W2 DLQ item',
+    summary: 'W2 DLQ item',
+    body: 'W2 DLQ item',
+  }, { nowMs: now + 1_100 })
+  const dlq2 = h.rt.events.router.recordDeadLetter(dlqEv, h.rt.events.router.getWatch(w2.id), {
+    reason: 'Transient delivery error',
+    nowMs: now + 1_100,
+  })
+  const replay2 = await h.rt.events.router.replayDeadLetter(dlq2.id)
+  assert.equal(replay2.outcome, 'delivered')
+  assert.equal(readHitsFor(w2.id).length, 1, 'active Watch hourHits count must remain 1 after DLQ replay')
+
+  // Hit #2 succeeds (2/2), Hit #3 MUST trip rate_limit (proving window was NOT cleared by replay!)
+  const live2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-replay-2', name: 'RL2' },
+    eventType: 'ping',
+    entityKey: 'w2-2',
+    title: 'W2 Hit 2',
+    summary: 'W2 Hit 2',
+    body: 'W2 Hit 2',
+  }, { nowMs: now + 2_000 })
+  assert.equal(live2.decisions[0].outcome, 'delivered')
+
+  const live3 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-replay-2', name: 'RL2' },
+    eventType: 'ping',
+    entityKey: 'w2-3',
+    title: 'W2 Hit 3 should rate limit',
+    summary: 'W2 Hit 3 should rate limit',
+    body: 'W2 Hit 3 should rate limit',
+  }, { nowMs: now + 3_000 })
+  assert.equal(live3.decisions[0].outcome, 'paused_rate_limit')
+  assert.equal(h.rt.events.router.getWatch(w2.id).pauseReason, 'rate_limit')
+})

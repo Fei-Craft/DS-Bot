@@ -334,6 +334,11 @@ export function createEventRouter(rt, eventLedger, {
   const inFlightDeliveries = new Set()
   const inFlightDeadLetterReplays = new Set()
   const activeInFlightContextClaims = new Set()
+  const pendingCircuitBreakFlushes = new Map()
+  const CIRCUIT_BREAK_DLQ_REASONS = new Set(['rate_limit', 'context_queue_full'])
+  const pauseOutcomeFor = (pauseReason) => (
+    pauseReason === 'context_queue_full' ? 'paused_context_queue_full' : 'paused_rate_limit'
+  )
   let quotaSeq = 0
   let quietTimer = null
   let disposed = false
@@ -541,6 +546,7 @@ export function createEventRouter(rt, eventLedger, {
     inFlightDeliveries.clear()
     inFlightDeadLetterReplays.clear()
     activeInFlightContextClaims.clear()
+    pendingCircuitBreakFlushes.clear()
     watches = loadInitialWatches()
     syncClaimedOneShotFromWatches()
     const d = readJson(dlqPath, [])
@@ -565,6 +571,7 @@ export function createEventRouter(rt, eventLedger, {
     inFlightDeliveries.clear()
     inFlightDeadLetterReplays.clear()
     activeInFlightContextClaims.clear()
+    pendingCircuitBreakFlushes.clear()
   }
 
   function mergePendingEntry(item) {
@@ -1065,7 +1072,153 @@ export function createEventRouter(rt, eventLedger, {
     return { ...watch }
   }
 
-  function pauseWatch(id, pauseReason, { status = 'paused', lastError, nowMs = Date.now(), token: explicitToken } = {}) {
+  function coalesceEntryKeys(entry) {
+    const keys = new Set()
+    if (entry?.deliveryKey) keys.add(entry.deliveryKey)
+    for (const prevItem of entry?.folded ?? []) {
+      if (prevItem?.deliveryKey) keys.add(prevItem.deliveryKey)
+    }
+    return keys
+  }
+
+  function coalesceFoldedCandidates(entry) {
+    const out = []
+    for (const prevItem of entry?.folded ?? []) {
+      if (!prevItem?.eventId) continue
+      out.push({
+        eventId: prevItem.eventId,
+        deliveryKey: prevItem.deliveryKey,
+        privateBotId: prevItem.privateBotId ?? undefined,
+        fallbackSummary: entry?.latestEvent?.summary ?? '',
+      })
+    }
+    return out
+  }
+
+  function coalesceEntryCandidates(entry) {
+    if (!entry) return []
+    const out = coalesceFoldedCandidates(entry)
+    if (entry.latestEvent?.id) {
+      out.push({
+        event: entry.latestEvent,
+        eventId: entry.latestEvent.id,
+        deliveryKey: entry.deliveryKey,
+        privateBotId: entry.privateBotId ?? undefined,
+      })
+    }
+    return out
+  }
+
+  function preserveEventsOnCircuitBreak(watch, candidates, { pauseReason, reason, nowMs = Date.now(), token } = {}) {
+    if (!watch || !Array.isArray(candidates) || candidates.length === 0 || !isTokenValid(token)) {
+      return Promise.resolve(0)
+    }
+    const outcome = pauseOutcomeFor(pauseReason)
+    const detail = String(reason || watch.lastError || `Watch paused (${pauseReason})`).slice(0, 300)
+    const targetPrivate = isTargetPrivate(watch.target)
+    const tKey = targetKey(watch.target)
+    const seenKeys = new Set()
+    const decisionPromises = []
+    let dlqDirty = false
+
+    for (const cand of candidates) {
+      if (!cand) continue
+      const evId = cand.event?.id ?? cand.eventId
+      if (!evId) continue
+      const dKey = cand.deliveryKey || deliveryKeyOf(evId, watch.id, tKey)
+      if (dKey && seenKeys.has(dKey)) continue
+      if (dKey) seenKeys.add(dKey)
+
+      const ev = cand.event ?? eventLedger.readEvent(evId, {
+        privateBotId: cand.privateBotId ?? undefined,
+        includeShared: cand.privateBotId == null,
+      })
+      const decisionPrivateBotId = cand.privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
+      const recoveryAccess = ev ? createRecoveryAccessChecker(ev) : undefined
+      if (typeof recoveryAccess === 'function' && !recoveryAccess(watch.target)) {
+        decisionPromises.push(eventLedger.recordDecision({
+          eventId: evId,
+          deliveryKey: dKey,
+          watchId: watch.id,
+          subId: watch.id,
+          outcome: 'denied_source_scope',
+          reason: 'Principal is no longer authorized to deliver to this target',
+          target: watch.target,
+        }, { privateBotId: decisionPrivateBotId, nowMs }))
+        continue
+      }
+      if (ev) {
+        const access = canWatchReceiveEvent(rt, watch, ev)
+        if (!access.allowed) {
+          decisionPromises.push(eventLedger.recordDecision({
+            eventId: evId,
+            deliveryKey: dKey,
+            watchId: watch.id,
+            subId: watch.id,
+            outcome: 'denied_source_scope',
+            reason: access.reason,
+            target: watch.target,
+          }, { privateBotId: decisionPrivateBotId, nowMs }))
+          continue
+        }
+      }
+
+      const dlqEntry = {
+        id: newDlqId(),
+        eventId: evId,
+        watchId: watch.id,
+        watchKind: watch.kind,
+        createdBy: watch.createdBy ?? 'user',
+        subId: watch.id,
+        subName: watch.name || '',
+        watchName: watch.name || '',
+        target: watch.target,
+        mode: watch.mode,
+        privateBotId: decisionPrivateBotId ?? null,
+        summary: String(ev?.summary ?? cand.fallbackSummary ?? ''),
+        reason: detail,
+        pauseReason,
+        time: nowMs,
+      }
+      deadLetters.unshift(dlqEntry)
+      dlqDirty = true
+      decisionPromises.push(eventLedger.recordDecision({
+        eventId: evId,
+        deliveryKey: dKey,
+        watchId: watch.id,
+        subId: watch.id,
+        outcome,
+        reason: detail,
+        target: watch.target,
+      }, { privateBotId: decisionPrivateBotId, nowMs }))
+    }
+
+    if (dlqDirty) {
+      if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
+      saveDlq(token)
+    }
+    return Promise.all(decisionPromises).then(() => seenKeys.size)
+  }
+
+  function trackCircuitBreakFlush(watchId, promise) {
+    if (!promise) return
+    const prev = pendingCircuitBreakFlushes.get(watchId)
+    const chained = (prev ? prev.then(() => promise, () => promise) : promise)
+      .catch(err => rt.warn?.('ds-bot: circuit-break ledger flush failed: %s', err))
+    pendingCircuitBreakFlushes.set(watchId, chained)
+    void chained.finally(() => {
+      if (pendingCircuitBreakFlushes.get(watchId) === chained) {
+        pendingCircuitBreakFlushes.delete(watchId)
+      }
+    })
+  }
+
+  async function flushCircuitBreakDecisions(watchId) {
+    const pending = pendingCircuitBreakFlushes.get(watchId)
+    if (pending) await pending
+  }
+
+  function pauseWatch(id, pauseReason, { status = 'paused', lastError, nowMs = Date.now(), excludeDeliveryKey, keepDeliveryKeys, token: explicitToken } = {}) {
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token)) return undefined
     const watch = watches.find(w => w.id === id)
@@ -1078,8 +1231,49 @@ export function createEventRouter(rt, eventLedger, {
     if (lastError !== undefined) watch.lastError = lastError ? String(lastError).slice(0, 300) : null
     watch.version = (watch.version ?? 1) + 1
     watch.updatedAt = nowMs
-    clearPendingForWatch(watch.id, { token })
-    saveWatches(token)
+    const isExcluded = (dKey) => Boolean(dKey && ((excludeDeliveryKey && dKey === excludeDeliveryKey) || (keepDeliveryKeys && keepDeliveryKeys.has(dKey))))
+    if (CIRCUIT_BREAK_DLQ_REASONS.has(watch.pauseReason)) {
+      const bufferedCandidates = []
+      const queuedDeferred = deferredQueue.get(watch.id)
+      if (Array.isArray(queuedDeferred) && queuedDeferred.length > 0) {
+        deferredQueue.delete(watch.id)
+        for (const item of queuedDeferred) {
+          if (!item?.event?.id) continue
+          if (isExcluded(item.deliveryKey)) continue
+          bufferedCandidates.push({
+            event: item.event,
+            eventId: item.event.id,
+            deliveryKey: item.deliveryKey,
+            privateBotId: item.privateBotId ?? undefined,
+          })
+        }
+      }
+      for (const [key, entry] of Array.from(coalesceMap.entries())) {
+        if (entry.watchId !== watch.id) continue
+        clearTimeout(entry.timer)
+        coalesceMap.delete(key)
+        for (const cand of coalesceEntryCandidates(entry)) {
+          if (isExcluded(cand.deliveryKey)) continue
+          bufferedCandidates.push(cand)
+        }
+      }
+      if (bufferedCandidates.length > 0) {
+        const flushPromise = preserveEventsOnCircuitBreak(watch, bufferedCandidates, {
+          pauseReason: watch.pauseReason,
+          reason: watch.lastError,
+          nowMs,
+          token,
+        })
+        trackCircuitBreakFlush(watch.id, flushPromise)
+      }
+      // Persist paused watch state BEFORE pruning pendingDeliveries so crash
+      // recovery never loses buffered items or leaves a stale pending record.
+      saveWatches(token)
+      clearPendingForWatch(watch.id, { keepDeliveryKey: excludeDeliveryKey, keepDeliveryKeys, token })
+    } else {
+      clearPendingForWatch(watch.id, { keepDeliveryKey: excludeDeliveryKey, keepDeliveryKeys, token })
+      saveWatches(token)
+    }
     onWatchChanged?.(watch, 'paused')
     return { ...watch }
   }
@@ -1166,10 +1360,11 @@ export function createEventRouter(rt, eventLedger, {
     return { ...watch }
   }
 
-  function clearPendingForWatch(id, { keepDeliveryKey, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
+  function clearPendingForWatch(id, { keepDeliveryKey, keepDeliveryKeys, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
     deferredQueue.delete(id)
+    const isKeptKey = (dKey) => Boolean(dKey && ((keepDeliveryKey && dKey === keepDeliveryKey) || (keepDeliveryKeys && keepDeliveryKeys.has(dKey))))
     for (const [key, entry] of coalesceMap.entries()) {
-      if (entry.watchId === id && (promoteKeptToImmediate || !keepDeliveryKey || entry.deliveryKey !== keepDeliveryKey)) {
+      if (entry.watchId === id && (promoteKeptToImmediate || !isKeptKey(entry.deliveryKey))) {
         clearTimeout(entry.timer)
         coalesceMap.delete(key)
       }
@@ -1181,7 +1376,7 @@ export function createEventRouter(rt, eventLedger, {
         next.push(item)
         continue
       }
-      if (keepDeliveryKey && item.deliveryKey === keepDeliveryKey) {
+      if (isKeptKey(item.deliveryKey)) {
         if (promoteKeptToImmediate && item.kind !== 'immediate') {
           const promoted = { ...item, kind: 'immediate', dueAt: nowMs, updatedAt: nowMs }
           delete promoted.coalesceKey
@@ -2145,6 +2340,8 @@ export function createEventRouter(rt, eventLedger, {
     attemptedSessionIds,
     targetAccepted,
     skipIdempotencyCheck = false,
+    skipRateLimit = false,
+    keepPendingKeys,
     nowMs = Date.now(),
     coalescedCount = 0,
     token: explicitToken,
@@ -2318,59 +2515,69 @@ export function createEventRouter(rt, eventLedger, {
       }
 
       // 4. Synchronous hourly quota pre-charge BEFORE any async delivery (P1-6B)
-      const fp = fastPathOf(liveWatch)
-      const limit = fp.maxPerHour ?? DEFAULT_MAX_PER_HOUR
-      const hits = (hourHits.get(liveWatch.id) ?? []).filter(entry => nowMs - entry.ts < 3_600_000)
-      if (hits.length >= limit) {
-        const detail = `Rate limit exceeded (${limit}/hour)`
-        if (!isVirtual) {
-          pauseWatch(liveWatch.id, 'rate_limit', { status: 'paused', lastError: detail, nowMs, token: activeToken })
+      if (!skipRateLimit) {
+        const fp = fastPathOf(liveWatch)
+        const limit = fp.maxPerHour ?? DEFAULT_MAX_PER_HOUR
+        const hits = (hourHits.get(liveWatch.id) ?? []).filter(entry => nowMs - entry.ts < 3_600_000)
+        if (hits.length >= limit) {
+          const detail = `Rate limit exceeded (${limit}/hour)`
+          if (!isVirtual) {
+            pauseWatch(liveWatch.id, 'rate_limit', {
+              status: 'paused',
+              lastError: detail,
+              nowMs,
+              excludeDeliveryKey: dKey,
+              keepDeliveryKeys: keepPendingKeys,
+              token: activeToken,
+            })
+            await flushCircuitBreakDecisions(liveWatch.id)
+          }
+          const dlqEntry = {
+            id: newDlqId(),
+            eventId: event.id,
+            watchId: liveWatch.id,
+            watchKind: liveWatch.kind,
+            createdBy: liveWatch.createdBy ?? 'user',
+            subId: liveWatch.id,
+            subName: liveWatch.name || '',
+            watchName: liveWatch.name || '',
+            target: liveWatch.target,
+            mode: liveWatch.mode,
+            privateBotId: decisionPrivateBotId ?? null,
+            summary: event.summary,
+            reason: detail,
+            pauseReason: 'rate_limit',
+            time: nowMs,
+          }
+          deadLetters.unshift(dlqEntry)
+          if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
+          saveDlq(activeToken)
+          await eventLedger.recordDecision({
+            eventId: event.id,
+            deliveryKey: dKey,
+            watchId: liveWatch.id,
+            subId: liveWatch.id,
+            outcome: 'paused_rate_limit',
+            reason: detail,
+            target: liveWatch.target,
+          }, { privateBotId: decisionPrivateBotId, nowMs })
+          removePending(dKey, activeToken)
+          await onCircuitBreak?.(liveWatch, event, detail)
+          return { outcome: 'paused_rate_limit', reason: detail, pauseReason: 'rate_limit', privateTarget: targetPrivate }
         }
-        const dlqEntry = {
-          id: newDlqId(),
-          eventId: event.id,
-          watchId: liveWatch.id,
-          watchKind: liveWatch.kind,
-          createdBy: liveWatch.createdBy ?? 'user',
-          subId: liveWatch.id,
-          subName: liveWatch.name || '',
-          watchName: liveWatch.name || '',
-          target: liveWatch.target,
-          mode: liveWatch.mode,
-          privateBotId: decisionPrivateBotId ?? null,
-          summary: event.summary,
-          reason: detail,
-          pauseReason: 'rate_limit',
-          time: nowMs,
-        }
-        deadLetters.unshift(dlqEntry)
-        if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
-        saveDlq(activeToken)
-        await eventLedger.recordDecision({
-          eventId: event.id,
-          deliveryKey: dKey,
-          watchId: liveWatch.id,
-          subId: liveWatch.id,
-          outcome: 'paused_rate_limit',
-          reason: detail,
-          target: liveWatch.target,
-        }, { privateBotId: decisionPrivateBotId, nowMs })
-        removePending(dKey, activeToken)
-        await onCircuitBreak?.(liveWatch, event, detail)
-        return { outcome: 'paused_rate_limit', reason: detail, pauseReason: 'rate_limit', privateTarget: targetPrivate }
-      }
-      quotaSlot = { ts: nowMs, seq: ++quotaSeq }
-      hits.push(quotaSlot)
-      hourHits.set(liveWatch.id, hits)
-      try {
-        saveRateHits(activeToken, nowMs)
-      } catch (rateErr) {
-        if (rateErr?.code === 'ELOCKLOST' || rateErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+        quotaSlot = { ts: nowMs, seq: ++quotaSeq }
+        hits.push(quotaSlot)
+        hourHits.set(liveWatch.id, hits)
+        try {
+          saveRateHits(activeToken, nowMs)
+        } catch (rateErr) {
+          if (rateErr?.code === 'ELOCKLOST' || rateErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+            rollbackQuotaSlot(liveWatch.id, quotaSlot)
+            return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+          }
           rollbackQuotaSlot(liveWatch.id, quotaSlot)
-          return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+          throw rateErr
         }
-        rollbackQuotaSlot(liveWatch.id, quotaSlot)
-        throw rateErr
       }
 
       // 5. Atomic synchronous durable one-shot claim BEFORE async delivery:
@@ -2421,8 +2628,11 @@ export function createEventRouter(rt, eventLedger, {
               status: 'paused',
               lastError: detail,
               nowMs,
+              excludeDeliveryKey: dKey,
+              keepDeliveryKeys: keepPendingKeys,
               token: activeToken,
             })
+            await flushCircuitBreakDecisions(liveWatch.id)
             recordDeadLetter(event, liveWatch, {
               privateBotId: decisionPrivateBotId,
               reason: detail,
@@ -2602,8 +2812,35 @@ export function createEventRouter(rt, eventLedger, {
         })
       }
       const unresolvedRawItems = []
+      const remainingDrainKeys = new Set()
+      for (const item of byEntity.values()) {
+        for (const k of item.deliveryKeys ?? []) remainingDrainKeys.add(k)
+      }
+      let circuitBreak = null
       for (const item of byEntity.values()) {
         if (!isTokenValid(token)) break
+        if (circuitBreak !== null) {
+          const pausedWatch = watches.find(w => w.id === watch.id) ?? watch
+          await preserveEventsOnCircuitBreak(
+            pausedWatch,
+            (item.rawItems ?? []).map(raw => ({
+              event: raw.event,
+              eventId: raw.event?.id,
+              deliveryKey: raw.deliveryKey,
+              privateBotId: raw.privateBotId ?? undefined,
+            })),
+            {
+              pauseReason: circuitBreak.pauseReason,
+              reason: circuitBreak.reason,
+              nowMs,
+              token,
+            },
+          )
+          for (const k of item.deliveryKeys ?? []) remainingDrainKeys.delete(k)
+          removePendingKeys(item.deliveryKeys, token)
+          drained += 1
+          continue
+        }
         const recoveryAccess = createRecoveryAccessChecker(item.event)
         if (typeof recoveryAccess === 'function' && !recoveryAccess(watch.target)) {
           await eventLedger.recordDecision({
@@ -2634,6 +2871,7 @@ export function createEventRouter(rt, eventLedger, {
               }, { privateBotId: prevItem.privateBotId, nowMs })
             }
           }
+          for (const k of item.deliveryKeys ?? []) remainingDrainKeys.delete(k)
           removePendingKeys(item.deliveryKeys, token)
           continue
         }
@@ -2641,11 +2879,40 @@ export function createEventRouter(rt, eventLedger, {
           privateBotId: item.privateBotId,
           expectedVersion: item.watchVersion,
           deliveryKey: item.deliveryKey,
+          keepPendingKeys: remainingDrainKeys,
           nowMs,
           coalescedCount: item.count,
           token,
         })
-        if (res?.outcome === 'deferred_status_unknown') {
+        if (res?.outcome === 'paused_rate_limit' || res?.outcome === 'paused_context_queue_full') {
+          const pauseReason = res.pauseReason || (res.outcome === 'paused_context_queue_full' ? 'context_queue_full' : 'rate_limit')
+          const pausedWatch = watches.find(w => w.id === watch.id) ?? watch
+          circuitBreak = {
+            pauseReason,
+            reason: res.reason || pausedWatch?.lastError || `Watch paused (${pauseReason})`,
+          }
+          const foldedRaw = (item.rawItems ?? []).filter(raw => raw?.deliveryKey !== item.deliveryKey)
+          if (foldedRaw.length > 0) {
+            await preserveEventsOnCircuitBreak(
+              pausedWatch,
+              foldedRaw.map(raw => ({
+                event: raw.event,
+                eventId: raw.event?.id,
+                deliveryKey: raw.deliveryKey,
+                privateBotId: raw.privateBotId ?? undefined,
+              })),
+              {
+                pauseReason: circuitBreak.pauseReason,
+                reason: circuitBreak.reason,
+                nowMs,
+                token,
+              },
+            )
+          }
+          for (const k of item.deliveryKeys ?? []) remainingDrainKeys.delete(k)
+          removePendingKeys(item.deliveryKeys, token)
+          drained += 1
+        } else if (res?.outcome === 'deferred_status_unknown') {
           unresolvedRawItems.push(...item.rawItems)
         } else if (res?.outcome !== 'aborted_lease_lost') {
           for (const prevItem of item.folded ?? []) {
@@ -2667,6 +2934,7 @@ export function createEventRouter(rt, eventLedger, {
               }, { privateBotId: prevItem.privateBotId, nowMs })
             }
           }
+          for (const k of item.deliveryKeys ?? []) remainingDrainKeys.delete(k)
           removePendingKeys(item.deliveryKeys, token)
           drained += 1
         }
@@ -2728,7 +2996,7 @@ export function createEventRouter(rt, eventLedger, {
     coalesceMap.set(key, nextEntry)
   }
 
-  async function flushCoalescedEntry(entry, { token: explicitToken, nowMs = Date.now() } = {}) {
+  async function flushCoalescedEntry(entry, { token: explicitToken, nowMs = Date.now(), keepPendingKeys } = {}) {
     if (!entry) return null
     const token = tryCaptureToken(explicitToken ?? entry.token)
     if (token === undefined || (leaseFence && !token)) return null
@@ -2738,6 +3006,23 @@ export function createEventRouter(rt, eventLedger, {
       || isClaimedForDelivery(liveWatch, entry.deliveryKey)
     )
     if (!eligible || (entry.watchVersion != null && liveWatch.version !== entry.watchVersion)) {
+      if (
+        liveWatch
+        && liveWatch.status === 'paused'
+        && CIRCUIT_BREAK_DLQ_REASONS.has(liveWatch.pauseReason)
+        && (entry.watchVersion == null || liveWatch.version === entry.watchVersion + 1)
+      ) {
+        const pauseReason = liveWatch.pauseReason
+        const detail = liveWatch.lastError || `Watch paused (${pauseReason})`
+        await preserveEventsOnCircuitBreak(liveWatch, coalesceEntryCandidates(entry), {
+          pauseReason,
+          reason: detail,
+          nowMs,
+          token,
+        })
+        removePendingKeys(coalesceEntryKeys(entry), token)
+        return { outcome: pauseOutcomeFor(pauseReason), pauseReason, reason: detail }
+      }
       await eventLedger.recordDecision({
         eventId: entry.latestEvent.id,
         deliveryKey: entry.deliveryKey,
@@ -2806,11 +3091,25 @@ export function createEventRouter(rt, eventLedger, {
       privateBotId: entry.privateBotId,
       expectedVersion: entry.watchVersion ?? liveWatch.version,
       deliveryKey: entry.deliveryKey,
+      keepPendingKeys,
       nowMs,
       coalescedCount: entry.count,
       token,
     })
-    if (res?.outcome === 'deferred_status_unknown') {
+    if (res?.outcome === 'paused_rate_limit' || res?.outcome === 'paused_context_queue_full') {
+      const pauseReason = res.pauseReason || (res.outcome === 'paused_context_queue_full' ? 'context_queue_full' : 'rate_limit')
+      const pausedWatch = watches.find(w => w.id === entry.watchId) ?? liveWatch
+      const foldedCands = coalesceFoldedCandidates(entry)
+      if (foldedCands.length > 0) {
+        await preserveEventsOnCircuitBreak(pausedWatch, foldedCands, {
+          pauseReason,
+          reason: res.reason || pausedWatch?.lastError || `Watch paused (${pauseReason})`,
+          nowMs,
+          token,
+        })
+      }
+      removePendingKeys(coalesceEntryKeys(entry), token)
+    } else if (res?.outcome === 'deferred_status_unknown') {
       requeueCoalescedForStatusRetry(entry, token)
     } else if (res?.outcome !== 'aborted_lease_lost') {
       for (const prevItem of entry.folded ?? []) {
@@ -3051,13 +3350,59 @@ export function createEventRouter(rt, eventLedger, {
         if (!evicted) break
         evictedEntries.push(evicted)
       }
+      const remainingEvictKeys = new Set([dKey])
+      for (const ev of evictedEntries) {
+        for (const k of coalesceEntryKeys(ev)) remainingEvictKeys.add(k)
+      }
+      let evictionCircuitBreak = null
       for (const evicted of evictedEntries) {
-        await flushCoalescedEntry(evicted, { token: activeToken, nowMs })
+        if (evictionCircuitBreak !== null && evicted.watchId === watch.id) {
+          const pausedWatch = watches.find(w => w.id === watch.id) ?? watch
+          await preserveEventsOnCircuitBreak(pausedWatch, coalesceEntryCandidates(evicted), {
+            pauseReason: evictionCircuitBreak.pauseReason,
+            reason: evictionCircuitBreak.reason,
+            nowMs,
+            token: activeToken,
+          })
+          for (const k of coalesceEntryKeys(evicted)) remainingEvictKeys.delete(k)
+          removePendingKeys(coalesceEntryKeys(evicted), activeToken)
+          continue
+        }
+        const evRes = await flushCoalescedEntry(evicted, {
+          token: activeToken,
+          nowMs,
+          keepPendingKeys: remainingEvictKeys,
+        })
+        for (const k of coalesceEntryKeys(evicted)) remainingEvictKeys.delete(k)
+        if (
+          evicted.watchId === watch.id
+          && (evRes?.outcome === 'paused_rate_limit' || evRes?.outcome === 'paused_context_queue_full')
+        ) {
+          const pauseReason = evRes.pauseReason || (evRes.outcome === 'paused_context_queue_full' ? 'context_queue_full' : 'rate_limit')
+          evictionCircuitBreak = {
+            pauseReason,
+            reason: evRes.reason || watches.find(w => w.id === watch.id)?.lastError || `Watch paused (${pauseReason})`,
+          }
+        }
       }
 
       // Re-verify watch is still active/current after eviction flushes (e.g. rate-limit or one-shot may have fired!)
       if (!isWatchCurrent(watch.id, versionToEnforce)) {
         const liveNow = watches.find(w => w.id === watch.id)
+        if (
+          evictionCircuitBreak !== null
+          || (liveNow?.status === 'paused' && CIRCUIT_BREAK_DLQ_REASONS.has(liveNow.pauseReason))
+        ) {
+          const pauseReason = evictionCircuitBreak?.pauseReason ?? liveNow.pauseReason
+          const detail = evictionCircuitBreak?.reason ?? liveNow?.lastError ?? `Watch paused (${pauseReason})`
+          await preserveEventsOnCircuitBreak(
+            liveNow ?? watch,
+            [{ event, eventId: event.id, deliveryKey: dKey, privateBotId: decisionPrivateBotId }],
+            { pauseReason, reason: detail, nowMs, token: activeToken },
+          )
+          removePending(dKey, activeToken)
+          return { outcome: pauseOutcomeFor(pauseReason), reason: detail, pauseReason, targetKey: tKey, privateTarget: targetPrivate }
+        }
         await eventLedger.recordDecision({
           eventId: event.id,
           deliveryKey: dKey,
@@ -3901,12 +4246,12 @@ export function createEventRouter(rt, eventLedger, {
           mandate: { scope: '', createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user' },
         },
       }
-      if (hourHits.delete(replayWatch.id)) saveRateHits(activeToken)
       const res = await deliverNow(event, replayWatch, {
         privateBotId: entry.privateBotId ?? undefined,
         isVirtual: true,
         deliveryKey: `replay:${entry.id}:${Date.now()}:${randomBytes(2).toString('hex')}`,
         skipIdempotencyCheck: true,
+        skipRateLimit: true,
         token: activeToken,
       })
       if (!isTokenValid(activeToken)) {
@@ -3932,6 +4277,7 @@ export function createEventRouter(rt, eventLedger, {
     inFlightDeliveries.clear()
     inFlightDeadLetterReplays.clear()
     activeInFlightContextClaims.clear()
+    pendingCircuitBreakFlushes.clear()
   }
 
   return {
