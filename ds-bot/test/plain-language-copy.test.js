@@ -216,6 +216,34 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
   assert.equal(engineUpdateDialogLabel(pluginWin), 'DSH update')
 })
 
+test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build flags', () => {
+  const evalWithFlag = flag => {
+    const flaggedMod = { exports: {} }
+    runInNewContext(outputFiles[0].text, {
+      module: flaggedMod,
+      exports: flaggedMod.exports,
+      require: name => (name === 'react' ? react : {}),
+      window: { location: { protocol: 'https:', hostname: 'localhost' } },
+      location: { protocol: 'https:', hostname: 'localhost' },
+      navigator: { platform: 'MacIntel' },
+      __DS_BOT_STANDALONE__: flag,
+    })
+    return flaggedMod.exports
+  }
+
+  const nonStandalone = evalWithFlag(false)
+  assert.equal(nonStandalone.isStandaloneDesktop(), false)
+  assert.equal(nonStandalone.agentDisplayName(), 'DSH Agent')
+  assert.equal(nonStandalone.hostName(), 'DeepSeek Harness')
+  assert.equal(nonStandalone.isDshPluginDesktop({ dshDesktop: {} }), true)
+
+  const standalone = evalWithFlag(true)
+  assert.equal(standalone.isStandaloneDesktop(), true)
+  assert.equal(standalone.agentDisplayName(), 'Classic Agent')
+  assert.equal(standalone.hostName(), 'DS Bot')
+  assert.equal(standalone.isDshPluginDesktop(), false)
+})
+
 test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_case/camelCase IDs to plain language', () => {
   assert.equal(rawToolId({ tool: 'mcp__github__create_issue' }), 'mcp__github__create_issue')
   assert.equal(rawToolId('web_search_v2'), 'web_search_v2')

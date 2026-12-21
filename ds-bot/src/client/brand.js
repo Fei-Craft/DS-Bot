@@ -3,7 +3,7 @@
 // "DS Bot" and "Classic Agent" instead of internal "DeepSeek Harness" or "DSH" jargon.
 import { t } from './i18n.js'
 
-const STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === 'boolean'
+const STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === 'boolean' && __DS_BOT_STANDALONE__
 const defaultScope = () => (typeof window === 'undefined' ? globalThis : window)
 
 /**

@@ -4,7 +4,7 @@
 import { isStandaloneDesktop } from './brand.js'
 import { t } from './i18n.js'
 
-const STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === 'boolean'
+const STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === 'boolean' && __DS_BOT_STANDALONE__
 const defaultScope = () => (typeof window === 'undefined' ? globalThis : window)
 
 /**

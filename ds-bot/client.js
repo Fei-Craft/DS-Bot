@@ -70902,7 +70902,7 @@ var SECRET_CSS = `
 
 // src/client/brand.js
 init_i18n();
-var STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === "boolean";
+var STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === "boolean" && __DS_BOT_STANDALONE__;
 var defaultScope = () => typeof window === "undefined" ? globalThis : window;
 function isStandaloneDesktop(scope) {
   if (scope !== void 0) {
@@ -70940,7 +70940,7 @@ function engineVersionHeading(version2, scope) {
 
 // src/client/brand-copy.js
 init_i18n();
-var STANDALONE_BUILD2 = typeof __DS_BOT_STANDALONE__ === "boolean";
+var STANDALONE_BUILD2 = typeof __DS_BOT_STANDALONE__ === "boolean" && __DS_BOT_STANDALONE__;
 var defaultScope2 = () => typeof window === "undefined" ? globalThis : window;
 function isDshPluginDesktop(scope) {
   if (scope !== void 0) {

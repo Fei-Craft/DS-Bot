@@ -1,5 +1,6 @@
 {
   "env": { "browser": true, "node": true, "es2024": true },
+  "globals": { "__DS_BOT_STANDALONE__": "readonly" },
   "rules": {
     "no-undef": "error",
     "no-unused-vars": ["error", { "ignoreRestSiblings": true }]
