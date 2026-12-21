@@ -289,7 +289,6 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
         const nextView = result?.view ?? null
         const nextAttempt = nextView?.attempt ?? null
         const replyAttemptId = nextAttempt?.id ?? null
-        const curAttemptId = getDesktopAccountState()?.view?.attempt?.id ?? null
         const produced = didStartProduce(startToken, result)
         const replacedOnBus = isStartReplaced(startToken, result)
         if (!produced) {
@@ -317,9 +316,10 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
           || accountBus.epoch !== startToken.epoch
           || Boolean(replyAttemptId && accountBus.sup.has(replyAttemptId))
         if (hardObsolete) {
-          settleSignInStart(startToken, result?.superseded === true)
+          settleSignInStart(startToken, false)
           if (replacedOnBus) {
-            if (replyAttemptId && replyAttemptId !== curAttemptId) {
+            const liveCurId = getDesktopAccountState()?.view?.attempt?.id ?? null
+            if (replyAttemptId && replyAttemptId !== liveCurId) {
               suppressAttempt(replyAttemptId)
             }
             if (mounted.current) {

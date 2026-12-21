@@ -4810,6 +4810,101 @@ test('Sign-in desktop surfaces reconcile obsolete replies, deduplicate concurren
     stopSub()
   }
 
+  // Host-side request-order inversion: tok1 (Settings, seq=1) reaches the Host after tok2
+  // (Modal, seq=2), so Host returns { superseded: true } to tok2 and live att-1 to tok1.
+  // Both Order A (tok1 held -> tok2 superseded) and Order B (tok2 superseded + refresh -> tok1)
+  // — plus the reverse surface direction (Modal seq=1, Settings seq=2) — must preserve and
+  // auto-open att-1 exactly once.
+  for (const [firstSurface, order, refreshPhase] of [
+    ['settings', 'older-held-first', 'waiting-browser'],
+    ['settings', 'superseded-first', 'initializing'],
+    ['settings', 'superseded-first', 'waiting-browser'],
+    ['modal', 'older-held-first', 'waiting-browser'],
+    ['modal', 'superseded-first', 'waiting-browser'],
+  ]) {
+    const opened = []
+    const pendingStarts = []
+    let stateCalls = 0
+    const attWinner = {
+      id: `att-inv-win-${firstSurface}-${order}-${refreshPhase}`,
+      phase: 'waiting-browser',
+      authorizeUrl: `https://platform.deepseek.com/dsh/authorize?s=inv-${firstSurface}-${order}-${refreshPhase}`,
+    }
+    const { mod, sandbox } = loadMod(async (ep) => {
+      if (ep === 'engine-account-state') {
+        stateCalls += 1
+        if (stateCalls <= 2) return { available: true, view: { status: 'signed-out', links: {}, attempt: null } }
+        return {
+          available: true,
+          view: {
+            status: 'signed-out',
+            links: {},
+            attempt: refreshPhase === 'initializing' ? { id: attWinner.id, phase: 'initializing' } : attWinner,
+          },
+        }
+      }
+      if (ep === 'engine-account-signin') return new Promise((resolve) => { pendingStarts.push(resolve) })
+      return {}
+    })
+    sandbox.window.open = (url) => { opened.push(url) }
+    sandbox.window.location = { origin: 'http://127.0.0.1:4173' }
+    const bridge = mod.createDesktopAccountBridge({ call: (ep, body) => sandbox.__testCall(ep, body), after: p => p })
+    const stopSub = bridge.subscribeExternal()
+    const entry = bridge.signInEntry()
+    const injected = entry.inject()
+    const Modal = entry.component
+    const modalProps = {
+      useAccount: sel => sel(injected.hooks.account.getSnapshot()),
+      refresh: injected.refresh,
+      startSignIn: injected.startSignIn,
+      cancelSignIn: injected.cancelSignIn,
+      complete: () => {},
+    }
+    const settingsHarness = createHarness(mod.AccountSettingsPage, { readOnly: false })
+    const modalHarness = createHarness(Modal, modalProps)
+    settingsHarness.render({ readOnly: false })
+    modalHarness.render(modalProps)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const clickSettings = () => findAll(settingsHarness.render({ readOnly: false }), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    const clickModal = () => findAll(modalHarness.render(modalProps), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    if (firstSurface === 'settings') {
+      clickSettings()
+      clickModal()
+    } else {
+      clickModal()
+      clickSettings()
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(pendingStarts.length, 2)
+
+    const winnerReply = { available: true, superseded: false, view: { status: 'signed-out', links: {}, attempt: attWinner } }
+    const supersededReply = {
+      available: true,
+      superseded: true,
+      view: { status: 'signed-out', links: {}, attempt: { id: `att-inv-sup-${firstSurface}-${order}`, phase: 'cancelled' } },
+    }
+    if (order === 'older-held-first') {
+      pendingStarts[0](winnerReply)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      assert.deepEqual(opened, [], `${firstSurface}/${order}: held winner waits while newer start is in flight`)
+      pendingStarts[1](supersededReply)
+    } else {
+      pendingStarts[1](supersededReply)
+      await new Promise(resolve => setTimeout(resolve, 25))
+      assert.ok(stateCalls >= 3, `${firstSurface}/${order}/${refreshPhase}: follow-up refresh ran after superseded reply`)
+      pendingStarts[0](winnerReply)
+    }
+    await new Promise(resolve => setTimeout(resolve, 25))
+    const expectedUrl = `${attWinner.authorizeUrl}&theme=light`
+    assert.deepEqual(opened, [expectedUrl], `${firstSurface}/${order}/${refreshPhase}: superseded newer start must not drop winning older attempt`)
+    assert.equal(bridge.account.getSnapshot().view?.attempt?.id, attWinner.id, `${firstSurface}/${order}/${refreshPhase}: bridge shows winning attempt`)
+    const sAfter = settingsHarness.render({ readOnly: false })
+    assert.equal(findAll(sAfter, n => n.type === 'a' && n.props?.href === expectedUrl).length, 1, `${firstSurface}/${order}/${refreshPhase}: Settings exposes manual link for winning attempt`)
+    settingsHarness.unmount()
+    modalHarness.unmount()
+    stopSub()
+  }
+
   // 22. Stale in-flight engine-account-state reads arriving during concurrent sign-in (same-
   //     surface modal mount read, cross-surface Settings read, and post-start read still showing
   //     older attempt att-C) must never misclassify the newer start att-B as replaced or suppress

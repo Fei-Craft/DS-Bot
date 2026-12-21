@@ -133,9 +133,10 @@ export function createDesktopAccountBridge({ call, after, work, refreshModels, l
         return false
       }
       if (replacedOnBus || accountBus.epoch !== tok.epoch || (id && accountBus.sup.has(id))) {
-        settleSignInStart(tok, reply?.superseded === true)
+        settleSignInStart(tok, false)
         if (replacedOnBus) {
-          if (id && id !== curId) suppressAttempt(id)
+          const liveCurId = accountBus.state?.view?.attempt?.id
+          if (id && id !== liveCurId) suppressAttempt(id)
           bump()
           void refresh()
         }
