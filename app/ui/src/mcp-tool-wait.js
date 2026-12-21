@@ -2,8 +2,8 @@
 // Bot chats render this directly, while Classic tool cards load lazily.
 import { createElement as h, useEffect, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { isInterruptedMcpCall } from '../../../ds-bot/src/client/session-log.js'
 import { elapsedLabel, toolName as nameOfTool } from '../../../ds-bot/src/client/text.js'
-import { isInterruptedMcpCall } from '../../../ds-bot/src/client/transcript-compaction.js'
 
 const MCP_WAIT_MS = 120_000
 
