@@ -35,6 +35,7 @@ const entryCode = `
   export {
     buildSessionRows,
     buildSessionRowParts,
+    isBareHandoffTurn,
   } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export {
@@ -173,6 +174,7 @@ const {
   DesktopQueueDock,
   buildSessionRows,
   buildSessionRowParts,
+  isBareHandoffTurn,
   SessionTranscript,
   ImageLightbox,
   ToolImageThumb,
@@ -945,6 +947,71 @@ test('projects and renders Classic automated turn triggers, expandable schedule 
     const ctx = view.host.querySelector('.dsb-ctx-row')
     assert.ok(ctx, 'renders ContextInjectionRow in Classic mode')
     assert.equal(ctx.querySelector('.dsb-ctx-source')?.textContent, 'AGENTS.md')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('Bot mode renders schedule events as plain centered .bt-event lines and suppresses [SCHEDULE CHANGE] sync notices', () => {
+  const log = {
+    header: { cwd: '/repo' },
+    events: [
+      { seq: 1, time: 1000, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, time: 1001, type: 'user/message', data: { turn: 1, source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: '[Handoff · part 2]' }] } },
+      { seq: 3, time: 1002, type: 'user/message', data: { turn: 1, source: { kind: 'schedule' }, content: [{ type: 'text', text: '[SCHEDULE CHANGE]\nUpdated nightly job' }] } },
+      { seq: 4, time: 1003, type: 'turn/end', data: { turn: 1, reason: { kind: 'done' } } },
+      { seq: 5, time: 2000, type: 'turn/start', data: { turn: 2 } },
+      { seq: 6, time: 2001, type: 'user/message', data: { turn: 2, source: { kind: 'schedule' }, content: [{ type: 'text', text: 'Run nightly lint check' }] } },
+      { seq: 7, time: 2002, type: 'turn/end', data: { turn: 2, reason: { kind: 'done' } } },
+      { seq: 8, time: 3000, type: 'turn/start', data: { turn: 3 } },
+      { seq: 9, time: 3001, type: 'user/message', data: { turn: 3, source: { kind: 'schedule' }, content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nreminder_prompt_json: "Check build status"' }] } },
+      { seq: 10, time: 3002, type: 'turn/end', data: { turn: 3, reason: { kind: 'done' } } },
+    ],
+    writing: null,
+  }
+
+  assert.equal(isBareHandoffTurn(log, 1), true, '[SCHEDULE CHANGE] notice must not override a bare handoff turn')
+
+  const scheduleOverrideLog = {
+    header: { cwd: '/repo' },
+    events: [
+      { seq: 1, time: 1000, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, time: 1001, type: 'user/message', data: { turn: 1, source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: '[Handoff · part 2]' }] } },
+      { seq: 3, time: 1002, type: 'user/message', data: { turn: 1, source: { kind: 'schedule' }, content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nreminder_prompt_json: "Check build"' }] } },
+      { seq: 4, time: 1003, type: 'turn/end', data: { turn: 1, reason: { kind: 'done' } } },
+      { seq: 5, time: 2000, type: 'turn/start', data: { turn: 2 } },
+      { seq: 6, time: 2001, type: 'user/message', data: { turn: 2, source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: '[Handoff · part 3]' }] } },
+      { seq: 7, time: 2002, type: 'user/message', data: { turn: 2, source: { kind: 'schedule' }, content: '[SCHEDULE CHANGE]\nString payload' } },
+      { seq: 8, time: 2003, type: 'turn/end', data: { turn: 2, reason: { kind: 'done' } } },
+      { seq: 9, time: 3000, type: 'turn/start', data: { turn: 3 } },
+      { seq: 10, time: 3001, type: 'user/message', data: { turn: 3, source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: '[Handoff · part 4]' }] } },
+      { seq: 11, time: 3002, type: 'user/message', data: { turn: 3, source: { kind: 'schedule' }, content: { unexpected: true } } },
+      { seq: 12, time: 3003, type: 'turn/end', data: { turn: 3, reason: { kind: 'done' } } },
+    ],
+    writing: null,
+  }
+  assert.equal(isBareHandoffTurn(scheduleOverrideLog, 1), false, 'genuine schedule reminder still overrides bare handoff')
+  assert.equal(isBareHandoffTurn(scheduleOverrideLog, 2), true, 'string [SCHEDULE CHANGE] payload does not throw or override bare handoff')
+  assert.equal(isBareHandoffTurn(scheduleOverrideLog, 3), false, 'non-array object content does not throw in bare handoff scan')
+  assert.doesNotThrow(() => buildSessionRows(scheduleOverrideLog, { sessionId: 'b1' }))
+
+  const rows = buildSessionRows(log, { sessionId: 'b1' })
+  const scheduleRows = rows.filter(r => r.kind === 'event' && r.eventKind === 'schedule')
+  assert.equal(scheduleRows.length, 2, '[SCHEDULE CHANGE] notice must not project into a transcript row')
+  assert.equal(scheduleRows[0].text, '')
+  assert.equal(scheduleRows[1].text, 'Check build status')
+
+  const view = mountDom(h(SessionTranscript, {
+    log,
+    sessionId: 'b1',
+    roster: { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {} },
+    actions: {},
+  }))
+  try {
+    assert.equal(view.host.querySelector('.dsb-schedule-trigger'), null, 'Bot mode must not render the boxed schedule trigger')
+    assert.equal(view.host.querySelector('.dsb-trigger-row'), null, 'Bot mode must not render any trigger box')
+    const events = Array.from(view.host.querySelectorAll('.bt-event')).map(el => el.textContent)
+    assert.deepEqual(events, ['Routine started', 'Scheduled task: Check build status'])
   } finally {
     view.unmount()
   }
