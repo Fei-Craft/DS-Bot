@@ -6,7 +6,7 @@ English | [中文](known-issues.zh.md)
 
 When `ds-bot` runs as a plugin in DSH Desktop or DSH Web, Bot mode takes over the left column and collapses the host sidebar. Other enabled plugins may still be running even if their sidebar or footer entries are not visible ([#833](https://github.com/Fei-Craft/DS-Bot/issues/833)); visibility can vary by host and platform.
 
-To access the host sidebar, open the account avatar menu at the bottom left and select **Classic Agent mode**. Use the host sidebar to open the other plugin, then select the return-to-Bot button in the sidebar footer to return to Bot mode. On a narrow window, you may need to open the host sidebar first. You can also use the command palette action **Switch to classic Agent mode**.
+To access the host sidebar, click the gear icon at the bottom left to open the Account menu, then select **Classic Agent mode**. Use the host sidebar to open the other plugin, then select the return-to-Bot button in the sidebar footer to return to Bot mode. On a narrow window, you may need to open the host sidebar first. You can also use the command palette action **Switch to classic Agent mode**.
 
 Some plugins provide an optional floating entry or keyboard shortcut; check their documentation for setup and host requirements. Such an entry may depend on `shell.overlay` and its availability in the current layout. Plugins without an alternate entry may require switching to Classic Agent mode.
 
