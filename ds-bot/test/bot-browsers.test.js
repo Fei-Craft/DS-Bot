@@ -737,13 +737,17 @@ test('a download canceled after the navigation bound still opens the panel then 
   }
   const bot = { id: 'a' }
   const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
-  const ui = createSource({ details: 'a', view: 'details' })
+  const closedSidebar = { details: null, view: 'details', inbox: false, renaming: false, tab: null, panelYield: false }
+  const ui = createSource(closedSidebar)
   const ctl = createBrowserController({
     bridge,
     store: { roster, ui },
     resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
     call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
-    onTabsEmptied: () => { emptied += 1 },
+    onTabsEmptied: () => {
+      emptied += 1
+      ui.set(state => state.view === 'browser' ? { ...state, view: 'details', renaming: false, tab: null } : state)
+    },
   })
   const stop = ctl.start()
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -758,8 +762,22 @@ test('a download canceled after the navigation bound still opens the panel then 
     await tick(); await tick()
     assert.deepEqual(await opening, { ok: false, fallback: true })
     assert.equal(closed, 1)
-    assert.equal(emptied, 1)
+    assert.equal(emptied, 0, 'the restored panel does not need the empty-tab fallback')
+    assert.equal(ui.getSnapshot(), closedSidebar, 'delayed fallback restores the closed sidebar')
     assert.equal(ctl.browsers.tabs.getSnapshot().a, undefined)
+
+    // A panel change made while the provisional browser was loading wins over the snapshot.
+    ui.set(closedSidebar)
+    const second = ctl.actions.browserOpenUrlResult('a', 'https://example.com/late.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    const changed = { ...ui.getSnapshot(), details: 'b', view: 'workspace' }
+    ui.set(changed)
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await second, { ok: false, fallback: true })
+    assert.equal(ui.getSnapshot(), changed, 'intervening panel changes are not overwritten')
   } finally {
     stop()
   }

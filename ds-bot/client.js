@@ -41837,9 +41837,12 @@ function createBrowserController({
     const tabId = browsers.openTab(target.ownerId);
     if (!tabId) return { ok: false, error: "Could not open a browser tab." };
     let panelShown = false;
-    const showPanel = () => {
+    let priorUi = null;
+    let shownUi = null;
+    const showPanel = (provisional = false) => {
       if (panelShown || !targetHolds() || !panelIntentHolds()) return;
       panelShown = true;
+      if (provisional) priorUi = ui.getSnapshot();
       clearPendingOpen();
       ui.set((state) => ({
         ...state,
@@ -41850,11 +41853,12 @@ function createBrowserController({
         tab: null,
         panelYield: yieldBrowser(state)
       }));
+      if (provisional) shownUi = ui.getSnapshot();
     };
     let opened;
     let navError;
     try {
-      opened = await browsers.navigate(tabId, resolved, downloadFallback, downloadFallback ? showPanel : void 0);
+      opened = await browsers.navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : void 0);
       if (opened === "navigation-canceled") return { ok: true };
       if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error;
     } catch (error) {
@@ -41866,7 +41870,9 @@ function createBrowserController({
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
-      if (!browsers.tabs.getSnapshot()[target.ownerId]?.ids?.length) onTabsEmptied?.(target.ownerId);
+      const restored = shownUi !== null && ui.getSnapshot() === shownUi;
+      if (restored) ui.set(() => priorUi);
+      if (!restored && !browsers.tabs.getSnapshot()[target.ownerId]?.ids?.length) onTabsEmptied?.(target.ownerId);
       if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
       return { ok: false, error: navError || "Could not open that page." };
     }
