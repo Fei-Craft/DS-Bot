@@ -807,24 +807,40 @@ export function install(rt) {
       return decision
     }
     const botId = sid ? (rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)) : undefined
+    const isSyntheticPreStepMessage = (msg) => {
+      const src = msg?.source
+      if (!src || typeof src !== 'object') return false
+      if (src.form === 'snapshot') return true
+      if (src.internal === true || src.silent === true) return true
+      if (src.kind === 'ds-bot-time-context' || src.kind === 'time-context') return true
+      return false
+    }
+    const hasSubstantiveIncoming = decision.messages.some(m => !isSyntheticPreStepMessage(m))
     const msgChains = decision.messages.map(m => m?.source?.causalChain).filter(Boolean)
-    const stagedChains = claim.items.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
-    const mergedChain = mergeCausalChains([...msgChains, ...stagedChains])
-    if (sid) {
-      if (mergedChain) {
-        activeSessionCausal.set(sid, mergedChain)
-        if (botId) activeBotCausal.set(botId, { sessionId: sid, chain: mergedChain })
-      } else {
+    const priorChain = !hasSubstantiveIncoming && sid ? activeSessionCausal.get(sid) : null
+    const baseChain = mergeCausalChains([priorChain, ...msgChains])
+    const applyActiveCausal = (chain) => {
+      if (!sid) return
+      if (chain) {
+        activeSessionCausal.set(sid, chain)
+        if (botId) activeBotCausal.set(botId, { sessionId: sid, chain })
+      } else if (hasSubstantiveIncoming) {
         activeSessionCausal.delete(sid)
         if (botId && activeBotCausal.get(botId)?.sessionId === sid) activeBotCausal.delete(botId)
       }
     }
-    if (claim.items.length === 0) return decision
+    if (claim.items.length === 0) {
+      applyActiveCausal(baseChain)
+      return decision
+    }
     const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds)
     if (!handedOff) {
       releaseStaged()
+      applyActiveCausal(baseChain)
       return decision
     }
+    const stagedChains = claim.items.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
+    applyActiveCausal(mergeCausalChains([baseChain, ...stagedChains]))
     const injected = claim.items.map(item => createUserMessage({
       content: [
         { type: 'text', text: item.text },

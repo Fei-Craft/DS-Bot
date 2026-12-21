@@ -571,6 +571,13 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
 
       // 2. Enforce private Bot directory isolation.
+      const resolvedTargetBotId = target?.kind === 'bot'
+        ? (() => {
+            const rawRef = String(target.botId ?? target.id ?? '').trim()
+            if (!rawRef) return null
+            return (rt.botOf?.(rawRef) ?? rt.findBot?.(rawRef))?.id ?? rawRef
+          })()
+        : null
       const bots = valuesOf(rt.state?.bots)
       for (const b of bots) {
         if (!b?.private) continue
@@ -580,7 +587,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           if (!isUser && callerBotId !== b.id) {
             throw forbidden('Folder watch cannot access another private Bot directory')
           }
-          if (isUser && !(target?.kind === 'bot' && target.botId === b.id)) {
+          if (isUser && resolvedTargetBotId !== b.id) {
             throw forbidden('Cannot attach a private Bot directory watch to a shared or non-owner target')
           }
         }
@@ -802,6 +809,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const subject = typeof cfg.subject === 'string' && cfg.subject.trim() !== '' ? cfg.subject.trim().slice(0, 120) : ''
       const rawLimit = Number(cfg.limit ?? 20)
       const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.round(rawLimit) : 20))
+      const unreadOnly = cfg.unreadOnly !== false
       return {
         config: {
           ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
@@ -809,6 +817,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           ...(account ? { account } : {}),
           ...(from ? { from } : {}),
           ...(subject ? { subject } : {}),
+          unreadOnly,
           limit,
         },
         intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.mail),
@@ -1719,10 +1728,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       return { events: [], changed: false, skipped: mailAccess.skipped }
     }
 
+    const unreadOnly = cfg.unreadOnly !== false
     let messages = null
     if (typeof eventsCfg().mailSearch === 'function') {
       const res = await eventsCfg().mailSearch({
-        unread: true,
+        unread: unreadOnly,
+        unreadOnly,
         folder: cfg.folder || 'INBOX',
         ...(cfg.account ? { account: cfg.account } : {}),
         ...(cfg.from ? { from: cfg.from } : {}),
@@ -1740,6 +1751,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         ...(cfg.account ? { account: cfg.account } : {}),
         ...(cfg.from ? { from: cfg.from } : {}),
         ...(cfg.subject ? { subject: cfg.subject } : {}),
+        unread: unreadOnly,
         limit: cfg.limit ?? 20,
       })
       if (res?.skipped) {
@@ -1769,7 +1781,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
       const rawRes = await searchTool.execute(
         {
-          unread: true,
+          unread: unreadOnly,
           folder: cfg.folder || 'INBOX',
           ...(cfg.account ? { account: cfg.account } : {}),
           ...(cfg.from ? { from: cfg.from } : {}),

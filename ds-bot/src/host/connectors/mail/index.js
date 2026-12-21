@@ -1764,7 +1764,7 @@ export function install(rt, host) {
     ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
   })
 
-  const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, limit = 20 } = {}) => {
+  const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, unread = true, limit = 20 } = {}) => {
     await rt.load()
     if (botId && (state.connectors?.mail?.offFor ?? []).includes(botId)) {
       return { ok: false, skipped: 'mail_off_for_bot', messages: [] }
@@ -1784,7 +1784,7 @@ export function install(rt, host) {
         folder: folder || 'INBOX',
         ...(from ? { from } : {}),
         ...(subject ? { subject } : {}),
-        unread: true,
+        ...(unread !== false ? { unread: true } : { unread: false }),
         limit: limit ?? 20,
       })
       return { ok: true, messages: Array.isArray(rows) ? rows : [] }

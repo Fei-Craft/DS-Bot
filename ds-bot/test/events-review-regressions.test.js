@@ -3662,3 +3662,254 @@ test('R9-P2-1/P2-2: room task_change tracks real actor (not owner) for ignoreSel
   assert.match(delEv.summary, /deleted/)
   assert.ok(adminWatch.id)
 })
+
+// =============================================================================
+// R10-P1-1: rt.eventsPreStep preserves activeSessionCausal/activeBotCausal across
+// empty-message tool continuation steps and only clears on new non-event turns
+// =============================================================================
+test('R10-P1-1: eventsPreStep preserves causal chain across empty-message tool continuation steps and enforces causal loop protection', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // Watch A observes b1 turn_done -> wakes b2
+  const wA = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Loop watch A (b1 -> b2)',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { botId: 'b1', events: ['turn_done'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  // Watch B observes b2 turn_done -> wakes b1
+  const wB = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Loop watch B (b2 -> b1)',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['turn_done'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Step 1 on b2: woken by wA with causalChain containing wA & b1.
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] Watch A woke b2' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: wA.id,
+      causalChain: { hopCount: 1, watchIds: [wA.id], botIds: ['b1', 'b2'], roomIds: [] },
+    },
+  }])
+  // Step 2 on b2: tool-call continuation step with decision.messages = []!
+  // MUST preserve activeSessionCausal / activeBotCausal mid-turn!
+  await h.runPreStep('b2', [])
+
+  // Now b2 finishes its turn -> fires wB -> targets b1 (already in causalChain!) -> MUST block & auto-pause wB!
+  await h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Done after tool calls' })
+  const wBAfter = h.rt.events.router.getWatch(wB.id)
+  assert.equal(wBAfter.status, 'paused', 'causal loop must STILL trigger after an empty-message tool continuation step')
+  assert.equal(wBAfter.pauseReason, 'causal_loop')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0, 'looping turn_done must not wake b1')
+
+  // Resume wB, then start a NEW non-event human turn on b2 (decision.messages = [userMsg]) -> MUST clear old causalChain!
+  await h.call('events-watch-resume', { id: wB.id })
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: 'Fresh human prompt' }],
+    source: { kind: 'user' },
+  }])
+  await h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Fresh human answer' })
+  assert.equal(h.rt.events.router.getWatch(wB.id).status, 'active', 'fresh human turn must clear prior causalChain')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 1, 'non-looping fresh turn must deliver normally')
+})
+
+// =============================================================================
+// R10-P1-2: Crash recovery must NOT treat aborted (consumed:false) or claimed
+// deliveries as delivered; aborted retries cleanly, claimed defers cleanly
+// =============================================================================
+test('R10-P1-2: Crash recovery retries aborted(consumed:false), defers claimed(consumed:false), and deduplicates consumed:true', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r10-status-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r10-status-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+  const watch = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Recovery status watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ci-status' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const evAborted = await h1.rt.events.ledger.recordEvent({
+    id: 'ev_r10_aborted',
+    source: { kind: 'push', id: 'ci-status', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.aborted',
+    summary: 'Aborted before commit -> MUST retry',
+  })
+  const evClaimed = await h1.rt.events.ledger.recordEvent({
+    id: 'ev_r10_claimed',
+    source: { kind: 'push', id: 'ci-status', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.claimed',
+    summary: 'Claimed unsettled -> MUST defer',
+  })
+  const evConsumed = await h1.rt.events.ledger.recordEvent({
+    id: 'ev_r10_consumed',
+    source: { kind: 'push', id: 'ci-status', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.consumed',
+    summary: 'Aborted after commit (consumed:true) -> MUST dedupe',
+  })
+
+  const dKeyAborted = h1.rt.events.router.deliveryKeyOf(evAborted.id, watch.id, 'bot:b1')
+  const dKeyClaimed = h1.rt.events.router.deliveryKeyOf(evClaimed.id, watch.id, 'bot:b1')
+  const dKeyConsumed = h1.rt.events.router.deliveryKeyOf(evConsumed.id, watch.id, 'bot:b1')
+
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  writeFileSync(pendingPath, JSON.stringify([
+    {
+      kind: 'immediate',
+      deliveryKey: dKeyAborted,
+      eventId: evAborted.id,
+      watchId: watch.id,
+      watchVersion: watch.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+      targetAccepted: { outcome: 'delivered', sessionId: 'b1' },
+      event: evAborted,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    {
+      kind: 'immediate',
+      deliveryKey: dKeyClaimed,
+      eventId: evClaimed.id,
+      watchId: watch.id,
+      watchVersion: watch.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+      event: evClaimed,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    {
+      kind: 'immediate',
+      deliveryKey: dKeyConsumed,
+      eventId: evConsumed.id,
+      watchId: watch.id,
+      watchVersion: watch.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+      event: evConsumed,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+  ], null, 2))
+  await h1.dispose()
+
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  h2.rt.queryDeliveryStatus = async (_sid, query) => {
+    if (query?.idempotencyKey === dKeyAborted) return { status: 'aborted', consumed: false }
+    if (query?.idempotencyKey === dKeyClaimed) return { status: 'claimed', consumed: false }
+    if (query?.idempotencyKey === dKeyConsumed) return { status: 'aborted', consumed: true }
+    return { status: 'not_found', consumed: false }
+  }
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  // 1) Aborted with consumed:false MUST retry and actually deliver!
+  const b1Followups = h2.followups.filter(f => f.sessionId === 'b1')
+  assert.equal(b1Followups.length, 1, 'ONLY aborted(consumed:false) may retry; claimed defers and consumed:true deduplicates')
+  assert.match(b1Followups[0].msg.content[0].text, /Aborted before commit -> MUST retry/)
+  assert.ok(h2.rt.events.ledger.readEvent(evAborted.id).decisions.some(d => d.outcome === 'delivered' && !d.deduplicated))
+
+  // 2) Claimed with consumed:false MUST defer: no terminal decision yet, still in pendingDeliveries!
+  assert.equal(h2.rt.events.ledger.readEvent(evClaimed.id).decisions.length, 0, 'claimed(consumed:false) must NOT write a false terminal delivered decision')
+  assert.ok(h2.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKeyClaimed), 'claimed(consumed:false) must remain in pendingDeliveries until settled')
+
+  // 3) Consumed:true (even with status:'aborted') MUST reconcile delivered without redelivering!
+  assert.ok(h2.rt.events.ledger.readEvent(evConsumed.id).decisions.some(d => d.outcome === 'delivered' && d.deduplicated === true))
+})
+
+// =============================================================================
+// R10-P2-1 & R10-P2-2: Private folder watch target.id/name normalization &
+// Mail watch preserves unreadOnly=false through validateConfig and probeMail
+// =============================================================================
+test('R10-P2-1/P2-2: folder watch resolves target.id/name for private Bot directory and mail watch preserves unreadOnly=false', async (t) => {
+  const seenMailCalls = []
+  const h = createHost(t)
+  h.rt.mailSearchUnread = async (opts) => {
+    seenMailCalls.push(opts)
+    return { ok: true, messages: [] }
+  }
+  await h.rt.load()
+
+  // 1) Folder watch pointing at private Bot `priv1`'s workDir using target.id and Bot name -> MUST succeed!
+  const privWorkDir = h.rt.state.bots.priv1.workDir
+  const byId = await h.call('events-watch-save', {
+    watch: {
+      name: 'Private folder by id',
+      kind: 'folder',
+      target: { kind: 'bot', id: 'priv1' },
+      config: { path: privWorkDir },
+    },
+  })
+  assert.equal(byId.ok, true, 'user attaching private folder watch via target.id must succeed')
+  assert.equal(byId.value.watch.target.botId, 'priv1')
+
+  const byName = await h.call('events-watch-save', {
+    watch: {
+      name: 'Private folder by name',
+      kind: 'folder',
+      target: { kind: 'bot', botId: h.rt.state.bots.priv1.name },
+      config: { path: privWorkDir },
+    },
+  })
+  assert.equal(byName.ok, true, 'user attaching private folder watch via Bot name must succeed')
+  assert.equal(byName.value.watch.target.botId, 'priv1')
+
+  // Attaching private Bot directory to another Bot still refuses!
+  const crossBot = await h.call('events-watch-save', {
+    watch: {
+      name: 'Forbidden cross-bot private folder',
+      kind: 'folder',
+      target: { kind: 'bot', id: 'b1' },
+      config: { path: privWorkDir },
+    },
+  })
+  assert.equal(crossBot.ok, false, 'private folder watch attached to non-owner target must still be refused')
+
+  // 2) Mail watch with unreadOnly: false preserves config.unreadOnly=false and passes unread:false to mailSearchUnread!
+  const mailWatchRes = await h.call('events-watch-save', {
+    watch: {
+      name: 'All-mail monitor',
+      kind: 'mail',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { folder: 'INBOX', unreadOnly: false, limit: 15 },
+    },
+  })
+  assert.equal(mailWatchRes.ok, true)
+  assert.equal(mailWatchRes.value.watch.config.unreadOnly, false, 'validateConfig must preserve unreadOnly: false')
+
+  await h.call('events-watch-poll', { id: mailWatchRes.value.watch.id })
+  assert.equal(seenMailCalls.length, 1)
+  assert.equal(seenMailCalls[0].unread, false, 'probeMail must pass unread: false when config.unreadOnly is false')
+})

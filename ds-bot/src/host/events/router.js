@@ -1560,6 +1560,7 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     if (typeof rt.queryDeliveryStatus === 'function') {
+      let sawUncertain = false
       for (const sid of candidates) {
         let res
         try {
@@ -1568,9 +1569,9 @@ export function createEventRouter(rt, eventLedger, {
           rt.warn?.('ds-bot: unable to verify context claim %s on session %s: %s', ctxIdemKey, sid, err?.message ?? err)
           return null
         }
-        if (res && typeof res.status === 'string' && res.status !== 'not_found') {
-          return true
-        }
+        const verdict = classifyDeliveryStatus(res)
+        if (verdict === 'accepted') return true
+        if (verdict === 'uncertain') sawUncertain = true
       }
       // Also check live in-memory session events if present (handles mocks without deliveryStatus indexing)
       for (const sid of candidates) {
@@ -1583,7 +1584,7 @@ export function createEventRouter(rt, eventLedger, {
           })) return true
         }
       }
-      return false
+      return sawUncertain ? null : false
     }
 
     for (const sid of candidates) {
@@ -1839,6 +1840,21 @@ export function createEventRouter(rt, eventLedger, {
     return out
   }
 
+  // Aligns with the host delivery-status contract (`secrets.js`): only
+  // `consumed === true` or a durable active/completed status proves the target
+  // durably owns the delivery. `aborted` / `failed` with `consumed !== true`
+  // never proves acceptance, and `claimed` without consumption stays uncertain
+  // so recovery defers rather than double-delivering or falsely closing.
+  const DURABLE_ACCEPTED_DELIVERY_STATUSES = new Set(['queued', 'running', 'completed', 'yielded', 'delivered'])
+  function classifyDeliveryStatus(res) {
+    if (!res || typeof res !== 'object') return 'not_accepted'
+    if (res.consumed === true) return 'accepted'
+    const status = typeof res.status === 'string' ? res.status : ''
+    if (DURABLE_ACCEPTED_DELIVERY_STATUSES.has(status)) return 'accepted'
+    if (status === 'claimed') return 'uncertain'
+    return 'not_accepted'
+  }
+
   // Target-boundary idempotency verification: proves whether the target already durably
   // accepted `deliveryKey` even when the previous host crashed BEFORE appending the
   // terminal ledger decision.
@@ -1863,17 +1879,27 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     // mode === 'wake': inspect target DSH session(s) directly via cold-read-safe queryDeliveryStatus
+    let uncertainMatch = null
+    let sawUnconsumedAbort = false
     if (typeof rt.queryDeliveryStatus === 'function' && watch?.target) {
       const candidates = candidateSessionsForTarget(watch.target, attemptedSessionIds)
       for (const sid of candidates) {
         const res = await rt.queryDeliveryStatus(sid, { idempotencyKey: deliveryKey })
-        if (res && typeof res.status === 'string' && res.status !== 'not_found') {
+        const verdict = classifyDeliveryStatus(res)
+        if (verdict === 'accepted') {
           return { outcome: 'delivered', sessionId: sid }
+        }
+        if (verdict === 'uncertain' && !uncertainMatch) {
+          uncertainMatch = { uncertain: true, status: res?.status || 'claimed', sessionId: sid }
+        } else if (res?.status === 'aborted' && res?.consumed !== true) {
+          sawUnconsumedAbort = true
         }
       }
     }
 
-    if (targetAccepted?.outcome) {
+    if (uncertainMatch) return uncertainMatch
+
+    if (!sawUnconsumedAbort && targetAccepted?.outcome) {
       return {
         outcome: targetAccepted.outcome,
         sessionId: targetAccepted.sessionId,
@@ -2056,6 +2082,10 @@ export function createEventRouter(rt, eventLedger, {
         }
         if (!isTokenValid(activeToken)) {
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+        }
+        if (alreadyAccepted?.uncertain === true) {
+          rt.warn?.('ds-bot: deferring delivery %s because target delivery status is unsettled (%s)', dKey, alreadyAccepted.status)
+          return { outcome: 'deferred_status_unknown', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
         if (alreadyAccepted) {
           await eventLedger.recordDecision({
@@ -3526,6 +3556,7 @@ export function createEventRouter(rt, eventLedger, {
               // Fall through to stale check if target session cannot be probed for a deleted watch
             }
           }
+          if (reconciled?.uncertain === true) continue
           await eventLedger.recordDecision({
             eventId: item.eventId,
             deliveryKey: item.deliveryKey,
@@ -3557,6 +3588,7 @@ export function createEventRouter(rt, eventLedger, {
               // Treat probe failure as not yet accepted so revoked principal is fail-closed.
             }
           }
+          if (reconciled?.uncertain === true) continue
           await eventLedger.recordDecision({
             eventId: item.eventId,
             deliveryKey: item.deliveryKey,
