@@ -31174,12 +31174,15 @@ function SidebarRailPreview({ columnRef }) {
   const card = React2.useRef(null);
   const dismiss = React2.useRef(null);
   const escapeRegistered = React2.useRef(false);
-  const openRow = React2.useRef(null);
+  const handlers = React2.useRef(null);
   const [group] = React2.useState(() => createHoverGroup());
   const hover = useHoverIntent({
     group,
     openDelay: HOVER_TIMING.CARD_OPEN_MS,
-    onOpen: () => openRow.current?.()
+    onOpen: () => handlers.current?.open(),
+    onClose: (reason) => {
+      if (reason === "leave") handlers.current?.hide();
+    }
   });
   useEscape(() => dismiss.current?.(), active !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION });
   React2.useEffect(() => {
@@ -31204,13 +31207,16 @@ function SidebarRailPreview({ columnRef }) {
         visible.title = title;
       }
     };
-    const close = () => {
-      hover.closeNow();
+    const hide = () => {
       restoreTitle();
       anchor = null;
       input = null;
       if (visible) setActive(null);
       visible = null;
+    };
+    const close = () => {
+      hover.closeNow("dismiss");
+      hide();
     };
     const refresh = () => {
       const row2 = anchor;
@@ -31235,10 +31241,13 @@ function SidebarRailPreview({ columnRef }) {
       observer2.observe(column, { childList: true, subtree: true });
       refresh();
     };
-    openRow.current = open;
+    handlers.current = { open, hide };
     const choose = (row2, source) => {
-      if (row2 === anchor && (source === input || source === "pointer")) return;
-      hover.closeNow();
+      if (row2 === anchor && (source === input || source === "pointer")) {
+        hover.cancelClose();
+        return;
+      }
+      hover.closeNow("switch");
       anchor = row2;
       input = source;
       if (source === "keyboard") hover.openNow("pin");
@@ -31250,7 +31259,9 @@ function SidebarRailPreview({ columnRef }) {
     };
     const leave = (event) => {
       if (input !== "pointer" || rowAt(event.target) !== anchor || rowAt(event.relatedTarget)) return;
-      close();
+      if (visible && event.relatedTarget instanceof view.Node && column.contains(event.relatedTarget)) {
+        hover.scheduleClose(HOVER_TIMING.GROUP_GAP_MS);
+      } else close();
     };
     const focus = (event) => {
       const row2 = rowAt(event.target);
@@ -31296,9 +31307,9 @@ function SidebarRailPreview({ columnRef }) {
     }
     return () => {
       controller.abort();
-      hover.closeNow();
+      hover.closeNow("unmount");
       restoreTitle();
-      openRow.current = null;
+      handlers.current = null;
       group.reset();
       dismiss.current = null;
     };
