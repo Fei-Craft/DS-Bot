@@ -4,7 +4,7 @@
 
 **官网：[dsbot.app](https://dsbot.app)** · [English](README.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
 
-![版本](https://img.shields.io/badge/版本-v0.4.14-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
+![版本](https://img.shields.io/badge/版本-v0.4.15-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
 
 DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
 
@@ -74,7 +74,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 web
 
 在聊天上方的灵动岛或**详情 → 工作会话**里，可以查看过程、补充要求或单独停止某项工作。每个对话保留所有进行中的任务和最近 25 条结果，点**加载更多**可继续查看历史。私聊中的普通结果显示在完成时的最新一轮对话下，不额外调用主模型。工作会话可向 Router 提问，批量任务则等结果齐了再汇总一次。群里发起的工作只回原群。文件实测数据只核实写入，不为工作会话的分析结论背书。
 
-Bot 空闲时输入 `/new-part` 可开启不带交接摘要的干净新段（群聊中输入 `/new-part` 为所有空闲成员换段，或 `/new-part @Bot` 指定成员；群记录、群公告、共享待办、定时任务与长期记忆都完整保留）。IM 和手机 App 不提供 `/new-part`。其他渠道发往 Bot 的消息都继续当前对话；互不相关的工作请交给不同的 Bot 或群聊。
+Bot 空闲时输入 `/new-part` 可开启不带交接摘要的干净新段（群聊中输入 `/new-part` 为所有空闲成员换段，或 `/new-part @Bot` 指定成员；群记录、群公告、共享待办、定时任务与长期记忆都完整保留）。IM 不提供 `/new-part`。手机 App 里可以在 Bot 的私聊输入 `/new-part`，或用 Bot 详情里的「换到新的一段」；群聊换段请在电脑上操作。其他渠道发往 Bot 的消息都继续当前对话；互不相关的工作请交给不同的 Bot 或群聊。
 
 每个 Bot 可以单独设置工作文件夹、额外文件夹和权限预设——换文件夹直接和它说一声就行。耗时的终端命令会自动转入后台执行；Bot 正忙时发新消息可顺手插话或排队，需要并行干活时交给多个 Bot 分工协作，也可以输入 `/side` 开侧边对话顺手问一句。Bot 还支持长期记忆、在回复里绘制交互式图表/表格/表单、定时任务（`/scheduled-task` 打开本对话的定时任务），并可在侧边栏按工作收进折叠分组。
 
