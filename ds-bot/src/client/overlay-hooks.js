@@ -281,6 +281,7 @@ export const ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100,
 }
 
@@ -299,6 +300,8 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
   for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
     if (modal === dialog) continue
     if (dialog && typeof dialog.contains === 'function' && dialog.contains(modal)) continue
+    // `dialog` may be a box inside its own modal, like the Settings window's pages.
+    if (dialog && typeof modal.contains === 'function' && modal.contains(dialog)) continue
     if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
     return false
   }
