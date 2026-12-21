@@ -293,7 +293,12 @@ async function startHost({
 
   const stop = async ({ keep = false } = {}) => {
     await ctx.dispose()
-    if (!keep) rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+    // Windows holds directory entries briefly behind SQLite's journal close, the state
+    // store's last awaited rename, and the OS's own handle release — `maxRetries` alone
+    // retries at the fs default spacing, which a loaded CI runner can outlast. Retry with
+    // an explicit delay so the teardown genuinely waits out transient handle release
+    // instead of failing the test on teardown of work that already passed.
+    if (!keep) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 
   return {
@@ -323,7 +328,32 @@ test('Scenario A1 (#3770): group overflow rollover failing createSession and per
     flush: new Error('disk flush failed'),
   }
   const host1 = await startHost({ fail: fail1 })
-  t.after(async () => { await host1.stop() })
+  // Both generations share host1's root. `node:test` runs `t.after` hooks FIFO, so one hook
+  // per generation would synchronously delete the shared root while the newer generation
+  // still holds SQLite/lock handles open on it — on Windows that rm fails EPERM no matter
+  // how often it retries inside the same blocking call. Register the single hook right
+  // after host1 exists so a failed assertion or a rejected host2 start cannot leak host1,
+  // dispose every generation in reverse creation order even when one stop() rejects, and
+  // only then remove the root once — preserving the original error(s) instead of masking
+  // them behind a later teardown failure.
+  const hosts = [host1]
+  t.after(async () => {
+    const errors = []
+    for (let i = hosts.length - 1; i >= 0; i -= 1) {
+      try {
+        await hosts[i].stop({ keep: true })
+      } catch (err) {
+        errors.push(err)
+      }
+    }
+    try {
+      rmSync(host1.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    } catch (err) {
+      errors.push(err)
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, 'teardown of shared-home host generations failed')
+  })
 
   const b1Agent = host1.agentOf('g-b1-1')
   b1Agent.inbox.nextTurn.push(createUserMessage({
@@ -356,7 +386,7 @@ test('Scenario A1 (#3770): group overflow rollover failing createSession and per
     resolveError: new Error('session log locked'),
   }
   const host2 = await startHost({ home: host1.home, fail: fail2 })
-  t.after(async () => { await host2.stop() })
+  hosts.push(host2)
 
   // Drive bounded heldBack recovery passes until exhaustion (must not loop silently forever).
   for (let i = 0; i < 6; i += 1) {
@@ -3120,7 +3150,17 @@ test('R3 P2-1 (#3770): runSwitch constructs state.switching selectively without 
 
     releaseCreate.resolve()
     await waitFor(() => !rt.isSwitchingPart('g-b1-1'), 3000, 'auto switch single failure settled')
-    await settle(30)
+    // The state.save() carrying `attempts` is queued behind the rollover settle; a fixed
+    // sleep only races the write queue (a slow Windows runner snapshots the entry before
+    // the attempts write lands). Poll the disk image itself until the failure count is
+    // durably recorded — but only wait for its arrival as *a number*, so a regression
+    // writing the wrong count (2, 6, …) surfaces at the assertion below with the exact
+    // value diffed instead of a generic waitFor timeout hiding it.
+    await waitFor(
+      () => typeof host.readDiskState().switching['g-b1-1']?.attempts === 'number',
+      3000,
+      'attempts persisted to disk after first failure',
+    )
 
     const afterSw = host.readDiskState().switching['g-b1-1']
     assert.ok(afterSw !== undefined)
@@ -3289,7 +3329,32 @@ test('R3 P2-3 (#3770): missing-session /new-part preserves PART_SWITCH_FAILED in
     seed,
     fail: { resolve: new Set(['g-b1-2']), resolveError: missingErr },
   })
-  t.after(async () => { await host1.stop() })
+  // All three generations share host1's root. `node:test` runs `t.after` hooks FIFO, so one
+  // hook per generation would synchronously delete the shared root while the newer generation
+  // still holds SQLite/lock handles open on it — on Windows that rm fails EPERM no matter
+  // how often it retries inside the same blocking call. Register the single hook right
+  // after host1 exists so a failed assertion or a rejected restart cannot leak host1,
+  // dispose every generation in reverse creation order even when one stop() rejects, and
+  // only then remove the root once — preserving the original error(s) instead of masking
+  // them behind a later teardown failure.
+  const hosts = [host1]
+  t.after(async () => {
+    const errors = []
+    for (let i = hosts.length - 1; i >= 0; i -= 1) {
+      try {
+        await hosts[i].stop({ keep: true })
+      } catch (err) {
+        errors.push(err)
+      }
+    }
+    try {
+      rmSync(host1.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    } catch (err) {
+      errors.push(err)
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, 'teardown of shared-home host generations failed')
+  })
 
   // Park a held group message in g-b1-1 (persisted via inbox.append so it survives full restart)
   // so Retry can prove end-to-end delivery to the newly created session.
@@ -3324,7 +3389,7 @@ test('R3 P2-3 (#3770): missing-session /new-part preserves PART_SWITCH_FAILED in
   await host1.stop({ keep: true })
 
   const host2 = await startHost({ home: host1.home })
-  t.after(async () => { await host2.stop() })
+  hosts.push(host2)
   assert.equal(host2.rt.roomOf('r1').sessions.b1, undefined)
   assert.equal(host2.rt.botOf('b1').blocked?.code, 'PART_SWITCH_FAILED', 'full restart must preserve PART_SWITCH_FAILED')
   assert.equal(host2.rt.botOf('b1').blocked?.roomId, 'r1')
@@ -3360,7 +3425,7 @@ test('R3 P2-3 (#3770): missing-session /new-part preserves PART_SWITCH_FAILED in
   assert.equal(host2.rt.inboxView().items.some(item => item.id === 'blocked:b1'), false, 'archiveOnly switching must NOT keep Inbox blocked card visible')
   await host2.stop({ keep: true })
   const host3 = await startHost({ home: host2.home })
-  t.after(async () => { await host3.stop() })
+  hosts.push(host3)
   assert.equal(host3.rt.botOf('b1').blocked, undefined, 'reload from disk must prune PART_SWITCH_FAILED when only archiveOnly switching remains')
 })
 
@@ -5004,8 +5069,26 @@ test('R6 P1-2 + P2-2 (#3770): rebindPendingContinuation fails closed without del
 
     await rt.scanPendingDirectContinuations()
     // Scheduled retry must fire attempt #2 after attempt #1 times out, proving attempt #1 held
-    // unverified (did NOT prematurely rebind to B) AND scheduled retry.
-    await secondPageStarted
+    // unverified (did NOT prematurely rebind to B) AND scheduled retry. The retry timer is
+    // deliberately unref'd in the host: in production the event loop never drains, but in a
+    // test a bare `await` of a promise only that timer can resolve leaves zero ref'd handles —
+    // Node 22 then declares the loop resolved while the await still pends (Node 24 happens to
+    // survive by re-entering beforeExit). Race the entry signal against ONE ref'd deadline
+    // timer instead: the ref'd timer keeps the loop alive exactly like production does so the
+    // unref'd retry genuinely fires, the race wakes at the exact tick attempt #2 starts (no
+    // 15ms poll jitter right beside the 40ms dispatch timeout), and `finally` clears the very
+    // same handle that participated in the race the moment the signal lands — no stray 3s
+    // keep-alive handle can outlive the await.
+    let deadlineTimer
+    const deadline = new Promise((_, reject) => {
+      deadlineTimer = setTimeout(() => reject(new Error('timed out: scheduled retry firing queryDeliveryStatus attempt #2')), 3000)
+    })
+    try {
+      await Promise.race([secondPageStarted, deadline])
+      assert.ok(pageAttempts >= 2, `scheduled retry must fire queryDeliveryStatus attempt #2, got ${pageAttempts} attempt(s)`)
+    } finally {
+      clearTimeout(deadlineTimer)
+    }
     assert.equal(host.agentOf('g-b1-2').calls.length, 0, 'transient queryDeliveryStatus timeout must hold unverified even when wasPreviouslyClaimedOnOld is false')
     assert.equal(db.getWork(work.workId).meta?.pendingDirectContinuations?.[0]?.sessionId, 'g-b1-1')
 

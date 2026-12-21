@@ -11,7 +11,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { accessSync, constants, createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
-import { defaultUpdateChannel, isEligibleUpdate, isNewer, LATEST_RELEASE_API_URL, normalizeUpdateChannel, RELEASES_URL } from './updates.mjs'
+import { defaultUpdateChannel, isEligibleUpdate, isNewer, LATEST_RELEASE_API_URL, normalizeUpdateChannel, parseVersion, RELEASES_URL } from './updates.mjs'
 
 const DEFAULT_BUNDLE_ID = 'io.github.fei2411.dsbot'
 const SUMS_ASSET = 'SHA256SUMS.txt'
@@ -559,20 +559,28 @@ export function createMacUpdater({
       const allowPrerelease = resolvedChannel === 'alpha'
       const localHttp = allowLocalHttp()
       let found
+      let sawCurrentOrNewerStable = false
 
       const consider = (release) => {
-        if (release === null || typeof release !== 'object' || release.draft === true
-          || (release.prerelease === true && !allowPrerelease)) return
+        if (release === null || typeof release !== 'object' || release.draft === true) return
         const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
-        if (!isEligibleUpdate(version, current, resolvedChannel)) return
+        const parsedVer = parseVersion(version)
+        if (parsedVer === null) return
         if (!Array.isArray(release.assets)) return
         const assetName = `DS-Bot-${version}-mac-${arch}.zip`
         if (!isSafeSingleName(assetName)) return
         const zipAsset = release.assets.find(entry => entry?.name === assetName)
         const sumsAsset = release.assets.find(entry => entry?.name === SUMS_ASSET)
         if (!zipAsset || !sumsAsset) return
-        if (!isAllowedAssetUrl(zipAsset.browser_download_url, localHttp)
-          || !isAllowedAssetUrl(sumsAsset.browser_download_url, localHttp)) {
+        const hasValidUrls = isAllowedAssetUrl(zipAsset.browser_download_url, localHttp)
+          && isAllowedAssetUrl(sumsAsset.browser_download_url, localHttp)
+        if (release.prerelease !== true && parsedVer.pre === null && hasValidUrls
+          && parseVersion(current) !== null && !isNewer(current, version)) {
+          sawCurrentOrNewerStable = true
+        }
+        if (release.prerelease === true && !allowPrerelease) return
+        if (!isEligibleUpdate(version, current, resolvedChannel)) return
+        if (!hasValidUrls) {
           log.error('DS Bot: update check skipped release with non-HTTPS asset URL')
           return
         }
@@ -590,16 +598,21 @@ export function createMacUpdater({
 
       for (const release of releases) consider(release)
 
-      if (found === undefined && !allowPrerelease && feedUrl === RELEASES_URL && releases.length >= 100) {
-        const latestResponse = await fetch(LATEST_RELEASE_API_URL, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
-          signal,
-        })
-        if (isStale()) return null
-        if (latestResponse.ok && (!latestResponse.url || isAllowedFeedUrl(latestResponse.url))) {
-          const latestRelease = await latestResponse.json()
+      if (!sawCurrentOrNewerStable && feedUrl === RELEASES_URL && releases.length >= 100) {
+        try {
+          const latestResponse = await fetch(LATEST_RELEASE_API_URL, {
+            headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
+            signal,
+          })
           if (isStale()) return null
-          consider(latestRelease)
+          if (latestResponse.ok && (!latestResponse.url || isAllowedFeedUrl(latestResponse.url))) {
+            const latestRelease = await latestResponse.json()
+            if (isStale()) return null
+            consider(latestRelease)
+          }
+        } catch {
+          if (isStale()) return null
+          // Non-fatal: keep page-1 result if the secondary /releases/latest lookup fails.
         }
       }
 
