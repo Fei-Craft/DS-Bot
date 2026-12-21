@@ -165,7 +165,9 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
       }
 
       const formatted = formatShardObject(parsed)
-      if (raw !== formatted) {
+      // Normalize CRLF checkouts on Windows so canonical shards pass regardless of git core.autocrlf.
+      const normalizedRaw = raw.replaceAll('\r\n', '\n')
+      if (normalizedRaw !== formatted) {
         if (write) {
           if (inlineDupes.length === 0) {
             writeFileSync(filePath, formatted, 'utf8')

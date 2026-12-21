@@ -233,6 +233,11 @@ test('checkLocales rejects unsorted keys, duplicate keys within or across shards
     }
     assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
 
+    // 0. Windows CRLF checkouts of canonical shards must pass without churn.
+    writeFileSync(join(dir, 'zh', 'a.json'), '{\r\n  "Alpha": "A",\r\n  "Beta": "B"\r\n}\r\n')
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
+    writeFileSync(join(dir, 'zh', 'a.json'), '{\n  "Alpha": "A",\n  "Beta": "B"\n}\n')
+
     // 1. Unsorted keys are rejected and fixed by --write.
     writeFileSync(join(dir, 'zh', 'a.json'), '{\n  "Beta": "B",\n  "Alpha": "A"\n}\n')
     const unsorted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
