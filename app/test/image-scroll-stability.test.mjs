@@ -72,7 +72,7 @@ const entryCode = `
   export { DeliveredImage, UserImageThumb } from './ui/src/delivered-image.js'
   export { ToolImageThumb } from './ui/src/image-lightbox.js'
   export { MarkdownImage, MarkdownImageSession } from './ui/src/markdown-image.js'
-  export { SessionTranscript, computeVirtualOriginTop } from './ui/src/session-chat.js'
+  export { SessionTranscript, computeVirtualOriginTop, loadAttachmentImage } from './ui/src/session-chat.js'
   export { Transcript } from './ui/src/chat-transcript.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
 `
@@ -128,6 +128,7 @@ const {
   MarkdownImageSession,
   SessionTranscript,
   computeVirtualOriginTop,
+  loadAttachmentImage,
   Transcript,
   applyFrame,
   emptyLog,
@@ -1206,7 +1207,7 @@ test('SessionTranscript runtime virtualization reconciles drift on topChanged=fa
 
     const appCss = readFileSync(join(appDir, 'ui', 'src', 'app.css'), 'utf8')
     assert.match(appCss, /\.md_markdown img\{max-width:100%;height:auto;border-radius:6px\}/)
-    assert.match(appCss, /\.dsb-uimg-btn\{[^}]*max-width:240px/)
+    assert.match(appCss, /\.dsb-uimg-btn\{[^}]*max-width:min\(240px,100%\)/)
     assert.match(appCss, /\.dsb-uimg\{[^}]*max-width:100%/)
   } finally {
     elProto.getBoundingClientRect = origGetBCR
@@ -1775,6 +1776,602 @@ test('WorkspaceImage onError drops its own cache ref immediately so deferred doe
     assert.equal(previewImageCache.has(cacheKey), false, 'deleted from live cache on error')
     assert.equal(previewImageCache.peekRev(cacheKey, badUrl), null, 'effect ref released before delete so deferred bucket is empty')
     m.unmount()
+
+    // Same-rev revalidation keeps imageSizeCache even if cacheKey was evicted into deferred while in flight.
+    const evictKey = 'md-img:s-ws-evict::img/chart2.png'
+    previewImageCache.set(evictKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'v-evict' })
+    imageSizeCache.set(evictKey, 640, 360, 'v-evict')
+    let resolveReval
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveReval = resolve })
+    const mEv = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-evict' } },
+      h(MarkdownImage, { src: 'img/chart2.png', alt: 'chart2' })))
+    await flush()
+    previewImageCache.delete(evictKey)
+    assert.equal(previewImageCache.has(evictKey), false, 'evicted from live entries while revalidation is in flight')
+    assert.equal(previewImageCache.peekRev(evictKey, badUrl), 'v-evict', 'still pinned in deferred')
+    resolveReval({ mime: 'image/png', bytes: dataPng, rev: 'v-evict' })
+    await flush()
+    assert.deepEqual(imageSizeCache.get(evictKey), { width: 640, height: 360 }, 'same-rev revalidation preserves dimensions after eviction to deferred')
+    mEv.unmount()
+
+    // Stale generation A response must NOT preserve dimensions written by newer generation B after B evicts,
+    // and must NOT roll back a newer live generation B in previewImageCache.
+    const dataPngB = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const urlB = `data:image/png;base64,${dataPngB}`
+    const raceKey = 'md-img:s-ws-race::img/race.png'
+    previewImageCache.set(raceKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-A' })
+    let resolveRace
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveRace = resolve })
+    const mRace = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-race' } },
+      h(MarkdownImage, { src: 'img/race.png', alt: 'race' })))
+    await flush()
+    previewImageCache.set(raceKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'rev-B' })
+    imageSizeCache.set(raceKey, 900, 300, 'rev-B')
+    previewImageCache.delete(raceKey)
+    const raceImg = mRace.host.querySelector('img')
+    assert.ok(raceImg, 'stale rev-A image is still mounted before response resolves')
+    Object.defineProperty(raceImg, 'naturalWidth', { value: 111, configurable: true })
+    Object.defineProperty(raceImg, 'naturalHeight', { value: 222, configurable: true })
+    act(() => { raceImg.dispatchEvent({ type: 'load', bubbles: false }) })
+    assert.deepEqual(imageSizeCache.get(raceKey), { width: 900, height: 300 }, 'delayed rev-A img onLoad must not overwrite newer rev-B dimensions after eviction')
+    resolveRace({ mime: 'image/png', bytes: dataPng, rev: 'rev-A' })
+    await flush()
+    assert.equal(previewImageCache.has(raceKey), false, 'stale rev-A must not revive into live cache after rev-B eviction')
+    assert.deepEqual(imageSizeCache.get(raceKey), { width: 900, height: 300 }, 'stale rev-A must not erase or overwrite newer rev-B dimensions after eviction')
+    mRace.unmount()
+
+    // Same-rev distinct data URLs must still bump generation while identical data URLs keep it.
+    const fpKey = 'md-img:s-ws-fp::img/fp.png'
+    previewImageCache.set(fpKey, { url: `data:image/png;base64,${dataPng}`, bytes: dataPng.length, isBlob: false, rev: 'v1' })
+    const g1 = previewImageCache.getGen(fpKey)
+    previewImageCache.set(fpKey, { url: `data:image/png;base64,${dataPng}`, bytes: dataPng.length, isBlob: false, rev: 'v1' })
+    assert.equal(previewImageCache.getGen(fpKey), g1, 'identical data URL + rev keeps generation')
+    previewImageCache.set(fpKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'v1' })
+    assert.notEqual(previewImageCache.getGen(fpKey), g1, 'distinct data URL with same rev bumps generation')
+
+    // Concurrent cold WorkspaceImage mounts sharing a cacheKey both transition to ready (never stuck loading).
+    const coldResolvers = []
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { coldResolvers.push(resolve) })
+    const mCold1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-cold' } },
+      h(MarkdownImage, { src: 'img/shared.png', alt: 'shared-1' })))
+    const mCold2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-cold' } },
+      h(MarkdownImage, { src: 'img/shared.png', alt: 'shared-2' })))
+    await flush()
+    assert.equal(coldResolvers.length, 2, 'two concurrent cold mounts issue two requests')
+    coldResolvers[0]({ mime: 'image/png', bytes: dataPng, rev: 'c1' })
+    await flush()
+    coldResolvers[1]({ mime: 'image/png', bytes: dataPng, rev: 'c1' })
+    await flush()
+    assert.equal(mCold1.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${dataPng}`, 'first cold mount renders ready')
+    assert.equal(mCold2.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${dataPng}`, 'second cold mount reconciles to live cache instead of freezing in loading')
+    assert.equal(mCold2.host.querySelector('.is-loading'), null, 'second cold mount clears loading fallback')
+    mCold1.unmount()
+    mCold2.unmount()
+
+    // Concurrent cold load beaten by a newer rev that already evicted exits loading to retryable error.
+    const coldEvictKey = 'md-img:s-ws-cold-evict::img/evicted.png'
+    let resolveColdEvict
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveColdEvict = resolve })
+    const mColdEv = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-cold-evict' } },
+      h(MarkdownImage, { src: 'img/evicted.png', alt: 'evicted' })))
+    await flush()
+    previewImageCache.set(coldEvictKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'rev-B' })
+    imageSizeCache.set(coldEvictKey, 900, 300, 'rev-B')
+    previewImageCache.delete(coldEvictKey)
+    resolveColdEvict({ mime: 'image/png', bytes: dataPng, rev: 'rev-A' })
+    await flush()
+    assert.equal(previewImageCache.has(coldEvictKey), false, 'stale cold rev-A must not revive after rev-B eviction')
+    assert.deepEqual(imageSizeCache.get(coldEvictKey), { width: 900, height: 300 }, 'stale cold rev-A keeps rev-B dims')
+    assert.equal(mColdEv.host.querySelector('[data-bt-img-pending]'), null, 'stale cold mount clears pending marker')
+    assert.ok(mColdEv.host.querySelector('.dsb-md-img-retry'), 'stale cold mount surfaces Retry instead of hanging in loading')
+    mColdEv.unmount()
+
+    // Concurrent warm revalidation: secondary instance receiving unchanged:true or stale rev-A upgrades to rev-B.
+    const warmKey = 'md-img:s-ws-warm-race::img/warm.png'
+    previewImageCache.set(warmKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-A' })
+    const warmResolvers = []
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { warmResolvers.push(resolve) })
+    const mWarm1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-warm-race' } },
+      h(MarkdownImage, { src: 'img/warm.png', alt: 'warm-1' })))
+    const mWarm2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-warm-race' } },
+      h(MarkdownImage, { src: 'img/warm.png', alt: 'warm-2' })))
+    const mWarm3 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-warm-race' } },
+      h(MarkdownImage, { src: 'img/warm.png', alt: 'warm-3' })))
+    await flush()
+    assert.equal(warmResolvers.length, 3)
+    warmResolvers[0]({ mime: 'image/png', bytes: dataPngB, rev: 'rev-B' })
+    await flush()
+    warmResolvers[1]({ unchanged: true })
+    warmResolvers[2]({ mime: 'image/png', bytes: dataPng, rev: 'rev-A' })
+    await flush()
+    assert.equal(mWarm1.host.querySelector('img')?.getAttribute('src'), urlB, 'winner renders rev-B')
+    assert.equal(mWarm2.host.querySelector('img')?.getAttribute('src'), urlB, 'unchanged revalidation upgrades to live rev-B')
+    assert.equal(mWarm3.host.querySelector('img')?.getAttribute('src'), urlB, 'stale revalidation upgrades to live rev-B')
+    mWarm1.unmount()
+    mWarm2.unmount()
+    mWarm3.unmount()
+
+    // keyGenerations retains live, deferred, and invalidated tombstone entries under REAL pruning
+    // (>2048 evicted unpinned entries), so a late reqGen=0 cold load cannot resurrect a revoked key.
+    const liveKeepKey = 'md-img:s-ws-keep::live.png'
+    const deferredKeepKey = 'md-img:s-ws-keep::deferred.png'
+    const tombKeepKey = 'md-img:s-ws-keep::revoked.png'
+    previewImageCache.set(liveKeepKey, { url: 'blob:http://localhost/live-keep', bytes: 1, isBlob: false, rev: 'lk1' })
+    previewImageCache.set(deferredKeepKey, { url: 'blob:http://localhost/def-keep', bytes: 1, isBlob: false, rev: 'dk1' })
+    const releaseDefKeep = previewImageCache.acquire(deferredKeepKey, 'blob:http://localhost/def-keep')
+    const liveKeepGen = previewImageCache.getGen(liveKeepKey)
+    const defKeepGen = previewImageCache.getGen(deferredKeepKey)
+    previewImageCache.delete(deferredKeepKey)
+    const tombKeepGen = previewImageCache.invalidate(tombKeepKey)
+    for (let i = 0; i < 2060; i += 1) {
+      const k = `md-img:s-ws-flood::${i}.png`
+      previewImageCache.set(k, { url: `blob:http://localhost/flood-${i}`, bytes: 1, isBlob: false, rev: `f${i}` })
+      previewImageCache.delete(k)
+    }
+    assert.equal(previewImageCache.getGen('md-img:s-ws-flood::0.png'), 0, 'oldest unpinned non-tombstone entry was actually pruned')
+    assert.equal(previewImageCache.getGen(liveKeepKey), liveKeepGen, 'live key generation survives real pruning')
+    assert.equal(previewImageCache.getGen(deferredKeepKey), defKeepGen, 'deferred key generation survives real pruning')
+    assert.equal(previewImageCache.getGen(tombKeepKey), tombKeepGen, 'invalidation tombstone survives real pruning')
+    assert.equal(previewImageCache.isInvalidated(tombKeepKey), true, 'tombstone stays invalidated past >2048 evicted entries')
+    releaseDefKeep()
+
+    // Explicit invalidation (403/404) tombstones key generation so a concurrent same-rev positive
+    // response or unchanged:true cannot revive or keep rendering the revoked WorkspaceImage.
+    const revKey = 'md-img:s-ws-revoke-race::img/secret.png'
+    previewImageCache.set(revKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-R' })
+    const revHandlers = []
+    globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { revHandlers.push({ resolve, reject }) })
+    const mRevA = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-revoke-race' } },
+      h(MarkdownImage, { src: 'img/secret.png', alt: 'secret-a' })))
+    const mRevB = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-revoke-race' } },
+      h(MarkdownImage, { src: 'img/secret.png', alt: 'secret-b' })))
+    const mRevC = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-revoke-race' } },
+      h(MarkdownImage, { src: 'img/secret.png', alt: 'secret-c' })))
+    await flush()
+    assert.equal(revHandlers.length, 3)
+    const forbid = Object.assign(new Error('forbidden'), { code: 'bot/forbidden' })
+    revHandlers[1].reject(forbid)
+    await flush()
+    assert.equal(previewImageCache.has(revKey), false, 'bot/forbidden evicts cache entry')
+    assert.equal(previewImageCache.isInvalidated(revKey), true, 'bot/forbidden sets invalidation tombstone')
+    revHandlers[0].resolve({ mime: 'image/png', bytes: dataPng, rev: 'rev-R' })
+    revHandlers[2].resolve({ unchanged: true })
+    await flush()
+    assert.equal(previewImageCache.has(revKey), false, 'in-flight same-rev response must not revive invalidated image')
+    assert.equal(mRevA.host.querySelector('img'), null, 'positive same-rev instance hides invalidated image')
+    assert.equal(mRevB.host.querySelector('img'), null, 'revoked instance hides invalidated image')
+    assert.equal(mRevC.host.querySelector('img'), null, 'unchanged instance hides invalidated image')
+    mRevA.unmount()
+    mRevB.unmount()
+    mRevC.unmount()
+
+    // Warm rev-A receiving bot/forbidden after rev-B landed and LRU-evicted hides rev-A locally
+    // without touching rev-B dimensions.
+    const lateRevKey = 'md-img:s-ws-late-revoke::img/late.png'
+    previewImageCache.set(lateRevKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-A' })
+    let rejectLateRev
+    globalThis.__imgScrollCall = () => new Promise((_, reject) => { rejectLateRev = reject })
+    const mLateRev = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-late-revoke' } },
+      h(MarkdownImage, { src: 'img/late.png', alt: 'late' })))
+    await flush()
+    previewImageCache.set(lateRevKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'rev-B' })
+    imageSizeCache.set(lateRevKey, 900, 300, 'rev-B')
+    previewImageCache.delete(lateRevKey)
+    rejectLateRev(forbid)
+    await flush()
+    assert.equal(mLateRev.host.querySelector('img'), null, 'explicit revocation hides warm rev-A even after rev-B evicted')
+    assert.ok(mLateRev.host.querySelector('.dsb-md-img-retry'), 'explicit revocation surfaces Retry')
+    assert.deepEqual(imageSizeCache.get(lateRevKey), { width: 900, height: 300 }, 'rev-B dims stay intact')
+    mLateRev.unmount()
+
+    // DeliveredImage: concurrent positive v2 chunk stream completing after a newer bot/not-found
+    // must not write v2 back into previewImageCache or keep displaying the revoked image.
+    const prevCreateUrl = URL.createObjectURL
+    let createdDelBlobs = 0
+    URL.createObjectURL = () => {
+      createdDelBlobs += 1
+      return `blob:http://localhost/del-new-${createdDelBlobs}`
+    }
+    try {
+      const delKey = 'delivered:s-del-race:10:0'
+      const delOldUrl = 'blob:http://localhost/del-old-v1'
+      previewImageCache.set(delKey, { url: delOldUrl, bytes: 32, isBlob: true, rev: 'v1' })
+      let delCallCount = 0
+      let resolveDelA
+      let rejectDelB
+      let resolveDelC
+      globalThis.__imgScrollCall = (_endpoint, _payload) => {
+        delCallCount += 1
+        if (delCallCount === 1) return new Promise((resolve) => { resolveDelA = resolve })
+        if (delCallCount === 2) return new Promise((_, reject) => { rejectDelB = reject })
+        return new Promise((resolve) => { resolveDelC = resolve })
+      }
+      const delProps = { card: h('div', null, 'del.png'), actionUrl: 'present://file?sessionId=s-del-race&seq=10&index=0', name: 'del.png', description: '' }
+      const mDelA = mount(h(DeliveredImage, delProps))
+      const mDelB = mount(h(DeliveredImage, delProps))
+      const mDelC = mount(h(DeliveredImage, delProps))
+      await flush()
+      assert.equal(delCallCount, 3, 'three concurrent DeliveredImage revalidations issued')
+      const notFound = Object.assign(new Error('not found'), { code: 'bot/not-found' })
+      rejectDelB(notFound)
+      await flush()
+      assert.equal(previewImageCache.has(delKey), false, 'DeliveredImage bot/not-found evicts cache entry')
+      assert.equal(previewImageCache.isInvalidated(delKey), true, 'DeliveredImage bot/not-found sets tombstone')
+      const delSize = Buffer.from(dataPng, 'base64').byteLength
+      resolveDelA({ name: 'del.png', mime: 'image/png', bytes: dataPng, size: delSize, offset: 0, nextOffset: delSize, done: true, version: 'v2' })
+      resolveDelC({ unchanged: true, name: 'del.png', mime: 'image/png', size: delSize, version: 'v1' })
+      await flush()
+      assert.equal(createdDelBlobs, 0, 'stale DeliveredImage v2 chunk stream must not even allocate a blob URL')
+      assert.equal(previewImageCache.has(delKey), false, 'stale DeliveredImage v2 chunk stream must not resurrect invalidated cache entry')
+      assert.equal(mDelA.host.querySelector('img'), null, 'DeliveredImage positive stream clears invalidated image')
+      assert.equal(mDelB.host.querySelector('img'), null, 'DeliveredImage revoked instance clears image')
+      assert.equal(mDelC.host.querySelector('img'), null, 'DeliveredImage unchanged instance clears invalidated image')
+      mDelA.unmount()
+      mDelB.unmount()
+      mDelC.unmount()
+
+      // DeliveredImage pinnedRef handoff must drop invalidated blob instead of reusing it or
+      // mis-capturing the tombstone generation in passive useEffect.
+      const pinInvKey = 'delivered:s-del-pin-inv:11:0'
+      const pinInvUrl = 'blob:http://localhost/del-pin-inv'
+      previewImageCache.set(pinInvKey, { url: pinInvUrl, bytes: 32, isBlob: true, rev: 'v1' })
+      let pinInvCalls = 0
+      globalThis.__imgScrollCall = () => {
+        pinInvCalls += 1
+        return new Promise(() => {})
+      }
+      function LayoutInvalidateProbe({ onLayout }) {
+        useLayoutEffect(() => { onLayout() }, [onLayout])
+        return null
+      }
+      const mPinInv = mount(h('div', null,
+        h(DeliveredImage, { card: h('div', null, 'pin.png'), actionUrl: 'present://file?sessionId=s-del-pin-inv&seq=11&index=0', name: 'pin.png', description: '' }),
+        h(LayoutInvalidateProbe, { onLayout: () => previewImageCache.invalidate(pinInvKey) }),
+      ))
+      await flush()
+      assert.equal(mPinInv.host.querySelector('img'), null, 'pinnedRef handoff does not keep rendering invalidated blob')
+      assert.equal(pinInvCalls, 0, 'pinnedRef handoff does not revalidate invalidated blob under tombstone gen')
+      mPinInv.unmount()
+
+      // Cold-load 403/404 in WorkspaceImage and DeliveredImage tombstones keyGenerations so an earlier
+      // concurrent cold response cannot resurrect the revoked image.
+      const coldRevWsKey = 'md-img:s-ws-cold-403::img/gone.png'
+      const coldRevWsHandlers = []
+      globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { coldRevWsHandlers.push({ resolve, reject }) })
+      const mColdRev1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-cold-403' } },
+        h(MarkdownImage, { src: 'img/gone.png', alt: 'gone-1' })))
+      const mColdRev2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-cold-403' } },
+        h(MarkdownImage, { src: 'img/gone.png', alt: 'gone-2' })))
+      await flush()
+      coldRevWsHandlers[1].reject(Object.assign(new Error('forbidden'), { code: 'bot/forbidden' }))
+      await flush()
+      assert.equal(previewImageCache.isInvalidated(coldRevWsKey), true, 'WorkspaceImage cold-load 403 tombstones key')
+      coldRevWsHandlers[0].resolve({ mime: 'image/png', bytes: dataPng, rev: 'rev-R' })
+      await flush()
+      assert.equal(previewImageCache.has(coldRevWsKey), false, 'concurrent earlier cold WorkspaceImage response cannot resurrect 403 image')
+      assert.equal(mColdRev1.host.querySelector('img'), null)
+      mColdRev1.unmount()
+      mColdRev2.unmount()
+
+      const coldRevDelKey = 'delivered:s-del-cold-404:12:0'
+      const coldRevDelHandlers = []
+      globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { coldRevDelHandlers.push({ resolve, reject }) })
+      const coldDelProps = { card: h('div', null, 'gone.png'), actionUrl: 'present://file?sessionId=s-del-cold-404&seq=12&index=0', name: 'gone.png', description: '' }
+      const mColdDel1 = mount(h(DeliveredImage, coldDelProps))
+      const mColdDel2 = mount(h(DeliveredImage, coldDelProps))
+      await flush()
+      coldRevDelHandlers[1].reject(Object.assign(new Error('not found'), { code: 'bot/not-found' }))
+      await flush()
+      assert.equal(previewImageCache.isInvalidated(coldRevDelKey), true, 'DeliveredImage cold-load 404 tombstones key')
+      const coldDelSize = Buffer.from(dataPng, 'base64').byteLength
+      coldRevDelHandlers[0].resolve({ name: 'gone.png', mime: 'image/png', bytes: dataPng, size: coldDelSize, offset: 0, nextOffset: coldDelSize, done: true, version: 'v1' })
+      await flush()
+      assert.equal(previewImageCache.has(coldRevDelKey), false, 'concurrent earlier cold DeliveredImage response cannot resurrect 404 image')
+      assert.equal(createdDelBlobs, 0, 'concurrent earlier cold DeliveredImage response allocates no blob after 404 tombstone')
+      mColdDel1.unmount()
+      mColdDel2.unmount()
+
+      // Stale WorkspaceImage onError after newer rev-B LRU-evicted must not delete rev-B dimensions.
+      const errDimKey = 'md-img:s-ws-err-dim::img/dim.png'
+      previewImageCache.set(errDimKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-A' })
+      globalThis.__imgScrollCall = () => new Promise(() => {})
+      const mErrDim = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-err-dim' } },
+        h(MarkdownImage, { src: 'img/dim.png', alt: 'dim' })))
+      await flush()
+      previewImageCache.set(errDimKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'rev-B' })
+      imageSizeCache.set(errDimKey, 900, 300, 'rev-B')
+      previewImageCache.delete(errDimKey)
+      const errDimImg = mErrDim.host.querySelector('img')
+      assert.ok(errDimImg)
+      act(() => { errDimImg.dispatchEvent({ type: 'error', bubbles: false }) })
+      assert.deepEqual(imageSizeCache.get(errDimKey), { width: 900, height: 300 }, 'stale rev-A onError preserves evicted rev-B dimensions')
+      mErrDim.unmount()
+
+      // Idle mounted WorkspaceImage, DeliveredImage, and UserImageThumb consumers hide immediately on invalidate().
+      const idleWsKey = 'md-img:s-ws-idle-inv::img/idle.png'
+      previewImageCache.set(idleWsKey, { url: `data:image/png;base64,${dataPng}`, bytes: dataPng.length, isBlob: false, rev: 'i1' })
+      globalThis.__imgScrollCall = async () => ({ unchanged: true, rev: 'i1' })
+      const mIdleWs = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-idle-inv' } },
+        h(MarkdownImage, { src: 'img/idle.png', alt: 'idle' })))
+      await flush()
+      assert.ok(mIdleWs.host.querySelector('img'), 'idle WorkspaceImage renders initially')
+      act(() => { previewImageCache.invalidate(idleWsKey) })
+      assert.equal(mIdleWs.host.querySelector('img'), null, 'idle WorkspaceImage hides immediately on invalidate')
+      mIdleWs.unmount()
+
+      const idleDelKey = 'delivered:s-del-idle-inv:20:0'
+      previewImageCache.set(idleDelKey, { url: 'blob:http://localhost/idle-del', bytes: 10, isBlob: true, rev: 'd1' })
+      globalThis.__imgScrollCall = async () => ({ unchanged: true, name: 'idle.png', mime: 'image/png', size: 10, version: 'd1' })
+      const mIdleDel = mount(h(DeliveredImage, { card: h('div', null, 'idle.png'), actionUrl: 'present://file?sessionId=s-del-idle-inv&seq=20&index=0', name: 'idle.png', description: '' }))
+      await flush()
+      assert.ok(mIdleDel.host.querySelector('img'), 'idle DeliveredImage renders initially')
+      act(() => { previewImageCache.invalidate(idleDelKey) })
+      assert.equal(mIdleDel.host.querySelector('img'), null, 'idle DeliveredImage hides immediately on invalidate')
+      mIdleDel.unmount()
+
+      const idleUserKey = 's-u-idle-inv::::a2:p'
+      previewImageCache.set(idleUserKey, { url: 'blob:http://localhost/idle-user', bytes: 10, isBlob: true, rev: 'u1' })
+      const mIdleUser = mount(h(UserImageThumb, {
+        sessionId: 's-u-idle-inv',
+        attachment: { attachmentId: 'a2', name: 'idle.png' },
+        loadImage: async () => null,
+      }))
+      await flush()
+      assert.ok(mIdleUser.host.querySelector('img'), 'idle UserImageThumb renders initially')
+      act(() => { previewImageCache.invalidate(idleUserKey) })
+      assert.equal(mIdleUser.host.querySelector('img'), null, 'idle UserImageThumb hides immediately on invalidate')
+      mIdleUser.unmount()
+
+      // Cold-load positive-first / 403-or-404-second fails closed and hides the sibling instance;
+      // a stale pre-tombstone 403 does not wipe a newer Retry generation.
+      const pfWsKey = 'md-img:s-ws-pos-first::img/pf.png'
+      const pfWsHandlers = []
+      globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { pfWsHandlers.push({ resolve, reject }) })
+      const mPfWs1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-pos-first' } },
+        h(MarkdownImage, { src: 'img/pf.png', alt: 'pf-1' })))
+      const mPfWs2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-pos-first' } },
+        h(MarkdownImage, { src: 'img/pf.png', alt: 'pf-2' })))
+      const mPfWsStale = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-pos-first' } },
+        h(MarkdownImage, { src: 'img/pf.png', alt: 'pf-stale' })))
+      await flush()
+      pfWsHandlers[0].resolve({ mime: 'image/png', bytes: dataPng, rev: 'r1' })
+      await flush()
+      assert.ok(mPfWs1.host.querySelector('img'), 'positive cold response renders first')
+      pfWsHandlers[1].reject(Object.assign(new Error('forbidden'), { code: 'bot/forbidden' }))
+      await flush()
+      assert.equal(previewImageCache.has(pfWsKey), false, 'later cold 403 invalidates positive-first WorkspaceImage')
+      assert.equal(mPfWs1.host.querySelector('img'), null, 'positive-first WorkspaceImage hides immediately on later cold 403')
+      // Simulate user clicking Retry after tombstone and restoring access.
+      const retryBtn = mPfWs2.host.querySelector('.dsb-md-img-retry')
+      assert.ok(retryBtn, 'revoked cold WorkspaceImage offers Retry')
+      act(() => { retryBtn.dispatchEvent({ type: 'click', bubbles: true }) })
+      await flush()
+      pfWsHandlers[3].resolve({ mime: 'image/png', bytes: dataPng, rev: 'r2' })
+      await flush()
+      assert.equal(previewImageCache.peekRev(pfWsKey), 'r2', 'Retry after tombstone loads fresh r2')
+      pfWsHandlers[2].reject(Object.assign(new Error('forbidden'), { code: 'bot/forbidden' }))
+      await flush()
+      assert.equal(previewImageCache.peekRev(pfWsKey), 'r2', 'pre-tombstone stale 403 does not wipe newer Retry r2')
+      assert.equal(mPfWsStale.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${dataPng}`, 'stale 403 sibling syncs to live r2 instead of showing error')
+      mPfWs1.unmount()
+      mPfWs2.unmount()
+      mPfWsStale.unmount()
+
+      // Concurrent cold success + transient transport failure: failing sibling syncs to live cache.
+      const netWsHandlers = []
+      globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { netWsHandlers.push({ resolve, reject }) })
+      const mNetWs1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-net-race' } },
+        h(MarkdownImage, { src: 'img/net.png', alt: 'net-1' })))
+      const mNetWs2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-net-race' } },
+        h(MarkdownImage, { src: 'img/net.png', alt: 'net-2' })))
+      await flush()
+      netWsHandlers[0].resolve({ mime: 'image/png', bytes: dataPng, rev: 'n1' })
+      await flush()
+      netWsHandlers[1].reject(Object.assign(new Error('offline'), { transport: true }))
+      await flush()
+      assert.equal(mNetWs1.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${dataPng}`)
+      assert.equal(mNetWs2.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${dataPng}`, 'transport-failed sibling syncs to live cache')
+      mNetWs1.unmount()
+      mNetWs2.unmount()
+
+      // UserImageThumb invalidation during in-flight cold load cancels binding on late resolution.
+      const inflightUserKey = 's-u-inv-inflight::::a3:p'
+      let resolveInflightUser
+      const mInfUser = mount(h(UserImageThumb, {
+        sessionId: 's-u-inv-inflight',
+        attachment: { attachmentId: 'a3', name: 'inf.png' },
+        loadImage: () => new Promise((resolve) => { resolveInflightUser = resolve }),
+      }))
+      await flush()
+      act(() => { previewImageCache.invalidate(inflightUserKey) })
+      resolveInflightUser('blob:http://localhost/inf-user')
+      await flush()
+      assert.equal(mInfUser.host.querySelector('img'), null, 'in-flight UserImageThumb does not bind after invalidation')
+      mInfUser.unmount()
+
+      // Warm revalidation 403/404 is path-scoped: fails closed and tombstones even after a newer
+      // live sibling revision/version landed (unless already superseded by a tombstone).
+      const wRevKey = 'md-img:s-ws-warm-403::img/ws.png'
+      previewImageCache.set(wRevKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-A' })
+      let rejectWRevA
+      globalThis.__imgScrollCall = () => new Promise((_, reject) => { rejectWRevA = reject })
+      const mWRevA = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-warm-403' } },
+        h(MarkdownImage, { src: 'img/ws.png', alt: 'ws-a' })))
+      await flush()
+      previewImageCache.set(wRevKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'rev-B' })
+      imageSizeCache.set(wRevKey, 900, 300, 'rev-B')
+      globalThis.__imgScrollCall = async () => ({ unchanged: true, rev: 'rev-B' })
+      const mWRevB = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-warm-403' } },
+        h(MarkdownImage, { src: 'img/ws.png', alt: 'ws-b' })))
+      await flush()
+      assert.ok(mWRevB.host.querySelector('img'), 'live rev-B renders before warm 403 arrives')
+      rejectWRevA(forbid)
+      await flush()
+      assert.equal(previewImageCache.isInvalidated(wRevKey), true, 'warm 403 tombstones even after live rev-B')
+      assert.equal(previewImageCache.has(wRevKey), false, 'warm 403 evicts live rev-B')
+      assert.equal(mWRevA.host.querySelector('img'), null, 'rev-A hides on warm 403')
+      assert.equal(mWRevB.host.querySelector('img'), null, 'live rev-B hides immediately via invalidation broadcast')
+      assert.deepEqual(imageSizeCache.get(wRevKey), { width: 900, height: 300 }, 'harmless rev-B dims stay intact')
+      mWRevA.unmount()
+      mWRevB.unmount()
+
+      const dRevKey = 'delivered:s-del-warm-404:24:0'
+      previewImageCache.set(dRevKey, { url: 'blob:http://localhost/dw-v1', bytes: 10, isBlob: true, rev: 'v1' })
+      let rejectDRev1
+      globalThis.__imgScrollCall = () => new Promise((_, reject) => { rejectDRev1 = reject })
+      const dRevProps = { card: h('div', null, 'dw.png'), actionUrl: 'present://file?sessionId=s-del-warm-404&seq=24&index=0', name: 'dw.png', description: '' }
+      const mDRev1 = mount(h(DeliveredImage, dRevProps))
+      await flush()
+      previewImageCache.set(dRevKey, { url: 'blob:http://localhost/dw-v2', bytes: 10, isBlob: true, rev: 'v2' })
+      globalThis.__imgScrollCall = async () => ({ unchanged: true, name: 'dw.png', mime: 'image/png', size: 10, version: 'v2' })
+      const mDRev2 = mount(h(DeliveredImage, dRevProps))
+      await flush()
+      assert.ok(mDRev2.host.querySelector('img'), 'live v2 renders before warm 404 arrives')
+      rejectDRev1(notFound)
+      await flush()
+      assert.equal(previewImageCache.isInvalidated(dRevKey), true, 'DeliveredImage warm 404 tombstones even after live v2')
+      assert.equal(previewImageCache.has(dRevKey), false, 'DeliveredImage warm 404 evicts live v2')
+      assert.equal(mDRev1.host.querySelector('img'), null, 'v1 hides on warm 404')
+      assert.equal(mDRev2.host.querySelector('img'), null, 'live v2 hides immediately via invalidation broadcast')
+      mDRev1.unmount()
+      mDRev2.unmount()
+
+      // loadAttachmentImage must not repopulate previewImageCache if invalidated while in flight,
+      // and a new non-fresh caller after invalidation starts a fresh request instead of awaiting the doomed promise.
+      const attKey = 's-att-inv::::att9:p'
+      const attResolvers = []
+      globalThis.__imgScrollCall = () => new Promise((resolve) => { attResolvers.push(resolve) })
+      const attPromise1 = loadAttachmentImage('s-att-inv', 'att9', { preview: true })
+      previewImageCache.invalidate(attKey)
+      const attPromise2 = loadAttachmentImage('s-att-inv', 'att9', { preview: true })
+      assert.equal(attResolvers.length, 2, 'non-fresh caller after invalidation bypasses doomed in-flight promise')
+      attResolvers[0]({ mime: 'image/png', data: dataPng })
+      const attUrl1 = await attPromise1
+      assert.equal(attUrl1, null, 'doomed in-flight loadAttachmentImage returns null after invalidation')
+      assert.equal(previewImageCache.has(attKey), false, 'doomed in-flight loadAttachmentImage does not repopulate cache')
+      assert.equal(previewImageCache.isInvalidated(attKey), true, 'doomed in-flight loadAttachmentImage preserves tombstone')
+      attResolvers[1]({ mime: 'image/png', data: dataPng })
+      const attUrl2 = await attPromise2
+      assert.equal(attUrl2, `data:image/png;base64,${dataPng}`, 'post-invalidation caller succeeds cleanly')
+      assert.equal(previewImageCache.has(attKey), true, 'post-invalidation caller populates cache')
+
+      // Post-tombstone reload -> evict -> >2048 real pruning keeps invalidation watermark so a late
+      // reqGen=0 cold response still cannot resurrect the revoked key.
+      const wmKey = 'md-img:s-ws-wm::img/wm.png'
+      let resolveWmCold
+      globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveWmCold = resolve })
+      const mWmCold = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-wm' } },
+        h(MarkdownImage, { src: 'img/wm.png', alt: 'wm' })))
+      await flush()
+      const wmGen = previewImageCache.invalidate(wmKey)
+      previewImageCache.set(wmKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'wm-r2' })
+      previewImageCache.delete(wmKey)
+      for (let i = 0; i < 2060; i += 1) {
+        const k = `md-img:s-ws-wm-flood::${i}.png`
+        previewImageCache.set(k, { url: `blob:http://localhost/wm-flood-${i}`, bytes: 1, isBlob: false, rev: `w${i}` })
+        previewImageCache.delete(k)
+      }
+      assert.equal(previewImageCache.getInvalidatedGen(wmKey), wmGen, 'watermark survives real pruning after post-tombstone reload + eviction')
+      assert.ok(previewImageCache.getGen(wmKey) >= wmGen, 'getGen never regresses to 0 after watermarked key is pruned')
+      resolveWmCold({ mime: 'image/png', bytes: dataPng, rev: 'wm-old' })
+      await flush()
+      assert.equal(previewImageCache.has(wmKey), false, 'late reqGen=0 cold response cannot resurrect watermarked key after pruning')
+      assert.equal(mWmCold.host.querySelector('img'), null, 'late reqGen=0 cold response does not render')
+      mWmCold.unmount()
+
+      const pfDelKey = 'delivered:s-del-pos-first:21:0'
+      const pfDelHandlers = []
+      globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { pfDelHandlers.push({ resolve, reject }) })
+      const pfDelProps = { card: h('div', null, 'pf.png'), actionUrl: 'present://file?sessionId=s-del-pos-first&seq=21&index=0', name: 'pf.png', description: '' }
+      const mPfDel1 = mount(h(DeliveredImage, pfDelProps))
+      const mPfDel2 = mount(h(DeliveredImage, pfDelProps))
+      await flush()
+      const pfSize = Buffer.from(dataPng, 'base64').byteLength
+      pfDelHandlers[0].resolve({ name: 'pf.png', mime: 'image/png', bytes: dataPng, size: pfSize, offset: 0, nextOffset: pfSize, done: true, version: 'v1' })
+      await flush()
+      assert.ok(mPfDel1.host.querySelector('img'), 'positive DeliveredImage cold load renders first')
+      pfDelHandlers[1].reject(Object.assign(new Error('not found'), { code: 'bot/not-found' }))
+      await flush()
+      assert.equal(previewImageCache.has(pfDelKey), false, 'later cold 404 invalidates positive-first DeliveredImage')
+      assert.equal(mPfDel1.host.querySelector('img'), null, 'positive-first DeliveredImage hides immediately on later cold 404')
+      mPfDel1.unmount()
+      mPfDel2.unmount()
+
+      // peekGen preserves each deferred entry's own generation when a newer replacement lands,
+      // and DeliveredImage clears stale v1 dims on cold v2 reload while rejecting stale v1 onLoad.
+      const pgKey = 'delivered:s-del-pg:22:0'
+      const pgUrl1 = 'blob:http://localhost/pg-v1'
+      const pgUrl2 = 'blob:http://localhost/pg-v2'
+      previewImageCache.set(pgKey, { url: pgUrl1, bytes: 10, isBlob: true, rev: 'v1' })
+      const pgGen1 = previewImageCache.peekGen(pgKey, pgUrl1)
+      const relPg1 = previewImageCache.acquire(pgKey, pgUrl1)
+      previewImageCache.set(pgKey, { url: pgUrl2, bytes: 10, isBlob: true, rev: 'v2' })
+      assert.equal(previewImageCache.peekGen(pgKey, pgUrl1), pgGen1, 'deferred v1 retains its original creation gen')
+      assert.notEqual(previewImageCache.peekGen(pgKey, pgUrl2), pgGen1, 'live v2 has a newer gen')
+      relPg1()
+
+      const coldDimKey = 'delivered:s-del-cold-dim:23:0'
+      previewImageCache.set(coldDimKey, { url: 'blob:http://localhost/cd-v1', bytes: 10, isBlob: true, rev: 'v1' })
+      globalThis.__imgScrollCall = () => new Promise(() => {})
+      const mCd1 = mount(h(DeliveredImage, { card: h('div', null, 'cd.png'), actionUrl: 'present://file?sessionId=s-del-cold-dim&seq=23&index=0', name: 'cd.png', description: '' }))
+      await flush()
+      previewImageCache.set(coldDimKey, { url: 'blob:http://localhost/cd-v2', bytes: 10, isBlob: true, rev: 'v2' })
+      imageSizeCache.set(coldDimKey, 900, 300, 'v2')
+      previewImageCache.delete(coldDimKey)
+      const cdImg = mCd1.host.querySelector('img')
+      assert.ok(cdImg)
+      Object.defineProperty(cdImg, 'naturalWidth', { value: 111, configurable: true })
+      Object.defineProperty(cdImg, 'naturalHeight', { value: 222, configurable: true })
+      act(() => { cdImg.dispatchEvent({ type: 'load', bubbles: false }) })
+      assert.deepEqual(imageSizeCache.get(coldDimKey), { width: 900, height: 300 }, 'stale DeliveredImage v1 onLoad does not overwrite evicted v2 dims')
+      mCd1.unmount()
+
+      const coldReloadSize = Buffer.from(dataPng, 'base64').byteLength
+      globalThis.__imgScrollCall = async () => ({ name: 'cd.png', mime: 'image/png', bytes: dataPng, size: coldReloadSize, offset: 0, nextOffset: coldReloadSize, done: true, version: 'v3' })
+      const mCd2 = mount(h(DeliveredImage, { card: h('div', null, 'cd.png'), actionUrl: 'present://file?sessionId=s-del-cold-dim&seq=23&index=0', name: 'cd.png', description: '' }))
+      await flush()
+      assert.equal(imageSizeCache.peek(coldDimKey), null, 'cold v3 reload clears stale evicted v2 dims')
+      assert.equal(mCd2.host.querySelector('img')?.getAttribute('width'), null, 'cold v3 image does not render stale v2 width')
+      mCd2.unmount()
+    } finally {
+      URL.createObjectURL = prevCreateUrl
+    }
+
+    // Live generation B stays intact when stale rev-A revalidation completes out of order.
+    const liveRaceKey = 'md-img:s-ws-race-live::img/race2.png'
+    previewImageCache.set(liveRaceKey, { url: badUrl, bytes: badUrl.length, isBlob: false, rev: 'rev-A' })
+    let resolveLiveRace
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveLiveRace = resolve })
+    const mLiveRace = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-ws-race-live' } },
+      h(MarkdownImage, { src: 'img/race2.png', alt: 'race2' })))
+    await flush()
+    previewImageCache.set(liveRaceKey, { url: urlB, bytes: urlB.length, isBlob: false, rev: 'rev-B' })
+    imageSizeCache.set(liveRaceKey, 900, 300, 'rev-B')
+    resolveLiveRace({ mime: 'image/png', bytes: dataPng, rev: 'rev-A' })
+    await flush()
+    assert.equal(previewImageCache.peek(liveRaceKey), urlB, 'stale rev-A must not overwrite live rev-B url')
+    assert.equal(previewImageCache.peekRev(liveRaceKey), 'rev-B', 'stale rev-A must not overwrite live rev-B rev')
+    assert.deepEqual(imageSizeCache.get(liveRaceKey), { width: 900, height: 300 }, 'live rev-B dimensions stay intact')
+    mLiveRace.unmount()
+
+    // UserImageThumb onError releases its cache ref before deleting so blob previews revoke immediately.
+    const revoked = []
+    URL.revokeObjectURL = url => revoked.push(url)
+    const uKey = 's-u-err::::a1:p'
+    const blobUrl = 'blob:http://localhost/u-err-1'
+    previewImageCache.set(uKey, { url: blobUrl, bytes: 100, isBlob: true, rev: 'u1' })
+    const mU = mount(h(UserImageThumb, {
+      sessionId: 's-u-err',
+      attachment: { attachmentId: 'a1', name: 'u.png' },
+      loadImage: async () => null,
+    }))
+    await flush()
+    const uImg = mU.host.querySelector('img')
+    assert.ok(uImg, 'UserImageThumb renders cached blob preview')
+    uImg.dispatchEvent({ type: 'error', bubbles: false })
+    assert.equal(previewImageCache.has(uKey), false, 'UserImageThumb deletes broken entry on error')
+    assert.ok(revoked.includes(blobUrl), 'UserImageThumb releases cache ref immediately so blob URL revokes before unmount')
+    mU.unmount()
   } finally {
     URL.revokeObjectURL = prevRevoke
     globalThis.__imgScrollCall = prevCall
