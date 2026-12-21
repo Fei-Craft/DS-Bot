@@ -276,6 +276,7 @@ export function createCloudAuthClient(deps: {
   let sessionGen = 0
   // Secure storage deletion is best effort. Only a committed sign-in reopens the session.
   let sessionCleared = false
+  let sessionClearedAt = 0
   // Bumped whenever an auth flow starts, cancels, or session clears so an in-flight
   // code exchange from a cancelled attempt never persists after the user moved on.
   let authGen = 0
@@ -490,14 +491,25 @@ export function createCloudAuthClient(deps: {
   }
 
   const loadCloudSession = async (): Promise<StoredCloudSession | null> => {
-    if (sessionCleared) return null
     const session = await withSessionLock(readStoredSession)
-    return sessionCleared ? null : session
+    if (!session) return null
+    if (!sessionCleared) return session
+    // A sign-out can race a sign-in in another tab. Do not let the in-memory
+    // cleared flag permanently hide a newer persisted session, but still hide
+    // the stale record that existed when this client cleared the session.
+    if (session.updatedAt <= sessionClearedAt) return null
+    sessionCleared = false
+    sessionClearedAt = 0
+    sessionGen += 1
+    cachedAccess = null
+    recentSuccess = null
+    return session
   }
 
   const invalidateSession = () => {
     sessionGen += 1
     sessionCleared = true
+    sessionClearedAt = now()
     cachedAccess = null
     recentSuccess = null
   }
@@ -770,6 +782,7 @@ export function createCloudAuthClient(deps: {
           }
           sessionGen += 1
           sessionCleared = false
+          sessionClearedAt = 0
           cachedAccess = {
             issuer: pending.issuer,
             token: json.access_token!,
@@ -828,8 +841,10 @@ export function createCloudAuthClient(deps: {
     if (!options.forceRefresh && cachedAccess && cachedAccess.issuer === session.issuer && now() + TOKEN_REFRESH_MARGIN_MS < cachedAccess.expiresAt) {
       return cachedAccess.token
     }
-    // The session read may have waited for an in-flight rotation's final write.
-    if (joining?.gen === gen) return joining.promise
+    // Only join the captured refresh if it is still in flight. A failed refresh
+    // may have settled to undefined while we waited for the session read; joining
+    // that stale promise would suppress the retry that can recover the session.
+    if (joining && refreshInFlight === joining && joining.gen === gen) return joining.promise
     if (refreshInFlight?.gen === gen) return refreshInFlight.promise
 
     const promise: Promise<string | undefined> = (async () => {
