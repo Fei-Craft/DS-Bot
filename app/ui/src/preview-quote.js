@@ -20,9 +20,11 @@ export function previewQuoteSource(file) {
 }
 
 export function previewQuoteFile(excerpt) {
-  const { text, source, location: rawLocation } = excerpt ?? {}
-  if (typeof text !== 'string' || !text.trim() || typeof source !== 'string' || !source.trim()) return null
-  const location = typeof rawLocation === 'string' ? rawLocation.trim() : ''
+  const { text, source: rawSource, location: rawLocation } = excerpt ?? {}
+  const metadata = value => typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : ''
+  const source = metadata(rawSource)
+  if (typeof text !== 'string' || !text.trim() || !source) return null
+  const location = metadata(rawLocation)
   const content = `Source: ${source}${location ? ` (${location})` : ''}\n\n${text.trim()}`
   return {
     file: new File([content], quoteFilename(source, location), { type: 'text/plain' }),

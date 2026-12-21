@@ -6,9 +6,11 @@ import { build } from 'esbuild'
 
 const stubs = {
   'pdf-selection-view.js': `
-    export default function PdfSelectionView() {
+    export default function PdfSelectionView({ url, setSelection }) {
       if (globalThis.__failPdfSelection) throw new Error('PDF selection failed')
-      return { type: 'selectable-pdf', props: {} }
+      return { type: 'selectable-pdf', props: {
+        select: text => setSelection({ url, text, first: 1, last: 1 }),
+      } }
     }
   `,
   'cells.js': 'export const workPhrase = () => ""\n',
@@ -91,6 +93,7 @@ const entryCode = `
   export { createSlotRegistry, RIGHT_PANE_TAB_SLOT } from './ui/src/slots.js'
   export { createTeam } from './ui/src/team.js'
   export { FolderMenu } from '../ds-bot/src/client/folder-menu.js'
+  export { PresentedFiles } from '../ds-bot/src/client/user-message.js'
   export { stepMenuFocus } from '../ds-bot/src/client/motion.js'
 `
 
@@ -283,6 +286,7 @@ const {
   RIGHT_PANE_TAB_SLOT,
   createTeam,
   FolderMenu,
+  PresentedFiles,
   stepMenuFocus,
 } = mod.exports
 
@@ -4488,6 +4492,69 @@ test('preview quotes follow Bot and group foreground rollover without retargetin
     assert.deepEqual(targets, ['bot-new', 'group-new', 'task-old', 'agent'])
   } finally {
     off()
+  }
+})
+
+test('a group deliverable reads from the member session and quotes into the group composer', async () => {
+  storageMap.clear()
+  const reads = []
+  const memberSessionId = 'member-session'
+  const groupId = 'group'
+  const groupSessionId = 'group-part'
+  const path = 'reports/summary.pdf'
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'state') return {
+      revision: 1,
+      modelsKey: 'm1',
+      bots: [{ id: 'member', name: 'Member' }],
+      rooms: [{ id: groupId, name: 'Group', sessionId: groupSessionId, members: ['member'],
+        memberSessions: { member: memberSessionId }, parts: [memberSessionId] }],
+      agents: [],
+    }
+    if (endpoint === 'workspace-read') {
+      reads.push(body)
+      return { kind: 'pdf', path, name: 'summary.pdf', base64: 'Zg==' }
+    }
+    return {}
+  }
+  const team = createTeam()
+  await team.actions.refreshLocale()
+  team.actions.openSession(groupId)
+  const deliverable = mount(PresentedFiles, {
+    files: [{ path, sessionId: memberSessionId, seq: 1, index: 0 }],
+    actions: team.actions,
+  })
+  let body
+  let acceptQuote
+  const received = new Promise(resolve => { acceptQuote = resolve })
+  const off = team.chat.on((event, data) => {
+    if (event === 'attach-preview-quote' && [groupId, groupSessionId].includes(data.sessionId)) {
+      data.accept()
+      acceptQuote(data.quote)
+    }
+  })
+  try {
+    all(deliverable.render(), n => n.props?.['aria-label'] === 'Open summary.pdf')[0].props.onClick()
+    await tick()
+    body = mount(WorkspacePaneBody, { team, sessionId: team.snapshots.shown(), panel: team.snapshots.ui().rightPanel })
+    body.render()
+    await tick()
+    assert.deepEqual(reads.map(read => [read.sessionId, read.path]), [[memberSessionId, path]])
+    body.render()
+    all(body.render(), n => n.type === 'button' && textOf(n) === 'Select text')[0].props.onClick()
+    body.render()
+    await tick()
+    all(body.render(), n => n.type === 'selectable-pdf')[0].props.select('Selected text')
+    const quote = all(body.render(), n => n.props?.['aria-label'] === 'Quote')[0]
+    assert.equal(quote.props.disabled, false)
+    quote.props.onClick()
+    const result = await Promise.race([received, tick()])
+    assert.equal(result?.text, 'Source: reports/summary.pdf (Page 1)\n\nSelected text')
+  } finally {
+    off()
+    body?.unmount()
+    deliverable.unmount()
+    storageMap.clear()
   }
 })
 

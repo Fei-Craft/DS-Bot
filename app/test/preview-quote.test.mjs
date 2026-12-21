@@ -20,6 +20,17 @@ test('empty selections are not attached', () => {
   assert.equal(previewQuoteFile({ text: ' \n', source: 'report.pdf' }), null)
 })
 
+test('source and location stay on one metadata line without changing selected line breaks', async () => {
+  const { file, text } = previewQuoteFile({
+    source: 'reports/Q4\r\nsummary.pdf',
+    location: 'Page 2\rAppendix\nA',
+    text: 'first line\nsecond line',
+  })
+  assert.equal(text, 'Source: reports/Q4 summary.pdf (Page 2 Appendix A)\n\nfirst line\nsecond line')
+  assert.equal(await file.text(), text)
+  assert.equal(previewQuoteFile({ text: 'excerpt', source: '\r\n' }), null)
+})
+
 test('web quote names use the hostname and keep location out of the filename path', () => {
   const { file } = previewQuoteFile({ text: 'excerpt', source: 'https://example.test/docs', location: 'One/Two' })
   assert.equal(file.name, 'example.test - One-Two.txt')
