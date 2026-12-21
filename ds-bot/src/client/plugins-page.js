@@ -5,7 +5,7 @@
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderMenu } from './folder-menu.js'
-import { DeepViewActions, StatusAlert } from './ui/index.js'
+import { StatusAlert } from './ui/controls.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -583,10 +583,10 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
     field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
-    onInstall && preview.components.length > 0 && h(DeepViewActions, {
-      key: 'install', start: t('Installation grants no permissions and runs no code.'),
-      actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : t('Confirm installation') }],
-    }),
+    onInstall && preview.components.length > 0 && h(Section, { key: 'install' },
+      h(Row, { label: t('Installation grants no permissions and runs no code.') },
+        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy, onClick: onInstall },
+          busy ? t('Installing…') : t('Confirm installation')))),
   ])
 }
 

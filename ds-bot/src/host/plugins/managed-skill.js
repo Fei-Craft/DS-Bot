@@ -48,12 +48,12 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   const lifetime = new AbortController()
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
   let hasScripts = false
-  let unregister, removeProvider
+  let removeProvider
   function dispose() {
     if (lifetime.signal.aborted) return
     lifetime.abort()
     signal?.removeEventListener('abort', dispose)
-    try { removeProvider?.() } finally { unregister?.() }
+    removeProvider?.()
   }
   function authorize() {
     active.throwIfAborted()
@@ -78,14 +78,13 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   hasScripts = (await readdir(root)).some(entry => entry.toLowerCase() === 'scripts')
   // A scoped winner hides every global candidate, regardless of rank. Check the
   // workspace alone before returning bytes, including through captured handles.
-  const conflict = new Error('Workspace Skill already exists')
   async function checkWorkspace() {
     const catalog = await skills.snapshot({ cwd, signal: active })
     authorize()
     if (!catalog.complete) unavailable()
     if (catalog.skills.some(skill => skill.name === name)) {
       dispose()
-      throw conflict
+      throw new Error('Workspace Skill already exists')
     }
   }
   async function load(path) {
@@ -115,26 +114,31 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     return bytes
   }
   const view = { scope, cwd, signal: active }
-  const catalog = await skills.snapshot(view)
-  if (!catalog.complete || catalog.skills.some(skill => skill.name === name)) unavailable()
+  if ((await skills.list(view)).some(skill => skill.name === name)) unavailable()
   authorize()
   try {
-    // DSH copies runtime definitions. Keep only a reference there and load the
-    // body through a higher-priority scoped provider, even for direct get().
-    unregister = skills.register({ ...summary, content: '' })
-    const registered = (await skills.list(view)).find(skill => skill.name === name)
-    if (registered?.provider !== provider) unavailable()
-    authorize()
     removeProvider = skills.registerProvider(() => ({
       name: provider,
-      list: async () => [{ ...summary, rank: 249, locator: provider }],
+      async list(options) {
+        if (options.scope !== scope) return []
+        // DSH caches complete observations. Session facts and store grants
+        // can change without notifying the registry.
+        const observation = { candidates: [], complete: false }
+        try {
+          authorize()
+          await checkWorkspace()
+          if ((await resolve()).directory === directory) {
+            observation.candidates.push({ ...summary, rank: 250, locator: provider })
+          }
+        } catch {}
+        return observation
+      },
       async get(_candidate, options) {
         if (options.scope !== scope) return undefined
         try {
           return await read()
-        } catch (error) {
-          if (error === conflict) return skills.get(name, { cwd, signal: options.signal })
-          return undefined
+        } catch {
+          return skills.get(name, { cwd: options.cwd, signal: options.signal })
         }
       },
     }))

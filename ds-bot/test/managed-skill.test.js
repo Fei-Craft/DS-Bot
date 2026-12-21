@@ -49,17 +49,22 @@ async function setup(t, scripts = false) {
   t.after(() => host.fiber.dispose())
   const mount = overrides => mountManagedSkill({ store, ctx: agent.ctx, cwd: home, request, facts: () => facts, ...overrides })
   const lookup = key => host.skills.get(shortName, { scope: key, cwd: home })
-  return { mount, lookup, scope, other, child, session, facts, request, store, installed, host, shortName, dir: join(root, record.snapshot, 'skills', 'notes'), home }
+  const catalog = async key => (await host.skills.snapshot({ scope: key, cwd: home })).skills
+  return { mount, lookup, catalog, scope, other, child, session, facts, request, store, installed, host, shortName, dir: join(root, record.snapshot, 'skills', 'notes'), home }
 }
 
 test('managed Skill belongs to one agent, preserves invocation and resolves only bundled resources', async t => {
-  const { mount, lookup, scope, other, child, home } = await setup(t)
+  const { mount, lookup, catalog, scope, other, child, home } = await setup(t)
   const handle = await mount()
   assert.equal((await lookup(scope)).name, handle.name)
   assert.match((await lookup(scope)).content, /guide/)
   assert.equal(await lookup(other), undefined)
   assert.equal(await lookup(child), undefined)
   assert.equal(await lookup(undefined), undefined)
+  assert.equal((await catalog(scope)).find(skill => skill.name === handle.name)?.description, 'Notes')
+  for (const key of [other, child, undefined]) {
+    assert.ok(!(await catalog(key)).some(skill => skill.name === handle.name))
+  }
   const skill = await handle.read()
   assert.equal(skill.content.trim(), 'Read references/guide.md')
   assert.deepEqual(skill.invocation, { modelInvocable: true, userInvocable: false })
@@ -76,15 +81,17 @@ test('managed Skill belongs to one agent, preserves invocation and resolves only
 })
 
 test('group and delegated execution stay within the original recipient and grant', async t => {
-  const { mount, session, facts, request, lookup, scope } = await setup(t)
+  const { mount, session, facts, request, lookup, catalog, scope } = await setup(t)
   const handle = await mount()
   session.group = 'deny'
   assert.equal(await lookup(scope), undefined)
+  assert.ok(!(await catalog(scope)).some(skill => skill.name === handle.name))
   await assert.rejects(handle.read())
   session.group = 'allow'
   session.channel = 'bot'
   session.recipient = 'reader'
   assert.match((await handle.read()).content, /guide/)
+  assert.ok((await catalog(scope)).some(skill => skill.name === handle.name))
   session.recipient = 'sender'
   await assert.rejects(handle.readResource('references/guide.md'))
   session.recipient = 'reader'
@@ -141,14 +148,28 @@ test('a replaced reference directory cannot redirect a previously issued handle'
 })
 
 test('store revocation invalidates a frozen request even with stale session facts', async t => {
-  const { mount, store, installed, request, lookup, scope } = await setup(t)
+  const { mount, store, installed, request, lookup, catalog, scope } = await setup(t)
   const handle = await mount()
+  assert.ok((await catalog(scope)).some(skill => skill.name === handle.name))
   await store.setGrants({ sourceId: installed.sourceId, expectedGeneration: installed.generation, grants: [] })
   request.generation++
+  assert.ok(!(await catalog(scope)).some(skill => skill.name === handle.name))
   assert.equal(await lookup(scope), undefined)
   await assert.rejects(handle.read())
   await assert.rejects(handle.readResource('references/guide.md'))
   handle.dispose()
+})
+
+test('a workspace Skill is not shadowed in a child scope or a denied session', async t => {
+  const { mount, host, lookup, catalog, scope, child, session, shortName } = await setup(t)
+  const handle = await mount()
+  host.skills.register({ name: shortName, source: 'project-dsh', description: 'Workspace', content: 'workspace-body' })
+  assert.equal((await lookup(child))?.content, 'workspace-body')
+  assert.equal((await catalog(child)).find(skill => skill.name === shortName)?.description, 'Workspace')
+  session.group = 'deny'
+  assert.equal((await lookup(scope))?.content, 'workspace-body')
+  assert.equal((await catalog(scope)).find(skill => skill.name === shortName)?.description, 'Workspace')
+  await assert.rejects(handle.read())
 })
 
 test('disposal while a snapshot lookup is pending suppresses the read result', async t => {

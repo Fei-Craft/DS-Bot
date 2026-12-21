@@ -97453,11 +97453,19 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         { key: "diagnostics", title: t("Diagnostics") },
         (0, import_react94.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
       ),
-      onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
-        key: "install",
-        start: t("Installation grants no permissions and runs no code."),
-        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : t("Confirm installation") }]
-      })
+      onInstall && preview.components.length > 0 && (0, import_react94.createElement)(
+        Section2,
+        { key: "install" },
+        (0, import_react94.createElement)(
+          Row4,
+          { label: t("Installation grants no permissions and runs no code.") },
+          (0, import_react94.createElement)(
+            "button",
+            { type: "button", className: "bt-send bt-soft-sm", disabled: busy, onClick: onInstall },
+            busy ? t("Installing…") : t("Confirm installation")
+          )
+        )
+      )
     ]
   );
 }
