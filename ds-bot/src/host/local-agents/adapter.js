@@ -2730,6 +2730,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           targetModel: requestedModel,
           requestedRoute,
           ownerStream: streamOwner,
+          needsSwitch: needsSwitchNow(),
         })
         if (inputResult?.started === true) attemptDispatchedToCli = true
         if (inputResult?.queued === true) queuedFromSendInput = inputResult.queuedEntry
@@ -2747,6 +2748,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           targetModel: requestedModel,
           requestedRoute,
           ownerStream: streamOwner,
+          needsSwitch: needsSwitchNow(),
         })
         if (instrResult?.started === true) attemptDispatchedToCli = true
         if (instrResult?.queued === true) queuedFromSendInput = instrResult.queuedEntry
@@ -2837,6 +2839,16 @@ export class LocalAgentAdapter extends LlmAdapter {
         },
         onModelSwitchRetry: (handoff) => { queuedRouteSwitchRetry = handoff },
         ownerStream: streamOwner,
+        requestedRoute,
+        onRewindHanded: () => {
+          if (live !== undefined && markedHandedInAttempt && live.handedRolledBack !== true && live.handed !== handedAtAttemptStart) {
+            live.handed = handedAtAttemptStart
+            live.promptHash = promptHashAtAttemptStart
+            live.handedRolledBack = true
+            live.contextDirty = false
+            this.deps.saveRecord(sessionId, this.recordOf(live))
+          }
+        },
       })) {
         yieldedFromDrain = true
         yield chunk
@@ -3078,7 +3090,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
@@ -3143,7 +3155,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       // that window is silently lost (#1170). Queue the input instead; the drain
       // sends it as the next prompt when the turn closes, inside the same step —
       // the design's own fallback for a CLI that cannot take the steer.
-      if (this.hasStaleSecrets(live) || live.engine.steerDropsInput?.(live.engineSession) === true) {
+      // Likewise, when this prompt targets a different model or route, queue it
+      // instead of steering/recovering onto the old model's CLI so drain() can
+      // recycle cleanly once the in-flight turn completes.
+      if (this.hasStaleSecrets(live) || live.engine.steerDropsInput?.(live.engineSession) === true || (!fromDrain && needsSwitch === true)) {
         if (this.hasStaleSecrets(live)) live.secretsStale = true
         return enqueue(blocks)
       }
@@ -3584,7 +3599,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Consume the CLI's events until the turn ends or a bridged call suspends it.
-  async *drain(live, options, { onReplaceLive, onModelSwitchRetry, ownerStream } = {}) {
+  async *drain(live, options, { onReplaceLive, onModelSwitchRetry, ownerStream, requestedRoute, onRewindHanded } = {}) {
     let index = options[STREAM_START_INDEX] ?? 0
     let textBuf = ''
     let textIndex = -1
@@ -3890,6 +3905,38 @@ export class LocalAgentAdapter extends LlmAdapter {
             const staged = live.pendingContext.splice(0)
             const stagedText = staged.map(entry => entry.text).join('\n')
             const body = stagedText !== '' ? `${stagedText}\n\n${continuation}` : continuation
+            if (
+              typeof onModelSwitchRetry === 'function'
+              && options[MODEL_MISMATCH_RETRIED] !== true
+              && !options.signal?.aborted
+            ) {
+              const targetRequestedRoute = requestedRoute ?? live.route
+              let needsContinuationSwitch = options.model !== live.model
+              if (!needsContinuationSwitch && targetRequestedRoute !== live.route) {
+                if (typeof this.deps.resolveQuotaRoute === 'function') {
+                  const resolved = this.deps.resolveQuotaRoute(targetRequestedRoute, {
+                    sessionId: live.sessionId,
+                    model: options.model,
+                    warmRoute: live.route,
+                    warmBusy: false,
+                    preserveSessionBinding: true,
+                  })
+                  needsContinuationSwitch = resolved?.route !== live.route
+                } else {
+                  needsContinuationSwitch = true
+                }
+              }
+              if (needsContinuationSwitch) {
+                live.state = 'idle'
+                if (staged.length > 0) this.stashQueuedContext(live.sessionId, [{ flushedContext: staged }], live)
+                if (live.queue.length > 0) this.stashQueuedContext(live.sessionId, live.queue.splice(0), live)
+                onRewindHanded?.()
+                this.stashCarriedState(live)
+                await this.closeLive(live, { idle: true }).catch(() => {})
+                onModelSwitchRetry({ nextIndex: index, usage })
+                return
+              }
+            }
             if (live.secretsStale) {
               const queuedItems = [
                 { blocks: [{ type: 'text', text: body }], ...(staged.length > 0 ? { flushedContext: staged } : {}) },

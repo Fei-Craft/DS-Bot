@@ -5701,8 +5701,11 @@ export function install(rt) {
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
+    const modelAtFreshSelect = bot?.model
+    const effortAtFreshSelect = bot?.effort
     const picked = bot === undefined ? undefined : await freshRoute(bot, session, freshId, intended)
-    if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+    const freshModelApplied = picked === undefined ? true : await selectRoute({ name }, freshId, picked)
+    if (!freshModelApplied && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
     if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
@@ -6069,6 +6072,15 @@ export function install(rt) {
           rt.peekImOrigin?.(freshId, job.resumeOrigin)
         } catch (error) {
           rt.warn('ds-bot: IM origin for %s was not carried: %s', name, error)
+        }
+      }
+    }
+    if (bot !== undefined) {
+      const modelDriftedDuringMove = bot.model !== modelAtFreshSelect || bot.effort !== effortAtFreshSelect
+      if (!freshModelApplied || modelDriftedDuringMove) {
+        rt.noteSessionModelRetry?.(bot.id, freshId, true)
+        if (modelDriftedDuringMove) {
+          await rt.retryModel?.(bot.id, freshId).catch(() => {})
         }
       }
     }

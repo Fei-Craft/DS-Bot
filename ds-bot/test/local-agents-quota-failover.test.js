@@ -1765,13 +1765,13 @@ test('explicitly switching to another healthy same-engine account profile with t
   }
 })
 
-test('busy steerable live that already accepted a steer on old model does not replay it onto the newly requested model after LOCAL_AGENT_QUOTA', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-steer-no-replay-'))
+test('busy steerable non-ACP live queues post-switch prompt instead of steering onto old model, and recycles onto the new model when the old turn finishes or hits quota', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-steer-queue-switch-'))
   const clock = Date.parse('2026-12-10T06:00:00.000Z')
   const pool = new QuotaFailoverPool({ now: () => clock })
   const profiles = []
   const records = new Map()
-  const openedModels = []
+  const promptsByModel = []
   let steered = 0
   let activeOldSession
 
@@ -1782,17 +1782,24 @@ test('busy steerable live that already accepted a steer on old model does not re
     customAgents: () => [],
     findExecutable: () => '/usr/bin/codex',
     spawnEngine: (_kind, route) => {
-      const eng = fakeEngine(route, async (session) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
         const model = eng.opens.at(-1)?.opts?.model
-        openedModels.push(model)
-        activeOldSession = session
-        session.push({ type: 'text', text: 'turn-1-ok' })
+        const text = Array.isArray(blocks)
+          ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+          : String(blocks ?? '')
+        promptsByModel.push({ model, text })
+        if (model === 'gpt-5.3-codex') {
+          activeOldSession = session
+          session.push({ type: 'text', text: 'turn-1-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        session.push({ type: 'text', text: `ran-on-${model}` })
         session.push({ type: 'done' })
       })
       eng.canSteer = () => true
-      eng.steer = async (session) => {
+      eng.steer = async () => {
         steered += 1
-        session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
       }
       return eng
     },
@@ -1825,27 +1832,24 @@ test('busy steerable live that already accepted a steer on old model does not re
     assert.equal(busyLive?.model, 'gpt-5.3-codex')
     busyLive.state = 'running'
 
-    // User switches to gpt-5.4 while old Codex turn is running; steer is accepted by the old CLI
-    // and then the old CLI hits LOCAL_AGENT_QUOTA. Must cool down ONLY gpt-5.3-codex and MUST NOT
-    // rewind handed or replay m2 onto gpt-5.4.
-    await assert.rejects(
-      collectStream(adapter.stream({
-        sessionId: 'steer-sess',
-        provider: 'local-codex-cli',
-        model: 'gpt-5.4',
-        messages: [
-          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
-          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'non-idempotent steer' }] },
-        ],
-      })),
-      err => err?.code === 'LOCAL_AGENT_QUOTA',
-    )
-    assert.equal(steered, 1)
+    // Old Codex turn fails with LOCAL_AGENT_QUOTA while post-switch m2 arrives for gpt-5.4.
+    // sendInput must queue m2 (NEVER steer onto gpt-5.3-codex), cool down ONLY gpt-5.3-codex,
+    // and recycle cleanly onto gpt-5.4.
+    activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+    const res = await collectStream(adapter.stream({
+      sessionId: 'steer-sess',
+      provider: 'local-codex-cli',
+      model: 'gpt-5.4',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'run on new model' }] },
+      ],
+    }))
+    assert.equal(steered, 0, 'post-switch prompt must NOT be steered onto the busy old-model Codex CLI')
+    assert.equal(res.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ran-on-gpt-5.4')
     assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.3-codex' }), true, 'old model must be cooled down')
     assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), false, 'new model must NOT be cooled down')
-    assert.deepEqual(openedModels, ['gpt-5.3-codex'], 'accepted steer must NEVER be auto-replayed onto the new model')
-    assert.equal(records.get('steer-sess')?.handedId, 'm2', 'handed cursor must stay at m2 after accepted steer')
-    assert.ok(activeOldSession)
+    assert.ok(promptsByModel.some(p => p.model === 'gpt-5.4' && /run on new model/.test(p.text)))
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -2982,6 +2986,36 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         false,
         'idle TOCTOU must NEVER spawn the new model on the stale backup failover route',
       )
+
+      // Part C: Settled tool-card continuation in drain() case 'done' (index === 0) after
+      // model switch must recycle onto the new model instead of calling startTurn on the old model.
+      await collectStream(adapter.stream({
+        sessionId: 'cont-switch-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.3-codex',
+        messages: [{ id: 'k1', role: 'user', content: [{ type: 'text', text: 'ask tool' }] }],
+      }))
+      const contLive = adapter.live.get('cont-switch-sess')
+      contLive.state = 'suspended'
+      contLive.turnConfirmed = true
+      contLive.pending.set('call-cont', {
+        name: 'ask_user',
+        resolve: () => {
+          // Old CLI turn silently ended without outputting anything after the card answer.
+          contLive.engineSession.push({ type: 'done' })
+        },
+      })
+      const contRes = await collectStream(adapter.stream({
+        sessionId: 'cont-switch-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.4',
+        messages: [
+          { id: 'k1', role: 'user', content: [{ type: 'text', text: 'ask tool' }] },
+          { id: 'k2', role: 'tool', toolCallId: 'call-cont', content: [{ type: 'text', text: 'yes proceed' }] },
+        ],
+      }))
+      assert.equal(contRes.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:local-codex-cli:gpt-5.4')
+      assert.equal(adapter.live.get('cont-switch-sess')?.model, 'gpt-5.4')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })

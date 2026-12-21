@@ -453,3 +453,87 @@ test('initial selectSessionModel failure when creating a new group member sessio
   assert.equal(second.id, first.id)
   assert.equal(applied.includes(`${first.id}:deepseek/v4-pro`), true, 'next wake must heal initial group session model failure via sessionRetry')
 })
+
+test('fresh group-member part whose selectSessionModel transiently fails records sessionRetry and heals on next wake', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-group-part-retry-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: {
+      ...TEAM.bots,
+      b: { ...TEAM.bots.b, model: 'deepseek/v4-pro', appliedModel: 'deepseek/v4-pro' },
+    },
+  }))
+  const ctx = fakeContext()
+  let sessions = 0
+  let failFreshPartOnce = false
+  const applied = []
+  const makeFakeAgent = sessionId => ({
+    id: sessionId,
+    status: 'idle',
+    inbox: { nextStep: [], nextTurn: [] },
+    session: {
+      id: sessionId,
+      snapshotEvents: () => [],
+      deriveMessages: () => [],
+      requestHeader: () => ({ config: { provider: 'deepseek', model: 'v4-pro' } }),
+    },
+    whenIdle: async () => {},
+    runMaintenance: fn => fn(new AbortController().signal),
+    abort() {},
+    send() {},
+    steer() {},
+    followup() {},
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+      ],
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: makeFakeAgent(sessionId) }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (failFreshPartOnce && model === 'v4-pro') {
+          failFreshPartOnce = false
+          throw new Error('transient lock during fresh group part selectModel')
+        }
+        applied.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+
+  const initial = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  assert.equal(applied.includes(`${initial.id}:deepseek/v4-pro`), true)
+
+  // Rotate the group member to a fresh part while the fresh part's selectModel fails once.
+  failFreshPartOnce = true
+  await rt.recoverNewPart('b', initial.id, { manual: true, clean: true })
+  const freshId = room.sessions.b
+  assert.notEqual(freshId, initial.id, 'part rotation must commit a fresh group member session')
+  assert.equal(applied.includes(`${freshId}:deepseek/v4-pro`), false, 'initial selectModel on fresh part failed')
+
+  // Next group wake must automatically heal freshId via sessionRetry.
+  const woken = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  assert.equal(woken.id, freshId)
+  assert.equal(applied.includes(`${freshId}:deepseek/v4-pro`), true, 'next wake must heal failed fresh-part selectModel via sessionRetry')
+})
