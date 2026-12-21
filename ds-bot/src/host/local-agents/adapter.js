@@ -1611,9 +1611,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.state = 'idle'
     live.stopped = true
     if (live.spec.kind === 'acp') {
-      if (live.compacting !== undefined && live.context?.stale === true) live.context = live.compacting.before
-      live.compacting = undefined
-      live.acpUsage = undefined
+      if (live.compacting !== undefined) {
+        if (live.context?.stale === true) live.context = live.compacting.before
+        live.compacting = undefined
+        live.acpUsage = undefined
+      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn) {
+        live.acpUsage = undefined
+      }
     }
     if (live.preDispatchAbort !== undefined) {
       const preDispatch = live.preDispatchAbort

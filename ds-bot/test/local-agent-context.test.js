@@ -287,6 +287,47 @@ test('cancelling an ACP compaction after its prompt ended still cancels native w
   assert.equal(adapter.contextOf('s1').compactions, 1)
 })
 
+test('stopping an ACP reply before it reports usage preserves the previous prompt baseline', async t => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const history = [user('m1', 'hello grow:220000')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const session = live.engineSession
+  const dispatched = Promise.withResolvers()
+  const prompt = live.engine.prompt.bind(live.engine)
+  live.engine.prompt = (target, blocks, options) => prompt(target, blocks, {
+    ...options,
+    onDispatch: () => { options.onDispatch(); dispatched.resolve() },
+  })
+  const controller = new AbortController()
+  const stopped = (async () => {
+    for await (const chunk of adapter.stream({
+      provider: 'local-acp-fake', model: 'default', sessionId: 's1',
+      messages: [...history, user('m2', 'hang')], tools: [], signal: controller.signal,
+    })) {
+      if (chunk.type === 'finish') return chunk.reason.kind
+    }
+  })()
+  await dispatched.promise
+  controller.abort()
+  assert.equal(await stopped, 'aborted')
+  await session.pendingPrompt
+  assert.equal(adapter.live.get('s1').engineSession, session)
+  live.engine.prompt = (target, blocks, options) => prompt(target, blocks, {
+    ...options,
+    onDispatch: () => {
+      options.onDispatch()
+      live.engine.onNotice('session/update', {
+        sessionId: session.acpSessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000 },
+      })
+    },
+  })
+  await turn(adapter, 's1', [...history, user('m3', 'next')])
+  assert.equal(adapter.live.get('s1').engineSession, session)
+  assert.equal(adapter.contextOf('s1').compactions, 1)
+})
+
 test('Codex compaction cancellation uses the compaction item turn, including cancellation before it starts', async () => {
   const message = recorded('codex-app-server-0.166.json').find(message => message.method === 'item/started' && message.params.item.type === 'contextCompaction')
   for (const beforeStart of [false, true]) {
