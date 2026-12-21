@@ -4822,7 +4822,7 @@ export function install(rt) {
       || !room.members.includes(call.calleeBotId) || isPrivateBot(rt.botOf(call.calleeBotId)))) return undefined
     // Infrastructure failures and errorless unwinds count toward settlement,
     // but only model failures belong in the receipt.
-    const modelFailures = calls.filter(call => call.error && !['SESSION', 'SESSION_RESET', 'room/delivery-failed'].includes(call.error.code))
+    const modelFailures = calls.filter(call => call.error && !['SESSION', 'SESSION_RESET', 'COORDINATION', 'room/delivery-failed'].includes(call.error.code))
     if (!modelFailures.length) return undefined
     // Never copy provider error bodies into a new relay.
     const failures = modelFailures.slice(0, ROOM_MAX_MEMBERS).map(call => ({
@@ -5102,7 +5102,7 @@ export function install(rt) {
         }
       }
       if (failures.length) slot.finished.failures = [...new Map(failures.map(f => [f.workId, f])).values()].slice(0, ROOM_MAX_MEMBERS)
-      if (slot.finished.names.length > 0 || failures.length) slot.note = finishedNote(slot.finished.names)
+      if (slot.finished.names.length > 0 || failures.length) slot.note = finishedNote(slot.finished.names, failures)
     }
     if (Number.isInteger(throughSeq) && throughSeq > (slot.throughSeq ?? 0)) {
       slot.throughSeq = throughSeq
@@ -6177,9 +6177,11 @@ export function install(rt) {
     }
   }
 
-  const finishedNote = names => names.length
-    ? `${names.join(' and ')} finished the work you asked for`
-    : 'Delegated work failed'
+  const finishedNote = (names, failures = []) => {
+    if (failures.length > 0 && names.length > 0) return `${names.join(' and ')} finished the work you asked for; delegated work failed`
+    if (failures.length > 0) return 'Delegated work failed'
+    return names.length ? `${names.join(' and ')} finished the work you asked for` : 'Delegated work failed'
+  }
   const giveResults = (round, botId, wake, workId, throughSeq = 0) => {
     const slot = (workId !== undefined
       ? round.slots.findLast(other => other.id === botId && other.status === 'waiting' && other.workId === workId)
@@ -7574,11 +7576,11 @@ export function install(rt) {
           }
           if (slot.resultWorkIds !== undefined) {
             const handle = existingDb()
-            const failedCallerWake = handle && !handle.isClosed?.()
-              && handle.getWork(slot.workId)?.kind === CALLER_WORK_KIND
-              && handle.getWork(slot.workId)?.status === 'failed'
             for (const rwId of slot.resultWorkIds) {
               const rwStatus = handle && !handle.isClosed?.() ? handle.getWork(rwId)?.status : undefined
+              const resultWork = handle && !handle.isClosed?.() ? handle.getWork(rwId) : undefined
+              const failedCallerWake = resultWork?.kind === CALLER_WORK_KIND
+                && resultWork.status === 'failed'
               // Preserve durable delivery for a failed top-level caller wake; ordinary
               // stopped/failed result works remain suppressed to avoid replay loops.
               if ((rwStatus === 'stopped' || rwStatus === 'failed') && !failedCallerWake) continue
