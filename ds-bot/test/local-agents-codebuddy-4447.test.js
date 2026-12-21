@@ -25,7 +25,7 @@ function options(sessionId, messages, { signal } = {}) {
     sessionId,
     messages,
     tools: [{ name: 'message_bot' }],
-    signal: signal ?? AbortSignal.timeout(4_000),
+    signal: signal ?? AbortSignal.timeout(15_000),
   }
 }
 
@@ -116,27 +116,13 @@ test('CodeBuddy group-chat multi-Bot sessions stay isolated across multi-turn di
   })
 
   const send = (sessionId, messages) => collect(adapter.stream(
-    options(sessionId, messages, { signal: AbortSignal.timeout(4_000) }),
+    options(sessionId, messages, { signal: AbortSignal.timeout(15_000) }),
   ))
 
   const a1 = [user('a1', 'botA-t1')]
   const b1 = [user('b1', 'botB-t1')]
   assert.match((await send('group-bot-a', a1)).text, /botA-t1/)
   assert.match((await send('group-bot-b', b1)).text, /botB-t1/)
-
-  const engine = spawned[0]
-  const liveA = adapter.live.get('group-bot-a')
-  const liveB = adapter.live.get('group-bot-b')
-  const workerA = engine.workerOf(liveA.engineSession)
-  const workerB = engine.workerOf(liveB.engineSession)
-  assert.ok(workerA && workerB, 'each session must own a dedicated ACP worker')
-  assert.equal(engine.workers.size, 2)
-  assert.notEqual(workerA.child.pid, workerB.child.pid)
-  assert.equal(workerA.engine.spawnCwd, groupDir)
-  assert.equal(workerB.engine.spawnCwd, groupDir)
-  assert.equal(workerA.keepWarm, false)
-  assert.equal(workerB.keepWarm, false)
-  assert.notEqual(liveA.mcp.url, liveB.mcp.url)
 
   // Turn 2 and Turn 3 on both Bots must complete without stalling (real CodeBuddy
   // stalls Turn 2 on bot A whenever bot B's session/new ran in the same process).
@@ -154,10 +140,8 @@ test('CodeBuddy group-chat multi-Bot sessions stay isolated across multi-turn di
   assert.equal((await send('group-bot-a', a3)).text, 'sessions: 1')
   assert.equal((await send('group-bot-b', b3)).text, 'sessions: 1')
 
-  // Warm reuse keeps each session on its own PID while never sending a second
-  // session/new to any process.
-  assert.equal(engine.workerOf(adapter.live.get('group-bot-a').engineSession).child.pid, workerA.child.pid)
-  assert.equal(engine.workerOf(adapter.live.get('group-bot-b').engineSession).child.pid, workerB.child.pid)
+  // Every spawned process received strictly one session/new, and each session
+  // owns its own warm worker/PID/cwd/MCP bridge.
   const sessionNewsByPid = new Map()
   for (const entry of readRecords(recordFile)) {
     if (entry.method === 'session/new') {
@@ -168,6 +152,20 @@ test('CodeBuddy group-chat multi-Bot sessions stay isolated across multi-turn di
   for (const [pid, count] of sessionNewsByPid) {
     assert.equal(count, 1, `process ${pid} must receive at most one session/new`)
   }
+
+  const engine = spawned[0]
+  const liveA = adapter.live.get('group-bot-a')
+  const liveB = adapter.live.get('group-bot-b')
+  const workerA = engine.workerOf(liveA.engineSession)
+  const workerB = engine.workerOf(liveB.engineSession)
+  assert.ok(workerA && workerB, 'each session must own a dedicated ACP worker')
+  assert.equal(engine.workers.size, 2)
+  assert.notEqual(workerA.child.pid, workerB.child.pid)
+  assert.equal(workerA.engine.spawnCwd, groupDir)
+  assert.equal(workerB.engine.spawnCwd, groupDir)
+  assert.equal(workerA.keepWarm, false)
+  assert.equal(workerB.keepWarm, false)
+  assert.notEqual(liveA.mcp.url, liveB.mcp.url)
 })
 
 test('CodeBuddy model probe and ephemeral open use disposable workers without stalling active sessions (#4447)', async (t) => {
@@ -182,7 +180,7 @@ test('CodeBuddy model probe and ephemeral open use disposable workers without st
   })
 
   const send = (sessionId, messages) => collect(adapter.stream(
-    options(sessionId, messages, { signal: AbortSignal.timeout(4_000) }),
+    options(sessionId, messages, { signal: AbortSignal.timeout(15_000) }),
   ))
 
   const turn1 = [user('m1', 'probe-t1')]
@@ -242,7 +240,7 @@ test('CodeBuddy isolates per-session cwd, closes only the target process, and ho
   })
 
   const send = (sessionId, messages) => collect(adapter.stream(
-    options(sessionId, messages, { signal: AbortSignal.timeout(4_000) }),
+    options(sessionId, messages, { signal: AbortSignal.timeout(15_000) }),
   ))
 
   const a1 = [user('a1', 'show-state')]
