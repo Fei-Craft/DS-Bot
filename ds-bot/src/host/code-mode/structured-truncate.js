@@ -122,8 +122,11 @@ function normalizeClone(value, seen = new Set()) {
   }
 }
 
-function isPreservedString(str, maxShort = DEFAULT_PRESERVE_STRING_LENGTH) {
+const DEFAULT_MAX_PRESERVED_URI_CHARS = 2048
+
+function isPreservedString(str, maxShort = DEFAULT_PRESERVE_STRING_LENGTH, maxPreservedChars = DEFAULT_MAX_PRESERVED_URI_CHARS) {
   if (str.length <= maxShort) return true
+  if (str.length > maxPreservedChars) return false
   const trimmed = str.trim()
   if (trimmed.length === 0 || /[\r\n]/.test(trimmed)) return false
   if (URL_RE.test(trimmed)) return true
@@ -135,8 +138,8 @@ function isPreservedString(str, maxShort = DEFAULT_PRESERVE_STRING_LENGTH) {
   return false
 }
 
-function shortenLeafString(str, { maxShort, headChars, tailChars }) {
-  if (isPreservedString(str, maxShort)) return str
+function shortenLeafString(str, { maxShort, maxPreservedChars, headChars, tailChars }) {
+  if (isPreservedString(str, maxShort, maxPreservedChars)) return str
   const chars = Array.from(str)
   if (chars.length <= headChars + tailChars + 18) return str
   const head = chars.slice(0, headChars).join('')
@@ -284,10 +287,14 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
     return buildResult(value, rawText, 0, originalBytes)
   }
 
-  // Stage 1: Shorten long leaf strings while preserving short strings, URLs, paths, and IDs.
+  // Stage 1: Shorten long leaf strings while preserving short strings, bounded URLs/paths, and IDs.
   const headChars = Math.max(16, Math.floor(options.headStringChars ?? preserveStringLength * 0.4))
   const tailChars = Math.max(12, Math.floor(options.tailStringChars ?? preserveStringLength * 0.25))
-  const stage1Value = applyStage1(value, { maxShort: preserveStringLength, headChars, tailChars })
+  const maxPreservedChars = Math.min(
+    DEFAULT_MAX_PRESERVED_URI_CHARS,
+    Math.max(preserveStringLength, Math.floor(budget * 0.25)),
+  )
+  const stage1Value = applyStage1(value, { maxShort: preserveStringLength, maxPreservedChars, headChars, tailChars })
   const stage1Text = serializeValue(stage1Value, pretty)
   if (utf8Bytes(stage1Text) <= budget) {
     return buildResult(stage1Value, stage1Text, 1, originalBytes)

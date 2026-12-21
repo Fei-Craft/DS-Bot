@@ -159,6 +159,7 @@ export class ScriptOutputLedger {
     this.textCalls = 0
     this.textAfterCap = 0
     this.compactedPointers = []
+    this.storeWarnings = []
     this.modelTextBytes = 0
     this.modelOutputCut = false
     this.unfilteredEchoBytes = 0
@@ -401,6 +402,12 @@ export class ScriptOutputLedger {
     return { delivered: true, entry }
   }
 
+  recordStoreWarning(warningText) {
+    const clean = this.redact(String(warningText ?? '').replace(/\s+/g, ' ').trim())
+    if (!clean) return
+    this.storeWarnings.push(clean.length > 240 ? `${clean.slice(0, 239)}…` : clean)
+  }
+
   recordOverflowError(errorText) {
     const redacted = this.redact(String(errorText ?? ''))
     if (Buffer.byteLength(redacted, 'utf8') <= this.toolEchoBudget) return redacted
@@ -430,6 +437,9 @@ export class ScriptOutputLedger {
       }
       if (this.compactedPointers.length > 0) {
         parts.push(`structured output compacted (${this.compactedPointers.join(', ')})`)
+      }
+      if (this.storeWarnings.length > 0) {
+        parts.push(`store commit failed (rolled back): ${this.storeWarnings.join('; ')}`)
       }
       if (this.textAfterCap > 0) {
         parts.push(`${this.textAfterCap} text() after budget in log`)

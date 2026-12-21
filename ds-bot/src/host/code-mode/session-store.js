@@ -146,6 +146,15 @@ export class ScriptSessionStore {
     return list
   }
 
+  rawEntries() {
+    const list = []
+    for (const entry of this._entries.values()) {
+      list.push({ key: entry.key, json: entry.json, bytes: entry.bytes, desc: entry.desc })
+    }
+    list.sort((a, b) => cmpCodeUnit(a.key, b.key))
+    return list
+  }
+
   stats() {
     return {
       keyCount: this._entries.size,

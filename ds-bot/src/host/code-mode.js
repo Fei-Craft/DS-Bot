@@ -18,8 +18,10 @@ import {
 } from './code-mode/discovery.js'
 import {
   CONTROL_PLANE_TOOLS,
+  HOT_DATA_PLANE_TOOLS,
   SessionCatalogLock,
   buildSoftDirectCallNudge,
+  classifyToolTier,
 } from './code-mode/catalog-lock.js'
 import {
   TOP_LEVEL_ONLY_TOOLS,
@@ -213,7 +215,6 @@ export class CodeModeExecutor {
     this.sessionStore = options.sessionStore ?? new ScriptSessionStore({ redact: this.redactSecrets })
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
-    this._lockedSectionText = null
     this._lockedPolicyFingerprint = null
     this.policyFingerprintOf = typeof options.policyFingerprint === 'function' ? options.policyFingerprint : null
     this.liveApprovalHooks = new Set()
@@ -341,21 +342,25 @@ export class CodeModeExecutor {
       interpolate: false,
       text: tools => {
         const visible = this.filterTools ? this.filterTools(tools) : tools
-        if (this.config.mode === 'layered' && this.config.lockPrefixInLayered) {
+        if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
           const policyFp = this.#computeSectionPolicyFingerprint(visible)
-          if (this._lockedSectionText !== null && this._lockedPolicyFingerprint === policyFp) {
-            return this._lockedSectionText
+          if (this._lockedPolicyFingerprint !== null && this._lockedPolicyFingerprint !== policyFp) {
+            this.catalogLock.invalidateOnBoundary('section', 'policy')
           }
-          const rendered = renderScriptSdk(visible, {
-            mode: this.config.mode,
-            includeGuidance: true,
-            foldMcpInHybrid: this.config.foldMcpInHybrid,
+          const locked = this.catalogLock.lockOrGet('section', () => {
+            const staticSdkText = renderScriptSdk(visible, {
+              mode: this.config.mode,
+              includeGuidance: true,
+              foldMcpInHybrid: this.config.foldMcpInHybrid,
+            })
+            const topLevelNames = visible
+              .filter(tool => isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }))
+              .map(tool => (typeof tool === 'string' ? tool : tool?.name))
+              .filter(Boolean)
+            return { mode: this.config.mode, topLevelNames, staticSdkText }
           })
-          if (visible.length > 0) {
-            this._lockedSectionText = rendered
-            this._lockedPolicyFingerprint = policyFp
-          }
-          return rendered
+          this._lockedPolicyFingerprint = policyFp
+          return locked.staticSdkText
         }
         return renderScriptSdk(visible, {
           mode: this.config.mode,
@@ -367,21 +372,26 @@ export class CodeModeExecutor {
   }
 
   #computeSectionPolicyFingerprint(visibleTools) {
-    // Key prefix lock on Tier-1 (control-plane) + Tier-2 (hot-data) membership + caller policy
-    // (hidden/connector revocations), intentionally excluding newly arriving long-tail MCP tools
-    // so late MCP startup never busts prefix cache while Main Bot/use_pack/revocations apply immediately.
+    // Key prefix lock strictly on Tier-1 (control) + Tier-2 (hot-data) membership from classifyToolTier
+    // plus caller policy (hidden/connector revocations), so late-arriving Tier-3 long-tail tools
+    // (whether prefixed like mcp__* or non-prefixed like read_browser / custom plugin tools) never bust prefix cache.
     const tier12 = visibleTools
+      .filter(tool => {
+        const name = typeof tool === 'string' ? tool : tool?.name
+        return typeof name === 'string' && (CONTROL_PLANE_TOOLS.has(name) || HOT_DATA_PLANE_TOOLS.has(name) || classifyToolTier(tool) !== 'long-tail')
+      })
       .map(tool => (typeof tool === 'string' ? tool : tool?.name))
-      .filter(name => typeof name === 'string' && (CONTROL_PLANE_TOOLS.has(name) || (isProgramTool(name, 'layered') && !name.startsWith('mcp__') && !name.startsWith('browser_') && !name.startsWith('office_') && !name.startsWith('document_') && !name.startsWith('computer_') && !name.startsWith('cua') && !name.startsWith('mail_'))))
       .sort()
     const extraPolicy = this.policyFingerprintOf ? String(this.policyFingerprintOf() ?? '') : ''
     return `${tier12.join(',')}|${extraPolicy}`
   }
 
-  invalidatePrefixLock(sessionId = 'default', reason = 'boundary') {
-    this._lockedSectionText = null
+  invalidatePrefixLock(sessionId = 'section', reason = 'boundary') {
     this._lockedPolicyFingerprint = null
-    this.catalogLock.invalidateOnBoundary(sessionId, reason)
+    this.catalogLock.invalidateOnBoundary('section', reason)
+    if (sessionId && sessionId !== 'section') {
+      this.catalogLock.invalidateOnBoundary(sessionId, reason)
+    }
   }
 
   #bindSignalHooks(signal, entries) {
@@ -535,11 +545,11 @@ export class CodeModeExecutor {
     const store = this.sessionStore
     if (!store) return {}
     const out = Object.create(null)
-    for (const meta of store.keys()) {
-      const value = store.get(meta.key)
-      if (value !== undefined) {
-        out[meta.key] = { value, bytes: meta.bytes, desc: meta.desc }
-      }
+    // Transfer raw JSON strings so binary-slot IPC handles large entries zero-copy and
+    // QuickJS allocates only compact strings, parsing lazily on load(key) without OOM risk.
+    const entries = typeof store.rawEntries === 'function' ? store.rawEntries() : []
+    for (const entry of entries) {
+      out[entry.key] = { json: entry.json, bytes: entry.bytes, desc: entry.desc }
     }
     return out
   }
@@ -900,7 +910,9 @@ export class CodeModeExecutor {
                 }
                 const storeCommitErr = self.#commitStoreOps(outcome.storeOps)
                 if (storeCommitErr) {
-                  ledger.admitText({ value: `[code-mode] Warning: failed to commit store updates: ${storeCommitErr}` })
+                  // Record on ledger's unbudgeted closingLine channel so the warning is never
+                  // dropped even if outcome.returnValue already filled sharedTextBudget.
+                  ledger.recordStoreWarning(storeCommitErr)
                 }
                 const stats = dispatcher.stats()
                 return { status: 'completed', ...stats }
@@ -1185,7 +1197,6 @@ export class CodeModeExecutor {
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
     if (this.ownsSessionStore) this.sessionStore?.clear?.()
-    this._lockedSectionText = null
     this._lockedPolicyFingerprint = null
     this.catalogLock.clear()
   }

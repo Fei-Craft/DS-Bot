@@ -603,10 +603,14 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       const entry = config.storeSnapshot[k]
       if (!entry || typeof entry !== 'object') continue
       let json
-      try {
-        json = JSON.stringify(entry.value)
-      } catch {
-        continue
+      if (typeof entry.json === 'string') {
+        json = entry.json
+      } else {
+        try {
+          json = JSON.stringify(entry.value)
+        } catch {
+          continue
+        }
       }
       if (json === undefined) continue
       const bytes = typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) && entry.bytes >= 0

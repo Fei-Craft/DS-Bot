@@ -336,3 +336,64 @@ test('dry-run allows scripts deriving args from searchTools/storeKeys, coalesces
   tx.commit()
   assert.equal(s.get('cred').pem, '[REDACTED]')
 })
+
+test('lazy JSON store snapshot avoids QuickJS OOM, closingLine surfaces storeCommitErr after output cut, oversized URL preserves sibling fields, and non-prefixed Tier-3 stays prefix-stable', async (t) => {
+  const { root, agent, register, runCall, executor } = await bootLayered(t, { sharedTextBudget: 2048 })
+
+  register({
+    name: 'read',
+    description: 'Read a file.',
+    parameters: { path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  })
+
+  // 1. Non-prefixed Tier-3 long-tail tool arriving late does NOT bust locked static SDK prefix.
+  const sdkBefore = executor.sections[0].text(root.tools.definitions(agent))
+  register({
+    name: 'read_browser',
+    description: 'Read current browser page.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'page' },
+  })
+  const sdkAfter = executor.sections[0].text(root.tools.definitions(agent))
+  assert.equal(sdkAfter, sdkBefore, 'non-prefixed Tier-3 tool arrival must keep locked prefix identical')
+
+  // 2. Store two multi-megabyte structured keys (total ~4 MiB) -> raw JSON transfer keeps QuickJS fast & OOM-free.
+  const seed = Array.from({ length: 12_000 }, (_, i) => ({ id: i, tag: `row-${i}`, active: i % 2 === 0 }))
+  const tx1 = executor.sessionStore.beginTransaction()
+  tx1.set('k1', seed, 'big table 1')
+  tx1.set('k2', seed, 'big table 2')
+  tx1.commit()
+  assert.ok(executor.sessionStore.rawEntries().every(e => typeof e.json === 'string' && e.bytes > 100_000))
+
+  const lazyRes = await runCall('run_code', {
+    code: 'const ks = storeKeys().map(k => k.key); const first = load("k1")[0]; return { ks, firstId: first.id };',
+  })
+  assert.equal(lazyRes.isError, false, lazyRes.content.map(b => b.text).join('\n'))
+  assert.deepEqual(JSON.parse(lazyRes.content[0].text), { ks: ['k1', 'k2'], firstId: 0 })
+
+  // 3. Oversized >64 KiB URL leaf is head/tail-shortened in Stage 1 so sibling fields & valid JSON survive!
+  const urlRes = await runCall('run_code', {
+    code: 'return { status: "ok", count: 7, url: "https://example.com/q?" + "a=1&".repeat(18000) };',
+  })
+  assert.equal(urlRes.isError, false)
+  const parsedUrlObj = JSON.parse(urlRes.content[0].text)
+  assert.equal(parsedUrlObj.status, 'ok')
+  assert.equal(parsedUrlObj.count, 7)
+  assert.ok(typeof parsedUrlObj.url === 'string' && parsedUrlObj.url.startsWith('https://example.com/'))
+
+  // 4. Store commit failure warning is NEVER dropped even when returnValue already overflowed sharedTextBudget!
+  const origCommit = executor.sessionStore.beginTransaction.bind(executor.sessionStore)
+  executor.sessionStore.beginTransaction = () => {
+    const inner = origCommit()
+    return { ...inner, commit() { throw new RangeError('simulated concurrent quota full') } }
+  }
+  const overflowWithStoreFail = await runCall('run_code', {
+    code: 'store("next", { ok: true }); return "Z".repeat(5000);',
+  })
+  assert.equal(overflowWithStoreFail.isError, false)
+  const fullOut = overflowWithStoreFail.content.map(b => b.text).join('\n')
+  assert.match(fullOut, /store commit failed \(rolled back\): simulated concurrent quota full/)
+})
