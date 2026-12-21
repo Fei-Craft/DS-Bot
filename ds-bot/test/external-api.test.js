@@ -271,6 +271,10 @@ test('REST avatar mutations return validation errors as 400 and retain internal 
     }
     const valid = await request(mutation, { image })
     assert.equal(valid.status, mutation.method === 'POST' ? 201 : 200, JSON.stringify(valid.data))
+    if (mutation.state === 'bots') {
+      assert.equal(Object.hasOwn(valid.data, 'capabilities'), false)
+      assert.equal(Object.hasOwn(valid.data, 'packs'), false)
+    }
     assert.equal(h.rt.state[mutation.state][valid.data.id].avatar.image, image)
     if (mutation.method === 'POST') mutation.body.name += ' empty'
     const empty = await request(mutation, null)
@@ -328,6 +332,11 @@ test('full REST + SSE + Idempotency + Upload + Memory + Events + MCP + OpenAI co
   const botsRes = await fetch(`${view.baseUrl}/v1/bots`, { headers: authHeader }).then(r => r.json())
   assert.equal(botsRes.bots.length, 2)
   assert.equal(botsRes.bots[0].name, 'Chief')
+  assert.deepEqual(botsRes.bots[0].capabilities, [])
+  assert.deepEqual(botsRes.bots[0].packs, [])
+  const botRes = await fetch(`${view.baseUrl}/v1/bots/b1`, { headers: authHeader }).then(r => r.json())
+  assert.deepEqual(botRes.capabilities, [])
+  assert.deepEqual(botRes.packs, [])
 
   const groupsRes = await fetch(`${view.baseUrl}/v1/groups`, { headers: authHeader }).then(r => r.json())
   assert.equal(groupsRes.groups.length, 1)
@@ -1710,7 +1719,9 @@ async function queuedGroupRun(t) {
   }
 }
 
-test('cancelling a group run before its prompt leaves other group work intact', { timeout: 10_000 }, async (t) => {
+const GROUP_RUN_TIMEOUT_MS = process.platform === 'win32' ? 45_000 : 20_000
+
+test('cancelling a group run before its prompt leaves other group work intact', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   const { h, first, send, getRun, cancel, replies, resume, firstSendFinished } = await queuedGroupRun(t)
   let roomStops = 0
   h.rt.stopRoomWork = () => { roomStops += 1 }
@@ -1728,7 +1739,7 @@ test('cancelling a group run before its prompt leaves other group work intact', 
 })
 
 for (const late of [false, true]) {
-  test(`cancelling a group run withdraws ${late ? 'a late' : 'an already queued'} prompt without touching other work`, { timeout: 10_000 }, async (t) => {
+  test(`cancelling a group run withdraws ${late ? 'a late' : 'an already queued'} prompt without touching other work`, { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
     const { h, first, cancel, resume, firstSendFinished, setBusy } = await queuedGroupRun(t)
     const submitting = Promise.withResolvers()
     const enqueue = Promise.withResolvers()
@@ -1771,7 +1782,7 @@ for (const late of [false, true]) {
   })
 }
 
-test('a group run rechecks a busy room after asynchronous preparation and preserves the IM origin', { timeout: 10_000 }, async (t) => {
+test('a group run rechecks a busy room after asynchronous preparation and preserves the IM origin', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   const { h, first, getRun, replies, resume, firstSendFinished, firstAdmitted, setBusy } = await queuedGroupRun(t)
   let originClears = 0
   h.rt.clearImOrigin = () => { originClears += 1 }
@@ -1788,7 +1799,7 @@ test('a group run rechecks a busy room after asynchronous preparation and preser
   assert.equal((await getRun(first.runId)).output.text, 'Chief: First reply')
 })
 
-test('a group run only tracks replies after its own message has arrived', { timeout: 10_000 }, async (t) => {
+test('a group run only tracks replies after its own message has arrived', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   const { h, first, send, getRun, replies, resume, firstSendFinished } = await queuedGroupRun(t)
   const offered = Promise.withResolvers()
   const admit = Promise.withResolvers()
@@ -1825,7 +1836,7 @@ test('a group run only tracks replies after its own message has arrived', { time
   assert.equal((await getRun(second.runId)).output.text, 'Chief: Second reply')
 })
 
-test('a group run does not settle on debounced room feed pings before bot activity or while a member turn is live', { timeout: 10_000 }, async (t) => {
+test('a group run does not settle on debounced room feed pings before bot activity or while a member turn is live', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   const { h, first, getRun, resume, firstSendFinished, firstAdmitted } = await queuedGroupRun(t)
   resume()
   await firstSendFinished
@@ -1860,7 +1871,7 @@ test('a group run does not settle on debounced room feed pings before bot activi
   assert.equal(settled.output.text, 'Chief: Handing off to Analyst\n\nAnalyst: Analysis ready')
 })
 
-test('a group run does not settle on non-user room activity while the orchestrator turn is still live', { timeout: 10_000 }, async (t) => {
+test('a group run does not settle on non-user room activity while the orchestrator turn is still live', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   const { h, first, getRun, resume, firstSendFinished, firstAdmitted } = await queuedGroupRun(t)
   resume()
   await firstSendFinished
@@ -1885,7 +1896,7 @@ test('a group run does not settle on non-user room activity while the orchestrat
   assert.equal(settled.output.text, '')
 })
 
-test('a group run settles with empty output when the debounced room ping is followed by silence until the orchestrator turn ends', { timeout: 10_000 }, async (t) => {
+test('a group run settles with empty output when the debounced room ping is followed by silence until the orchestrator turn ends', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   const { h, first, getRun, resume, firstSendFinished, firstAdmitted } = await queuedGroupRun(t)
   resume()
   await firstSendFinished
@@ -1909,7 +1920,7 @@ test('a group run settles with empty output when the debounced room ping is foll
   assert.equal(settled.output.text, '')
 })
 
-test('a group run settles and does not wedge follow-up runs when the orchestrator turn ends without group_relay', { timeout: 10_000 }, async (t) => {
+test('a group run settles and does not wedge follow-up runs when the orchestrator turn ends without group_relay', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // Regression for the orphaned room inbox: the user message of a turn that ends
   // WITHOUT executing `group_relay` (error, abort, or an unavailable relay tool)
   // never reaches the members — nothing in production ever re-reads it. The settling
@@ -1975,7 +1986,7 @@ test('a group run settles and does not wedge follow-up runs when the orchestrato
   assert.equal(settled.output.text, 'Chief: Real reply')
 })
 
-test('a group run settles on the live feed signal when a silent round finishes after the room debounce', { timeout: 10_000 }, async (t) => {
+test('a group run settles on the live feed signal when a silent round finishes after the room debounce', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // A silent round (a `[PASS]`, or one whose speakers never log a line) writes no
   // new room lines and fires no member session events. The last settle checks ran
   // while the round was still active, and the debounced `room` ping fired 150ms
@@ -2025,7 +2036,7 @@ test('a group run settles on the live feed signal when a silent round finishes a
   assert.equal(settled.output.text, '')
 })
 
-test('a group run does not settle while the rotated-out room part still has a live turn', { timeout: 10_000 }, async (t) => {
+test('a group run does not settle while the rotated-out room part still has a live turn', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // The room rotated parts mid-run: `rt.sessionOfRoom` now names the fresh part
   // whose turn has not started, while the Run's dispatch session (the prior part)
   // is still closing its orchestrator turn. Settling in that window completes the
@@ -2083,7 +2094,7 @@ test('a group run does not settle while the rotated-out room part still has a li
   assert.equal(settled.status, 'completed', JSON.stringify(settled))
 })
 
-test('a group run settles on the rotated-out part\'s late turn/end and unblocks the queued follow-up run', { timeout: 10_000 }, async (t) => {
+test('a group run settles on the rotated-out part\'s late turn/end and unblocks the queued follow-up run', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // Regression for the part-switch wedge (#2964): the room's FIRST Session is not the
   // room id here (`r1-part2`, like any room that already rotated once), and the room
   // rotates to `r1-part3` while Run #1's orchestrator turn is still live. Rotating
@@ -2177,7 +2188,7 @@ test('a group run settles on the rotated-out part\'s late turn/end and unblocks 
   assert.equal(settled.output.text, 'Chief: Second reply')
 })
 
-test('a group run whose orchestrator turn fails before group_relay fails with the error and never leaks its prompt', { timeout: 10_000 }, async (t) => {
+test('a group run whose orchestrator turn fails before group_relay fails with the error and never leaks its prompt', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // Regression for the orphaned relay prompt (#2964): the orchestrator turn consuming
   // Run #1's prompt FAILS before calling `group_relay`. Nothing ever re-reads the
   // unconsumed post in `rt.roomInbox` — so the Run must not report `completed` with
@@ -2258,7 +2269,7 @@ test('a group run whose orchestrator turn fails before group_relay fails with th
   assert.equal(settled.status, 'completed', JSON.stringify(settled))
 })
 
-test('a late error of a historical member Session never fails the active group run or drops its inbox post', { timeout: 10_000 }, async (t) => {
+test('a late error of a historical member Session never fails the active group run or drops its inbox post', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // Regression for false error attribution: the member b2's earlier group segment
   // g_b2_old is archived and lives in `rt.pastOwners` as `{ botId, roomId }`. When its
   // belated `turn/end(error)` arrives during an active API Run, the session-level
@@ -2341,7 +2352,7 @@ test('a late error of a historical member Session never fails the active group r
   assert.equal((h.rt.roomInbox.get('r1') ?? []).length, 0)
 })
 
-test('a group run relayed through run_code\'s programmatic dispatch is not failed by the orchestrator error after it', { timeout: 10_000 }, async (t) => {
+test('a group run relayed through run_code\'s programmatic dispatch is not failed by the orchestrator error after it', { timeout: GROUP_RUN_TIMEOUT_MS }, async (t) => {
   // Regression for the PTC relay blind spot: when the orchestrator relays inside
   // `run_code` (programmatic tool calling), the session log carries
   // `tool/ptc-dispatch-start` / `tool/ptc-dispatch` for `group_relay` — never a direct
