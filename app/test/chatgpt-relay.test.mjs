@@ -740,5 +740,3 @@ test('relay passes request-start authEpoch to recordUnsupportedEffort so delayed
   assert.equal(recordedCalls.length, 1)
   assert.equal(recordedCalls[0].opts?.epoch, 1, 'relay must pass the authEpoch captured when the request obtained its token')
 })
-
-
