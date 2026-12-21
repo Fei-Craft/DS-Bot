@@ -442,7 +442,7 @@ export function install(rt) {
     const botId = rt.selfOf?.(sessionId)
     const bot = botId === undefined ? undefined : rt.botOf?.(botId)
     if (bot?.mcpToolLoading === 'eager') return false
-    if (rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true) return false
+    if (rt.isLocalAgentRef?.(bot?.model || bot?.appliedModel) === true) return false
     const codeMode = rt.codeModeFor?.(sessionId)
     if (codeMode !== undefined && codeMode !== 'off') return false
     return true
@@ -573,7 +573,7 @@ export function install(rt) {
         const admission = activeCallAdmission.getStore()
         return resolveExecutableMcpTool(toolName, {
           agent: scope,
-          toolSet: toolSet ?? admission?.toolSet,
+          toolSet: admission?.toolSet ?? toolSet,
           ...(admission?.toolStep === undefined ? {} : { toolStep: admission.toolStep }),
         })
       },
@@ -651,6 +651,15 @@ export function install(rt) {
         throw new Error(`MCP tool "${targetName}" is not available for this Bot.${hint}`)
       }
 
+      const foldedSetEntry = exec.toolSet && typeof exec.toolSet === 'object'
+        ? foldedMcpByToolSet.get(exec.toolSet)
+        : undefined
+      // On DSH 0.2.2 hosts that pass the lazy-filtered `toolSet` into `exec`,
+      // forward the pre-fold `originalToolSet` onto `nestedExec` so `tools/execute`
+      // middleware resolving `nestedExec.name` sees `targetDef` instead of hitting
+      // the folded view, while `activeCallAdmission` keeps `exec.toolSet` strict
+      // for `pipeline.get`.
+      const nestedToolSet = foldedSetEntry !== undefined ? foldedSetEntry.originalToolSet : exec.toolSet
       const nestedExec = {
         callId: `${exec.callId ?? 'call'}:mcp`,
         parent: exec.callId,
@@ -658,7 +667,7 @@ export function install(rt) {
         name: targetName,
         arguments: callArgs,
         ...(exec.agent === undefined ? {} : { agent: exec.agent }),
-        ...(exec.toolSet === undefined ? {} : { toolSet: exec.toolSet }),
+        ...(nestedToolSet === undefined ? {} : { toolSet: nestedToolSet }),
         ...(exec.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
         signal: exec.signal,
       }
@@ -813,11 +822,11 @@ export function install(rt) {
 
   const filterLazyMcpDefinitions = (sessionId, definitions, slotOrContext) => {
     if (!Array.isArray(definitions)) return definitions
-    if (!isLazyEnabledFor(sessionId)) return definitions
     if (definitions.some(tool => tool?.name === 'run_code')) {
       recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [], codeMode: true })
       return definitions.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
+    if (!isLazyEnabledFor(sessionId)) return definitions
 
     const botId = rt.selfOf?.(sessionId)
     const mcpTools = []
@@ -857,6 +866,20 @@ export function install(rt) {
     if (assembled === undefined || assembled === null) return assembled
     const snapshot = claimedSnapshot !== undefined ? claimedSnapshot : claimLazyMcpSnapshot(assembleContext)
     const wasLatched = isLatched(sessionId)
+    const isCodeModeAssembly = snapshot?.codeMode === true
+      || (Array.isArray(assembled.tools) && assembled.tools.some(tool => tool?.name === 'run_code'))
+
+    if (isCodeModeAssembly) {
+      const hasMeta = Array.isArray(assembled.tools) && assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
+      let next = hasMeta ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : assembled
+      if (wasLatched) {
+        forgetSession(sessionId)
+        next = clearPinnedCatalogSection(next)
+      } else if (Array.isArray(next.sections) && next.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
+        next = { ...next, sections: next.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) }
+      }
+      return next
+    }
 
     if (!isLazyEnabledFor(sessionId)) {
       if (!wasLatched) return assembled
@@ -869,17 +892,6 @@ export function install(rt) {
     // Path 1: real DSH `dsh-system-prompt.assemble` already filtered provider-owned
     // `tools` via `filterLazyMcpDefinitions` during the variable pass.
     if (snapshot !== undefined) {
-      if (snapshot.codeMode === true || (Array.isArray(assembled.tools) && assembled.tools.some(tool => tool?.name === 'run_code'))) {
-        const hasMeta = Array.isArray(assembled.tools) && assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
-        let next = hasMeta ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : assembled
-        if (wasLatched) {
-          forgetSession(sessionId)
-          next = clearPinnedCatalogSection(next)
-        } else if (Array.isArray(next.sections) && next.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
-          next = { ...next, sections: next.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) }
-        }
-        return next
-      }
       if (!snapshot.active) {
         // Also strip any `mcp_search` / `mcp_call` that `scopeTeamTools` may have
         // re-injected from `held.unlisted` right after `next()`.
@@ -931,17 +943,6 @@ export function install(rt) {
     // Path 2: direct `system-prompt/assemble` callers (e.g. unit tests invoking
     // `scopeTeamTools` with a synthetic `assembled.tools` list).
     if (!Array.isArray(assembled.tools)) return assembled
-    if (assembled.tools.some(tool => tool?.name === 'run_code')) {
-      const hasMeta = assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
-      let next = hasMeta ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : assembled
-      if (wasLatched) {
-        forgetSession(sessionId)
-        next = clearPinnedCatalogSection(next)
-      } else if (Array.isArray(next.sections) && next.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
-        next = { ...next, sections: next.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) }
-      }
-      return next
-    }
 
     const botId = rt.selfOf?.(sessionId)
     const mcpTools = []

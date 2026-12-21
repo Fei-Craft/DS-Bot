@@ -1261,4 +1261,72 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   assert.equal(claimedReused?.active, true, 'reused context receives second assembly snapshot without FIFO skew')
   assert.deepEqual(claimedReused?.mcpTools?.map(tool => tool.name), ['mcp__linear__list'])
   assert.equal(dsh022Rt.claimLazyMcpSnapshot(reusedCtx), undefined, 'no orphaned slot remains after claim')
+
+  // 17. DSH 0.2.2 `mcp_call` forwards pre-fold `originalToolSet` (not folded `filtered`)
+  //     onto `nestedExec.toolSet` so `tools/execute` middleware can resolve `nestedExec.name`.
+  let middlewareSawTargetDef
+  const prev022Waterfall = dsh022Ctx.waterfall
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  const mwAssembleCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  vars022.get('ds_bot_connector_scope')(mwAssembleCtx)
+  const mwFilteredToolSet = mwAssembleCtx.toolSet
+  mwFilteredToolSet.view(dsh022Agent)
+  dsh022Ctx.waterfall = async (_carrier, event, execArg, ...rest) => {
+    const handler = rest.at(-1)
+    if (event === 'tools/execute') {
+      middlewareSawTargetDef = dsh022Ctx.tools.executable(execArg.name, execArg.agent, execArg.toolSet)
+    }
+    return handler()
+  }
+  await dsh022Call.execute(
+    { name: 'mcp__github__ping', arguments: { msg: 'mw' } },
+    { callId: 'c-022-mw', agent: dsh022Agent, toolSet: mwFilteredToolSet, signal: new AbortController().signal },
+  )
+  dsh022Ctx.waterfall = prev022Waterfall
+  assert.equal(
+    middlewareSawTargetDef,
+    dsh022McpPing,
+    'DSH 0.2.2 tools/execute middleware resolves targetDef via nestedExec.toolSet without hitting folded view',
+  )
+
+  // 18. Empty string `bot.model = ""` falls back to `bot.appliedModel` for local-agent detection.
+  const prevModelA = rt.state.bots.a.model
+  const prevAppliedA = rt.state.bots.a.appliedModel
+  const prevIsLocalRef = rt.isLocalAgentRef
+  rt.state.bots.a.model = ''
+  rt.state.bots.a.appliedModel = 'local-codex-cli:default'
+  rt.isLocalAgentRef = ref => typeof ref === 'string' && ref.startsWith('local-')
+  try {
+    assert.equal(rt.isLazyMcpEnabled('a'), false, 'empty bot.model falls back to appliedModel for local-agent check')
+  } finally {
+    rt.state.bots.a.model = prevModelA
+    rt.state.bots.a.appliedModel = prevAppliedA
+    rt.isLocalAgentRef = prevIsLocalRef
+  }
+
+  // 19. From-turn-1 code-mode (`codeModeFor !== 'off'`) still strips `mcp_search` / `mcp_call`
+  //     when `run_code` is present in `filterLazyMcpDefinitions` or `foldLazyMcpAssembly`.
+  const prevCodeMode = rt.codeModeFor
+  rt.codeModeFor = () => 'ptc'
+  try {
+    assert.equal(rt.isLazyMcpEnabled('a'), false)
+    const filteredCode = rt.filterLazyMcpDefinitions('a', [{ name: 'run_code' }, coreTool, ...metaPair])
+    assert.deepEqual(
+      filteredCode.map(tool => tool.name),
+      ['run_code', 'read'],
+      'filterLazyMcpDefinitions strips meta tools when run_code is present even if codeModeFor is already non-off',
+    )
+    const foldedCode = rt.foldLazyMcpAssembly(
+      { id: 'a', session: { id: 'a' } },
+      'a',
+      { tools: [{ name: 'run_code' }, coreTool, ...metaPair], sections: [] },
+    )
+    assert.deepEqual(
+      foldedCode.tools.map(tool => tool.name),
+      ['run_code', 'read'],
+      'foldLazyMcpAssembly strips meta tools when run_code is present even from turn 1 in code-mode',
+    )
+  } finally {
+    rt.codeModeFor = prevCodeMode
+  }
 })

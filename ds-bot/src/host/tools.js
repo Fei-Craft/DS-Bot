@@ -3591,6 +3591,11 @@ export function install(rt) {
     const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
+    // Note on DSH 0.2.2 execution admission: `dsh-agent-loop` retains its own
+    // original `toolSet` local variable as `decision.toolSet` for step execution
+    // and only passes `context.toolSet` to `systemPrompt.assemble` for prompt
+    // schema enumeration, so filtering `context.toolSet` here omits MCP schemas
+    // from the prompt while preserving silent direct-call execution on DSH 0.2.2.
     if ((hasConnectorOff || lazyMcp) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
       const hadOwn = Object.hasOwn(context, 'toolSet')
       const filtered = {
