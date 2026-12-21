@@ -3953,7 +3953,7 @@ export function install(rt) {
           } else if (!stopped && reason?.kind !== 'aborted') {
             roomWaiters.delete(info.exchangeId)
             rt.finishLateRoomExchange?.(info.exchangeId, { publishing: true })
-            if (failure !== undefined) void rt.lateRoomFailure?.(id, info, failure)
+            if (failure !== undefined) void Promise.resolve(rt.lateRoomFailure?.(id, info, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
             else {
               const split = groupReply()
               void Promise.resolve(rt.lateRoomReply?.(id, info, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
@@ -3998,7 +3998,7 @@ export function install(rt) {
                 if (claimedRoom?.exchangeId !== undefined) {
                   rt.finishLateRoomExchange?.(claimedRoom.exchangeId, { publishing: true })
                 }
-                void rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)
+                void Promise.resolve(rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
               }
             } else {
               settleUncommittedClaimedRoom(
@@ -4187,7 +4187,7 @@ export function install(rt) {
                 if (waiter !== undefined) waiter.fail(failure)
                 else {
                   rt.finishLateRoomExchange?.(request.info.exchangeId, { publishing: true })
-                  void rt.lateRoomFailure?.(id, request.info, failure)
+                  void Promise.resolve(rt.lateRoomFailure?.(id, request.info, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
                 }
                 continue
               }

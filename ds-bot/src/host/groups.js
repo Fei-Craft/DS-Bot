@@ -10472,9 +10472,24 @@ export function install(rt) {
     }).catch(error => rt.warn('ds-bot: @-hint for %s in %s failed: %s', sender.name, room.name, error))
   }
 
+  const roomPostUnavailableError = (room, liveRoom, { checkIdentity = false } = {}) => {
+    if (disposed || rt.ledger?.isDisposed?.() === true) {
+      return Object.assign(new Error('Group host is unavailable.'), { code: 'bot/unavailable', delivered: false })
+    }
+    if (liveRoom === undefined || (checkIdentity && liveRoom !== room) || rt.deletingRooms?.has(liveRoom.id)) {
+      return Object.assign(new Error('Group chat no longer exists.'), { code: 'bot/unavailable', delivered: false })
+    }
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) {
+      return Object.assign(new Error(typeof readOnly === 'string' && readOnly !== '' ? readOnly : 'Host is read-only'), { code: 'bot/read-only', delivered: false })
+    }
+    return undefined
+  }
+
   async function postToRoom(room, sender, text, extra = {}, files = []) {
     const liveRoom = rt.roomOf(room?.id)
-    if (liveRoom === undefined || disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(liveRoom.id)) return undefined
+    const entryError = roomPostUnavailableError(room, liveRoom)
+    if (entryError !== undefined) throw entryError
     room = liveRoom
     text = rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text
     const { imOrigin, callerOrigin, called, externalInviteReply, ...postExtra } = extra
@@ -10635,9 +10650,8 @@ export function install(rt) {
     // Pure `visible` (zero-wake) post when no round is running and the room already has an
     // anchor: write directly to the group ledger without waking the group Session.
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookOf(room.id))
-    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
-      return undefined
-    }
+    const postOpenError = roomPostUnavailableError(room, rt.roomOf(room.id), { checkIdentity: true })
+    if (postOpenError !== undefined) throw postOpenError
     const hasAnchor = typeof rt.ledger.hasAnchor === 'function'
       ? rt.ledger.hasAnchor(bookOf(room.id))
       : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
@@ -10677,6 +10691,8 @@ export function install(rt) {
     }
 
     const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
+    const postResolveError = roomPostUnavailableError(room, rt.roomOf(room.id), { checkIdentity: true })
+    if (postResolveError !== undefined) throw postResolveError
     const exchangeId = randomUUID()
 
     // Cold-round admission dedup (#2551, both directions): the post will queue for a round
@@ -12501,6 +12517,7 @@ export function install(rt) {
         })
       } else {
         await postToRoom(room, member, failText, { ...failExtra, quiet: true, route: roomVisible() })
+          .catch(error => rt.warn('ds-bot: late failure post from %s in %s failed: %s', member.name, room.name, error))
       }
       await rt.save()
     } finally {

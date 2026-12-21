@@ -362,7 +362,21 @@ export function install(rt) {
   const resultFileGen = new Map()
   const syncResultFileGen = new Map()
   const publishedFileGen = new Map()
+  const publishedFileDigest = new Map()
   const resultFileOps = new Map()
+  const digestText = text => createHash('sha256').update(text).digest('hex')
+  const isWorkAlreadyCommitted = (id, name) => {
+    if (id === undefined || !hasCoordDb()) return false
+    try {
+      const work = rt.coordDb.getWork(id)
+      if (!work) return false
+      return work.status === 'done' || keptName(work.resultRef) === name
+    } catch {
+      // Fail closed on SQLite error (e.g. SQLITE_BUSY / closed mid-flight):
+      // never risk overwriting a potentially committed result file on disk.
+      return true
+    }
+  }
   const retainStagedResult = (name) => {
     stagedResultFiles.set(name, (stagedResultFiles.get(name) ?? 0) + 1)
   }
@@ -418,10 +432,34 @@ export function install(rt) {
       releaseStagedResult(name)
       uncommittedStartupResults.delete(name)
       if (expectedGen !== undefined && (publishedFileGen.get(name) ?? 0) !== expectedGen) return
+      bumpResultFileGen(name)
+      bumpSyncResultFileGen(name)
       if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
     } else if (!disposed && id !== undefined && text !== undefined) {
       setUnbackedWhole(id, String(text))
     }
+  }
+
+  // Verify right before SQLite commit that a staged file on disk still holds this caller's
+  // exact staged publish. If a competing staged write overwrote `name` between staging and
+  // commit, synchronously re-publish the winning text via `keepResult` (bumping
+  // syncResultFileGen & publishedFileGen) before SQLite commits `resultRef`.
+  function ensureStagedResultFile(id, refOrName, text, { expectedGen } = {}) {
+    const name = keptName(refOrName)
+    if (name === undefined) return undefined
+    const body = String(text ?? '')
+    const currentGen = publishedFileGen.get(name) ?? 0
+    if (expectedGen !== undefined) {
+      if (currentGen === expectedGen) return { ref: name, gen: expectedGen }
+    } else if (currentGen === 0 || publishedFileDigest.get(name) === digestText(body)) {
+      return { ref: name, gen: currentGen === 0 ? undefined : currentGen }
+    }
+    const republished = keepResult(id, body)
+    if (republished === undefined) {
+      releaseStagedResult(name)
+      return undefined
+    }
+    return { ref: republished, gen: publishedFileGen.get(republished) }
   }
 
   function discardStagedResultFile(id, refOrName) {
@@ -459,11 +497,12 @@ export function install(rt) {
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || disposed || !writes()) return Promise.resolve(undefined)
     const name = resultName(id)
+    if (isWorkAlreadyCommitted(id, name)) return Promise.resolve(undefined)
     const myGen = bumpResultFileGen(name)
     const mySyncGen = syncResultFileGen.get(name) ?? 0
     const isStaleWrite = () => (stage
-      ? (syncResultFileGen.get(name) ?? 0) !== mySyncGen
-      : (resultFileGen.get(name) ?? 0) !== myGen)
+      ? (syncResultFileGen.get(name) ?? 0) !== mySyncGen || isWorkAlreadyCommitted(id, name)
+      : (resultFileGen.get(name) ?? 0) !== myGen || (syncResultFileGen.get(name) ?? 0) !== mySyncGen || isWorkAlreadyCommitted(id, name))
     const run = enqueueResultFileOp(name, async () => {
       if (disposed || !writes() || isStaleWrite()) return undefined
       const path = resultPath(name)
@@ -544,7 +583,13 @@ export function install(rt) {
         await replaceFile(temp, path, () => {
           if (disposed || !writes() || isStaleWrite()) throw RESULT_WRITE_ABORT
         }, {
-          onReplaced: () => { publishedGen = bumpPublishedFileGen(name) },
+          onReplaced: () => {
+            publishedGen = bumpPublishedFileGen(name)
+            publishedFileDigest.set(name, digestText(body))
+            if (!disposed && writes() && isStaleWrite() && id !== undefined && whole.has(id)) {
+              keepResult(id, whole.get(id))
+            }
+          },
         })
       } catch (error) {
         releaseStagedResult(name)
@@ -577,7 +622,10 @@ export function install(rt) {
   }
 
   function keepResultAsync(id, text, opts) {
-    return keepResultAsyncInternal(id, text, opts).then(res => res?.ref)
+    return keepResultAsyncInternal(id, text, opts).then((res) => {
+      if (res !== undefined && typeof opts?.onStaged === 'function') opts.onStaged(res.gen)
+      return res?.ref
+    })
   }
 
   function keepResult(id, text) {
@@ -680,6 +728,7 @@ export function install(rt) {
       bumpSyncResultFileGen(name)
       bumpPublishedFileGen(name)
       replaceFileSync(temp, path)
+      publishedFileDigest.set(name, digestText(body))
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
@@ -1948,21 +1997,28 @@ export function install(rt) {
       releaseOrDiscardStaged()
       return undefined
     }
-    if (stagedRef !== undefined && stagedGen !== undefined && (publishedFileGen.get(stagedRef) ?? 0) !== stagedGen) {
-      releaseStagedResult(stagedRef)
-      stagedRef = undefined
+    let effectiveRef = stagedRef
+    let effectiveGen = stagedGen
+    if (stagedRef !== undefined) {
+      const ensured = ensureStagedResultFile(work.workId, stagedRef, body, { expectedGen: stagedGen })
+      effectiveRef = ensured?.ref
+      effectiveGen = ensured?.gen
+      if (effectiveRef === undefined) {
+        stagedRef = undefined
+        stagedGen = undefined
+      }
     }
     try {
       const parentWorkId = closeWork(work.workId, name, body, {
         ...extra,
-        ...(stagedRef !== undefined
-          ? { resultRef: stagedRef }
+        ...(effectiveRef !== undefined
+          ? { resultRef: effectiveRef }
           : (attemptedAsyncWrite ? { skipResultWrite: true } : {})),
       })
       if (stagedRef !== undefined) {
         const latest = hasCoordDb() ? rt.coordDb.getWork(work.workId) : undefined
-        if (latest !== undefined && TERMINAL_STATUSES.has(latest.status) && keptName(latest.resultRef) === stagedRef) {
-          commitStagedResultFile(work.workId, stagedRef, body, { expectedGen: stagedGen })
+        if (latest !== undefined && TERMINAL_STATUSES.has(latest.status) && keptName(latest.resultRef) === effectiveRef) {
+          commitStagedResultFile(work.workId, effectiveRef, body, { expectedGen: effectiveGen })
         } else {
           releaseOrDiscardStaged()
         }
@@ -2789,6 +2845,7 @@ export function install(rt) {
       resultFileGen.clear()
       syncResultFileGen.clear()
       publishedFileGen.clear()
+      publishedFileDigest.clear()
       resultFileOps.clear()
       whole.clear()
     unbackedWhole.clear()
@@ -2856,6 +2913,7 @@ export function install(rt) {
     resetBotLoops,
     keepResultFile: keepResult,
     keepResultAsync,
+    ensureStagedResultFile,
     commitStagedResultFile,
     discardStagedResultFile,
     waitForResultPrunes,

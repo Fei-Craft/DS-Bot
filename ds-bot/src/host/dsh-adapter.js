@@ -4873,6 +4873,7 @@ export function install(rt) {
       let preAttachText
       let preStagedResultRef
       let preStagedResultText
+      let preStagedResultGen
       if (status?.status === 'completed'
         && status.yielded !== true
         && latest.kind !== 'foreground'
@@ -4902,7 +4903,10 @@ export function install(rt) {
                 : undefined,
               needsResultStage
                 ? (typeof rt.keepResultAsync === 'function'
-                    ? rt.keepResultAsync(workId, candidateFullText, { stage: true })
+                    ? rt.keepResultAsync(workId, candidateFullText, {
+                        stage: true,
+                        onStaged: (gen) => { preStagedResultGen = gen },
+                      })
                     : Promise.resolve().then(() => rt.keepResultFile(workId, candidateFullText))
                   ).catch((error) => {
                     rt.warn?.('ds-bot: staging recovered result file for %s failed: %s', workId, error?.message ?? error)
@@ -4934,6 +4938,7 @@ export function install(rt) {
 
       let reconciled
       let reconciledUsedStagedRef = false
+      let reconciledResultGen
       let reconciledNeedsResultFile = false
       let reconciledFullText
       try {
@@ -5006,7 +5011,18 @@ export function install(rt) {
                   ? { ...effectiveStatus, assistantText: summaryText }
                   : effectiveStatus
                 if (needsResultFile && preStagedResultRef !== undefined && fullText === preStagedResultText) {
-                  reconcileResultRef = preStagedResultRef
+                  if (typeof rt.ensureStagedResultFile === 'function') {
+                    const ensured = rt.ensureStagedResultFile(workId, preStagedResultRef, fullText, { expectedGen: preStagedResultGen })
+                    if (ensured !== undefined) {
+                      reconcileResultRef = ensured.ref
+                      reconciledResultGen = ensured.gen
+                    } else {
+                      preStagedResultRef = undefined
+                      preStagedResultGen = undefined
+                    }
+                  } else {
+                    reconcileResultRef = preStagedResultRef
+                  }
                 }
                 reconcileResultMeta = {
                   ...buildTerminalResultMeta(latestDb, current, 'done', fullText, undefined, longForResult),
@@ -5058,7 +5074,7 @@ export function install(rt) {
         throw error
       }
       if (reconciled?.settled === true && reconciledUsedStagedRef && preStagedResultRef !== undefined) {
-        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
+        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText, { expectedGen: reconciledResultGen })
       } else {
         if (preStagedResultRef !== undefined) {
           void rt.discardStagedResultFile?.(workId, preStagedResultRef)
@@ -6451,7 +6467,7 @@ export function install(rt) {
           const parentWork = work.parentWorkId ? coordDb.getWork(work.parentWorkId) : undefined
           const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
           const origLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
-          const finalizeDone = (long, stagedResultRef) => {
+          const finalizeDone = (long, stagedResultRef, stagedResultGen) => {
             if (isStopped(rt.coordDb)) {
               if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
               return
@@ -6488,11 +6504,25 @@ export function install(rt) {
                       expectedInboxSeq: active.claimedInboxSeq,
                     }
                   : { force: true })
+            let effectiveResultRef = stagedResultRef
+            let effectiveResultGen = stagedResultGen
             let res
             try {
               res = rt.coordDb.transaction(() => {
                 if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
                   return { settled: false }
+                }
+                if (stagedResultRef !== undefined && typeof rt.ensureStagedResultFile === 'function') {
+                  const ensured = rt.ensureStagedResultFile(active.workId, stagedResultRef, fullText, { expectedGen: stagedResultGen })
+                  if (ensured !== undefined) {
+                    effectiveResultRef = ensured.ref
+                    effectiveResultGen = ensured.gen
+                  } else {
+                    effectiveResultRef = undefined
+                    effectiveResultGen = undefined
+                    stagedResultRef = undefined
+                    stagedResultGen = undefined
+                  }
                 }
                 ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
                 const settled = rt.coordDb.settleWork({
@@ -6501,7 +6531,7 @@ export function install(rt) {
                   ...settleAuth,
                   ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
                   summary: headOf(fullText, TEXT_KEPT),
-                  ...(stagedResultRef !== undefined ? { resultRef: stagedResultRef } : {}),
+                  ...(effectiveResultRef !== undefined ? { resultRef: effectiveResultRef } : {}),
                   resultMeta: {
                     ...buildResultMeta('done', fullText, undefined, long),
                     ...(origLength !== undefined ? { resultLength: origLength } : {}),
@@ -6522,8 +6552,8 @@ export function install(rt) {
               throw error
             }
             if (res.settled) {
-              if (stagedResultRef !== undefined || needsStageResult) {
-                rt.commitStagedResultFile?.(active.workId, stagedResultRef, fullText)
+              if (effectiveResultRef !== undefined || needsStageResult) {
+                rt.commitStagedResultFile?.(active.workId, effectiveResultRef, fullText, { expectedGen: effectiveResultGen })
               }
               emitWorkSettled({ outcome: 'done', ...res })
             } else if (stagedResultRef !== undefined) {
@@ -6543,6 +6573,7 @@ export function install(rt) {
               released = true
               releasePendingAttach(active.workId)
             }
+            let stagedResultGen
             void Promise.all([
               needsAttachLong
                 ? rt.attachLong(fullText, `Answer from ${senderName}.txt`).catch((error) => {
@@ -6552,7 +6583,10 @@ export function install(rt) {
                 : undefined,
               needsStageResult
                 ? (typeof rt.keepResultAsync === 'function'
-                    ? rt.keepResultAsync(active.workId, fullText, { stage: true })
+                    ? rt.keepResultAsync(active.workId, fullText, {
+                        stage: true,
+                        onStaged: (gen) => { stagedResultGen = gen },
+                      })
                     : Promise.resolve().then(() => rt.keepResultFile(active.workId, fullText))
                   ).catch((error) => {
                     rt.warn?.('ds-bot: staging result file for %s failed: %s', active.workId, error?.message ?? error)
@@ -6561,7 +6595,7 @@ export function install(rt) {
                 : undefined,
             ]).then(([long, stagedResultRef]) => {
               releaseOnce()
-              finalizeDone(long, stagedResultRef)
+              finalizeDone(long, stagedResultRef, stagedResultGen)
             }).catch((error) => {
               releaseOnce()
               rt.warn?.('ds-bot: settling long answer for %s failed: %s', active.workId, error?.message ?? error)

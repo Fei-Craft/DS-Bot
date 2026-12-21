@@ -564,6 +564,8 @@ export interface HostRuntime {
   ensureLocalAgentForkCapability: any
   /** @owner src/host/groups.js */
   ensureRoomLog: any
+  /** @owner src/host/handoffs.js */
+  ensureStagedResultFile: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
   /** @owner src/host/chat-index.js */

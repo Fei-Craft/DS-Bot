@@ -1020,3 +1020,174 @@ test('R3 P1 #2: keepResultAsync(stage:true) and closeWorkAsync cannot overwrite 
   assert.ok(answer2.includes(fullSyncBody), 'answerText must keep fullSyncBody after superseded pre-temp keepResultAsync')
   assert.ok(!answer2.includes(stalePreview), 'answerText must NOT contain stale preview text')
 })
+
+test('R4 P1 #1 Case A: queued staged keepResultAsync cannot overwrite disk after Op 1 commits SQLite and commitStagedResultFile', async (t) => {
+  const home = makeTempHome('staged-case-a-committed-fence')
+  const db = openCoordinationDb({ home })
+  const ctx = fakeContext()
+  const rt = {
+    ctx,
+    home,
+    coordDb: db,
+    state: {
+      bots: {
+        main: { id: 'main', name: 'Chief', sessionId: 'sess-main' },
+        worker: { id: 'worker', name: 'Worker', sessionId: 'sess-worker' },
+      },
+      rooms: {},
+      exchanges: [],
+    },
+    botOf: id => rt.state.bots[id],
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+  }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    await ctx.dispose?.()
+    try { db.close() } catch {}
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const parent = rt.openWork('parent-case-a', { from: 'main', to: 'worker' })
+  const child = rt.openWork('child-case-a', { from: 'worker', to: 'worker', parent: parent.workId ?? 'parent-case-a' })
+  const workId = child.workId ?? 'child-case-a'
+
+  const text1 = `WINNER-TEXT1-${'A'.repeat(2600)}-END1`
+  const text2 = `LOSER-TEXT2-${'B'.repeat(2900)}-END2`
+
+  // Op 1 and Op 2 both start staging concurrently; Op 1 finishes first and commits SQLite + commitStagedResultFile
+  // while Op 2 is queued behind Op 1 on the same filename.
+  const op1Promise = rt.keepResultAsync(workId, text1, { stage: true })
+  const op2Promise = rt.keepResultAsync(workId, text2, { stage: true })
+
+  const ref1 = await op1Promise
+  assert.equal(ref1, `${workId}.txt`)
+
+  // Op 1 commits in SQLite and marks staged result committed before Op 2 executes its rename.
+  db.settleWork({ workId, outcome: 'done', force: true, summary: text1.slice(0, 120), resultRef: ref1 })
+  rt.commitStagedResultFile(workId, ref1, text1)
+
+  const ref2 = await op2Promise
+  assert.equal(ref2, undefined, 'queued Op 2 staged write must abort once Op 1 has committed')
+
+  const diskPath = join(home, 'handoff-results', ref1)
+  assert.equal(readFileSync(diskPath, 'utf8'), text1, 'queued Op 2 must NOT overwrite committed result file on disk')
+  assert.equal(rt.readResultFile(ref1), text1, 'readResultFile must return Op 1 committed text')
+  // Verify disk-only read via resultText() on a fresh handoffs instance (empty in-memory whole cache).
+  const rtCold = {
+    home,
+    coordDb: db,
+    state: rt.state,
+    botOf: rt.botOf,
+    chatOf: rt.chatOf,
+    readOnly: () => undefined,
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+  }
+  installHandoffs(rtCold)
+  const coldAnswer = rtCold.answerText(parent.workId ?? 'parent-case-a', 'done', 'Chief', { consume: false })
+  assert.ok(coldAnswer.includes(text1), 'cold resultText() disk read must return Op 1 text1')
+  assert.ok(!coldAnswer.includes(text2), 'cold resultText() disk read must NOT return Op 2 text2')
+})
+
+test('R4 P1 #1 Case B: competing staged write before Op 1 SQLite commit is repaired so disk and resultText match SQLite winner', async (t) => {
+  const { rt, home, agentsMap } = makeAdapterHost(t, 'staged-case-b-republish-winner')
+  const { parentTask, childWork } = seedNestedDelegation(rt, { parentId: 'w-caseb-parent', childId: 'w-caseb-child' })
+  await rt.kickScheduler({ workId: childWork.workId })
+  const workId = childWork.workId
+  const dispatchedInfo = agentsMap.get('sess-worker').calls.at(-1)[1].source
+
+  // Long enough (> MESSAGE_INLINE_MAX = 20000) so notifyTurnLifecycle runs Promise.all([attachLong, keepResultAsync]).
+  const text1 = `WINNER-PRIMARY-${'W'.repeat(21_000)}-END1`
+  const text2 = `COMPETING-STAGED-${'C'.repeat(22_500)}-END2`
+
+  const attachEntered = Promise.withResolvers()
+  const attachGate = Promise.withResolvers()
+  rt.attachLong = async (text) => {
+    attachEntered.resolve()
+    await attachGate.promise
+    return { text: `${text.slice(0, 80)}…`, files: [{ attachmentId: 'att-case-b' }], length: text.length }
+  }
+
+  const keep1Done = Promise.withResolvers()
+  const origKeepAsync = rt.keepResultAsync
+  let interceptedFirst = false
+  rt.keepResultAsync = async (id, text, opts) => {
+    const ref = await origKeepAsync(id, text, opts)
+    if (id === workId && !interceptedFirst) {
+      interceptedFirst = true
+      keep1Done.resolve(ref)
+    }
+    return ref
+  }
+
+  // Op 1 (primary turn settlement) starts Promise.all([attachLong, keepResultAsync(workId, text1, { stage: true })]).
+  rt.notifyTurnLifecycle({
+    type: 'turn/ended',
+    sessionId: 'sess-worker',
+    turn: 1,
+    reasonKind: 'completed',
+    text: text1,
+    toolCount: 0,
+    toolNames: [],
+    workToolCount: 0,
+    uiToolCount: 0,
+    info: dispatchedInfo,
+    isUserTurn: false,
+    hadUserMessage: false,
+  })
+
+  await attachEntered.promise
+  const ref1 = await keep1Done.promise
+  assert.equal(ref1, `${workId}.txt`)
+
+  // While Op 1 is still paused before its SQLite commit, competing Op 2 overwrites <workId>.txt with text2!
+  const ref2 = await origKeepAsync(workId, text2, { stage: true })
+  assert.equal(ref2, `${workId}.txt`)
+  assert.equal(readFileSync(join(home, 'handoff-results', ref1), 'utf8'), text2, 'precondition: Op 2 overwrote disk before Op 1 SQLite commit')
+
+  // Unblock Op 1: Op 1 wins SQLite commit with text1's summary/length and MUST ensure disk matches text1.
+  attachGate.resolve()
+  await waitUntil(() => rt.coordDb.getWork(workId)?.status === 'done' && !rt.isPendingAttachWork(workId))
+
+  const settledWork = rt.coordDb.getWork(workId)
+  assert.equal(settledWork.status, 'done')
+  assert.equal(settledWork.resultRef, `${workId}.txt`)
+  assert.equal(settledWork.apiMeta?.resultLength, text1.length)
+
+  const diskContent = readFileSync(join(home, 'handoff-results', settledWork.resultRef), 'utf8')
+  assert.equal(diskContent, text1, 'disk bytes must match SQLite winner text1, NOT competing staged text2')
+  assert.equal(rt.readResultFile(settledWork.resultRef), text1)
+
+  // Disk-only read via resultText() on a fresh handoffs instance (empty in-memory whole cache)
+  // proves fromDisk.length === resultLength and returns text1 whole.
+  const rtCold = {
+    home,
+    coordDb: rt.coordDb,
+    state: rt.state,
+    botOf: rt.botOf,
+    chatOf: rt.chatOf,
+    readOnly: () => undefined,
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+  }
+  installHandoffs(rtCold)
+  const coldAnswer = rtCold.answerText(parentTask.workId, 'done', 'Chief', { consume: false })
+  assert.ok(coldAnswer.includes(text1), 'cold resultText() disk read must return SQLite winner text1')
+  assert.ok(!coldAnswer.includes(text2), 'cold resultText() disk read must NOT return competing text2')
+
+  // Cached answerText on parent must also include text1, not text2.
+  const answer = rt.answerText(parentTask.workId, 'done', 'Chief', { consume: false })
+  assert.ok(answer.includes(text1))
+  assert.ok(!answer.includes(text2))
+
+  // Losing Op 2 discards its staged ref after Op 1 committed; must NOT unlink the committed file.
+  assert.equal(await rt.discardStagedResultFile(workId, ref2), false)
+  assert.equal(readFileSync(join(home, 'handoff-results', settledWork.resultRef), 'utf8'), text1)
+})

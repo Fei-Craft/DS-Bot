@@ -2207,3 +2207,160 @@ test('R3 P1 #1: deliverRoomReport bails out when rt.ledger disposes mid-openAsyn
   assert.equal(db.getWork(opened.workId)?.status, 'waiting')
   assert.deepEqual(kickCalls, [])
 })
+
+test('R4 P1 #2: postToRoom rejects with delivered:false on deleted/read-only/disposed room and post_to_group reports failure + drops room report', async (t) => {
+  const { install: installTools } = await import('../src/host/tools.js')
+  const home = makeTempHome(t, 'dsb-post-to-room-unavailable-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+
+  const makeRoom = (id, name) => ({
+    id,
+    name,
+    members: ['a', 'b'],
+    mode: 'everyone',
+    admin: 'a',
+    notice: '',
+    seq: 1,
+    log: [],
+    seen: {},
+    sessionId: `room-sess-${id}`,
+  })
+  const state = {
+    bots: {
+      a: { id: 'a', name: 'Chief', sessionId: 'sess-a', main: true },
+      b: { id: 'b', name: 'Worker', sessionId: 'sess-b' },
+    },
+    rooms: {
+      'r-open-del': makeRoom('r-open-del', 'DeleteDuringOpen'),
+      'r-open-ro': makeRoom('r-open-ro', 'ReadOnlyDuringOpen'),
+      'r-entry-del': makeRoom('r-entry-del', 'DeleteBeforeEntry'),
+    },
+    exchanges: [],
+    works: {},
+  }
+  for (const id of Object.keys(state.rooms)) {
+    writeBookFile(home, `group-${id}`, [{ seq: 1, event: 'anchor', time: Date.now() }])
+  }
+
+  let readOnlyReason
+  const droppedReports = []
+  const deletingRooms = new Set()
+  const rt = {
+    ctx,
+    home,
+    state,
+    deletingRooms,
+    roomProgress: new Map(),
+    roomInbox: new Map(),
+    live: new Map(),
+    chatOwners: new Map([['sess-a', 'a']]),
+    groupOwners: new Map(),
+    pastOwners: new Map(),
+    taskOwners: new Map(),
+    teamTools: [],
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id],
+    findRooms: query => Object.values(state.rooms).filter(r => r.id === query || r.name === query),
+    selfOf: sid => (sid === 'sess-a' ? 'a' : undefined),
+    isMain: id => id === 'a',
+    isAdminOf: (room, id) => room.admin === id,
+    chatOf: id => state.bots[id]?.sessionId,
+    sessionOfRoom: room => room.sessionId,
+    readOnly: () => readOnlyReason,
+    attachLong: async text => ({ text, files: [] }),
+    load: async () => {},
+    save: async () => {},
+    warn: () => {},
+    touch: () => {},
+  }
+  installLedger(rt)
+  installGroups(rt)
+  installTools(rt)
+
+  const origDropRoomReport = rt.dropRoomReport
+  rt.dropRoomReport = (reportId) => {
+    droppedReports.push(reportId)
+    return origDropRoomReport?.(reportId)
+  }
+
+  const postToGroup = rt.teamTools.find(tool => tool.name === 'post_to_group')
+  assert.ok(postToGroup)
+
+  const origOpenAsync = rt.ledger.openAsync
+  const openGates = new Map()
+  rt.ledger.openAsync = async (book) => {
+    const hook = openGates.get(book)
+    if (hook !== undefined) {
+      openGates.delete(book)
+      hook.entered.resolve()
+      await hook.gate.promise
+    }
+    return origOpenAsync(book)
+  }
+
+  // 1. Group deleted during postToRoom's openAsync: direct postToRoom rejects with delivered:false.
+  const delHook1 = { entered: Promise.withResolvers(), gate: Promise.withResolvers() }
+  openGates.set('group-r-open-del', delHook1)
+  const directDelPromise = rt.postToRoom(state.rooms['r-open-del'], state.bots.a, '@Worker check this', {
+    externalPost: true,
+    mentions: { ids: ['b'], all: false },
+  })
+  await delHook1.entered.promise
+  deletingRooms.add('r-open-del')
+  delete state.rooms['r-open-del']
+  delHook1.gate.resolve()
+  await assert.rejects(
+    directDelPromise,
+    err => err instanceof Error && err.code === 'bot/unavailable' && err.delivered === false,
+    'postToRoom must reject with code bot/unavailable and delivered:false when room is deleted during openAsync',
+  )
+
+  // 2. Host becomes read-only during post_to_group -> postToRoom's openAsync:
+  //    post_to_group must report failure (NOT "Posted in ...") and drop the registered reportId.
+  const roHook = { entered: Promise.withResolvers(), gate: Promise.withResolvers() }
+  openGates.set('group-r-open-ro', roHook)
+  droppedReports.length = 0
+  const roToolPromise = postToGroup.execute(
+    { group: 'ReadOnlyDuringOpen', message: '@Worker handle this', report_back: true },
+    { agent: { id: 'sess-a' } },
+  )
+  await roHook.entered.promise
+  readOnlyReason = 'another host holds state.lock'
+  roHook.gate.resolve()
+  const roToolResult = await roToolPromise
+  assert.match(roToolResult, /^Could not post in "ReadOnlyDuringOpen":/, `post_to_group must report failure on read-only host, got: ${roToolResult}`)
+  assert.equal(droppedReports.length, 1, 'post_to_group must drop reportId when postToRoom rejects with delivered:false')
+  readOnlyReason = undefined
+
+  // 3. Group deleted before postToRoom entry (e.g. during post_to_group's await attachLong):
+  //    postToRoom entry guard must reject with delivered:false (not return undefined) and post_to_group must report failure + drop reportId.
+  const origAttachLong = rt.attachLong
+  const attachEntered = Promise.withResolvers()
+  const attachGate = Promise.withResolvers()
+  rt.attachLong = async (text) => {
+    attachEntered.resolve()
+    await attachGate.promise
+    return { text, files: [] }
+  }
+  droppedReports.length = 0
+  const entryDelToolPromise = postToGroup.execute(
+    { group: 'DeleteBeforeEntry', message: '@Worker check before entry', report_back: true },
+    { agent: { id: 'sess-a' } },
+  )
+  await attachEntered.promise
+  delete state.rooms['r-entry-del']
+  attachGate.resolve()
+  const entryDelToolResult = await entryDelToolPromise
+  rt.attachLong = origAttachLong
+  assert.match(entryDelToolResult, /^Could not post in "DeleteBeforeEntry":/, `post_to_group must report failure when room disappears before postToRoom entry, got: ${entryDelToolResult}`)
+  assert.equal(droppedReports.length, 1, 'post_to_group must drop reportId when postToRoom entry guard rejects')
+
+  // 4. Direct postToRoom when host/ledger is already disposed must also reject with delivered:false.
+  await ctx.dispose()
+  await assert.rejects(
+    rt.postToRoom(state.rooms['r-open-ro'], state.bots.a, 'after dispose'),
+    err => err instanceof Error && err.code === 'bot/unavailable' && err.delivered === false,
+    'postToRoom after dispose must reject with code bot/unavailable and delivered:false',
+  )
+})
