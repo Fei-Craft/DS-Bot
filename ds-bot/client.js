@@ -73265,6 +73265,14 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     if (headBase === "git" || headBase === "git.exe") {
+      const pushGitTarget = (rawTarget, baseDir, reason) => {
+        const target = String(rawTarget ?? "").trim();
+        if (target === "") return;
+        const resolvedTarget = resolveWithCwd(target, baseDir);
+        const req = resolvedTarget.startsWith("~") || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
+        if (reason) req.reason = reason;
+        requests.push(req);
+      };
       if (includeGitWorkdirCheck) {
         pushWriteTarget(currentCwd || ".", "git_workdir_check");
       }
@@ -73272,6 +73280,7 @@ function inspectShellRedlinesAll(command, {
         valueFlags: GIT_GLOBAL_VALUE_SHORT_FLAGS,
         stopAtPositional: true
       });
+      let gitCwd = currentCwd;
       let i = 0;
       let subcmd = null;
       let blockedGitConfig = false;
@@ -73282,14 +73291,27 @@ function inspectShellRedlinesAll(command, {
           blockedGitConfig = true;
           break;
         }
-        if (tok === "-C" || tok === "--git-dir" || tok === "--work-tree") {
-          if (gitArgs[i + 1]) pushWriteTarget(gitArgs[i + 1], "git_workdir_check");
+        if (tok === "-C") {
+          const arg = gitArgs[i + 1];
+          if (!arg) {
+            requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "git_cd_check" });
+            blockedGitConfig = true;
+            break;
+          }
+          const nextGitCwd = resolveWithCwd(arg, gitCwd);
+          pushGitTarget(nextGitCwd, null, "git_cd_check");
+          gitCwd = nextGitCwd;
+          i += 2;
+          continue;
+        }
+        if (tok === "--git-dir" || tok === "--work-tree") {
+          if (gitArgs[i + 1]) pushGitTarget(gitArgs[i + 1], gitCwd, "git_workdir_check");
           i += 2;
           continue;
         }
         if (tok.startsWith("--git-dir=") || tok.startsWith("--work-tree=")) {
           const val = tok.slice(tok.indexOf("=") + 1);
-          if (val) pushWriteTarget(val, "git_workdir_check");
+          if (val) pushGitTarget(val, gitCwd, "git_workdir_check");
           i += 1;
           continue;
         }
@@ -73406,12 +73428,12 @@ function inspectShellRedlinesAll(command, {
           break;
         }
         if (t2 === "--output") {
-          if (gitRest[k + 1]) pushWriteTarget(gitRest[k + 1], "git_output_write");
+          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, "git_output_write");
           k += 1;
           continue;
         }
         if (t2.startsWith("--output=")) {
-          pushWriteTarget(t2.slice("--output=".length), "git_output_write");
+          pushGitTarget(t2.slice("--output=".length), gitCwd, "git_output_write");
           continue;
         }
         if (t2 === "--ext-diff" || t2 === "--textconv" || t2 === "--upload-pack" || t2.startsWith("--upload-pack=") || t2 === "--receive-pack" || t2.startsWith("--receive-pack=") || t2 === "--exec" || t2.startsWith("--exec=")) {

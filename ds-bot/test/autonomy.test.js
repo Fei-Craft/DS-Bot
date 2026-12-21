@@ -1949,7 +1949,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     checkConn.close()
   }
 
-  // 5. P1-3 startup reconciliation handles `yielded` as delivered (NEVER reopening as `not_found`) and keeps unrecognized status conservative!
+  // 5. Startup reconciliation settles `yielded` as `failed` (NEVER reopening as `not_found` AND NEVER minting false `delivered` receipt) and keeps unrecognized status conservative!
   const yieldHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r9-yield-'))
   t.after(() => rmSync(yieldHome, { recursive: true, force: true, maxRetries: 5 }))
   const y1 = startHost(t, {
@@ -1982,7 +1982,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   await y2.rt.load()
   const y2View = y2.rt.autonomyView('b1')
   assert.equal(y2View.pending.some(p => p.id === yPropA.id), false, 'yielded delivery MUST NOT reopen to pending')
-  assert.equal(y2View.recent.find(r => r.id === yPropA.id)?.status, 'delivered', 'yielded delivery MUST settle as delivered')
+  assert.equal(y2View.recent.find(r => r.id === yPropA.id)?.status, 'failed', 'yielded delivery MUST settle as failed (never false delivered receipt)')
   assert.equal(y2View.pending.some(p => p.id === yPropB.id), false, 'unrecognized delivery status MUST NOT fall through to not_found/pending')
 
   // 6. P2-1 evaluateBotBoundary honors explicit approvedByHuman (while tools/pre-execute still strictly passes false)
@@ -2236,6 +2236,86 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget --content-disposition https://example.com/safe.txt' } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/report.md?token=abc' } })).kind, 'allow')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -q https://example.com/notes.md' } })).kind, 'allow')
+
+  // Round-15 hardening: cumulative `git -C` traversal & `git -C .git/hooks ... --output=` blocked!
+  const deepDir = join(ch.teamPath, 'a', 'b')
+  mkdirSync(deepDir, { recursive: true })
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: deepDir, command: 'git -C .. -C .. -C .. diff --output=pwn.txt' } })).kind, 'deny')
+  mkdirSync(join(ch.teamPath, '.git', 'hooks'), { recursive: true })
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'git -C .git/hooks --work-tree=. diff --output=pre-commit' } })).kind, 'deny')
+  rmSync(join(ch.teamPath, '.git'), { recursive: true, force: true })
+  rmSync(join(ch.teamPath, 'a'), { recursive: true, force: true })
+
+  // Round-15 hardening: legacy `defaultWorkStyle: 'confirm'` MUST NOT snap `autonomyUpdatePolicy({ defaultAutonomy: 'proactive' })` back to `controlled`!
+  ch.rt.state.prefs.defaultWorkStyle = 'confirm'
+  delete ch.rt.state.prefs.defaultAutonomy
+  const migratedView = await ch.rt.autonomyUpdatePolicy({ defaultAutonomy: 'proactive' })
+  assert.equal(ch.rt.state.prefs.defaultWorkStyle, undefined, 'autonomyUpdatePolicy must clear legacy defaultWorkStyle')
+  assert.equal(migratedView.bots.b1.autonomy, 'controlled', 'explicit per-Bot autonomy stays unchanged')
+  ch.rt.state.bots.b1.autonomy = undefined
+  assert.equal(ch.rt.autonomyView('b1').autonomy, 'proactive', 'inheriting Bot resolves to proactive after switching from legacy defaultWorkStyle=confirm')
+
+  // Round-15 hardening: `max-tokens` and `yielded` turn/end MUST settle as `failed` (never false `delivered` receipt),
+  // atomic unprompted budget MUST be persisted BEFORE async `rt.deliver()` resolves, and `deleteBot` during
+  // in-flight `autonomyAnswer` MUST leave ZERO orphaned rows in `autonomy.sqlite`!
+  const r15Home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r15-'))
+  t.after(() => rmSync(r15Home, { recursive: true, force: true, maxRetries: 5 }))
+  const r15 = startHost(t, {
+    home: r15Home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 },
+        b2: { id: 'b2', sessionId: 'b2', name: 'TempBot', role: 'TempBot', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 2 },
+      },
+    }),
+  })
+  await r15.rt.load()
+  delete r15.rt.config.autonomyDispatcher
+  let observedUsedDuringDeliver = -1
+  let r15ExId = null
+  r15.rt.deliver = async (opts) => {
+    r15ExId = opts.exchangeId
+    if (opts.toId === 'b1') {
+      // Budget row MUST ALREADY be committed in SQLite before async `rt.deliver()` completes (crash-safe outbox!).
+      observedUsedDuringDeliver = r15.rt.autonomyView('b1').budget.usedToday
+    }
+    if (opts.toId === 'b2') {
+      // Simulate Bot deleted while `autonomyAnswer`'s async `rt.deliver()` is in flight!
+      delete r15.rt.state.bots.b2
+      r15.rt.purgeBotAutonomy('b2')
+    }
+    return opts.exchangeId
+  }
+  writeBotMemory(r15Home, 'b1', '# Memory\n- TODO: Truncated max-tokens report [id: r15_mt; added: 2026-12-20]\n')
+  const r15Scan = await r15.rt.autonomyScan('b1')
+  assert.equal(r15Scan.actions.length, 1)
+  assert.equal(observedUsedDuringDeliver, 1, 'unprompted budget must be atomically persisted BEFORE async deliver resolves')
+  for (const fn of r15.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: r15ExId, role: 'autonomy' } } })
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'max-tokens' } } })
+  }
+  const r15ViewAfterMt = r15.rt.autonomyView('b1')
+  const mtRow = r15ViewAfterMt.recent.find(r => r.id === r15Scan.actions[0].id)
+  assert.equal(mtRow?.status, 'failed', 'max-tokens turn MUST settle as failed, never delivered')
+  assert.equal(mtRow?.deferredReason, 'max-tokens')
+
+  // Verify `deleteBot` during in-flight `autonomyAnswer` writes ZERO orphaned rows for `b2`!
+  writeBotMemory(r15Home, 'b2', '# Memory\n- TODO: Proposal for soon-deleted Bot [id: r15_del; added: 2026-12-20]\n')
+  const b2Scan = await r15.rt.autonomyScan('b2')
+  assert.equal(b2Scan.proposals.length, 1)
+  await r15.rt.autonomyAnswer({ id: b2Scan.proposals[0].id, approve: true })
+  const r15DbCheck = new DatabaseSync(join(r15Home, 'autonomy.sqlite'), { readOnly: true })
+  try {
+    for (const tbl of ['budget_events', 'guard_counters', 'category_preferences', 'trust_events']) {
+      const cnt = r15DbCheck.prepare(`SELECT COUNT(*) AS c FROM ${tbl} WHERE bot_id = 'b2'`).get().c
+      assert.equal(cnt, 0, `deleted Bot b2 must have 0 orphaned rows in ${tbl} after in-flight autonomyAnswer`)
+    }
+  } finally {
+    r15DbCheck.close()
+  }
 
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))

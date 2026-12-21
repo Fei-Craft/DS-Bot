@@ -33,7 +33,7 @@ import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { autonomyRoutes } from './autonomy.js'
-import { DEFAULT_AUTONOMY, DEFAULT_AUTONOMY_POLICY, normalizeAutonomy, normalizeAutonomyPolicy } from '../shared/autonomy.js'
+import { DEFAULT_AUTONOMY, DEFAULT_AUTONOMY_POLICY, defaultAutonomyOf, normalizeAutonomy, normalizeAutonomyPolicy } from '../shared/autonomy.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -984,10 +984,11 @@ export function install(rt) {
     if (rawDefaultAutonomy !== undefined) {
       const normalized = normalizeAutonomy(rawDefaultAutonomy)
       if (normalized === undefined) throw invalid('Choose autonomy "controlled", "proactive", or "autonomous"')
-      const prev = state.prefs.defaultAutonomy ?? DEFAULT_AUTONOMY
+      const prev = defaultAutonomyOf(state.prefs)
       if (normalized === null || normalized === DEFAULT_AUTONOMY) delete state.prefs.defaultAutonomy
       else state.prefs.defaultAutonomy = normalized
-      if ((state.prefs.defaultAutonomy ?? DEFAULT_AUTONOMY) !== prev) autonomyPrefChanged = true
+      delete state.prefs.defaultWorkStyle
+      if (defaultAutonomyOf(state.prefs) !== prev) autonomyPrefChanged = true
     }
     if (body.autonomyPolicy !== undefined) {
       if (body.autonomyPolicy === null) {

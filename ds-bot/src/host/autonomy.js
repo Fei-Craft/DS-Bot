@@ -318,7 +318,9 @@ export function install(rt) {
     handoff: 'open thread',
     external: 'workspace signal',
   })
-  const COMPLETED_TURN_REASONS = new Set(['completed', 'yielded', 'max-tokens'])
+  // Only explicit full completion counts as `delivered`; `max-tokens` (truncated output)
+  // and `yielded` (paused/incomplete handoff) MUST NEVER sign completion receipts or inflate trust.
+  const COMPLETED_TURN_REASONS = new Set(['completed'])
 
   function isExternalMutatingTool(name) {
     if (SAFE_BUILTIN_READ_TOOLS.has(name)) return false
@@ -601,8 +603,13 @@ export function install(rt) {
       if (delivery.status === 'queued' || delivery.status === 'running') {
         enqueueActiveTurn(entryShape)
         reconciled += 1
-      } else if (delivery.status === 'completed' || delivery.status === 'yielded') {
+      } else if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
+        reconciled += 1
+      } else if (delivery.status === 'yielded' || delivery.turnEndKind === 'max-tokens' || delivery.turnEndKind === 'yielded') {
+        // Incomplete/paused turns MUST NOT reopen to pending (avoiding duplicate execution) AND
+        // MUST NOT mint a false `delivered` completion receipt; settle cleanly as failed.
+        finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: delivery.turnEndKind ?? 'yielded' })
         reconciled += 1
       } else if (delivery.status === 'failed') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: delivery.error ?? 'turn_failed_before_restart' })
@@ -935,14 +942,14 @@ export function install(rt) {
         : effectiveBotWorkDir(bot)
       // Fail closed when a Bot has NO configured workspace root (e.g. Private Bot without workDir/extraDirs),
       // when targetPath (resolved against live session cwd) escapes workspace roots / symlinks,
-      // or when an autonomous write attempts to modify `.git/` metadata / `.gitattributes` / `.gitmodules`.
+      // or when an autonomous write (or `git -C` `git_cd_check`) targets `.git/` metadata / `.gitattributes` / `.gitmodules`.
       if (
         roots.length === 0
         || !isPathInsideRoots(req.targetPath, roots, { baseDir })
         || (req.reason !== 'working_directory_check' && req.reason !== 'shell_cwd_check' && req.reason !== 'shell_cd_target' && req.reason !== 'git_workdir_check' && isGitMetadataPath(req.targetPath, { baseDir }))
       ) {
         req.outsideWorkspace = true
-      } else if (req.reason === 'git_workdir_check') {
+      } else if (req.reason === 'git_workdir_check' || req.reason === 'git_cd_check') {
         const resolvedGitTarget = resolveAgainstCwd(req.targetPath, baseDir)
         if (resolvedGitTarget && !isGitRepoConfigSafe(resolvedGitTarget)) {
           return evaluateAutonomyBoundary(
@@ -1659,49 +1666,62 @@ export function install(rt) {
         }
       }
 
-      // Sign receipt, consume 1 unprompted slot, persist stable `exchange_id`, and dispatch to the Bot!
+      // Atomically sign receipt, reserve the unprompted daily budget slot, and persist the
+      // `running` outbox row inside a SINGLE SQLite transaction BEFORE async dispatch so a
+      // crash after enqueue can never undercount `usedToday` and bypass `maxUnpromptedPerDay`.
       const oppId = existing?.id ?? `auto_${randomUUID().slice(0, 12)}`
       const exchangeId = `auto_ex_${randomUUID()}`
+      const budgetEventId = `bgt_${randomUUID().slice(0, 12)}`
       const targetSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
-      const receipt = signAndStoreReceipt(conn, {
-        botId: bot.id,
-        kind: effectiveTier === 'autonomous' ? 'autonomous_delivery' : 'proactive_draft_delivery',
-        fingerprint: signal.fingerprint,
-        payload: {
-          title: signal.title,
-          source: signal.source,
-          category: signal.category,
-          tier: effectiveTier,
-          provenance: signal.provenance,
-        },
-      })
-      conn.prepare(`
-        INSERT INTO opportunities (
-          id, bot_id, fingerprint, source, category, title, summary, provenance_json,
-          risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, exchange_id, session_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, 'unprompted', ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          untrusted = excluded.untrusted, status = 'running', deferred_reason = NULL, receipt_id = excluded.receipt_id,
-          delivery_type = 'unprompted', exchange_id = excluded.exchange_id, session_id = excluded.session_id, updated_at = excluded.updated_at
-      `).run(
-        oppId, bot.id, signal.fingerprint, signal.source, signal.category,
-        signal.title, signal.summary, JSON.stringify(signal.provenance),
-        signal.riskTier, signal.deliverableKind, 1, receipt.id, exchangeId, targetSid, nowMs, nowMs,
-      )
-
-      const recordUnpromptedBudget = () => {
+      let receipt
+      let budgetReserved = false
+      conn.exec('BEGIN IMMEDIATE')
+      try {
+        if (unpromptedUsedToday(conn, bot.id, nowMs) >= policy.maxUnpromptedPerDay) {
+          conn.exec('ROLLBACK')
+          deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: 'budget_exhausted', usedToday: policy.maxUnpromptedPerDay, limit: policy.maxUnpromptedPerDay })
+          continue
+        }
+        receipt = signAndStoreReceipt(conn, {
+          botId: bot.id,
+          kind: effectiveTier === 'autonomous' ? 'autonomous_delivery' : 'proactive_draft_delivery',
+          fingerprint: signal.fingerprint,
+          payload: {
+            title: signal.title,
+            source: signal.source,
+            category: signal.category,
+            tier: effectiveTier,
+            provenance: signal.provenance,
+          },
+        })
+        conn.prepare(`
+          INSERT INTO opportunities (
+            id, bot_id, fingerprint, source, category, title, summary, provenance_json,
+            risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, exchange_id, session_id, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, 'unprompted', ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            untrusted = excluded.untrusted, status = 'running', deferred_reason = NULL, receipt_id = excluded.receipt_id,
+            delivery_type = 'unprompted', exchange_id = excluded.exchange_id, session_id = excluded.session_id, updated_at = excluded.updated_at
+        `).run(
+          oppId, bot.id, signal.fingerprint, signal.source, signal.category,
+          signal.title, signal.summary, JSON.stringify(signal.provenance),
+          signal.riskTier, signal.deliverableKind, 1, receipt.id, exchangeId, targetSid, nowMs, nowMs,
+        )
         conn.prepare(`
           INSERT INTO budget_events (id, bot_id, day_key, delivery_type, fingerprint, receipt_id, created_at)
           VALUES (?, ?, ?, 'unprompted', ?, ?, ?)
-        `).run(`bgt_${randomUUID().slice(0, 12)}`, bot.id, dayKeyOf(nowMs), signal.fingerprint, receipt.id, nowMs)
+        `).run(budgetEventId, bot.id, dayKeyOf(nowMs), signal.fingerprint, receipt.id, nowMs)
         incrementCounter(conn, bot.id, 'unprompted_runs', 1)
+        conn.exec('COMMIT')
+        budgetReserved = true
+      } catch (txErr) {
+        try { conn.exec('ROLLBACK') } catch {}
+        throw txErr
       }
 
       try {
         const dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId, tier: effectiveTier, approvedByHuman: false, receipt, exchangeId })
         if (isBotGone(bot.id) || db !== conn) break
-        // Only consume unprompted daily budget AFTER dispatch succeeds (or is confirmed enqueued).
-        recordUnpromptedBudget()
         if (dispatchRes.settled) {
           conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), oppId)
           conn.prepare(`
@@ -1734,7 +1754,6 @@ export function install(rt) {
       } catch (err) {
         if (isBotGone(bot.id) || db !== conn) break
         if (isDeliveryEnqueuedError(err)) {
-          recordUnpromptedBudget()
           actions.push({
             id: oppId,
             botId: bot.id,
@@ -1748,23 +1767,41 @@ export function install(rt) {
           break
         } else {
           const msg = String(err?.message ?? err).slice(0, 240)
-          conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
-            .run('failed', msg, now(), oppId)
+          const failNow = now()
           const nextFails = (osc?.consecutive_failures ?? 0) + 1
-          const lockedUntil = nextFails >= OSCILLATION_FAILURE_THRESHOLD ? now() + OSCILLATION_LOCK_MS : 0
-          conn.prepare(`
-            INSERT INTO oscillation_state (bot_id, fingerprint, consecutive_failures, locked_until, last_error, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(bot_id, fingerprint) DO UPDATE SET
-              consecutive_failures = excluded.consecutive_failures,
-              locked_until = excluded.locked_until,
-              last_error = excluded.last_error,
-              updated_at = excluded.updated_at
-          `).run(bot.id, signal.fingerprint, nextFails, lockedUntil, msg, now())
-          conn.prepare(`
-            INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
-            VALUES (?, ?, 'failed', ?, ?, ?)
-          `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, effectiveTier, JSON.stringify({ fingerprint: signal.fingerprint, error: msg }), now())
+          const lockedUntil = nextFails >= OSCILLATION_FAILURE_THRESHOLD ? failNow + OSCILLATION_LOCK_MS : 0
+          conn.exec('BEGIN IMMEDIATE')
+          try {
+            // Confirmed pre-enqueue failure: release the atomically reserved daily budget slot.
+            if (budgetReserved) {
+              const del = conn.prepare('DELETE FROM budget_events WHERE id = ?').run(budgetEventId)
+              if (del.changes > 0) {
+                conn.prepare(`
+                  UPDATE guard_counters SET value = MAX(0, value - 1)
+                  WHERE bot_id = ? AND counter_key = 'unprompted_runs'
+                `).run(bot.id)
+              }
+            }
+            conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
+              .run('failed', msg, failNow, oppId)
+            conn.prepare(`
+              INSERT INTO oscillation_state (bot_id, fingerprint, consecutive_failures, locked_until, last_error, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(bot_id, fingerprint) DO UPDATE SET
+                consecutive_failures = excluded.consecutive_failures,
+                locked_until = excluded.locked_until,
+                last_error = excluded.last_error,
+                updated_at = excluded.updated_at
+            `).run(bot.id, signal.fingerprint, nextFails, lockedUntil, msg, failNow)
+            conn.prepare(`
+              INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at)
+              VALUES (?, ?, 'failed', ?, ?, ?)
+            `).run(`tr_${randomUUID().slice(0, 12)}`, bot.id, effectiveTier, JSON.stringify({ fingerprint: signal.fingerprint, error: msg }), failNow)
+            conn.exec('COMMIT')
+          } catch (txErr) {
+            try { conn.exec('ROLLBACK') } catch {}
+            throw txErr
+          }
           deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: lockedUntil > 0 ? 'oscillation_locked' : 'dispatch_failed', error: msg })
         }
       }
@@ -2075,7 +2112,7 @@ export function install(rt) {
         dispatchRes = { settled: false, enqueued: true, exchangeId }
       } else {
         // Failed before enqueue: restore retryable proposal state cleanly so nothing is stranded.
-        if (!disposed && db === conn) {
+        if (!isBotGone(bot.id) && db === conn) {
           conn.prepare(`
             UPDATE opportunities
             SET status = 'pending', deferred_reason = ?, receipt_id = ?, delivery_type = ?, exchange_id = ?, session_id = ?, updated_at = ?
@@ -2087,7 +2124,7 @@ export function install(rt) {
       }
     }
 
-    if (disposed || db !== conn) {
+    if (isBotGone(bot.id) || db !== conn) {
       return { ok: true, status: 'running', deliveryType: 'human_approved', id: row.id, receiptId: receipt.id, shortTag: receipt.shortTag }
     }
 
@@ -2268,6 +2305,8 @@ export function install(rt) {
 
     const hadDefaultAutonomy = Object.hasOwn(state.prefs, 'defaultAutonomy')
     const prevDefaultAutonomy = state.prefs.defaultAutonomy
+    const hadDefaultWorkStyle = Object.hasOwn(state.prefs, 'defaultWorkStyle')
+    const prevDefaultWorkStyle = state.prefs.defaultWorkStyle
     const hadAutonomyPolicy = Object.hasOwn(state.prefs, 'autonomyPolicy')
     const prevAutonomyPolicy = hadAutonomyPolicy ? structuredClone(state.prefs.autonomyPolicy) : undefined
     const prevRevision = state.revision
@@ -2276,6 +2315,8 @@ export function install(rt) {
     if (patch.defaultAutonomy !== undefined) {
       if (nextDefaultAutonomy === null || nextDefaultAutonomy === 'proactive') delete state.prefs.defaultAutonomy
       else state.prefs.defaultAutonomy = nextDefaultAutonomy
+      // Clear legacy `defaultWorkStyle` so migrating from `'confirm'` to `'proactive'` never snaps back!
+      delete state.prefs.defaultWorkStyle
       prefsChanged = true
     }
     if (nextPolicy !== null) {
@@ -2296,6 +2337,8 @@ export function install(rt) {
       } catch (err) {
         if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
         else delete state.prefs.defaultAutonomy
+        if (hadDefaultWorkStyle) state.prefs.defaultWorkStyle = prevDefaultWorkStyle
+        else delete state.prefs.defaultWorkStyle
         if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
         else delete state.prefs.autonomyPolicy
         state.revision = prevRevision
@@ -2596,12 +2639,17 @@ export function install(rt) {
       if (ending.length === 0) return
       const nested = event.data?.reason
       const reasonKind = nested?.kind ?? event.reason
-      // Align strictly with `dsh-adapter.js`: only explicit completion reasons (`completed`,
-      // `yielded`, `max-tokens`, or synthetic stubs omitting reason with aborted!==true) count
-      // as `delivered`; `error` / `blocked` count as `failed`; user-initiated Stop (`canceled`
-      // single-L DSH spelling, `cancelled`, `aborted`, `interrupted`, etc.) settles as terminal
-      // `cancelled` (matching `agent/inbox/discarded`) so stopped work NEVER re-dispatches on the next tick.
-      const isError = reasonKind === 'error' || reasonKind === 'blocked' || Boolean(nested?.error) || Boolean(nested?.failure)
+      // Only explicit full completion (`completed`, or synthetic stubs omitting reason with
+      // aborted!==true) counts as `delivered`; `error`, `blocked`, `max-tokens` (truncated),
+      // and `yielded` (paused/incomplete handoff) settle as `failed` so incomplete output NEVER
+      // mints a completion receipt or inflates trust; user Stop (`canceled`/`cancelled`/`aborted`)
+      // settles as terminal `cancelled` so stopped work never re-dispatches on the next tick.
+      const isError = reasonKind === 'error'
+        || reasonKind === 'blocked'
+        || reasonKind === 'max-tokens'
+        || reasonKind === 'yielded'
+        || Boolean(nested?.error)
+        || Boolean(nested?.failure)
       const isCompleted = !isError && (
         COMPLETED_TURN_REASONS.has(reasonKind)
         || (reasonKind === undefined && event.aborted !== true && !event.error)
