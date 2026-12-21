@@ -486,7 +486,12 @@ export default {
     const onMessageEvent = async (data) => {
       if (data.author?.bot === true) return
       const direct = data.guild_id === undefined
-      const mentioned = direct ? false : (data.mentions ?? []).some(user => String(user.id) === self.id)
+      const replyToBot = self.id !== undefined
+        && data.referenced_message?.author?.id !== undefined
+        && String(data.referenced_message.author.id) === self.id
+      const mentioned = direct
+        ? false
+        : ((data.mentions ?? []).some(user => String(user.id) === self.id) || replyToBot)
       // Unmentioned guild messages are never addressed to the bot: skip
       // channelTitle() lookups and attachment downloads immediately so busy
       // guild channels never waste REST quota or bandwidth.
@@ -810,14 +815,13 @@ export default {
       form.append('payload_json', JSON.stringify({ content: '' }))
       const filename = sanitizeFilename(item.name, fallbackName)
       form.append('files[0]', new Blob([bytes], { type: item.mediaType || fallbackType }), filename)
+      await waitRateLimit(routeKey, false)
       let headersReceived = false
       try {
-        await waitRateLimit(routeKey, false)
         return await fetchWithDeadline(env.fetch, `${apiBase(env)}${path}`, {
           method: 'POST',
           headers: { authorization: `Bot ${token}` },
           body: form,
-          signal: stopping.signal,
         }, async (response, signal) => {
           headersReceived = true
           let jsonOk = false
@@ -842,7 +846,6 @@ export default {
         }, restTimeoutMs)
       } catch (error) {
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error
-        if (stopped || stopping.signal.aborted) throw interruptedByStopError()
         if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
           throw Object.assign(new Error(`Discord did not answer the ${label} send in time`), { unknown: true, cause: error })
         }

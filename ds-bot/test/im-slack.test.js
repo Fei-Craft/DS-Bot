@@ -1554,6 +1554,20 @@ test('Slack resolves member names and mentions bidirectionally (#3927), skips am
   await handle.edit({ key: 'C1', kind: 'group' }, '1700.1', { text: 'Updated for @Alice', sentLength: 18 })
   const upd = calls.find(c => c.method === 'chat.update')
   assert.equal(upd.params.blocks[0].text.text, 'Updated for <@U2>')
+
+  // Scoped package / dotted identifiers (@Alice/node, @Alice.config) must not rewrite into Slack pings,
+  // and unclosed Markdown link destinations must stay linear-time (no ReDoS backtracking).
+  calls.length = 0
+  const t0 = Date.now()
+  await handle.send({ key: 'C1', kind: 'group' }, {
+    text: `Check @Alice/node and @Alice.config plus [broken](${'a'.repeat(120)} @Alice`,
+  })
+  assert.ok(Date.now() - t0 < 500, 'unclosed link destination in resolveOutboundMentions must complete in linear time')
+  const guardPost = calls.find(c => c.method === 'chat.postMessage')
+  assert.equal(
+    guardPost.params.blocks[0].text.text,
+    `Check @Alice/node and @Alice.config plus [broken](${'a'.repeat(120)} <@U2>`,
+  )
 })
 
 test('Slack startup permanent auth.test failure reports error instead of green ready', async (t) => {

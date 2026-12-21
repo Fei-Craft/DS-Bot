@@ -441,10 +441,28 @@ test('Discord resolves non-self mentions, emits inbound quote, validates attachm
     },
   })
 
-  await until(() => messages.length === 2)
+  // Guild reply directly to the bot with @OFF (empty mentions) still delivers as addressed with quote.
+  fake.push(ws, {
+    op: 0, t: 'MESSAGE_CREATE', s: 4,
+    d: {
+      id: '32',
+      channel_id: 'g1',
+      guild_id: 'w1',
+      content: 'quiet reply to bot',
+      author: { id: 'u1', username: 'Fei' },
+      mentions: [],
+      referenced_message: { id: '28', author: { id: '81', username: 'fakebot' }, content: 'bot answer' },
+    },
+  })
+
+  await until(() => messages.length === 3)
   const gm = messages.find(m => m.messageId === '30')
   const dm = messages.find(m => m.messageId === '31')
-  assert.ok(gm && dm)
+  const silentReply = messages.find(m => m.messageId === '32')
+  assert.ok(gm && dm && silentReply)
+  assert.equal(silentReply.text, 'quiet reply to bot')
+  assert.equal(silentReply.mentioned, true, 'replying directly to the bot in a guild counts as addressed')
+  assert.deepEqual(silentReply.quote, { ids: ['28'], text: 'bot answer' })
   assert.equal(evilFetches.length, 0, 'untrusted attachment URL is never fetched')
   assert.equal(gm.text, 'ask @Alice and @Bob', 'non-self mentions resolve to @username')
   assert.deepEqual(gm.quote, { ids: ['29'], text: 'original question' })
@@ -597,4 +615,30 @@ test('Discord send() and edit() enforce stop() at entry and between multi-chunk 
   t.after(() => badHandle.stop())
   await assert.rejects(() => badHandle.send({ key: 'ch1', kind: 'group' }, { text: 'bad json' }), err => err.unknown === true)
   await assert.rejects(() => badHandle.sendFile({ key: 'ch1', kind: 'group' }, { name: 'a.txt', data: Buffer.from('x') }), err => err.unknown === true)
+
+  // An in-flight sendFile upload is not aborted mid-POST by stop(), avoiding duplicate attachment replays on restart.
+  let releaseUpload
+  const uploadInFlight = new Promise(resolve => { releaseUpload = resolve })
+  let uploadEntered
+  const uploadStarted = new Promise(resolve => { uploadEntered = resolve })
+  let uploadAborted = false
+  const inFlightHandle = discord.connect({ token: 'tok' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/channels/ch1/messages')) {
+        uploadEntered()
+        init?.signal?.addEventListener('abort', () => { uploadAborted = true }, { once: true })
+        await uploadInFlight
+        return new Response(JSON.stringify({ id: 'm-upload-ok' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  const uploading = inFlightHandle.sendFile({ key: 'ch1', kind: 'group' }, { name: 'doc.txt', data: Buffer.from('hello') })
+  await uploadStarted
+  inFlightHandle.stop()
+  releaseUpload()
+  const uploaded = await uploading
+  assert.equal(uploadAborted, false, 'stop() must not abort an in-flight Discord attachment POST')
+  assert.equal(uploaded.messageId, 'm-upload-ok')
 })

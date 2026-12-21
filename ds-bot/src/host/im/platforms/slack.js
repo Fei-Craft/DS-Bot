@@ -487,8 +487,8 @@ export default {
         .filter(name => byLower.get(name.toLowerCase()) !== null)
         .sort((a, b) => b.length - a.length)
       if (uniqueNames.length === 0) return text
-      const mentionRe = new RegExp(`(?<![\\w.@/])@(${uniqueNames.map(escapeRegex).join('|')})(?![\\w-])`, 'gi')
-      const urlOrLinkDestRe = /(\]\((?:[^()\n\s]+|\([^()\n\s]*\))+\)|https?:\/\/[^\s<>()]+)/g
+      const mentionRe = new RegExp(`(?<![\\w.@/])@(${uniqueNames.map(escapeRegex).join('|')})(?![\\w./-])`, 'gi')
+      const urlOrLinkDestRe = /(\]\((?=[^)\n\s])[^()\n\s]*(?:\([^()\n\s]*\)[^()\n\s]*)*\)|https?:\/\/[^\s<>()]+)/g
       return splitCodeSegments(text).map((seg) => (
         seg.kind === 'prose'
           ? seg.text.split(urlOrLinkDestRe).map((part, idx) => (
