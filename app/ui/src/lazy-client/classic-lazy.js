@@ -2,11 +2,11 @@
 // downloads or parses classic-sidebar, classic-controls, classic-questions, or tool views.
 import { createElement as h, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { probeClassicPlan, probeClassicQuestion } from '../../../../ds-bot/src/client/request-registry.js'
-import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
+import { createChunkLoader, createLazyGate, createLazyPass, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadClassicFeedbackStateChunk = createChunkLoader(
   () => import('../classic-feedback-state.js'),
-  /\/classic-feedback-state(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-feedback-state',
 )
 let cachedFeedbackState = null
 let inflightFeedbackState = null
@@ -115,35 +115,35 @@ export function useSessionFeedback(sessionId, enabled) {
 
 const loadClassicSidebar = createChunkLoader(
   () => import('../classic-sidebar.js'),
-  /\/classic-sidebar(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-sidebar',
 )
 const loadClassicControls = createChunkLoader(
   () => import('../classic-controls.js'),
-  /\/classic-controls(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-controls',
 )
 const loadClassicQuestions = createChunkLoader(
   () => import('../classic-questions.js'),
-  /\/classic-questions(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-questions',
 )
 const loadClassicSessionUi = createChunkLoader(
   () => import('../classic-session-ui.js'),
-  /\/classic-session-ui(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-session-ui',
 )
 const loadClassicFeedback = createChunkLoader(
   () => import('../classic-feedback.js'),
-  /\/classic-feedback(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-feedback',
 )
 const loadClassicGoalIsland = createChunkLoader(
   () => import('../classic-goal-island.js'),
-  /\/classic-goal-island(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-goal-island',
 )
 const loadSubagentViewer = createChunkLoader(
   () => import('../subagent-viewer.js'),
-  /\/subagent-viewer(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'subagent-viewer',
 )
 const loadComputerToolView = createChunkLoader(
   () => import('../browser-computer-tool-views.js'),
-  /\/browser-computer-tool-views(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'browser-computer-tool-views',
 )
 
 const LazyClassicSidebar = createRetryableLazy(loadClassicSidebar, m => m.ClassicSidebar)
@@ -157,14 +157,10 @@ const LazyClassicSessionBar = createRetryableLazy(loadClassicSessionUi, m => m.C
 const LazyClassicPromptTrace = createRetryableLazy(loadClassicSessionUi, m => m.ClassicPromptTrace)
 const LazyClassicStatsFooter = createRetryableLazy(loadClassicSessionUi, m => m.ClassicStatsFooter)
 const LazyClassicFeedbackActions = createRetryableLazy(loadClassicFeedback, m => m.ClassicFeedbackActions)
-const LazyClassicFeedbackDialog = createRetryableLazy(loadClassicFeedback, m => m.ClassicFeedbackDialog)
-const LazyClassicSessionFeedbackDialog = createRetryableLazy(loadClassicFeedback, m => m.ClassicSessionFeedbackDialog)
 const LazyClassicGoalIslandPod = createRetryableLazy(loadClassicGoalIsland, m => m.ClassicGoalIslandPod)
 const LazySubagentLineageBar = createRetryableLazy(loadSubagentViewer, m => m.SubagentLineageBar)
-const LazySubagentReadOnlyBar = createRetryableLazy(loadSubagentViewer, m => m.SubagentReadOnlyBar)
-const LazyComputerToolView = createRetryableLazy(loadComputerToolView, m => m.ComputerToolView)
 
-export const isComputerToolName = name => name === 'cua' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
+export const isComputerToolName = name => name === 'cua' || name === 'cua_run_code' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
 
 export function resolveSubagentCatalog(log) {
   const byId = new Map()
@@ -225,9 +221,7 @@ export function ContextMeter(props) {
   }
   return h(Suspense, { fallback: null }, h(LazyContextMeter, props))
 }
-export function ComputerToolView(props) {
-  return h(Suspense, { fallback: null }, h(LazyComputerToolView, props))
-}
+export const ComputerToolView = createLazyPass(loadComputerToolView, 'ComputerToolView')
 export function ClassicGoalIslandPod(props) {
   if (!props?.goal || props.goal.phase === 'complete') return null
   return h(Suspense, { fallback: null }, h(LazyClassicGoalIslandPod, props))
@@ -236,18 +230,8 @@ export function ClassicFeedbackActions(props) {
   if (!props?.messageId || props.readOnly) return null
   return h(Suspense, { fallback: null }, h(LazyClassicFeedbackActions, props))
 }
-export function ClassicFeedbackDialog(props) {
-  const everOpenedRef = useRef(false)
-  if (props?.draft) everOpenedRef.current = true
-  if (!everOpenedRef.current) return null
-  return h(Suspense, { fallback: null }, h(LazyClassicFeedbackDialog, props))
-}
-export function ClassicSessionFeedbackDialog(props) {
-  const everOpenedRef = useRef(false)
-  if (props?.open) everOpenedRef.current = true
-  if (!everOpenedRef.current) return null
-  return h(Suspense, { fallback: null }, h(LazyClassicSessionFeedbackDialog, props))
-}
+export const ClassicFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicFeedbackDialog', props => Boolean(props?.draft))
+export const ClassicSessionFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicSessionFeedbackDialog', props => Boolean(props?.open))
 
 export function ClassicPlanReviewTail(props) {
   const { ctx } = props
@@ -276,22 +260,11 @@ export function useClassicTab() {
     }),
   }
 }
-export function ClassicSessionBar(props) {
-  return h(Suspense, { fallback: null }, h(LazyClassicSessionBar, props))
-}
-export function ClassicPromptTrace(props) {
-  const everOpenedRef = useRef(false)
-  if (props?.active) everOpenedRef.current = true
-  if (!everOpenedRef.current) return null
-  return h(Suspense, { fallback: null }, h(LazyClassicPromptTrace, props))
-}
-export function ClassicStatsFooter(props) {
-  return h(Suspense, { fallback: null }, h(LazyClassicStatsFooter, props))
-}
+export const ClassicSessionBar = createLazyPass(loadClassicSessionUi, 'ClassicSessionBar')
+export const ClassicPromptTrace = createLazyGate(loadClassicSessionUi, 'ClassicPromptTrace', props => Boolean(props?.active))
+export const ClassicStatsFooter = createLazyPass(loadClassicSessionUi, 'ClassicStatsFooter')
 export function SubagentLineageBar(props) {
   if (!Array.isArray(props?.stack) || props.stack.length === 0) return null
   return h(Suspense, { fallback: null }, h(LazySubagentLineageBar, props))
 }
-export function SubagentReadOnlyBar(props) {
-  return h(Suspense, { fallback: null }, h(LazySubagentReadOnlyBar, props))
-}
+export const SubagentReadOnlyBar = createLazyPass(loadSubagentViewer, 'SubagentReadOnlyBar')
