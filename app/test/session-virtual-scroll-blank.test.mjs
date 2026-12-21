@@ -938,6 +938,58 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.equal(finalSnap.scrollerOverscroll, 'contain', '.dsb-scroll must contain overscroll chaining')
     })
 
+    await t.test('widening viewport past 780px column cap keeps reading position and measured heights intact', async () => {
+      await page.setViewportSize({ width: 1000, height: 800 })
+      await mount({
+        sessionId: 'bot-wide-resize',
+        records: buildTurnRecords({ olderTurns: 30, toolCount: 0, includeFinal: true }),
+      })
+      const target = await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        const flow = s.querySelector('[data-bt-flow]')
+        s.scrollTop = Math.round(s.scrollHeight * 0.45)
+        s.dispatchEvent(new Event('scroll'))
+        return { flowWidth: flow.clientWidth }
+      })
+      await waitStableLayout()
+      const before = await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        const sr = s.getBoundingClientRect()
+        const flow = s.querySelector('[data-bt-flow]')
+        const midRow = [...flow.querySelectorAll('.dsb-vrow')].find((el) => {
+          const r = el.getBoundingClientRect()
+          return r.bottom > sr.top + 80 && r.top < sr.bottom - 80 && el.textContent.trim().length > 0
+        })
+        return {
+          key: midRow?.getAttribute('data-bt-vrow') ?? null,
+          relTop: midRow ? midRow.getBoundingClientRect().top - sr.top : null,
+          flowWidth: flow.clientWidth,
+          scrollTop: s.scrollTop,
+        }
+      })
+      assert.ok(before.key && before.flowWidth === target.flowWidth, JSON.stringify(before))
+      // Widen window from 1000 -> 1440 while .dsb-column stays capped at 780px.
+      await page.setViewportSize({ width: 1440, height: 800 })
+      await waitStableLayout()
+      const after = await page.evaluate((key) => {
+        const s = document.querySelector('.dsb-scroll')
+        const sr = s.getBoundingClientRect()
+        const flow = s.querySelector('[data-bt-flow]')
+        const row = flow.querySelector(`[data-bt-vrow="${CSS.escape(key)}"]`)
+        return {
+          found: Boolean(row),
+          relTop: row ? row.getBoundingClientRect().top - sr.top : null,
+          flowWidth: flow.clientWidth,
+          scrollTop: s.scrollTop,
+        }
+      }, before.key)
+      assert.equal(after.flowWidth, before.flowWidth, `message column must stay capped at same width: ${JSON.stringify({ before, after })}`)
+      assert.equal(after.found, true, `anchored row must stay mounted after widening viewport: ${JSON.stringify({ before, after })}`)
+      assert.ok(Math.abs(after.relTop - before.relTop) <= 4 && Math.abs(after.scrollTop - before.scrollTop) <= 4,
+        `reading position must stay steady when column width is unchanged: ${JSON.stringify({ before, after })}`)
+      await page.setViewportSize({ width: 1000, height: 800 })
+    })
+
     assert.equal(errors.length, 0, `unexpected page errors: ${errors.map(e => e.message).join('; ')}`)
     await page.close()
   } finally {

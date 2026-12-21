@@ -2254,7 +2254,7 @@ export function SessionTranscript({
     }
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
-      const nextWidth = scroller.clientWidth || 0
+      const nextWidth = (flow ? flow.clientWidth : scroller.clientWidth) || 0
       const widthChanged = nextWidth > 0 && lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
       if (nextWidth > 0) lastObservedWidthRef.current = nextWidth
       if (widthChanged) {
