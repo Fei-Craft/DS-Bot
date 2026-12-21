@@ -138,7 +138,7 @@ export async function* feedEvents(subscribe, signal, stopSignal) {
   }
 }
 
-function stripRemoteLive(value) {
+function stripRemoteLive(value, { isAgentSession } = {}) {
   if (!value || typeof value !== 'object') return value
   let next = value
   if (Object.hasOwn(next, 'userQuestions')) {
@@ -146,7 +146,14 @@ function stripRemoteLive(value) {
     delete next.userQuestions
   }
   if (Object.hasOwn(next, 'sessionQueues')) {
-    next = { ...next, sessionQueues: sanitizeSessionQueues(next.sessionQueues) }
+    const agentSessions = Array.isArray(next.agents)
+      ? new Set(next.agents.flatMap(agent => (Array.isArray(agent?.sessions) ? agent.sessions : [])))
+      : undefined
+    const checkAgent = sid => isAgentSession?.(sid) === true || agentSessions?.has(sid) === true
+    next = {
+      ...next,
+      sessionQueues: sanitizeSessionQueues(next.sessionQueues, { browser: true, isAgentSession: checkAgent }),
+    }
   }
   if (next.phone && typeof next.phone === 'object' && Object.hasOwn(next.phone, 'pairing')) {
     const phone = { ...next.phone }
@@ -194,7 +201,8 @@ export function createRemoteService(rt) {
       }
       const answer = plain(await rt.channelCall(name, payload ?? {}, signal, true))
       if (name === 'state' && answer?.ok === true && answer.value && typeof answer.value === 'object') {
-        return { ...answer, value: stripRemoteLive(answer.value) }
+        const isAgentSession = sid => rt.agentOf?.(sid) !== undefined
+        return { ...answer, value: stripRemoteLive(answer.value, { isAgentSession }) }
       }
       if (name === 'folders' && answer?.ok === true && answer.value && typeof answer.value === 'object' && Object.hasOwn(answer.value, 'data')) {
         const value = { ...answer.value }
@@ -205,9 +213,10 @@ export function createRemoteService(rt) {
     }
 
     feed(signal) {
+      const isAgentSession = sid => rt.agentOf?.(sid) !== undefined
       return feedEvents((listener) => rt.subscribeFeed((event, data) => {
         if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
-        listener(event, event === 'live' ? stripRemoteLive(data) : data)
+        listener(event, event === 'live' ? stripRemoteLive(data, { isAgentSession }) : data)
       }), signal, this[STOP])
     }
   }

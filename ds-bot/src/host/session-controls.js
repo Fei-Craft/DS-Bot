@@ -1475,23 +1475,24 @@ export function install(rt) {
 
     const findExistingRow = () => {
       const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      return liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
-        ?? (() => {
-          const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
-          const projections = serviceOf(ctx, 'sessionProjections')
-          if (!retained || typeof projections?.snapshot !== 'function') return undefined
-          try {
-            return projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(row => row?.id === itemId)
-          } catch {
-            return undefined
-          }
-        })()
+      const liveRow = liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
+      if (liveRow !== undefined) return { row: liveRow, failed: false }
+      const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
+      const projections = serviceOf(ctx, 'sessionProjections')
+      if (!retained || typeof projections?.snapshot !== 'function') return { row: undefined, failed: false }
+      try {
+        const row = projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(item => item?.id === itemId)
+        return { row, failed: false }
+      } catch {
+        return { row: undefined, failed: true }
+      }
     }
 
     if (action.kind === 'remove') {
-      const existingRow = findExistingRow()
-      // Never allow queue controls to drop internal peer-Bot relay items (`kind: 'bot'`).
-      if (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind)) {
+      const { row: existingRow, failed } = findExistingRow()
+      // Never allow queue controls to drop internal peer-Bot relay items (`kind: 'bot'`),
+      // and fail closed if the inbox projection snapshot could not be read.
+      if (failed || (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind))) {
         return { accepted: false, code: 'session/queue-item-not-found' }
       }
       try {
@@ -1510,9 +1511,10 @@ export function install(rt) {
     if (action.kind === 'edit') {
       const text = typeof action.text === 'string' ? action.text : ''
       if (text.trim() === '') throw invalid('Message text is required')
-      // Defense in depth: reject editing internal relay items or queued rows with non-text blocks.
-      const existingRow = findExistingRow()
-      if (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind)) {
+      // Defense in depth: reject editing internal relay items or queued rows with non-text blocks,
+      // and fail closed if the inbox projection snapshot could not be read.
+      const { row: existingRow, failed } = findExistingRow()
+      if (failed || (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind))) {
         return { accepted: false, code: 'session/queue-item-not-found' }
       }
       if (Array.isArray(existingRow?.content) && existingRow.content.some(block => block?.type !== 'text')) {

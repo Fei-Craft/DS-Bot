@@ -544,9 +544,10 @@ export function install(rt, {
           flushAllStreams(running)
         }
         if (event === 'live') {
-          running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
+          const isAgentSession = sid => rt.agentOf?.(sid) !== undefined
+          running.emit(event, remoteState(payload, { browser: true, isAgentSession }), (targetDeviceId) => {
             const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return remoteState(payload, { browser: target?.kind !== 'phone' })
+            return remoteState(payload, { browser: target?.kind !== 'phone', isAgentSession })
           })
         } else {
           running.emit(event, payload)

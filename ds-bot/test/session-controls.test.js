@@ -1641,3 +1641,32 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
   botAgent.send = origSend
 })
+
+test('session-queue-update fails closed on remove and edit when inbox projection snapshot throws', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  // Remove live agent while keeping the retained session so lookup falls back to sessionProjections.snapshot.
+  h.liveAgents.delete('m1')
+  h.ctx.get('sessions').list = () => [{ id: 'm1' }]
+  h.ctx.get('sessionProjections').snapshot = () => {
+    throw new Error('corrupt projection snapshot')
+  }
+  const beforeCalls = h.updateQueueCalls.length
+
+  const removed = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'q-any',
+    action: { kind: 'remove' },
+  })
+  assert.equal(removed.body.ok, true)
+  assert.deepEqual(removed.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+
+  const edited = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'q-any',
+    action: { kind: 'edit', text: 'new text' },
+  })
+  assert.equal(edited.body.ok, true)
+  assert.deepEqual(edited.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  assert.equal(h.updateQueueCalls.length, beforeCalls, 'controller.updateQueue must not be called when projection snapshot fails')
+})

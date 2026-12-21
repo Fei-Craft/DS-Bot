@@ -831,3 +831,84 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   ctrl.abort()
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
 })
+
+test('dsBot Remote RPC filters Classic Agent sessionQueues and internal bot relay rows on state and live feed', async (t) => {
+  const root = new Context()
+  await startGatewayHost(root)
+  t.after(async () => { await root.fiber.dispose() })
+
+  const feedListeners = new Set()
+  const rawQueues = {
+    b1: [
+      { id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' }, extra: 'strip' },
+      { id: 'bot-1', content: [{ type: 'text', text: 'internal relay' }], source: { kind: 'bot' } },
+    ],
+    'classic-by-rt': [
+      { id: 'c1', content: [{ type: 'text', text: 'classic via rt.agentOf' }], source: { kind: 'user' } },
+    ],
+    'classic-by-agents': [
+      { id: 'c2', content: [{ type: 'text', text: 'classic via state.agents' }], source: { kind: 'user' } },
+    ],
+  }
+  const rt = {
+    agentOf(sid) {
+      return sid === 'classic-by-rt' ? { id: 'a1' } : undefined
+    },
+    async channelCall(endpoint) {
+      if (endpoint === 'state') {
+        return {
+          ok: true,
+          value: {
+            revision: 1,
+            agents: [{ id: 'a2', sessions: ['classic-by-agents'] }],
+            sessionQueues: rawQueues,
+          },
+        }
+      }
+      return { ok: true, value: true }
+    },
+    subscribeFeed(listener) {
+      feedListeners.add(listener)
+      listener('hello', { revision: 1 })
+      return () => feedListeners.delete(listener)
+    },
+  }
+  await root.plugin((sub) => { installRemote({ ...rt, ctx: sub }) })
+  await tick()
+
+  const gateway = root.typertGateway
+
+  // 1. `state` RPC strips both Classic Agent queues (`rt.agentOf` & `state.agents`) and `kind: 'bot'` rows.
+  const stateReply = await gateway.dispatchRpc(
+    `${RPC_NAMESPACE}/call`,
+    { args: { endpoint: 'state', payload: {} } },
+    new AbortController().signal,
+    ownerPeer(),
+  )
+  assert.equal(stateReply.ok, true)
+  assert.deepEqual(stateReply.value.value.sessionQueues, {
+    b1: [{ id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' } }],
+  })
+
+  // 2. `live` feed events also strip Classic Agent queues (via `rt.agentOf`) and `kind: 'bot'` rows.
+  const ctrl = new AbortController()
+  const stream = await gateway.openWireStream(`${RPC_NAMESPACE}/feed`, { args: {} }, undefined, ownerPeer(), ctrl.signal, ctrl, undefined)
+  const iter = stream[Symbol.asyncIterator]()
+  const first = await iter.next()
+  assert.equal(first.value.event, 'hello')
+  for (const listener of feedListeners) {
+    listener('live', {
+      sessionQueues: {
+        b1: rawQueues.b1,
+        'classic-by-rt': rawQueues['classic-by-rt'],
+      },
+    })
+  }
+  const next = await iter.next()
+  assert.equal(next.value.event, 'live')
+  assert.deepEqual(next.value.data.sessionQueues, {
+    b1: [{ id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' } }],
+  })
+  ctrl.abort()
+  await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
+})
