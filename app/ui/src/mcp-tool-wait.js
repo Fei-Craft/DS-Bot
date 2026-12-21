@@ -7,8 +7,28 @@ import { elapsedLabel, toolName as nameOfTool } from '../../../ds-bot/src/client
 
 const MCP_WAIT_MS = 120_000
 
-// Persist approval release times across transcript remounts/virtualization.
+// Persist approval release times across transcript remounts/virtualization,
+// but expire old entries so long-lived transcripts cannot grow this cache forever.
+const APPROVAL_RESUMED_TTL_MS = 10 * 60_000
+const APPROVAL_RESUMED_MAX = 1_000
 const approvalResumedAt = new Map()
+const pruneApprovalResumedAt = (at = Date.now()) => {
+  for (const [key, resumedAt] of approvalResumedAt) {
+    if (at - resumedAt > APPROVAL_RESUMED_TTL_MS) approvalResumedAt.delete(key)
+  }
+  while (approvalResumedAt.size > APPROVAL_RESUMED_MAX) {
+    approvalResumedAt.delete(approvalResumedAt.keys().next().value)
+  }
+}
+const resumedAtFor = key => {
+  pruneApprovalResumedAt()
+  return approvalResumedAt.get(key) ?? 0
+}
+const rememberResumedAt = (key, at) => {
+  pruneApprovalResumedAt(at)
+  approvalResumedAt.set(key, at)
+  pruneApprovalResumedAt(at)
+}
 
 export function phaseOf(block, fallback) {
   if (block?.kind === 'tool-result') return 'result'
@@ -44,18 +64,19 @@ export function McpToolWait({ block, sessionId, botId = null, turn = undefined, 
     if (botId && entry.botId && entry.botId !== botId) return false
     return entry.tool === name
   }))
-  const [resumedAt, setResumedAt] = useState(() => approvalResumedAt.get(approvalKey) ?? 0)
+  const [resumedAt, setResumedAt] = useState(() => resumedAtFor(approvalKey))
   const [wasHeld, setWasHeld] = useState(held)
-  if (held !== wasHeld) {
+  useEffect(() => {
+    if (held === wasHeld) return
     setWasHeld(held)
     if (!held) {
       const at = Date.now()
-      approvalResumedAt.set(approvalKey, at)
+      rememberResumedAt(approvalKey, at)
       setResumedAt(at)
     }
-  }
+  }, [approvalKey, held, wasHeld])
   const pending = phaseOf(block) === 'start' && Number.isFinite(block.time)
-  const start = pending ? Math.max(block.time, resumedAt, approvalResumedAt.get(approvalKey) ?? 0) : null
+  const start = pending ? Math.max(block.time, resumedAt, resumedAtFor(approvalKey)) : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (start === null || held) return undefined
