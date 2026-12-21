@@ -82,7 +82,8 @@ export function parseImViewForm(view, text) {
   const tokens = trimmedHead === '' ? [] : trimmedHead.split(/\s+/)
   let action
   let remainder = trimmedHead
-  if (tokens[0]?.toLowerCase() === 'cancel') {
+  const singleAllowCustomOptions = actions.length === 1 && actions[0].node.type === 'options' && actions[0].node.allowCustom === true
+  if (tokens[0]?.toLowerCase() === 'cancel' && !singleAllowCustomOptions) {
     const cancellable = actions.filter(item => item.node.type === 'form' && item.node.cancelLabel)
     if (cancellable.length !== 1) return { error: 'Choose the form action number before cancel.' }
     action = cancellable[0]
@@ -97,7 +98,8 @@ export function parseImViewForm(view, text) {
   if (action === undefined) return { error: 'Unknown action number.' }
   const values = { ...action.values }
   let label = action.label
-  const canceled = tokens[0]?.toLowerCase() === 'cancel'
+  const isAllowCustomOptions = action.node.type === 'options' && action.node.allowCustom === true
+  const canceled = !isAllowCustomOptions && tokens[0]?.toLowerCase() === 'cancel'
   if (canceled) {
     if (tokens.length !== 1 || lines.some(line => line.trim() !== '') || action.node.type !== 'form' || !action.node.cancelLabel) return { error: 'This action cannot be canceled.' }
     values.canceled = true

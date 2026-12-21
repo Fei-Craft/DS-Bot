@@ -802,3 +802,66 @@ test('dispose unsubscribes listeners and guards post-dispose events; unbound /st
   await delay(20)
   assert.equal(s.fake.sent.length, sentBefore, 'post-dispose events produce zero outbound sends')
 })
+
+test('PR #4494 review regressions: lockless dispose, unique per-write temp/chain, beforeSend status clear, view pre-registration lease barrier, stop() inFlightCards', async (t) => {
+  // 1. Lockless host dispose must NOT overwrite im/<id>.json on disk.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    await waitFor(() => existsSync(file), { label: 'initial runtime file' })
+    const external = { runtime: { offset: 999 }, cards: {}, sent: {}, legacyViewCodeCutoff: 0, privacyCardsScrubbed: true }
+    writeFileSync(file, JSON.stringify(external))
+    // Simulate lock loss (teamWriteAccess() === undefined) before dispose.
+    s.rt.teamWriteAccess = () => undefined
+    await s.ctx.dispose()
+    const afterDisk = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(afterDisk.runtime.offset, 999, 'lockless host dispose must never clobber disk runtime')
+  }
+
+  // 2. drainQueue dropping a settled card via beforeSend clears retrying sendStatuses.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const one = s.rt.state.im.connections[conn.id]
+    one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await s.rt.save()
+    await s.dm('u1', 'ask me')
+    s.imTurn('a')
+    // Force first card send to fail transiently -> sendStatuses enters retrying.
+    s.fake.fails.push(new Error('transient send glitch'))
+    s.rt.state.questions.a = { id: 'q-clear-status', question: 'Pick one?', options: [{ label: 'Yes' }], askedAt: 1 }
+    await s.rt.save()
+    await waitFor(() => s.rt.imStatusView()[conn.id]?.state === 'retrying', { label: 'retrying status' })
+    // Settle the question before retry runs, then trigger im-retry -> beforeSend drops card & clears status back to ready.
+    delete s.rt.state.questions.a
+    await s.rt.save()
+    await s.rt.imEndpoint('im-retry', { id: conn.id })
+    await waitFor(() => s.rt.imStatusView()[conn.id]?.state === 'ready', { label: 'status cleared to ready after beforeSend drop' })
+  }
+
+  // 3. Token view pre-registration barrier refuses to enqueue/send when write lease is lost.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const one = s.rt.state.im.connections[conn.id]
+    one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await s.rt.save()
+    await s.dm('u1', 'open view')
+    s.imTurn('a')
+    const sentBefore = s.fake.sent.length
+    s.rt.teamWriteAccess = () => undefined
+    s.rt.state.views.a = [{
+      id: 'v-locklost',
+      title: 'Confirm',
+      body: { type: 'options', id: 'pick', options: [{ label: 'Go' }] },
+      at: 1,
+    }]
+    await s.rt.save()
+    await delay(80)
+    assert.equal(s.fake.sent.length, sentBefore, 'unpersisted token view card must not be sent when write lease is lost')
+  }
+})

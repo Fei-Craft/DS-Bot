@@ -87,4 +87,18 @@ test('options nodes with allowCustom accept option numbers, exact labels, and cu
   assert.deepEqual(parseImViewForm(multi, 'Custom platform only').values, { selected: ['Custom platform only'] })
   assert.ok(parseImViewForm(multi, 'Custom one, Custom two').error)
   assert.ok(parseImViewForm(multi, '').error)
+
+  // Custom text starting with 'cancel' on allowCustom options cards is accepted, not rejected as form cancel.
+  assert.deepEqual(parseImViewForm(single, 'cancel').values, { selected: ['cancel'] })
+  assert.deepEqual(parseImViewForm(single, 'cancel deployment').values, { selected: ['cancel deployment'] })
+  const multiAction = {
+    type: 'stack',
+    children: [
+      { type: 'options', id: 'route', allowCustom: true, options: [{ label: 'Fast' }] },
+      { type: 'form', id: 'f1', fields: [{ id: 'a', label: 'A' }], cancelLabel: 'Cancel' },
+    ],
+  }
+  assert.deepEqual(parseImViewForm(multiAction, '1 cancel').values, { selected: ['cancel'] })
+  assert.deepEqual(parseImViewForm(multiAction, '1 cancel deployment').values, { selected: ['cancel deployment'] })
+  assert.deepEqual(parseImViewForm(multiAction, '2 cancel').values, { canceled: true })
 })

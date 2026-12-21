@@ -336,9 +336,13 @@ export function install(rt) {
 
   // ---------------------------------------------------------------- runtime file
   const runtimes = new Map() // id → { data: {runtime, cards, sent}, timer, epoch }
+  const runtimeWriteChains = new Map() // id → Promise (serializes all writes per connection across epochs/migrations)
   let runtimeEpoch = 0
+  let disposeLease = false
   const hasWriteLease = () => rt.readOnly?.() === undefined
-    && (stopped || !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess() === undefined))
+    && (stopped
+      ? disposeLease
+      : !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess() === undefined))
   const resendCards = new WeakSet()
   const inFlightCards = new Set()
   const inFlightCardKey = (connId, cardKey, chatKey) => `${connId}\0${cardKey}\0${chatKey}`
@@ -475,22 +479,39 @@ export function install(rt) {
     }, RUNTIME_SAVE_MS)
     held.timer.unref?.()
   }
-  const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
-    held.write = (held.write ?? Promise.resolve()).catch(() => {}).then(() => persistRuntime(id, held, { force, clearRuntimeKeys, durable }))
-    return held.write
+  const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false } = {}) => {
+    const prev = runtimeWriteChains.get(id) ?? Promise.resolve()
+    const next = prev.catch(() => {}).then(() => persistRuntime(id, held, { force, clearRuntimeKeys, durable, required }))
+    runtimeWriteChains.set(id, next)
+    const cleanup = () => { if (runtimeWriteChains.get(id) === next) runtimeWriteChains.delete(id) }
+    next.then(cleanup, cleanup)
+    held.write = next
+    return next
   }
-  const writeRuntime = (id) => {
+  const writeRuntime = (id, { required = false, durable = false } = {}) => {
     const held = runtimes.get(id)
-    if (held === undefined || runtimeWritesClosed || !hasWriteLease()) return Promise.resolve()
-    return queueRuntimeWrite(id, held)
+    if (held === undefined || runtimeWritesClosed || !hasWriteLease()) {
+      if (required || durable) {
+        return Promise.reject(Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' }))
+      }
+      return Promise.resolve()
+    }
+    return queueRuntimeWrite(id, held, { required, durable })
   }
-  const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
-    if (!force && runtimeWritesClosed) return
-    if (!runtimeOwnsFile(id)) return
+  const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false } = {}) => {
+    const strict = durable || required
+    if (!force && runtimeWritesClosed) {
+      if (strict) throw Object.assign(new Error('This host cannot write IM runtime: writes closed'), { code: 'ELOCKLOST' })
+      return
+    }
+    if (!runtimeOwnsFile(id)) {
+      if (strict) throw Object.assign(new Error('This host cannot write IM runtime: connection removed'), { code: 'ELOCKLOST' })
+      return
+    }
     const checkWritable = () => {
       const staleEpoch = held.epoch !== undefined && held.epoch !== runtimeEpoch
       if (!hasWriteLease() || staleEpoch) {
-        if (durable) {
+        if (strict) {
           throw Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' })
         }
         return false
@@ -499,7 +520,7 @@ export function install(rt) {
     }
     if (!checkWritable()) return
     await mkdir(imDir, { recursive: true })
-    const temp = join(imDir, `${id}.${process.pid}.tmp`)
+    const temp = join(imDir, `${id}.${process.pid}.${randomUUID()}.tmp`)
     // `sent` only exists for platforms that can quote (weixin): a runtime file
     // with no recorded messages is written exactly like an older one, without
     // the empty object. Reading still defaults a missing `sent` to {}.
@@ -533,7 +554,12 @@ export function install(rt) {
       if (typeof rt.imRuntimeWriteBarrier === 'function') await rt.imRuntimeWriteBarrier(id, temp)
       // Re-verify write lease, epoch, and ownership right before atomic rename so a
       // write queued before lock loss (or during dispose/remove) never clobbers disk.
-      if (!runtimeOwnsFile(id) || !checkWritable()) {
+      if (!runtimeOwnsFile(id)) {
+        await rm(temp, { force: true }).catch(() => {})
+        if (strict) throw Object.assign(new Error('This host cannot write IM runtime: connection removed'), { code: 'ELOCKLOST' })
+        return
+      }
+      if (!checkWritable()) {
         await rm(temp, { force: true }).catch(() => {})
         return
       }
@@ -1555,6 +1581,7 @@ export function install(rt) {
         if (typeof job.beforeSend === 'function' && !job.beforeSend()) {
           queue.jobs.shift()
           await Promise.resolve(job.onDrop?.()).catch(() => {})
+          clearSettledSendStatus(conn.id, chatKey, runner, undefined)
           continue
         }
         queue.sending = true
@@ -2983,10 +3010,11 @@ export function install(rt) {
       const message = code === undefined ? body : `${body}\n${imViewFormText(tokenView, code)}`
       entries.push({ chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, ...(code === undefined ? {} : { code, delivered: false, replyVersion: VIEW_REPLY_VERSION }) })
     }
+    const cardEpoch = runtimeEpoch
     scheduleWrite(conn.id)
     if (tokenView !== undefined) {
       try {
-        await writeRuntime(conn.id)
+        await writeRuntime(conn.id, { required: true })
       } catch (error) {
         await Promise.all(pending.map(({ chatKey }) => unmarkCard(conn.id, cardKey, chatKey)))
         throw error
@@ -3004,6 +3032,7 @@ export function install(rt) {
       const message = entries.find(entry => entry.chatKey === chatKey).text
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
+        if (!hasWriteLease() || runtimeEpoch !== cardEpoch) return false
         const liveConn = fresh(conn.id)
         if (liveConn === undefined || liveConn.chats?.[chatKey] === undefined) return false
         if (senderId !== undefined && !paired(liveConn, senderId)) return false
@@ -3718,6 +3747,9 @@ export function install(rt) {
       const prevError = sendStatuses.get(id)?.get(chatKey)?.error
       queue.firstRetained = rest[0]
       if (pending !== undefined) pending.firstRetained ??= rest[0]
+      for (const job of rest) {
+        if (job.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
+      }
       failedFor(id, chatKey).push(...rest)
       trimFailedSends(id, chatKey)
       setSendStatus(id, chatKey, { state: 'error', error: prevError || 'Stopped before delivery' })
@@ -3913,7 +3945,7 @@ export function install(rt) {
         const previousAccountId = conn.account?.id
         const { account } = await checkAccount(platform, check, env)
         const accountSwapped = previousAccountId !== undefined && account?.id !== undefined && account.id !== previousAccountId
-        if (secretSwapped || accountSwapped) {
+        if (secretSwapped || accountSwapped || hasUnverifiableCredentialWindow) {
         // NOTHING may mutate before the old runner is dead and the reset is
         // durable. While secrets/conn.account are being updated, a callback
         // of the old runner reading the fresh connection object would key its
@@ -5353,7 +5385,7 @@ export function install(rt) {
 
   const clearRuntimeCacheSync = () => {
     runtimeEpoch += 1
-    const pendingWrites = []
+    const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
       if (held.timer !== undefined) {
         clearTimeout(held.timer)
@@ -5367,7 +5399,7 @@ export function install(rt) {
   }
   const resetForLockChange = async () => {
     runtimeEpoch += 1
-    const pendingWrites = []
+    const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
       if (held.timer !== undefined) {
         clearTimeout(held.timer)
@@ -5420,6 +5452,7 @@ export function install(rt) {
     interval.unref?.()
     void trackOutbound(rt.load().then(() => sync()).catch(() => {}))
     return () => {
+      disposeLease = hasWriteLease()
       stopped = true
       offSessionEvent?.()
       offRoomLine?.()
@@ -5450,10 +5483,12 @@ export function install(rt) {
         }
         for (;;) {
           const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
-          const pending = [...snapshot.values()].filter(Boolean)
+          const chainSnapshot = new Map([...runtimeWriteChains.entries()])
+          const pending = [...snapshot.values(), ...chainSnapshot.values()].filter(Boolean)
           if (pending.length === 0) break
           await Promise.allSettled(pending)
-          if ([...runtimes.values()].every(held => held.write === snapshot.get(held))) break
+          if ([...runtimes.values()].every(held => held.write === snapshot.get(held))
+            && [...runtimeWriteChains.entries()].every(([id, write]) => write === chainSnapshot.get(id))) break
         }
       })
     }

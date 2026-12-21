@@ -127,7 +127,7 @@ function stripUpToSpaces(line, maxSpaces) {
 // list item so an unclosed fence inside a list never pairs with a later independent fence.
 function blocks(markdown) {
   const out = []
-  const lines = String(markdown).split('\n')
+  const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n')
   let at = 0
   let buffer = []
   const listIndents = []

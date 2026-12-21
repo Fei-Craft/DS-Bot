@@ -856,3 +856,11 @@ test('chunkMarkdown closes and reopens fenced code blocks across splits preservi
   const tiny = chunkMarkdown('\u{1F600}\u{1F601}', 1, { unit: 'utf16' })
   assert.deepEqual(tiny, ['\u{1F600}', '\u{1F601}'])
 })
+
+test('chunkTelegram closes CRLF fenced code blocks cleanly so following prose formats normally', () => {
+  const md = '```js\r\nconst x = 1\r\n```\r\n\r\nAfter **bold** text.'
+  const chunks = chunkTelegram(md, 4096)
+  assert.equal(chunks.length, 1)
+  assert.match(chunks[0].html, /<pre><code class="language-js">const x = 1<\/code><\/pre>/)
+  assert.match(chunks[0].html, /After <b>bold<\/b> text\./)
+})
