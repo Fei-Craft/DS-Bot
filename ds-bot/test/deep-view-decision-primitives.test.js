@@ -9,7 +9,7 @@ const { outputFiles } = await build({
     contents: [
       "export { DEEP_VIEW_CSS, DeepView, DeepViewActions, hasActiveInlineConfirm } from './src/client/ui/deep-view.js'",
       "export { SHELL_CSS } from './src/client/styles.js'",
-      "export { DeepViewOptions, DeepViewStepPager, useStepDrafts } from './src/client/ui/deep-view-blocks.js'",
+      "export { DEEP_VIEW_BLOCKS_CSS, DeepViewOptions, DeepViewStepPager, useStepDrafts } from './src/client/ui/deep-view-blocks.js'",
       "export { AppAccessCard } from './src/client/approval-card.js'",
       "export { PendingHandoff } from './src/client/handoff-card.js'",
       "export { PendingQuestion, QuestionCard } from './src/client/questions.js'",
@@ -111,9 +111,11 @@ function loadHarness() {
     return { defaultPrevented, stopped }
   }
 
+  const activeModals = []
   const document = {
     activeElement: { tagName: 'BODY' },
     querySelector: () => null,
+    querySelectorAll: selector => (selector.includes('aria-modal') ? activeModals : []),
     addEventListener: (type, fn, capture) => add(docListeners, type, fn, capture),
     removeEventListener: (type, fn, capture) => remove(docListeners, type, fn, capture),
   }
@@ -189,7 +191,7 @@ function loadHarness() {
     }
   }
 
-  return { ...mod.exports, mount, dispatchKey, react, focusedLog }
+  return { ...mod.exports, mount, dispatchKey, react, focusedLog, activeModals }
 }
 
 const all = (node, match) => {
@@ -544,4 +546,90 @@ test('QuestionCard multi-question Skip on final step submits when all earlier st
     ],
   }])
   inst.unmount()
+})
+
+test('QuestionCard multi-question Enter on empty custom input does not bypass disabled Next question', () => {
+  const h = loadHarness()
+  const pending = {
+    key: 'q-empty-enter',
+    kind: 'question',
+    sessionId: 'bot-1',
+    questions: [
+      { id: 'q1', question: 'Step 1?', options: ['A', 'B'] },
+      { id: 'q2', question: 'Step 2?', options: ['C', 'D'] },
+    ],
+    answer: async () => {},
+    dismiss: async () => {},
+  }
+  const inst = h.mount(h.QuestionCard, { sessionId: 'bot-1', matched: pending, actions: {} })
+  let tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 1 of 2'))
+  const nextBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Next question')[0]
+  assert.equal(nextBtn.props.disabled, true)
+
+  // Press Enter in empty custom textarea -> stays on Question 1 of 2.
+  const textarea = all(tree, n => n.type === 'textarea')[0]
+  let prevented = false
+  textarea.props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 1 of 2'))
+
+  // Type a custom answer and press Enter -> advances to Question 2 of 2.
+  all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Custom answer' } })
+  tree = inst.render()
+  all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  tree = inst.render()
+  assert.ok(textOf(tree).includes('Question 2 of 2'))
+  inst.unmount()
+})
+
+test('background DeepViewActions inline confirm yields Escape to foreground palette/modal', () => {
+  const h = loadHarness()
+  let paletteClosed = 0
+  const fakePalette = { contains: () => false, closest: () => null }
+
+  function Host({ paletteOpen }) {
+    h.useEscape(() => { paletteClosed += 1 }, paletteOpen, { priority: h.ESCAPE_PRIORITY.PALETTE })
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'full',
+        label: 'Full access',
+        variant: 'danger',
+        confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+        onClick: () => {},
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, { paletteOpen: false })
+  const tree1 = inst.render({ paletteOpen: false })
+  all(tree1, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  inst.render({ paletteOpen: false })
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Open foreground command palette (aria-modal="true" not containing the confirm bar).
+  h.activeModals.push(fakePalette)
+  inst.render({ paletteOpen: true })
+
+  // Pressing Escape closes the foreground palette; background inline confirm stays open.
+  const esc1 = h.dispatchKey('Escape')
+  assert.equal(esc1.defaultPrevented, true)
+  assert.equal(paletteClosed, 1)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Once the foreground palette closes, the next Escape cancels the inline confirm bar.
+  h.activeModals.length = 0
+  inst.render({ paletteOpen: false })
+  const esc2 = h.dispatchKey('Escape')
+  assert.equal(esc2.defaultPrevented, true)
+  inst.render({ paletteOpen: false })
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  inst.unmount()
+})
+
+test('DEEP_VIEW_BLOCKS_CSS disables transitions on .bt-q-nav-btn for reduced motion and effects-off', () => {
+  const h = loadHarness()
+  assert.match(h.DEEP_VIEW_BLOCKS_CSS, /body\[data-bt-effects=off\]\s+\.bt-q-nav-btn\{transition:none\}/)
+  assert.match(h.DEEP_VIEW_BLOCKS_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.bt-q-nav-btn\{transition:none\}\}/)
 })

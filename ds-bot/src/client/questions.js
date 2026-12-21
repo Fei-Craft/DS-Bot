@@ -481,7 +481,7 @@ export function QuestionCard({ sessionId, matched, actions }) {
     if (latestAllReady && (allVisited || safeIndex === total - 1)) {
       submitAll(latestDrafts)
     } else if (safeIndex < total - 1) {
-      stepper.setIndex(safeIndex + 1)
+      if (latestCurrentReady) stepper.setIndex(safeIndex + 1)
     } else {
       const firstOpen = latestDrafts.findIndex(item => !isStepDraftReady(item))
       if (firstOpen >= 0) stepper.setIndex(firstOpen)

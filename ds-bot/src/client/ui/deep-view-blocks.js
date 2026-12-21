@@ -7,7 +7,8 @@
 //   - DeepViewActions + useCardAction
 //   - DeepViewFileRows
 //
-// Zero business terms, zero imports of business modules or `deep-view`.
+// Zero business terms, zero imports of business modules or `deep-view/*`
+// (re-exports core card action/confirm primitives from `./deep-view.js`).
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isImeComposing } from '../enter-key.js'
 import { hostText, t } from '../i18n.js'
@@ -766,6 +767,8 @@ export const DEEP_VIEW_BLOCKS_CSS = `
 .bt-q-nav-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-q-nav-btn:disabled{opacity:.35;cursor:default}
 .bt-q-nav-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+body[data-bt-effects=off] .bt-q-nav-btn{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-q-nav-btn{transition:none}}
 .bt-q-list{display:flex;flex-direction:column;gap:2px;min-width:0;box-sizing:border-box;margin:0 -8px}
 .bt-q>.bt-q-head:has(+.bt-q-list),.bt-q>.bt-q-head:has(+.bt-q-options){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}

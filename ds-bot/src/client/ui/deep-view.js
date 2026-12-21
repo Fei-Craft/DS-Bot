@@ -8,7 +8,7 @@
 import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon, WarnIcon } from '../icons.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
-import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, settingsOwnsKeyboard, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 export { DeepViewFileRows, DeepViewRow, IntoTranscript } from './deep-view-row.js'
 
@@ -440,6 +440,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
   const [confirmingKey, setConfirmingKey] = useState(null)
   const confirmingKeyRef = useRef(confirmingKey)
   confirmingKeyRef.current = confirmingKey
+  const confirmBarRef = useRef(null)
   const cancelBtnRef = useRef(null)
   const triggerRefs = useRef(new Map())
   const pendingReturnKeyRef = useRef(undefined)
@@ -464,7 +465,10 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
     setConfirmingKey(null)
   }, [])
 
-  useEscape(cancelConfirm, Boolean(activeEntry), { priority: ESCAPE_PRIORITY.INLINE_ACTION })
+  useEscape(cancelConfirm, Boolean(activeEntry), {
+    priority: ESCAPE_PRIORITY.INLINE_ACTION,
+    when: () => settingsOwnsKeyboard(confirmBarRef.current),
+  })
 
   useEffect(() => {
     if (!activeEntry) return undefined
@@ -524,7 +528,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
         },
       },
     ]
-    return h('div', { className: ['bt-q-confirm', className].filter(Boolean).join(' '), 'data-inline-confirm': '' },
+    return h('div', { ref: confirmBarRef, className: ['bt-q-confirm', className].filter(Boolean).join(' '), 'data-inline-confirm': '' },
       confirm.prompt
         ? h('div', { className: 'bt-q-confirm-bar', role: 'alert', 'data-tone': confirm.variant === 'danger' ? 'danger' : undefined },
             h('span', { className: 'bt-q-confirm-ico', 'aria-hidden': true }, h(WarnIcon)),

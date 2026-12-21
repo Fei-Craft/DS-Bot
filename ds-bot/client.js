@@ -47217,6 +47217,7 @@ function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? nu
 var topEscapeLayer = () => {
   let top = null;
   for (const layer of escapeLayers) {
+    if (layer.whenRef?.current && !layer.whenRef.current()) continue;
     if (top === null || layer.priority >= top.priority) top = layer;
   }
   return top;
@@ -47262,12 +47263,14 @@ var detachEscapeListeners = () => {
     window.removeEventListener("keydown", onBubbleEscapeKey, false);
   }
 };
-function useEscape(onClose, active = true, { priority = 0 } = {}) {
+function useEscape(onClose, active = true, { priority = 0, when: when3 = null } = {}) {
   const ref = (0, import_react4.useRef)(onClose);
   ref.current = onClose;
+  const whenRef = (0, import_react4.useRef)(when3);
+  whenRef.current = when3;
   (0, import_react4.useEffect)(() => {
     if (!active) return void 0;
-    const layer = { ref, priority };
+    const layer = { ref, whenRef, priority };
     if (escapeLayers.length === 0) attachEscapeListeners();
     escapeLayers.push(layer);
     return () => {
@@ -47990,6 +47993,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
   const [confirmingKey, setConfirmingKey] = (0, import_react6.useState)(null);
   const confirmingKeyRef = (0, import_react6.useRef)(confirmingKey);
   confirmingKeyRef.current = confirmingKey;
+  const confirmBarRef = (0, import_react6.useRef)(null);
   const cancelBtnRef = (0, import_react6.useRef)(null);
   const triggerRefs = (0, import_react6.useRef)(/* @__PURE__ */ new Map());
   const pendingReturnKeyRef = (0, import_react6.useRef)(void 0);
@@ -48011,7 +48015,10 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     pendingReturnKeyRef.current = confirmingKeyRef.current ?? void 0;
     setConfirmingKey(null);
   }, []);
-  useEscape(cancelConfirm, Boolean(activeEntry), { priority: ESCAPE_PRIORITY.INLINE_ACTION });
+  useEscape(cancelConfirm, Boolean(activeEntry), {
+    priority: ESCAPE_PRIORITY.INLINE_ACTION,
+    when: () => settingsOwnsKeyboard(confirmBarRef.current)
+  });
   (0, import_react6.useEffect)(() => {
     if (!activeEntry) return void 0;
     inlineConfirmStore.change(1);
@@ -48070,7 +48077,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     ];
     return (0, import_react6.createElement)(
       "div",
-      { className: ["bt-q-confirm", className].filter(Boolean).join(" "), "data-inline-confirm": "" },
+      { ref: confirmBarRef, className: ["bt-q-confirm", className].filter(Boolean).join(" "), "data-inline-confirm": "" },
       confirm.prompt ? (0, import_react6.createElement)(
         "div",
         { className: "bt-q-confirm-bar", role: "alert", "data-tone": confirm.variant === "danger" ? "danger" : void 0 },
@@ -49785,6 +49792,8 @@ var DEEP_VIEW_BLOCKS_CSS = `
 .bt-q-nav-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-q-nav-btn:disabled{opacity:.35;cursor:default}
 .bt-q-nav-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+body[data-bt-effects=off] .bt-q-nav-btn{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-q-nav-btn{transition:none}}
 .bt-q-list{display:flex;flex-direction:column;gap:2px;min-width:0;box-sizing:border-box;margin:0 -8px}
 .bt-q>.bt-q-head:has(+.bt-q-list),.bt-q>.bt-q-head:has(+.bt-q-options){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}
@@ -53200,7 +53209,7 @@ function QuestionCard({ sessionId, matched, actions }) {
     if (latestAllReady && (allVisited || safeIndex === total - 1)) {
       submitAll(latestDrafts);
     } else if (safeIndex < total - 1) {
-      stepper.setIndex(safeIndex + 1);
+      if (latestCurrentReady) stepper.setIndex(safeIndex + 1);
     } else {
       const firstOpen = latestDrafts.findIndex((item) => !isStepDraftReady(item));
       if (firstOpen >= 0) stepper.setIndex(firstOpen);

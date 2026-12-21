@@ -180,7 +180,7 @@
   .dsb-plan-chip-text{max-width:80px}
 }
 
-body[data-bt-effects=off] :is(.dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-cq-nav-btn,.dsb-plan-card-tool,.dsb-composer-notice-x,.dsb-risk-dialog){transition:none;animation:none}
+body[data-bt-effects=off] :is(.dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-plan-card-tool,.dsb-composer-notice-x,.dsb-risk-dialog){transition:none;animation:none}
 @media (prefers-reduced-motion:reduce){
-  .dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-cq-nav-btn,.dsb-plan-card-tool,.dsb-composer-notice-x,.dsb-risk-dialog{transition:none;animation:none}
+  .dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-plan-card-tool,.dsb-composer-notice-x,.dsb-risk-dialog{transition:none;animation:none}
 }
