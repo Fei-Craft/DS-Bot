@@ -87,6 +87,7 @@ export function useHoverIntent({
   openDelay = HOVER_TIMING.LIGHT_OPEN_MS,
   closeDelay = 0,
   disabled = false,
+  allowTouchFocus = false,
   onOpen,
   onClose,
   onYield,
@@ -109,7 +110,7 @@ export function useHoverIntent({
     }
     const openNow = (reason = 'hover') => {
       if (s.opts.disabled) return
-      if (reason !== 'pin' && reason !== 'focus' && typeof window !== 'undefined' && noHover()) return
+      if (reason !== 'pin' && !(reason === 'focus' && s.opts.allowTouchFocus) && typeof window !== 'undefined' && noHover()) return
       clearOpen()
       clearClose()
       if (s.open) return
@@ -149,7 +150,7 @@ export function useHoverIntent({
       ctl: { scheduleOpen, scheduleClose, cancelClose: clearClose, openNow, closeNow, isOpen: () => s.open },
     }
   }
-  box.current.s.opts = { group, openDelay, closeDelay, disabled, onOpen, onClose, onYield }
+  box.current.s.opts = { group, openDelay, closeDelay, disabled, allowTouchFocus, onOpen, onClose, onYield }
 
   useEffect(() => {
     const { s, ctl } = box.current

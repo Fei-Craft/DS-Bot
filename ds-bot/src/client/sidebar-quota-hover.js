@@ -59,6 +59,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
     openDelay: HOVER_TIMING.CARD_OPEN_MS,
     closeDelay: HOVER_TIMING.CARD_LEAVE_MS,
     disabled: !canOpen,
+    allowTouchFocus: true,
     onOpen: requestOpen,
     onClose: () => {
       pointerInPopover.current = false
