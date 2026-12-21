@@ -8,22 +8,44 @@ import { build } from 'esbuild'
 // that no Bot owns, to one model; the picked model's thinking level then applies to all.
 
 const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/group-model.js', import.meta.url))],
+  stdin: {
+    contents: "export * from './src/client/group-model.js'\nexport { EffortBar } from './src/client/model-menu.js'",
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+  },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
+let hooks
+let slot
+const stateSlot = (init) => {
+  const index = slot++
+  if (!(index in hooks)) hooks[index] = init()
+  return index
+}
+const mount = Component => {
+  const slots = []
+  return props => {
+    hooks = slots
+    slot = 0
+    return Component(props)
+  }
+}
 const react = {
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
-  useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useState: initial => {
+    const index = stateSlot(() => typeof initial === 'function' ? initial() : initial)
+    const slots = hooks
+    return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next }]
+  },
   useEffect() {}, useLayoutEffect() {}, useMemo: make => make(), useCallback: fn => fn,
-  useRef: current => ({ current }), useId: () => 'id', Fragment: Symbol('Fragment'),
+  useRef: current => hooks[stateSlot(() => ({ current }))], useId: () => 'id', Fragment: Symbol('Fragment'),
 }
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { GroupModelPicker, groupChangeLine } = module.exports
+const { EffortBar, GroupModelPicker, groupChangeLine } = module.exports
 // Values from the bundle's realm compare by content only.
 const plain = value => JSON.parse(JSON.stringify(value))
 
@@ -48,7 +70,7 @@ function picker(overrides = {}) {
     reportError: (error, where) => { calls.push(['error', where, error.message]) },
   }
   const roster = { models: MODELS, byId: Object.fromEntries(members.map(bot => [bot.id, bot])), ...overrides.roster }
-  const tree = GroupModelPicker({ room: overrides.room ?? room, members, roster, actions })
+  const tree = mount(GroupModelPicker)({ room: overrides.room ?? room, members: overrides.members ?? members, roster, actions })
   const menu = walk(tree).find(node => typeof node.props?.onPick === 'function')
   return { tree, menu, calls }
 }
@@ -111,10 +133,12 @@ test('a level picked while a run is out follows it instead of being dropped', as
     sideCall: async (name, body) => { calls.push([name, body]); await new Promise(resolve => gates.push(resolve)) },
   }
   const roster = { models: MODELS, byId: Object.fromEntries(members.map(bot => [bot.id, bot])) }
-  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members, roster, actions })
+  const props = { room: { ...room, model: 'official/flash' }, members, roster, actions }
+  const render = mount(GroupModelPicker)
+  const tree = render(props)
   const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
   const first = menu.props.onPickEffort('high')
-  const second = menu.props.onPickEffort('low')
+  const second = walk(render(props)).find(node => typeof node.props?.onPickEffort === 'function').props.onPickEffort('low')
   await settle()
   assert.equal(gates.length, 1, 'the second run waits for the first one to finish')
   gates.shift()()
@@ -145,7 +169,9 @@ test('a pick that returns to the starting stop while a run is out is written aga
   }
   const onPick = [{ id: 'chief', name: 'Chief', model: 'official/flash' }, { id: 'writer', name: 'Writer', model: 'official/flash' }]
   const roster = { models: MODELS, byId: Object.fromEntries(onPick.map(bot => [bot.id, bot])) }
-  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members: onPick, roster, actions })
+  const props = { room: { ...room, model: 'official/flash' }, members: onPick, roster, actions }
+  const render = mount(GroupModelPicker)
+  const tree = render(props)
   const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
   const first = menu.props.onPickEffort('high')
   await settle()
@@ -165,6 +191,35 @@ test('a pick that returns to the starting stop while a run is out is written aga
     ['bot', 'chief', { model: 'official/flash', effort: null }],
     ['bot', 'writer', { model: 'official/flash', effort: null }],
   ])
+  calls.length = 0
+  const current = render({ ...props, room: { ...props.room, effort: 'low' }, members: onPick.map(bot => ({ ...bot, effort: 'low' })) })
+  await walk(current).find(node => typeof node.props?.onPickEffort === 'function').props.onPickEffort('low')
+  assert.deepEqual(calls, [], 'after draining, the next render uses fresh props rather than the old overlay')
+})
+
+test('a mixed group can commit its current Thinking level or reset to its current Default', async () => {
+  const reasoning = { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] }
+  for (const effort of ['high', undefined]) {
+    const { menu, calls } = picker({
+      room: { ...room, model: 'official/flash', effort },
+      members: [
+        { ...members[0], model: 'official/flash', effort: 'low' },
+        { ...members[1], model: 'official/flash', effort },
+      ],
+    })
+    assert.equal(menu.props.reapplyEffort, true)
+    const slider = mount(EffortBar)({ reasoning, current: effort, onPick: menu.props.onPickEffort, reapply: menu.props.reapplyEffort })
+    const nodes = walk(mount(slider.type)(slider.props))
+    if (effort === 'high') {
+      nodes.find(node => node.props?.role === 'slider').props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+    } else {
+      const reset = nodes.find(node => node.props?.['aria-label'] === 'Default')
+      assert.equal(reset.props.disabled, false)
+      reset.props.onClick({ preventDefault() {}, stopPropagation() {} })
+    }
+    await settle()
+    assert.deepEqual(plain(calls), [['bot', 'chief', { model: 'official/flash', effort: effort ?? null }]])
+  }
 })
 
 test('a model the catalog stopped serving rejects too, so the slider falls back', async () => {
@@ -173,7 +228,7 @@ test('a model the catalog stopped serving rejects too, so the slider falls back'
     updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
     sideCall: async (name, body) => { calls.push([name, body]) },
   }
-  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members, roster: { models: [], byId: {} }, actions })
+  const tree = mount(GroupModelPicker)({ room: { ...room, model: 'official/flash' }, members, roster: { models: [], byId: {} }, actions })
   const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
   await assert.rejects(menu.props.onPickEffort('high'), /not available now/)
   assert.deepEqual(plain(calls), [])
@@ -186,7 +241,7 @@ test('a group write the host refuses rejects, so the slider falls back, and no m
     sideCall: async () => { throw new Error('Choose a model API for a group chat') },
   }
   const roster = { models: MODELS, byId: Object.fromEntries(members.map(bot => [bot.id, bot])) }
-  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members, roster, actions })
+  const tree = mount(GroupModelPicker)({ room: { ...room, model: 'official/flash' }, members, roster, actions })
   const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
   await assert.rejects(menu.props.onPickEffort('high'), /Choose a model API for a group chat/)
   assert.deepEqual(plain(calls), [])

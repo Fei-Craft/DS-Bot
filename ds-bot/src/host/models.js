@@ -1416,7 +1416,7 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, beforeSelect } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, beforeSelect, persist = true } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
       if (llm() === undefined || readOnly()) return
@@ -1475,8 +1475,10 @@ export function install(rt) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
       beforeSelect?.()
-      recordSelection(sessionId, route, saved)
-      await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
+      if (persist) {
+        recordSelection(sessionId, route, saved)
+        await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
+      }
       if (llm() === undefined) return result
       sessionSelections.set(sessionId, { provider, model, reasoningEffort })
       return result
@@ -1727,10 +1729,21 @@ export function install(rt) {
   // and logged once instead of spamming diagnostics on every sync tick (#2265).
   const roomRetry = new Map()
   const missingRoomSessions = new Set()
+  const roomSelections = new Map()
+  async function withRoomSelection(roomId, select) {
+    const pending = (roomSelections.get(roomId) ?? Promise.resolve()).catch(() => {}).then(select)
+    roomSelections.set(roomId, pending)
+    try { return await pending }
+    finally { if (roomSelections.get(roomId) === pending) roomSelections.delete(roomId) }
+  }
   // Active task or group member Sessions (not the foreground chat) whose Session is gone:
   // their model cannot be applied again this run, and they do not set `bot.sessionMissing`.
   const goneParts = new Set()
-  async function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false, beforeSelect, explicitEffort } = {}) {
+  function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
+    const select = () => applyRoomSelection(sessionId, room, { force })
+    return room === undefined ? select() : withRoomSelection(room.id, select)
+  }
+  async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true } = {}) {
     beforeSelect?.()
     if (readOnly()) return
     if (missingRoomSessions.has(sessionId)) {
@@ -1751,10 +1764,11 @@ export function install(rt) {
       const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
       const applied = sessionSelections.get(sessionId)
       if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
-      await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect })
+      const result = await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect, persist })
       beforeSelect?.()
       if (llm() === undefined || readOnly()) return
       roomRetry.delete(sessionId)
+      return { requested: route, resolved: result?.selected ?? route }
     } catch (error) {
       if (beforeSelect !== undefined) throw error
       if (isMissingSessionError(error)) {
@@ -1778,7 +1792,11 @@ export function install(rt) {
 
   // The model of a group's own Session, which no Bot owns: the pick is saved on the group
   // only after the Session accepts it, so a refused pick leaves the group as it was.
-  async function setRoomModel(roomId, ref, effort) {
+  function setRoomModel(roomId, ref, effort) {
+    const id = rt.roomOf?.(roomId)?.id ?? roomId
+    return withRoomSelection(id, () => setRoomModelInner(id, ref, effort))
+  }
+  async function setRoomModelInner(roomId, ref, effort) {
     const wanted = String(ref ?? '').trim()
     if (wanted === '') throw Object.assign(new Error('Choose a model'), { code: 'bot/invalid' })
     // A local agent route is not a pick for a group: the picker has no way back from one.
@@ -1803,16 +1821,66 @@ export function install(rt) {
     const level = effort === undefined ? undefined
       : effort === null || effort === '' ? null
       : await resolveEffort(modelRef, effort, modelScope)
-    const candidate = { ...live(), model: modelRef }
-    if (level === null) delete candidate.effort
-    else if (level !== undefined) candidate.effort = level
-    await selectRoomSession(sessionId, candidate, { force: true, beforeSelect: live, explicitEffort: level })
     const room = live()
-    room.model = modelRef
-    if (level === null) delete room.effort
-    else if (level !== undefined) room.effort = level
-    if (level !== undefined) rt.noteUserEffortEdit(modelRef)
-    await rt.save({ required: true })
+    const candidate = { ...room, model: modelRef, effort: level === undefined ? room.effort : level ?? undefined }
+    const previous = sessionSelections.get(sessionId) ?? await recordedSelection(sessionId)
+    const selection = await applyRoomSelection(sessionId, candidate, {
+      force: true, beforeSelect: live, explicitEffort: level, persist: false,
+    })
+    const writePick = (target, model, effort) => {
+      target.model = model
+      if (effort === undefined) delete target.effort
+      else target.effort = effort
+    }
+    let committed = false
+    try {
+      await rt.save({
+        required: true,
+        syncRename: true,
+        beforeCommit: live,
+        stage: () => {
+          const target = live()
+          const { model: oldModel, effort: oldEffort } = target
+          const witnesses = state.sessionModelSelections
+          const oldSelection = witnesses?.[sessionId]
+          const oldRefusal = state.effortRefusals?.[modelRef]
+          writePick(target, candidate.model, candidate.effort)
+          state.sessionModelSelections ??= {}
+          state.sessionModelSelections[sessionId] = selection
+          if (level !== undefined && oldRefusal !== undefined) delete state.effortRefusals[modelRef]
+          return () => {
+            writePick(target, oldModel, oldEffort)
+            if (oldModel === undefined) delete target.model
+            if (witnesses === undefined) delete state.sessionModelSelections
+            else if (oldSelection === undefined) delete witnesses[sessionId]
+            else witnesses[sessionId] = oldSelection
+            if (oldRefusal !== undefined) state.effortRefusals[modelRef] = oldRefusal
+          }
+        },
+        commit: () => {
+          writePick(room, candidate.model, candidate.effort)
+          recordSelection(sessionId, selection.requested, selection.resolved)
+          if (level !== undefined) rt.noteUserEffortEdit(modelRef)
+          committed = true
+        },
+      })
+    } catch (error) {
+      if (!committed) {
+        roomRetry.set(sessionId, true)
+        try {
+          live()
+          const route = previous ?? splitRef(await roomModel(sessionId, room))
+          if (route !== undefined) {
+            const modelScope = await sessionModelScope(sessionId, { cwd: room.workDir }, `${route.provider}/${route.model}`)
+            await selectSessionModel(sessionId, route, { force: true, modelScope, beforeSelect: live, persist: false })
+            roomRetry.delete(sessionId)
+          }
+        } catch (rollbackError) {
+          rt.warn('ds-bot: model rollback for the group Session %s failed: %s', sessionId, rollbackError)
+        }
+      }
+      throw error
+    }
     return { ref: modelRef, effort: live().effort ?? null }
   }
 

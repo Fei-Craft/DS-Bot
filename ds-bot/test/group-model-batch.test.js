@@ -77,6 +77,18 @@ test('a model no longer served is skipped for the group and every member, and to
   ])
 })
 
+test('repicking the group model after its key is removed does not touch any member', async () => {
+  const { calls, result } = run({
+    room: { ...room, model: 'official/flash' },
+    members: [bot('chief', 'official/pro')],
+    models: [{ ...MODELS[0], needsKey: true }, MODELS[1]],
+  })
+  assert.deepEqual((await result).map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'skipped', SKIP_UNAVAILABLE], ['chief', 'skipped', SKIP_UNAVAILABLE],
+  ])
+  assert.deepEqual(calls, [])
+})
+
 test('a group and a member already on the pick are left alone when no level comes with it', async () => {
   const { calls, result } = run({
     members: [bot('chief', 'official/flash', { effort: 'low' }), bot('writer', 'official/pro')],

@@ -70677,7 +70677,7 @@ function effortStops(reasoning) {
   const hasDefault = efforts.some((effort) => effort.id === reasoning.defaultEffort);
   return hasDefault ? efforts.map((effort) => ({ effort: effort.id, label: effort.name })) : [{ effort: void 0, label: t("Default") }, ...efforts.map((effort) => ({ effort: effort.id, label: effort.name }))];
 }
-function EffortBar({ reasoning, current: current2, onPick: onPick2 }) {
+function EffortBar({ reasoning, current: current2, onPick: onPick2, reapply = false }) {
   const stops = effortStops(reasoning);
   const [picked, setPicked] = (0, import_react45.useState)(current2);
   const queue2 = (0, import_react45.useRef)({ busy: false, hasPending: false, pending: void 0 });
@@ -70751,7 +70751,7 @@ function EffortBar({ reasoning, current: current2, onPick: onPick2 }) {
     setPicked(effort);
     const state = queue2.current;
     const shown = chosen.current !== void 0 ? chosen.current : latest.current;
-    if (!state.busy && !state.hasPending && same2(effort, shown)) return;
+    if (!reapply && !state.busy && !state.hasPending && same2(effort, shown)) return;
     state.pending = effort;
     state.hasPending = true;
     if (!state.busy) void drain();
@@ -70769,9 +70769,9 @@ function EffortBar({ reasoning, current: current2, onPick: onPick2 }) {
     },
     onChange: (effort) => setPicked(effort),
     onCommit: (effort) => commit(effort),
-    onReset: picked !== void 0 || !hasDefault ? () => commit(void 0) : null,
+    onReset: reapply || picked !== void 0 || !hasDefault ? () => commit(void 0) : null,
     resetLabel: t("Default"),
-    resetDisabled: picked === void 0,
+    resetDisabled: picked === void 0 && !reapply,
     resetClassName: "bt-effort-reset"
   });
 }
@@ -71084,7 +71084,7 @@ var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react45.createElement)(InlineModelMenu, props) : (0, import_react45.createElement)(PopupModelMenu, props);
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick: onPick2, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, label, leading, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick: onPick2, onPickEffort, reapplyEffort = false, withEfforts = true, fallbackModel, unsetLabel, label, leading, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick: onPick2, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
   const { manage, hasEfforts } = picker;
@@ -71146,7 +71146,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       hasEfforts || manage ? (0, import_react45.createElement)(
         "div",
         { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react45.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? (0, import_react45.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, reapply: reapplyEffort }) : null,
         hasEfforts && manage ? (0, import_react45.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null
       ) : null
@@ -121611,8 +121611,9 @@ function sideAppMenuItems(subject, actions, onView, extraItems = [], options = v
 
 // src/client/group-model-batch.js
 var onPick = (owner, ref, effort) => owner.model === ref && (effort === void 0 || (owner.effort ?? null) === effort);
+var canUseModel = (models2, ref) => (models2 ?? []).some((model) => model.ref === ref && model.needsKey !== true);
 function planGroupModelChange(members, ref, models2, effort) {
-  const served = (models2 ?? []).some((model) => model.ref === ref);
+  const served = canUseModel(models2, ref);
   return (members ?? []).map((bot) => {
     const current2 = modelRefOf(bot);
     if (isLocalRoute(current2)) return { bot, action: "skip", reason: SKIP_LOCAL_AGENT };
@@ -121623,7 +121624,7 @@ function planGroupModelChange(members, ref, models2, effort) {
 }
 async function runGroupModelChange({ members, room: room2, ref, effort, models: models2, updateBot, setRoomModel }) {
   const results = [];
-  const served = (models2 ?? []).some((model) => model.ref === ref);
+  const served = canUseModel(models2, ref);
   if (room2 !== void 0) {
     const own = { id: room2.id, name: room2.name, group: true };
     if (!served) {
@@ -121685,7 +121686,7 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
     written.current = { room: null, bots: /* @__PURE__ */ new Map() };
   }
   const readOnly = Boolean(roster?.readOnly);
-  const apply2 = (ref, effort) => {
+  const apply2 = (ref, effort2) => {
     if (readOnly || !ref) return void 0;
     const setRoomModel = async (roomId, model, level) => {
       const reply = await latest.current.actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
@@ -121702,7 +121703,7 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
       const { room: current2, members: people, roster: team } = latest.current;
       const own = written.current.room === null ? current2 : { ...current2, ...written.current.room };
       const bots = people.map((bot) => written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot);
-      return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel });
+      return runGroupModelChange({ members: bots, room: own, ref, effort: effort2, models: team.models, updateBot, setRoomModel });
     });
     last.current = run2.then(() => {
     }, () => {
@@ -121725,6 +121726,13 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
     });
   };
   const hasFailure = (results ?? []).some((entry) => entry.status === "failed");
+  const effort = room2.effort ?? null;
+  const reapplyEffort = room2.model !== void 0 && planGroupModelChange(
+    members.filter((bot) => (bot.effort ?? null) !== effort),
+    room2.model,
+    roster?.models,
+    effort
+  ).some((entry) => entry.action === "change");
   const leading = (0, import_react140.createElement)(
     import_react140.Fragment,
     null,
@@ -121746,7 +121754,8 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
         apply2(ref)?.catch(() => {
         });
       },
-      onPickEffort: (effort) => apply2(room2.model, effort === void 0 ? null : effort)
+      onPickEffort: (effort2) => apply2(room2.model, effort2 === void 0 ? null : effort2),
+      reapplyEffort
     }),
     results === null ? null : (0, import_react140.createElement)("div", { className: "bt-gm-status", role: "status", "data-tone": hasFailure ? "danger" : void 0 }, groupChangeLine(results))
   );

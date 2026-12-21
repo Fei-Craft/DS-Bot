@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -60,7 +60,7 @@ async function start() {
     await ctx.dispose()
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { rt, ctx, selected, stop }
+  return { rt, ctx, home, selected, stop }
 }
 
 test('a new group chat\'s own Session is put on the team default model', async (t) => {
@@ -245,11 +245,59 @@ test('a group deleted during the model save does not report success', async (t) 
   const save = rt.save
   rt.save = async (options) => {
     await save(options)
-    if (options?.required && options.stage === undefined) await rt.deleteRoom(room.id)
+    if (options?.syncRename && options.beforeCommit) await rt.deleteRoom(room.id)
   }
   const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
   assert.equal(reply.error.code, 'bot/not-found')
   assert.equal(rt.roomOf(room.id), undefined)
+})
+
+test('saving a group model is atomic with its witness, and a failed save restores the Session', async (t) => {
+  const { rt, ctx, home, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const flash = 'deepseek/v4-flash'
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: flash, effort: 'high' })).ok, true)
+  const saved = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const prior = saved()
+  const save = rt.save
+  rt.save = async (options) => {
+    if (!options?.required) return save(options)
+    return save({ ...options, beforeCommit: () => { throw Object.assign(new Error('disk write failed'), { code: 'EIO' }) } })
+  }
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro', effort: null })
+  assert.equal(reply.ok, false)
+  assert.equal(rt.roomOf(room.id).model, flash)
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  assert.deepEqual(rt.state.sessionModelSelections[room.id], prior.sessionModelSelections[room.id])
+  assert.deepEqual(saved(), prior)
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-pro`, `${room.id}:${flash}:high`])
+})
+
+test('overlapping room picks inherit effort from the earlier committed pick', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const save = rt.save
+  const { promise: saving, resolve: started } = Promise.withResolvers()
+  const { promise: held, resolve: release } = Promise.withResolvers()
+  rt.save = async (options) => {
+    if (options?.required) { started(); await held }
+    return save(options)
+  }
+  selected.length = 0
+  const first = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'high' })
+  await saving
+  const second = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  release()
+  assert.equal((await first).ok, true)
+  assert.deepEqual(await second, { ok: true, value: { ref: 'deepseek/v4-pro', effort: 'high' } })
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash:high`, `${room.id}:deepseek/v4-pro:high`])
 })
 
 test('deletion during DSH selection still restores the profile default and refuses the pick', async (t) => {

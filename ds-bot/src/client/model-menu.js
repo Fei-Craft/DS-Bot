@@ -106,7 +106,7 @@ export function effortStops(reasoning) {
     : [{ effort: undefined, label: t('Default') }, ...efforts.map(effort => ({ effort: effort.id, label: effort.name }))]
 }
 
-export function EffortBar({ reasoning, current, onPick }) {
+export function EffortBar({ reasoning, current, onPick, reapply = false }) {
   const stops = effortStops(reasoning)
   const [picked, setPicked] = useState(current)
   // One write at a time. A pick that lands while a write is out replaces the single
@@ -177,7 +177,7 @@ export function EffortBar({ reasoning, current, onPick }) {
     setPicked(effort)
     const state = queue.current
     const shown = chosen.current !== undefined ? chosen.current : latest.current
-    if (!state.busy && !state.hasPending && same(effort, shown)) return
+    if (!reapply && !state.busy && !state.hasPending && same(effort, shown)) return
     state.pending = effort
     state.hasPending = true
     if (!state.busy) void drain()
@@ -193,9 +193,9 @@ export function EffortBar({ reasoning, current, onPick }) {
     onDragChange: activeDrag => { dragging.current = activeDrag },
     onChange: effort => setPicked(effort),
     onCommit: effort => commit(effort),
-    onReset: picked !== undefined || !hasDefault ? () => commit(undefined) : null,
+    onReset: reapply || picked !== undefined || !hasDefault ? () => commit(undefined) : null,
     resetLabel: t('Default'),
-    resetDisabled: picked === undefined,
+    resetDisabled: picked === undefined && !reapply,
     resetClassName: 'bt-effort-reset',
   })
 }
@@ -489,7 +489,7 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, label, leading, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, reapplyEffort = false, withEfforts = true, fallbackModel, unsetLabel, label, leading, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
   const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen })
   const { manage, hasEfforts } = picker
@@ -540,7 +540,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
       modelSearch(picker, menu),
       modelScroll(picker, pick, unsetLabel, close),
       hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
-        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, reapply: reapplyEffort }) : null,
         hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null) : null), portalRef?.current ?? document.body) : null)
 }

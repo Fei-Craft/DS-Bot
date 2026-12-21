@@ -9,11 +9,12 @@ import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, modelRefOf } from './bot-model-batc
 // Whether an owner already runs on the pick. `effort` undefined means the level was not
 // part of the pick, so whatever level the owner has is left alone.
 const onPick = (owner, ref, effort) => owner.model === ref && (effort === undefined || (owner.effort ?? null) === effort)
+const canUseModel = (models, ref) => (models ?? []).some(model => model.ref === ref && model.needsKey !== true)
 
 // One entry per member: `keep` means it already runs on the pick, `skip` means a rule
 // leaves it alone, and `change` is what the user asked for.
 export function planGroupModelChange(members, ref, models, effort) {
-  const served = (models ?? []).some(model => model.ref === ref)
+  const served = canUseModel(models, ref)
   return (members ?? []).map((bot) => {
     const current = modelRefOf(bot)
     if (isLocalRoute(current)) return { bot, action: 'skip', reason: SKIP_LOCAL_AGENT }
@@ -28,7 +29,7 @@ export function planGroupModelChange(members, ref, models, effort) {
 // stops the members after it. The group's own entry carries `group: true`.
 export async function runGroupModelChange({ members, room, ref, effort, models, updateBot, setRoomModel }) {
   const results = []
-  const served = (models ?? []).some(model => model.ref === ref)
+  const served = canUseModel(models, ref)
   if (room !== undefined) {
     const own = { id: room.id, name: room.name, group: true }
     if (!served) {

@@ -5,7 +5,7 @@ import { createElement as h, Fragment, useRef, useState } from 'react'
 import { SwitchIcon } from './icons.js'
 import { ModelMenu } from './model-menu.js'
 import { resultLine, summaryLine } from './bot-model-batch.js'
-import { runGroupModelChange } from './group-model-batch.js'
+import { planGroupModelChange, runGroupModelChange } from './group-model-batch.js'
 import { t } from './i18n.js'
 
 // What a run left behind, in one line: the members' tally, every member that failed with
@@ -83,6 +83,10 @@ export function GroupModelPicker({ room, members, roster, actions }) {
     })
   }
   const hasFailure = (results ?? []).some(entry => entry.status === 'failed')
+  const effort = room.effort ?? null
+  const reapplyEffort = room.model !== undefined && planGroupModelChange(
+    members.filter(bot => (bot.effort ?? null) !== effort), room.model, roster?.models, effort,
+  ).some(entry => entry.action === 'change')
   const leading = h(Fragment, null,
     busy
       ? h('span', { className: 'bt-model-spin bt-gm-spin', 'aria-hidden': true })
@@ -97,6 +101,7 @@ export function GroupModelPicker({ room, members, roster, actions }) {
       leading,
       onPick: (ref) => { apply(ref)?.catch(() => {}) },
       onPickEffort: effort => apply(room.model, effort === undefined ? null : effort),
+      reapplyEffort,
     }),
     results === null ? null : h('div', { className: 'bt-gm-status', role: 'status', 'data-tone': hasFailure ? 'danger' : undefined }, groupChangeLine(results)))
 }
