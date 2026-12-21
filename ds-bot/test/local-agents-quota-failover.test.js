@@ -2341,4 +2341,86 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       rmSync(home, { recursive: true, force: true })
     }
   }
+
+  // 4. Attaching to an already-busy live on model A AFTER another session already put
+  //    model A into cooldown must NOT clear model A's active cooldown when the pre-existing
+  //    busy turn finishes normally and hands off to queued model B.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-busy-attach-preserve-cooldown-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let activeOldSession
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gemini-4-neon') activeOldSession = session
+          session.push({ type: 'text', text: `reply-on-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'busy-cooldown-preserve-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      const busyLive = adapter.live.get('busy-cooldown-preserve-sess')
+      busyLive.state = 'running'
+
+      // Another session exhausts gemini-4-neon BEFORE the post-switch stream attaches to busyLive.
+      pool.markExhausted('local-antigravity', {
+        model: 'gemini-4-neon',
+        error: { message: '⚠ Individual quota reached. Resets in 20m.' },
+      })
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
+
+      activeOldSession.push({ type: 'text', text: 'old-turn-done' })
+      activeOldSession.push({ type: 'done' })
+      const t2 = await collectStream(adapter.stream({
+        sessionId: 'busy-cooldown-preserve-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'switched' }] },
+        ],
+      }))
+      assert.match(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), /reply-on-claude-opus-4-6-thinking/)
+      assert.equal(
+        pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }),
+        true,
+        'pre-existing busy turn completion must NOT wipe an active cooldown on the old model using a post-cooldown attach epoch',
+      )
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
 })

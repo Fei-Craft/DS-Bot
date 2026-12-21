@@ -2355,6 +2355,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         : undefined
     }
     const hadWarmEngineSession = live.engineSession !== undefined
+    const attachedToBusyLive = live.state !== 'idle'
     handedAtAttemptStart = live.handed
     promptHashAtAttemptStart = live.promptHash
 
@@ -2706,7 +2707,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         yieldedFromDrain = true
         yield chunk
       }
-      if (!effectiveOptions.signal?.aborted) {
+      if (
+        !effectiveOptions.signal?.aborted
+        && (!attachedToBusyLive || attemptDispatchedToCli || attemptQueuedEntry?.dispatched === true)
+      ) {
         this.deps.onQuotaHealthy?.(live.route ?? effectiveRoute, { model: attemptModel, generation: quotaEpoch })
       }
     } catch (error) {
@@ -2815,10 +2819,15 @@ export class LocalAgentAdapter extends LlmAdapter {
               live.contextDirty = false
               this.deps.saveRecord(sessionId, this.recordOf(live))
             }
+            if (live !== undefined) {
+              if (live.queue.length > 0) this.stashQueuedContext(sessionId, live.queue.splice(0), live)
+              this.stashCarriedState(live)
+            }
             releaseClaim()
             if (live !== undefined) await this.closeLive(live, { idle: true })
             yield* this.stream({
               ...options,
+              [FAILOVER_ROUTE]: undefined,
               [MODEL_MISMATCH_RETRIED]: true,
               ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
             })
