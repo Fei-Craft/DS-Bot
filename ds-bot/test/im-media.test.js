@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  boundedFetch, createChatQueue, detectImageMediaType, fileExtension,
-  isHttpUrl, isPreConnectError, readCappedBytes, sanitizeFilename,
+  boundedFetch, createChatQueue, detectImageMediaType, fetchWithDeadline, fileExtension,
+  isHttpUrl, isPreConnectError, readCappedBytes, readJson, sanitizeFilename,
 } from '../src/host/im/platforms/media.js'
 import {
   MAX_TIMER_MS, parseRetryAfter, parseRetryAfterMs, RETRY_DELAYS_MS,
@@ -223,4 +223,22 @@ test('isPreConnectError distinguishes pre-connect failures from post-connect res
   assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('closed'), { code: 'UND_ERR_SOCKET' }) })), false)
   assert.equal(isPreConnectError(new TypeError('fetch failed')), false)
   assert.equal(isPreConnectError(null), false)
+})
+
+test('fetchWithDeadline aborts underlying fetch controller when consume fails on a locked response stream', async () => {
+  let fetchSignal
+  const childAbort = new AbortController()
+  const fetchImpl = async (_url, init) => {
+    fetchSignal = init.signal
+    return new Response(new ReadableStream({ start() {} }), { status: 503 })
+  }
+  await assert.rejects(
+    () => fetchWithDeadline(fetchImpl, 'https://example.test/send', { method: 'POST' }, async (response, signal) => {
+      const combined = AbortSignal.any([signal, childAbort.signal])
+      setTimeout(() => childAbort.abort(new DOMException('stop', 'AbortError')), 15)
+      return readJson(response, { allowInvalid: true, signal: combined })
+    }, 10_000),
+    err => err?.name === 'AbortError',
+  )
+  assert.equal(fetchSignal?.aborted, true, 'underlying fetch controller must be aborted when consume fails on a locked stream')
 })

@@ -83,6 +83,9 @@ export async function fetchWithDeadline(fetchImpl, url, init, consume, timeoutMs
     throw error
   } finally {
     try {
+      if (failed && !controller.signal.aborted) {
+        controller.abort(new DOMException('Response consumption aborted', 'AbortError'))
+      }
       if (response !== undefined && (failed || response.bodyUsed !== true)) {
         await raceSignal(discardBody(response), signal).catch(() => {})
       }
