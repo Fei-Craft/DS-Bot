@@ -289,6 +289,20 @@ test('repeat imports skip superseded facts and leave ambiguous conflicts pending
   assert.match(write, /uses `replace` only after the user confirmed that update/)
 })
 
+test('memory imports resolve source history, read the destination directly, and distinguish expired entries', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /Before comparing individual memory rows with DS Bot, resolve changes to the same fact within the export/)
+  assert.match(review, /Keep only the final dated value.*If the sequence cannot be resolved, leave the conflicting rows pending/)
+  assert.match(write, /Write only the final approved value for a fact, not intermediate values superseded within the export/)
+  for (const reference of [review, write]) {
+    assert.match(reference, /scoped `bot_recall` without a query,? and read the intended topic directly/)
+    assert.match(reference, /expired entries as history, not active duplicates/)
+  }
+  assert.match(review, /ask whether to reactivate it; do not reactivate it or add a parallel copy without approval/)
+  assert.match(write, /explicitly approved reactivating a lasting fact.*use `replace` on the expired entry with `until: ""`/)
+})
+
 test('possible duplicate group reminders require a skip or create choice without a Settings check', () => {
   const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
   const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
