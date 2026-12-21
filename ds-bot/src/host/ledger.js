@@ -1504,7 +1504,7 @@ export function install(rt) {
   function append(book, record) {
     if (disposed) {
       if (record !== null && typeof record === 'object') unpersisted.add(record)
-      return record
+      throw Object.assign(new Error(`ds-bot: ledger ${book} is disposed`), { code: 'ledger/disposed' })
     }
     const entry = open(book)
     const canWrite = writes()
@@ -2471,6 +2471,7 @@ export function install(rt) {
     // is the start of its name, up to and with the first "-".
     importer: (prefix, read) => { importers.set(prefix, read) },
     // Exposed for diagnostics/tests.
+    isDisposed: () => disposed,
     cachedBooks: () => books.size,
     cachedBytes: () => totalBytes,
   }

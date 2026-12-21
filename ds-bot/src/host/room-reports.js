@@ -880,7 +880,7 @@ export function createRoomReports(rt, deps) {
       }
       // Migrated legacy `state.roomReports` rows (from `importLegacyState`) have a parentWorkId
       // without a `calls` row: deliver the result directly into parent inbox so migration never drops reports.
-      if ((settled.settledCalls?.length ?? 0) === 0) {
+      if (revalidatedBot !== undefined && (settled.settledCalls?.length ?? 0) === 0) {
         const fallbackParent = resolveCallerParentWork(liveHandle, report.botId, {
           parentWorkId: report.parentWorkId,
           fromTaskId: report.fromTaskId,
@@ -914,6 +914,7 @@ export function createRoomReports(rt, deps) {
     // Never fall through when disposed, read-only, or when coordDb was configured/expected but became unwritable.
     if (!writeLease.isStillValid()) return
     if (coordDbExpected && liveHandle === null) return
+    const revalidatedFallbackBot = rt.botOf(report.botId)
     if (liveHandle !== null) {
       const settled = liveHandle.settleWork({
         workId: report.workId,
@@ -924,6 +925,7 @@ export function createRoomReports(rt, deps) {
       })
       if (settled.alreadyTerminal) return
     }
+    if (revalidatedFallbackBot === undefined) return
     await rt.deliver({
       toId: report.botId,
       ...(target ? { sessionId: target } : {}),
@@ -1100,6 +1102,30 @@ export function createRoomReports(rt, deps) {
       }
     }
     void settleRoomReports(source.roomId).catch(error => rt.warn('ds-bot: settling reports after discarded relay failed: %s', error))
+  }
+
+  // Re-run settlement once after writable state adoption / lock takeover so any idle room
+  // report whose prior delivery bailed on room replacement or lease change is not stranded.
+  let adoptSettleScheduled = false
+  const scheduleAdoptedReportSettle = () => {
+    if (adoptSettleScheduled || isDisposed() || rt.readOnly?.() !== undefined) return
+    if (typeof rt.hasLoaded === 'function' && !rt.hasLoaded()) return
+    adoptSettleScheduled = true
+    queueMicrotask(() => {
+      adoptSettleScheduled = false
+      if (isDisposed() || rt.readOnly?.() !== undefined || writableDb() === null) return
+      void settleRoomReports().catch(error => rt.warn?.('ds-bot: settling reports after state adoption failed: %s', error))
+    })
+  }
+  const offAdopted = rt.onAdopted?.(scheduleAdoptedReportSettle)
+  const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
+    if (tookOver) scheduleAdoptedReportSettle()
+  })
+  if (typeof offAdopted === 'function' || typeof offRefresh === 'function') {
+    rt.ctx?.effect?.(() => () => {
+      offAdopted?.()
+      offRefresh?.()
+    }, 'ds-bot: room-reports-adopted')
   }
 
   Object.assign(rt, {

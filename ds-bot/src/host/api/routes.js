@@ -1376,6 +1376,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         ...(privateBotId ? { privateBotId } : {}),
         dryRun,
       }
+      if (rt.ledger?.isDisposed?.() === true) throw httpError(503, 'ledger/disposed', 'Host ledger is disposed')
       rt.ledger.append(book, record)
       await rt.ledger.written(book)
       if (dedupeKey !== '') {

@@ -213,7 +213,7 @@ test('workerReadAllowArgs resolves transitive QuickJS deps (@jitl/quickjs-ffi-ty
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { pathToFileURL } = await import('node:url')
-  const { probePermissionFlag, workerReadAllowArgs } = await import('../src/host/sandbox-permission.js')
+  const { workerReadAllowArgs } = await import('../src/host/sandbox-permission.js')
 
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-pnpm-quickjs-perm-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -264,16 +264,30 @@ test('workerReadAllowArgs resolves transitive QuickJS deps (@jitl/quickjs-ffi-ty
     `expected --allow-fs-read=${realFfiNodeModules} in ${JSON.stringify(allowArgs)}`,
   )
 
-  if (probePermissionFlag()) {
-    const entryUrl = pathToFileURL(join(fakeDsBot, 'node_modules', 'quickjs-emscripten-core', 'dist', 'index.mjs')).href
-    const res = spawnSync(
-      process.execPath,
-      ['--permission', ...allowArgs, '--input-type=module', '-e', `import { loaded } from ${JSON.stringify(entryUrl)}; process.stdout.write(loaded)`],
-      { encoding: 'utf8', timeout: 10_000, windowsHide: true },
-    )
-    assert.equal(res.status, 0, `expected Node --permission child to load transitive @jitl/quickjs-ffi-types, stderr=${res.stderr}`)
-    assert.equal(res.stdout, 'ffi-types-ok')
+  // Probe `--permission` directly with the child env instead of consulting
+  // `probePermissionFlag()`'s process-wide cache (which could be negatively poisoned).
+  const permProbe = spawnSync(
+    process.execPath,
+    ['--permission', '-e', ''],
+    { encoding: 'utf8', timeout: 5_000, windowsHide: true },
+  )
+  if (permProbe.error || permProbe.status !== 0) {
+    const stderr = String(permProbe.stderr ?? '')
+    if (/bad option:\s*--permission|unknown option.*--permission/i.test(stderr)) {
+      t.skip(`Node ${process.version} does not support --permission`)
+      return
+    }
+    assert.fail(`unexpected --permission probe failure: status=${permProbe.status} error=${permProbe.error?.message ?? ''} stderr=${stderr}`)
   }
+
+  const entryUrl = pathToFileURL(join(fakeDsBot, 'node_modules', 'quickjs-emscripten-core', 'dist', 'index.mjs')).href
+  const res = spawnSync(
+    process.execPath,
+    ['--permission', ...allowArgs, '--input-type=module', '-e', `import { loaded } from ${JSON.stringify(entryUrl)}; process.stdout.write(loaded)`],
+    { encoding: 'utf8', timeout: 10_000, windowsHide: true },
+  )
+  assert.equal(res.status, 0, `expected Node --permission child to load transitive @jitl/quickjs-ffi-types, stderr=${res.stderr}`)
+  assert.equal(res.stdout, 'ffi-types-ok')
 })
 
 test('findEnclosingPackageJson and workerReadAllowArgs skip dual-package dist/esm/package.json marker stubs and read parent manifest dependencies', async (t) => {

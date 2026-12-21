@@ -541,6 +541,7 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
   const ctx = fakeContext()
   t.after(() => ctx.dispose?.())
   const preloadCalls = []
+  const preloadPromises = []
   const rt = {
     ctx,
     home,
@@ -553,13 +554,15 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
   }
   installLedger(rt)
   const origPreload = rt.ledger.preload
-  rt.ledger.preload = async (bookNames) => {
+  rt.ledger.preload = (bookNames) => {
     preloadCalls.push(bookNames)
-    return origPreload(bookNames)
+    const p = origPreload(bookNames)
+    preloadPromises.push(p)
+    return p
   }
   installStore(rt)
   await rt.load()
-  await delay(50)
+  await Promise.all(preloadPromises)
 
   assert.ok(preloadCalls.length >= 1, 'store.load() must schedule preload')
   const requested = preloadCalls[0]
@@ -898,11 +901,15 @@ test('ledger mutators (append, prepend, mergeRecords, drop) short-circuit after 
   assert.equal(existsSync(seedFile), true)
 
   await ctx.dispose()
+  assert.equal(rt.ledger.isDisposed?.(), true)
 
   const zombieBook = 'pair-zombie'
   const zombieRec = { seq: 1, id: 'z1', text: 'after-dispose' }
-  const returned = rt.ledger.append(zombieBook, zombieRec)
-  assert.equal(returned, zombieRec)
+  assert.throws(
+    () => rt.ledger.append(zombieBook, zombieRec),
+    err => err?.code === 'ledger/disposed',
+    'post-dispose append must throw ledger/disposed instead of silently succeeding',
+  )
   assert.equal(rt.ledger.isPersisted(zombieBook, zombieRec), false)
   assert.equal(rt.ledger.prepend(zombieBook, [{ seq: 0, text: 'prepend-after-dispose' }]), 0)
   assert.equal(await rt.ledger.mergeRecords(zombieBook, [{ id: 'm1', text: 'merge-after-dispose' }]), false)
@@ -1758,4 +1765,350 @@ test('deliverRoomReport bails out without settling as deleted/stopped when state
     assert.deepEqual(kickCalls, [], `mode=${mode}: must not kickScheduler when bailing out on adopt/lease change`)
     assert.deepEqual(deliverCalls, [], `mode=${mode}: must not fall through to rt.deliver when bailing out`)
   }
+})
+
+test('R2 P1 #1: disposed ledger throws ledger/disposed on append, aborts delivery before injection, and prevents handoffs.recordPairExchange false-success', async (t) => {
+  const { existsSync } = await import('node:fs')
+  const home = makeTempHome(t, 'dsb-disposed-ledger-r2p1-')
+
+  // Use separate contexts so ledger disposes BEFORE delivery/handoffs cleanup runs (teardown ordering race).
+  const ledgerCtx = fakeContext()
+  const moduleCtx = fakeContext()
+  t.after(() => moduleCtx.dispose?.())
+
+  const state = {
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
+      b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+    },
+    rooms: {},
+    exchanges: [],
+    works: {},
+  }
+  const injected = []
+  const agent = {
+    session: { id: 'sess-b' },
+    followup: (...args) => injected.push(['followup', ...args]),
+    steer: (...args) => injected.push(['steer', ...args]),
+    appendNote: (...args) => injected.push(['appendNote', ...args]),
+  }
+  const rt = {
+    ctx: ledgerCtx,
+    home,
+    state,
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id],
+    chatOf: id => state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    resolveAgent: async () => agent,
+    ensureBot: async () => agent,
+    withSessionLease: async (_id, fn) => fn(),
+    warn: () => {},
+    teamTools: [],
+  }
+  installLedger(rt)
+  rt.ctx = moduleCtx
+  installDelivery(rt)
+  installHandoffs(rt)
+
+  // Case A: ledger disposes mid-openAsync while delivery/handoffs modules are still live.
+  const origOpenAsync = rt.ledger.openAsync
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  rt.ledger.openAsync = async (book) => {
+    entered.resolve()
+    await gate.promise
+    return origOpenAsync(book)
+  }
+  const midDeliverPromise = rt.deliver({ fromId: 'a', toId: 'b', text: 'mid-openAsync dispose', role: 'request' })
+  await entered.promise
+  await ledgerCtx.dispose()
+  assert.equal(rt.ledger.isDisposed?.(), true, 'rt.ledger.isDisposed() must report true after ledger disposal')
+  gate.resolve()
+  const midDeliverResult = await midDeliverPromise
+  assert.equal(midDeliverResult, undefined, 'deliver() must abort when ledger disposes during openAsync')
+  assert.deepEqual(injected, [], 'deliver() must NOT inject into agent when ledger disposes mid-openAsync')
+  assert.equal(existsSync(join(home, 'ledger', bookFile('pair-a-b'))), false)
+  rt.ledger.openAsync = origOpenAsync
+
+  const zombieRec = { id: 'z-1', from: 'a', to: 'b', role: 'request', text: 'after dispose' }
+  assert.throws(
+    () => rt.ledger.append('pair-a-b', zombieRec),
+    err => err?.code === 'ledger/disposed',
+    'disposed ledger.append() must throw a typed ledger/disposed error instead of silently succeeding',
+  )
+  assert.equal(rt.ledger.isPersisted('pair-a-b', zombieRec), false)
+
+  // Case B: already-disposed ledger aborts delivery.deliver() before session injection.
+  const deliverResult = await rt.deliver({ fromId: 'a', toId: 'b', text: 'must not bypass write-before-delivery', role: 'request' })
+  assert.equal(deliverResult, undefined, 'deliver() must abort when ledger is disposed')
+  assert.deepEqual(injected, [], 'deliver() must NOT inject into agent when ledger is disposed')
+  assert.equal(existsSync(join(home, 'ledger', bookFile('pair-a-b'))), false)
+
+  // Case C: handoffs.recordPairExchange() must return undefined (never false-success entryId) when ledger is disposed.
+  const recorded = await rt.recordPairExchange({ from: 'a', to: 'b', role: 'request', text: 'must not pretend persisted' })
+  assert.equal(recorded, undefined, 'recordPairExchange() must return undefined when ledger is disposed')
+  assert.equal(existsSync(join(home, 'ledger', bookFile('pair-a-b'))), false)
+})
+
+test('R2 P1 #2: group_relay does not resurrect deleted group ledger after ensureRoomLogAsync when deletingRooms is already cleared', async (t) => {
+  const { existsSync } = await import('node:fs')
+  const home = makeTempHome(t, 'dsb-relay-delete-resurrect-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+
+  const room = { id: 'r-del', name: 'Ephemeral', members: ['a'], mode: 'everyone', admin: 'a', notice: '', seq: 1, log: [], seen: {}, sessionId: 'room-sess-del' }
+  const state = {
+    bots: { a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' } },
+    rooms: { 'r-del': room },
+    exchanges: [],
+  }
+  const deletingRooms = new Set()
+  const rt = {
+    ctx,
+    home,
+    state,
+    deletingRooms,
+    roomProgress: new Map(),
+    roomInbox: new Map([['r-del', [{ text: 'queued user prompt', logged: 1 }]]]),
+    groupOwners: new Map([['room-sess-del', { roomId: 'r-del' }]]),
+    pastOwners: new Map(),
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id] ?? (id === 'room-sess-del' ? state.rooms['r-del'] : undefined),
+    sessionOfRoom: r => r.sessionId,
+    load: async () => {},
+    readOnly: () => undefined,
+    warn: () => {},
+    save: async () => {},
+    touch: () => {},
+    teamTools: [],
+  }
+  installLedger(rt)
+  installGroups(rt)
+
+  const book = 'group-r-del'
+  const file = writeBookFile(home, book, [{ seq: 1, who: 'You', text: 'before delete', time: Date.now() }])
+  const origOpenAsync = rt.ledger.openAsync
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  rt.ledger.openAsync = async (b) => {
+    if (b === book) {
+      entered.resolve()
+      await gate.promise
+    }
+    return origOpenAsync(b)
+  }
+
+  const relayTool = rt.teamTools.find(tool => tool.name === 'group_relay')
+  assert.ok(relayTool)
+  const relayPromise = relayTool.execute({ roundId: 'rd-1' }, { agent: { id: 'r-del' }, callId: 'c-1', concludeTurn: () => {} })
+  await entered.promise
+
+  // Simulate roster.deleteRoom() finishing completely (including clearing deletingRooms in its finally block)
+  // while group_relay is awaiting ensureRoomLogAsync(room).
+  deletingRooms.add('r-del')
+  delete state.rooms['r-del']
+  rt.ledger.drop(book)
+  await rt.ledger.flush(book)
+  deletingRooms.delete('r-del')
+  assert.equal(existsSync(file), false, 'deleted room book must be unlinked before openAsync resumes')
+
+  gate.resolve()
+  const rawResult = await relayPromise
+  const parsed = JSON.parse(rawResult)
+  await rt.ledger.flush(book)
+  assert.equal(parsed.error, 'Not a group chat', 'group_relay must abort cleanly after room deletion')
+  assert.equal(existsSync(file), false, 'group_relay must NOT append anchor or resurrect deleted group ledger file')
+})
+
+test('R2 P2 #1: legacy migrated room report with caller Bot deleted during attachLong does not recreate fg:<botId> or wake deleted Bot', async (t) => {
+  const home = makeTempHome(t, 'dsb-legacy-report-deleted-caller-')
+  const db = openCoordinationDb({ home })
+  t.after(() => { try { db.close() } catch {} })
+
+  const room = { id: 'r-leg', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+  // Long body (> MESSAGE_INLINE_MAX) so deliverRoomReport awaits rt.attachLong after the openAsync roster check.
+  writeBookFile(home, 'group-r-leg', [{ seq: 1, who: 'Beta', botId: 'b', text: 'x'.repeat(20_000), time: Date.now() }])
+
+  const state = {
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+      b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+    },
+    rooms: { 'r-leg': room },
+    exchanges: [],
+    works: {},
+  }
+  const kickCalls = []
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const rt = {
+    home,
+    coordDb: db,
+    existingCoordDb: () => (db.isClosed?.() ? null : db),
+    state,
+    roomInbox: new Map(),
+    live: new Map(),
+    deletingRooms: new Set(),
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id],
+    chatOf: id => state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    warn: () => {},
+    attachLong: async (text) => {
+      entered.resolve()
+      await gate.promise
+      return { text: `${text.slice(0, 60)}…`, files: [{ attachmentId: 'att-1' }], length: text.length }
+    },
+    kickScheduler: async (args) => { kickCalls.push(args) },
+  }
+  installLedger(rt)
+
+  // Seed a legacy migrated room_work row WITHOUT any calls row (as importLegacyState creates),
+  // and without a foreground row for bot `a` (deleted mid-flight during attachLong).
+  const created = db.createWork({
+    workId: 'room-report:leg-1',
+    botId: 'a',
+    kind: 'room_work',
+    logicalAddress: 'room:r-leg:a',
+    status: 'waiting',
+    priority: 'background',
+    roomId: 'r-leg',
+    originKind: 'group',
+    meta: { migratedFrom: 'state.roomReports', reportId: 'leg-1', fromSeq: 1, name: 'Alpha' },
+  })
+  assert.ok(created.work)
+  assert.equal(db.getForegroundWork('a'), undefined, 'precondition: no fg:a row exists yet')
+
+  const reports = createRoomReports(rt, {
+    hasActiveRoomCalls: () => false,
+    exitMemberRoomCalls: () => {},
+    activeInRoom: () => false,
+    runningRound: () => undefined,
+    isFinalizing: () => false,
+    isDisposed: () => false,
+    laterPostsOf: () => [],
+    bookOf: id => `group-${id}`,
+    ensureRoomLog: () => {},
+    rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+    saveSoon: () => {},
+    nextRoomSeq: () => 1,
+  })
+
+  const active = reports.listActiveReports('r-leg')
+  assert.equal(active.length, 1)
+  const deliverPromise = reports.deliverRoomReport(room, active[0])
+  await entered.promise
+
+  // Delete caller Bot `a` while deliverRoomReport is awaiting attachLong (past openAsync check).
+  delete state.bots.a
+  gate.resolve()
+  await deliverPromise
+
+  assert.equal(db.getWork('room-report:leg-1')?.status, 'done', 'tracker work still settles honestly')
+  assert.equal(db.getForegroundWork('a'), undefined, 'legacy fallback must NOT recreate fg:<deletedBotId> for deleted caller')
+  assert.deepEqual(kickCalls, [], 'legacy fallback must NOT kickScheduler for deleted caller Bot')
+})
+
+test('adopted idle room re-settles waiting room report once after in-flight deliverRoomReport bails on state adoption', async (t) => {
+  const home = makeTempHome(t, 'dsb-room-report-adopt-resettle-')
+  const db1 = openCoordinationDb({ home })
+  t.after(() => { try { db1.close() } catch {} })
+  let db2 = null
+  t.after(() => { try { db2?.close() } catch {} })
+
+  const room = { id: 'r-resettle', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+  writeBookFile(home, 'group-r-resettle', [{ seq: 1, who: 'Beta', botId: 'b', text: 'adopted report body', time: Date.now() }])
+
+  let leaseEpoch = 1
+  let currentDb = db1
+  const adoptListeners = new Set()
+  const kickCalls = []
+  const state = {
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+      b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+    },
+    rooms: { 'r-resettle': room },
+    exchanges: [],
+    works: {},
+  }
+  const rt = {
+    home,
+    get coordDb() { return currentDb },
+    existingCoordDb: () => (currentDb && !currentDb.isClosed?.() ? currentDb : null),
+    hasLoaded: () => true,
+    onAdopted: (fn) => {
+      adoptListeners.add(fn)
+      return () => adoptListeners.delete(fn)
+    },
+    teamWriteLease: () => Object.freeze({ epoch: leaseEpoch, serial: leaseEpoch, access: 'locked' }),
+    assertTeamWriteLease: (lease) => {
+      if (!lease || lease.epoch !== leaseEpoch) {
+        throw Object.assign(new Error('stale write lease'), { code: 'ELOCKLOST' })
+      }
+    },
+    state,
+    roomInbox: new Map(),
+    live: new Map(),
+    deletingRooms: new Set(),
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id],
+    chatOf: id => state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    warn: () => {},
+    kickScheduler: async (args) => { kickCalls.push(args) },
+  }
+  installLedger(rt)
+
+  const origOpenAsync = rt.ledger.openAsync
+  let firstCall = true
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  rt.ledger.openAsync = async (book) => {
+    if (firstCall) {
+      firstCall = false
+      entered.resolve()
+      await gate.promise
+    }
+    return origOpenAsync(book)
+  }
+
+  const reports = createRoomReports(rt, {
+    hasActiveRoomCalls: () => false,
+    exitMemberRoomCalls: () => {},
+    activeInRoom: () => false,
+    runningRound: () => undefined,
+    isFinalizing: () => false,
+    isDisposed: () => false,
+    laterPostsOf: () => [],
+    bookOf: id => `group-${id}`,
+    ensureRoomLog: () => {},
+    rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+    saveSoon: () => {},
+    nextRoomSeq: () => 1,
+  })
+
+  const opened = reports.openRoomReportCall(room, { id: 'rep-adopt-once', botId: 'a', name: 'Alpha', fromSeq: 1 })
+  assert.ok(opened)
+
+  const staleDeliver = reports.deliverRoomReport(room, opened)
+  await entered.promise
+
+  // Simulate writable state adoption: new room instance, bumped lease epoch, reopened coordDb, and onAdopted listeners firing.
+  leaseEpoch += 1
+  state.rooms['r-resettle'] = { ...room }
+  db1.close()
+  db2 = openCoordinationDb({ home })
+  currentDb = db2
+  for (const listener of adoptListeners) listener()
+
+  gate.resolve()
+  await staleDeliver
+  for (let i = 0; i < 40 && db2.getWork(opened.workId)?.status === 'waiting'; i += 1) {
+    await delay(10)
+  }
+
+  assert.equal(db2.getWork(opened.workId)?.status, 'done', 'adopted idle room must settle waiting report as done (not stranded or stopped)')
+  assert.equal(kickCalls.length, 1, 'adopted idle room must wake caller exactly once')
 })

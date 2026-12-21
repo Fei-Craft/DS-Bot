@@ -105,7 +105,7 @@ export function install(rt) {
 
   const markLedgerDelivered = (ledger, overrideSessionId, { shouldWrite } = {}) => {
     if (ledger?.book === undefined) return Promise.resolve()
-    if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return Promise.resolve()
     if (typeof shouldWrite === 'function' && !shouldWrite()) return Promise.resolve()
     if (typeof rt.ledger?.openAsync !== 'function' || rt.ledger.isCached?.(ledger.book) === true) {
       try {
@@ -118,7 +118,7 @@ export function install(rt) {
     return (async () => {
       try {
         await rt.ledger.openAsync(ledger.book)
-        if (disposed || rt.readOnly?.() !== undefined) return
+        if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return
         if (typeof shouldWrite === 'function' && !shouldWrite()) return
         await appendLedgerDelivered(ledger, overrideSessionId)
       } catch (error) {
@@ -291,7 +291,7 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
-    if (disposed || rt.readOnly?.() !== undefined) return false
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return false
     if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
       if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
         await rt.ledger.openAsync(pairBook(fromId, toId))
@@ -305,17 +305,22 @@ export function install(rt) {
         }
       }
     }
-    if (disposed || rt.readOnly?.() !== undefined) return false
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return false
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
     if (rt.botOf(record.from) === undefined || rt.botOf(record.to) === undefined) return false
     const book = pairBook(record.from, record.to)
-    rt.ledger.append(book, {
-      event: 'delivered',
-      id: record.id,
-      sessionId: sessionId ?? record.sessionId,
-      time: Date.now(),
-    })
+    try {
+      rt.ledger.append(book, {
+        event: 'delivered',
+        id: record.id,
+        sessionId: sessionId ?? record.sessionId,
+        time: Date.now(),
+      })
+    } catch (error) {
+      if (error?.code === 'ledger/disposed') return false
+      throw error
+    }
     await rt.ledger.written(book).catch(() => {})
     return true
   }
@@ -418,6 +423,7 @@ export function install(rt) {
     abandoned = false,
     abandonedReason,
     recordExchange = true,
+    allowDeletedSender = false,
     askedBy,
     resultRef,
     follows,
@@ -576,42 +582,49 @@ export function install(rt) {
     const timedOutStages = []
     const canWritePairBook = () => (
       !disposed
+      && rt.ledger?.isDisposed?.() !== true
       && rt.readOnly?.() === undefined
       && rt.botOf?.(toId) !== undefined
       && (from === undefined || rt.botOf?.(fromId) !== undefined)
       && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
     )
-    const isSenderDeleted = () => (
+    const isSenderDeleted = () => !allowDeletedSender && (
       (from !== undefined && rt.botOf?.(fromId) === undefined)
       || (bookPeer !== undefined && rt.botOf?.(bookPeer) === undefined)
     )
     const checkDeliveryLive = () => {
-      if (disposed || isSenderDeleted()) return false
+      if (disposed || rt.ledger?.isDisposed?.() === true || isSenderDeleted()) return false
       if (rt.botOf?.(toId) === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
       return true
     }
     let aborted = false
     let dispatchStartedAt
     try {
+      if (!checkDeliveryLive()) return undefined
       if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
         await rt.ledger.openAsync(book)
       }
       if (!checkDeliveryLive()) return undefined
       if (book !== undefined && canWritePairBook() && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
-        rt.ledger.append(book, {
-          id: exchangeId,
-          from: fromId ?? 'user',
-          to: toId,
-          role,
-          text,
-          time: Date.now(),
-          ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
-          ...(follows ? { follows } : {}),
-          ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
-          ...(replyTo ? { replyTo } : {}),
-          ...(audience === 'user' ? { audience } : {}),
-          ...(roomId ? { roomId } : {}),
-        })
+        try {
+          rt.ledger.append(book, {
+            id: exchangeId,
+            from: fromId ?? 'user',
+            to: toId,
+            role,
+            text,
+            time: Date.now(),
+            ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
+            ...(follows ? { follows } : {}),
+            ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
+            ...(replyTo ? { replyTo } : {}),
+            ...(audience === 'user' ? { audience } : {}),
+            ...(roomId ? { roomId } : {}),
+          })
+        } catch (error) {
+          if (error?.code === 'ledger/disposed') return undefined
+          throw error
+        }
         await rt.ledger.written(book)
       }
       if (!checkDeliveryLive()) return undefined
@@ -792,6 +805,7 @@ export function install(rt) {
                     const ok = !rejected && value !== false
                     const canMarkLedger = () => (
                       !disposed
+                      && rt.ledger?.isDisposed?.() !== true
                       && rt.readOnly?.() === undefined
                       && rt.botOf?.(toId) !== undefined
                       && (from === undefined || rt.botOf?.(fromId) !== undefined)
@@ -854,6 +868,7 @@ export function install(rt) {
       await markLedgerDelivered(ledgerMeta, targetSessionId, {
         shouldWrite: () => (
           !disposed
+          && rt.ledger?.isDisposed?.() !== true
           && rt.readOnly?.() === undefined
           && rt.botOf?.(toId) !== undefined
           && (from === undefined || rt.botOf?.(fromId) !== undefined)

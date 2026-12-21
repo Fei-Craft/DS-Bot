@@ -86,7 +86,8 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const target = back ?? part
   const fromId = rt.selfOf(id)
   const toId = source.senderSessionId
-  const name = rt.botOf(fromId)?.name ?? 'The other Bot'
+  const deletedSender = options.deletedSender === true
+  const name = options.senderName ?? rt.botOf(fromId)?.name ?? 'The other Bot'
   const deliveredReply = rt.deliveredReplyOf?.(fromId, toId, source.exchangeId)
   const alreadySent = deliveredReply !== undefined
     || (rt.deliveredReplyOf === undefined && rt.wasReplyDelivered?.(fromId, toId, source.exchangeId) === true)
@@ -126,6 +127,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ? options.failure.requestId
     : undefined
   const exchangeId = randomUUID()
+  const deletedSenderFields = deletedSender ? { fromName: name, recordExchange: false, allowDeletedSender: true } : {}
   void rt.deliver({
     fromId,
     toId,
@@ -135,6 +137,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     role: 'reply',
     replyTo: source.exchangeId,
     exchangeId,
+    ...deletedSenderFields,
     ...(work ? { work } : {}),
     ...(workRef ? { workRef } : {}),
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
@@ -152,6 +155,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: said.length + long.displayLength } : {}) }),
       role: 'reply',
       replyTo: source.exchangeId,
+      ...deletedSenderFields,
       ...(work ? { work } : {}),
       ...(failureRequestId === undefined ? {} : { failureRequestId }),
     }).catch((again) => {
@@ -1975,7 +1979,7 @@ export function install(rt) {
     for (const source of rt.forgetBotWork?.(botId, { onOutgoing: items => outgoing.push(...items) }) ?? []) {
       if (!waiting.has(source.exchangeId)) waiting.set(source.exchangeId, [rt.chatOf(botId), source])
     }
-    for (const [id, source] of waiting.values()) tellSender(id, source, text)
+    for (const [id, source] of waiting.values()) tellSender(id, source, text, undefined, { deletedSender: true, senderName: deletedName })
     if (ownedExecutions.length > 0) {
       await rt.abortWorkExecution?.({ executionSnapshots: ownedExecutions }, { reason: cancelReason, by: 'system' }).catch(() => {})
     }

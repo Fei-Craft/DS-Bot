@@ -2507,43 +2507,51 @@ export function install(rt) {
     work,
     delivered = true,
   }) {
-    if (!writes() || typeof rt.ledger?.append !== 'function') return undefined
+    if (disposed || rt.ledger?.isDisposed?.() === true || !writes() || typeof rt.ledger?.append !== 'function') return undefined
     if (rt.hasLoaded?.() && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess() === undefined) return undefined
     if (typeof from !== 'string' || typeof to !== 'string' || from === '' || to === '' || from === to) return undefined
     if (rt.botOf(from) === undefined || rt.botOf(to) === undefined) return undefined
     const entryId = typeof id === 'string' && id !== '' ? id : randomUUID()
     const book = pairBook(from, to)
     const now = Date.now()
-    rt.ledger.append(book, {
-      id: entryId,
-      from,
-      to,
-      role,
-      text: String(text ?? ''),
-      time: now,
-      ...(workRef ? { workRef } : {}),
-      ...(follows ? { follows } : {}),
-      ...(length !== undefined
-        ? {
-            length,
-            ...(Number.isFinite(displayLength) ? { displayLength } : {}),
-            ...(Array.isArray(files) ? { files } : {}),
-          }
-        : {}),
-      ...(replyTo ? { replyTo } : {}),
-      ...(audience === 'user' ? { audience } : {}),
-      ...(roomId ? { roomId } : {}),
-    })
-    if (delivered) {
-      deliveredPairMarks.add(`${book}\u0000${entryId}`)
-      if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
+    try {
       rt.ledger.append(book, {
-        event: 'delivered',
         id: entryId,
-        sessionId: sessionId ?? rt.chatOf?.(to),
+        from,
+        to,
+        role,
+        text: String(text ?? ''),
         time: now,
-        ...(typeof work === 'string' && work !== '' ? { work } : {}),
+        ...(workRef ? { workRef } : {}),
+        ...(follows ? { follows } : {}),
+        ...(length !== undefined
+          ? {
+              length,
+              ...(Number.isFinite(displayLength) ? { displayLength } : {}),
+              ...(Array.isArray(files) ? { files } : {}),
+            }
+          : {}),
+        ...(replyTo ? { replyTo } : {}),
+        ...(audience === 'user' ? { audience } : {}),
+        ...(roomId ? { roomId } : {}),
       })
+      if (delivered) {
+        deliveredPairMarks.add(`${book}\u0000${entryId}`)
+        if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
+        rt.ledger.append(book, {
+          event: 'delivered',
+          id: entryId,
+          sessionId: sessionId ?? rt.chatOf?.(to),
+          time: now,
+          ...(typeof work === 'string' && work !== '' ? { work } : {}),
+        })
+      }
+    } catch (err) {
+      if (err?.code === 'ledger/disposed') {
+        deliveredPairMarks.delete(`${book}\u0000${entryId}`)
+        return undefined
+      }
+      throw err
     }
     const written = rt.ledger.written?.(book)
     if (written && typeof written.then === 'function') {
@@ -2572,7 +2580,7 @@ export function install(rt) {
     sessionId,
     work,
   }) {
-    if (disposed || !writes() || typeof rt.ledger?.append !== 'function') return undefined
+    if (disposed || rt.ledger?.isDisposed?.() === true || !writes() || typeof rt.ledger?.append !== 'function') return undefined
     if (typeof id !== 'string' || id === '') return undefined
     if (typeof from !== 'string' || typeof to !== 'string' || from === '' || to === '' || from === to) return undefined
     if (rt.botOf(from) === undefined || rt.botOf(to) === undefined) return undefined
@@ -2580,7 +2588,7 @@ export function install(rt) {
     const markKey = `${book}\u0000${id}`
     if (deliveredPairMarks.has(markKey)) return id
     const applyMark = () => {
-      if (disposed || !writes() || rt.botOf(from) === undefined || rt.botOf(to) === undefined) return undefined
+      if (disposed || rt.ledger?.isDisposed?.() === true || !writes() || rt.botOf(from) === undefined || rt.botOf(to) === undefined) return undefined
       if (deliveredPairMarks.has(markKey)) return id
       // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
       // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
@@ -2592,13 +2600,19 @@ export function install(rt) {
       }
       deliveredPairMarks.add(markKey)
       if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
-      rt.ledger.append(book, {
-        event: 'delivered',
-        id,
-        sessionId: sessionId ?? rt.chatOf?.(to),
-        time: Date.now(),
-        ...(typeof work === 'string' && work !== '' ? { work } : {}),
-      })
+      try {
+        rt.ledger.append(book, {
+          event: 'delivered',
+          id,
+          sessionId: sessionId ?? rt.chatOf?.(to),
+          time: Date.now(),
+          ...(typeof work === 'string' && work !== '' ? { work } : {}),
+        })
+      } catch (err) {
+        deliveredPairMarks.delete(markKey)
+        if (err?.code === 'ledger/disposed') return undefined
+        throw err
+      }
       const written = rt.ledger.written?.(book)
       if (written && typeof written.then === 'function') {
         return written.then(() => id)
