@@ -303,7 +303,7 @@ export class ScriptSessionStore {
     return { totalBytes, keyCount }
   }
 
-  beginTransaction({ expectedRevisions } = {}) {
+  beginTransaction({ expectedRevisions, deferAggregateLimits = false } = {}) {
     const store = this
     // Overlay maps key -> entry object (for set) or null (for delete).
     const overlay = new Map()
@@ -354,17 +354,19 @@ export class ScriptSessionStore {
         }
         overlay.set(key, nextEntry)
 
-        const { totalBytes, keyCount } = store._computeProjectedTotals(overlay)
-        if (keyCount > store.maxKeys || totalBytes > store.maxTotalBytes) {
-          if (hasPrevOverlay) {
-            overlay.set(key, prevOverlay)
-          } else {
-            overlay.delete(key)
+        if (!deferAggregateLimits) {
+          const { totalBytes, keyCount } = store._computeProjectedTotals(overlay)
+          if (keyCount > store.maxKeys || totalBytes > store.maxTotalBytes) {
+            if (hasPrevOverlay) {
+              overlay.set(key, prevOverlay)
+            } else {
+              overlay.delete(key)
+            }
+            if (keyCount > store.maxKeys) {
+              throw new RangeError(`Store exceeds maxKeys (${keyCount} > ${store.maxKeys})`)
+            }
+            throw new RangeError(`Store exceeds maxTotalBytes (${totalBytes} > ${store.maxTotalBytes})`)
           }
-          if (keyCount > store.maxKeys) {
-            throw new RangeError(`Store exceeds maxKeys (${keyCount} > ${store.maxKeys})`)
-          }
-          throw new RangeError(`Store exceeds maxTotalBytes (${totalBytes} > ${store.maxTotalBytes})`)
         }
       },
 

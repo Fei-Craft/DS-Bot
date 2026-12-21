@@ -172,7 +172,7 @@ export function parseScriptCall(rawCode, explicitInputs) {
       if (seenScriptDirective) {
         throw new ScriptCallError('Duplicate @script directive; at most one is allowed per script', index + 1)
       }
-      control = parseControlDirective(lineText, index + 1)
+      Object.assign(control, parseControlDirective(lineText, index + 1))
       seenScriptDirective = true
       index++
       continue

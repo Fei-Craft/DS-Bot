@@ -140,6 +140,11 @@ function shapeDispatchLog(ctx, payload) {
   }
 }
 
+function filterVisibleTools(executor, tools) {
+  const filtered = typeof executor?.filterTools === 'function' ? executor.filterTools(tools) : tools
+  return typeof executor?.filterConnectorTools === 'function' ? executor.filterConnectorTools(filtered) : filtered
+}
+
 function createProgramToolSet(ctx, input, { mode, filterTools }) {
   const tools = ctx.tools
   return {
@@ -344,7 +349,7 @@ export class CodeModeExecutor {
         : 5000,
       interpolate: false,
       text: tools => {
-        const visible = this.#filterVisibleTools(tools)
+        const visible = filterVisibleTools(this, tools)
         if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
           const policyFp = this.#computeSectionPolicyFingerprint(visible)
           if (this._lockedPolicyFingerprint !== null && this._lockedPolicyFingerprint !== policyFp) {
@@ -372,11 +377,6 @@ export class CodeModeExecutor {
         })
       },
     }]
-  }
-
-  #filterVisibleTools(tools) {
-    const filtered = this.filterTools ? this.filterTools(tools) : tools
-    return this.filterConnectorTools ? this.filterConnectorTools(filtered) : filtered
   }
 
   #computeSectionPolicyFingerprint(visibleTools) {
@@ -475,7 +475,7 @@ export class CodeModeExecutor {
   programToolSet(input, { hybrid = true, mode } = {}) {
     return createProgramToolSet(this.ctx, input, {
       mode: mode ?? (hybrid ? 'hybrid' : 'code-only'),
-      filterTools: tools => this.#filterVisibleTools(tools),
+      filterTools: tools => filterVisibleTools(this, tools),
     })
   }
 
@@ -576,12 +576,17 @@ export class CodeModeExecutor {
       if (!op || typeof op.key !== 'string') continue
       expectedRevisions.set(op.key, baseRevisions?.get(op.key) ?? 0)
     }
-    const tx = store.beginTransaction({ expectedRevisions })
+    // Defer aggregate maxTotalBytes/maxKeys checks until commit() and apply deletes
+    // before sets so delete-then-grow and shrink-then-grow batches commit atomically.
+    const tx = store.beginTransaction({ expectedRevisions, deferAggregateLimits: true })
     try {
       for (const op of ops) {
         if (!op || typeof op.key !== 'string') continue
         if (op.op === 'delete') tx.delete(op.key)
-        else if (op.op === 'set') tx.set(op.key, op.value, op.desc)
+      }
+      for (const op of ops) {
+        if (!op || typeof op.key !== 'string') continue
+        if (op.op === 'set') tx.set(op.key, op.value, op.desc)
       }
       tx.commit()
       return null
@@ -851,7 +856,61 @@ export class CodeModeExecutor {
           yieldSignal: steerYield.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
-            const hook = { pause: pauseTimer, resume: resumeTimer, sessionId, toolCallId: exec.callId }
+            let wallAbort = null
+            let wallTimer = null
+            let wallTimedOut = false
+            let wallRemainingMs = effectiveWallTimeoutMs ?? 0
+            let wallStartedAt = 0
+            let wallPauseDepth = 0
+            let onRunAbort = null
+            let effectiveRunSignal = runSignal
+            const clearWallTimer = () => {
+              if (wallTimer !== null) {
+                clearTimeout(wallTimer)
+                wallTimer = null
+              }
+            }
+            const armWallTimer = () => {
+              if (effectiveWallTimeoutMs === null || wallTimedOut || wallPauseDepth > 0 || wallAbort?.signal.aborted) {
+                return
+              }
+              clearWallTimer()
+              wallStartedAt = Date.now()
+              wallTimer = setTimeout(() => {
+                wallTimer = null
+                wallRemainingMs = 0
+                wallTimedOut = true
+                wallAbort.abort(new Error(`Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`))
+              }, Math.max(0, wallRemainingMs))
+              wallTimer.unref?.()
+            }
+            const pauseWallTimer = () => {
+              if (effectiveWallTimeoutMs === null) return
+              wallPauseDepth++
+              if (wallPauseDepth === 1 && wallTimer !== null) {
+                clearWallTimer()
+                wallRemainingMs = Math.max(0, wallRemainingMs - (Date.now() - wallStartedAt))
+              }
+            }
+            const resumeWallTimer = () => {
+              if (effectiveWallTimeoutMs === null || wallPauseDepth === 0) return
+              wallPauseDepth--
+              if (wallPauseDepth === 0) {
+                armWallTimer()
+              }
+            }
+            const hook = {
+              pause: () => {
+                pauseTimer()
+                pauseWallTimer()
+              },
+              resume: () => {
+                resumeTimer()
+                resumeWallTimer()
+              },
+              sessionId,
+              toolCallId: exec.callId,
+            }
             const scopeEntries = [
               ...parentScopeEntries.filter(entry => entry.executor.liveApprovalHooks.has(entry.hook)),
               { executor: self, hook },
@@ -861,23 +920,21 @@ export class CodeModeExecutor {
             let set = self.activeApprovalHooks.get(sessionId)
             if (set === undefined) self.activeApprovalHooks.set(sessionId, set = new Set())
             set.add(hook)
-            let wallAbort = null
-            let wallTimer = null
-            let onRunAbort = null
-            let effectiveRunSignal = runSignal
             if (effectiveWallTimeoutMs !== null) {
               wallAbort = new AbortController()
               effectiveRunSignal = wallAbort.signal
               if (runSignal?.aborted) {
                 wallAbort.abort(runSignal.reason)
-              } else if (runSignal) {
-                onRunAbort = () => wallAbort.abort(runSignal.reason)
-                runSignal.addEventListener('abort', onRunAbort, { once: true })
+              } else {
+                if (runSignal) {
+                  onRunAbort = () => {
+                    clearWallTimer()
+                    wallAbort.abort(runSignal.reason)
+                  }
+                  runSignal.addEventListener('abort', onRunAbort, { once: true })
+                }
+                armWallTimer()
               }
-              wallTimer = setTimeout(() => {
-                wallAbort.abort(new Error(`Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`))
-              }, effectiveWallTimeoutMs)
-              wallTimer.unref?.()
             }
             const unbindRunSignal = self.#bindSignalHooks(effectiveRunSignal, scopeEntries)
             try {
@@ -954,6 +1011,12 @@ export class CodeModeExecutor {
                 const stats = dispatcher.stats()
                 return { status: 'completed', ...stats }
               }
+              if (wallTimedOut && outcome.status === 'cancelled') {
+                const timeoutMsg = `Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`
+                const bounded = ledger.recordOverflowError(self.redactSecrets(timeoutMsg))
+                const stats = dispatcher.stats()
+                return { status: 'failed', error: bounded, ...stats }
+              }
               if (outcome.status === 'cancelled') {
                 const stats = dispatcher.stats()
                 return { status: 'cancelled', ...stats }
@@ -963,7 +1026,7 @@ export class CodeModeExecutor {
               const stats = dispatcher.stats()
               return { status: 'failed', error: bounded, ...stats }
             } finally {
-              if (wallTimer !== null) clearTimeout(wallTimer)
+              clearWallTimer()
               if (onRunAbort && runSignal) runSignal.removeEventListener('abort', onRunAbort)
               activeScopeEntries = null
               unbindRunSignal()
@@ -1109,7 +1172,7 @@ export class CodeModeExecutor {
     // Late-arriving long-tail MCP/browser/office tools are already excluded by
     // isDirectTool(tool, 'layered'), so computing describe() live stays prefix-stable
     // across late MCP arrivals while immediately honoring Main Bot/use_pack/revocation updates.
-    const visible = this.#filterVisibleTools(tools)
+    const visible = filterVisibleTools(this, tools)
     const programSchemas = this.config.mode === 'layered'
       ? [this.#runCodeSchema(), this.#waitForScriptSchema(), this.#toolSearchSchema()]
       : [this.#runCodeSchema(), this.#waitForScriptSchema()]

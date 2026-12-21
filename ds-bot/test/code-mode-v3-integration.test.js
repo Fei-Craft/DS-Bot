@@ -19,8 +19,9 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as codeMode from '../code-mode.js'
+import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 
-async function bootLayered(t, config = {}) {
+async function bootLayered(t, config = {}, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-v3-'))
   const logDir = join(dir, 'logs')
   const root = new Context()
@@ -54,7 +55,7 @@ async function bootLayered(t, config = {}) {
         mode: 'layered',
         foregroundWaitMs: 30_000,
         ...config,
-      }, { logDir })
+      }, { logDir, ...options })
     },
   })
   await fiber
@@ -415,6 +416,31 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
         })
         return 'released'
       }
+      if (args.path === 'approval_hold') {
+        root.emit?.('ds-bot/local-approval-wait', {
+          id: 'w-approval-1',
+          action: 'pause',
+          callId: exec.callId,
+          signal: exec.signal,
+        })
+        try {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, 160)
+            exec.signal?.addEventListener('abort', () => {
+              clearTimeout(timer)
+              reject(new Error('aborted'))
+            }, { once: true })
+          })
+        } finally {
+          root.emit?.('ds-bot/local-approval-wait', {
+            id: 'w-approval-1',
+            action: 'resume',
+            callId: exec.callId,
+            signal: exec.signal,
+          })
+        }
+        return 'released'
+      }
       if (args.path === 'forever') {
         await new Promise((_resolve, reject) => {
           exec.signal?.addEventListener('abort', () => reject(new Error('wall-timeout')), { once: true })
@@ -480,19 +506,29 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
   const tight = compactStructuredValue({ a: 'x'.repeat(200), b: { c: { d: { e: 'y'.repeat(200) } } } }, 60)
   assert.doesNotThrow(() => JSON.parse(tight.text), 'Stage-4 structured compaction must emit valid JSON')
 
-  // 4. @options timeout_ms enforces a real wall-clock timeout on slow awaited tool calls (both foreground & background).
+  // 4. @options timeout_ms enforces a real wall-clock timeout on slow awaited tool calls
+  //    (both foreground & background), surfacing as a real failure with timeout error message.
   const timedOut = await runCall('run_code', {
     code: '// @options: {"timeout_ms": 80}\nawait tools.read({ path: "forever" });\nreturn "never";',
   }, 'call-timeout')
+  assert.equal(timedOut.isError, true, 'wall-clock timeout must fail as an error')
   const outText = timedOut.content.map(b => b.text).join('\n')
-  assert.match(outText, /Script cancelled|timeout|aborted/i)
+  assert.match(outText, /Script wall-clock timeout \(80 ms\) exceeded/)
 
   const bgStart = await runCall('run_code', {
     code: '// @options: {"startInBackground": true, "timeout_ms": 80}\nawait tools.read({ path: "forever" });\nreturn "never";',
   }, 'call-bg-timeout')
   assert.equal(bgStart.isError, false)
   const bgWait = await runCall('wait_for_script', { toolCallId: 'call-bg-timeout', action: 'wait' })
-  assert.match(bgWait.content.map(b => b.text).join('\n'), /Script cancelled|timeout|aborted/i)
+  assert.equal(bgWait.isError, true, 'backgrounded wall-clock timeout must fail as an error')
+  assert.match(bgWait.content.map(b => b.text).join('\n'), /Script wall-clock timeout \(80 ms\) exceeded/)
+
+  // 4b. @options timeout_ms pauses while waiting on user approval (local approval wait hook).
+  const approvalRes = await runCall('run_code', {
+    code: '// @options: {"timeout_ms": 120}\nconst r = await tools.read({ path: "approval_hold" });\nreturn "approved:" + r;',
+  }, 'call-approval-pause')
+  assert.equal(approvalRes.isError, false, 'paused wall-clock timer must not expire during approval wait')
+  assert.match(approvalRes.content.map(b => b.text).join('\n'), /approved:released/)
 
   // 5. Sequential delete -> re-create of the same store key succeeds without false CAS conflict!
   const d1 = await runCall('run_code', { code: 'store("draft", "v1"); return load("draft");' }, 'call-del-1')
@@ -514,4 +550,51 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
   ], { mode: 'layered' })
   const docSecond = describeToolCatalog(cat, 'mcp__a_b__x')
   assert.match(docSecond, /\bx_2\(/, 'collision-renamed binding path must stay x_2 in describeToolCatalog')
+
+  // 7. Leading // @options followed by // @script: {} preserves startInBackground.
+  const { parseScriptCall } = await import('../src/host/code-mode/parser.js')
+  const parsedCombo = parseScriptCall('// @options: {"startInBackground": true, "timeout_ms": 30000}\n// @script: {}\nreturn 1;')
+  assert.equal(parsedCombo.control.startInBackground, true)
+  assert.equal(parsedCombo.options.timeout_ms, 30000)
+})
+
+test('store() batch commit handles delete-then-grow and shrink-then-grow under tight maxTotalBytes', async (t) => {
+  const tightStore = new ScriptSessionStore({ maxEntryBytes: 120, maxTotalBytes: 180, maxKeys: 4 })
+  const { executor, runCall } = await bootLayered(t, {}, { sessionStore: tightStore })
+  // Seed k1 (72 B) + k2 (72 B) = 144 B / 180 B.
+  const seed = tightStore.beginTransaction()
+  seed.set('k1', 'a'.repeat(70), 'first')
+  seed.set('k2', 'b'.repeat(70), 'second')
+  seed.commit()
+
+  // Touch k3 first (inserted at index 0 in worker storeOpsByKey), then delete k1, then grow k3 to 90 B.
+  // Final total = k2 (72 B) + k3 (92 B) = 164 B <= 180 B.
+  const res1 = await runCall('run_code', {
+    code: [
+      'store("k3", "small");',
+      'store("k1", undefined);',
+      'store("k3", "c".repeat(90), "grown");',
+      'return "ok1";',
+    ].join('\n'),
+  }, 'call-batch-del-grow')
+  assert.equal(res1.isError, false)
+  assert.doesNotMatch(res1.content.map(b => b.text).join('\n'), /Store warning/i)
+  assert.equal(tightStore.get('k1'), undefined)
+  assert.equal(tightStore.get('k3'), 'c'.repeat(90))
+
+  // Shrink k2 and grow k3 within the same script (even though k3 is touched first in Map order).
+  // Start: k2 (72 B) + k3 (92 B) = 164 B. Final: k2 (12 B) + k3 (112 B) = 124 B <= 180 B.
+  const res2 = await runCall('run_code', {
+    code: [
+      'store("k3", "d".repeat(10));',
+      'store("k2", "e".repeat(10));',
+      'store("k3", "f".repeat(110), "shrunk-then-grown");',
+      'return "ok2";',
+    ].join('\n'),
+  }, 'call-batch-shrink-grow')
+  assert.equal(res2.isError, false)
+  assert.doesNotMatch(res2.content.map(b => b.text).join('\n'), /Store warning/i)
+  assert.equal(tightStore.get('k2'), 'e'.repeat(10))
+  assert.equal(tightStore.get('k3'), 'f'.repeat(110))
+  assert.ok(executor)
 })
