@@ -111,6 +111,11 @@ function patchManifest(manifest) {
   const app = root.application?.[0]
   if (!app) throw new Error('android-native: AndroidManifest.xml has no <application>')
 
+  // English and Chinese only, so an Arabic or Hebrew phone must not mirror the
+  // app: the drawer and its gestures are laid out from the left, and RTL put
+  // the panel off that edge and cut it across the screen.
+  app.$['android:supportsRtl'] = 'false'
+
   const providers = ensureList(app, 'provider')
   upsertByName(providers, {
     $: {
