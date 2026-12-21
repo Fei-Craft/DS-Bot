@@ -138,6 +138,24 @@ test('export prompts are copyable, bilingual, verbatim, dated, and forbid secret
   assert.doesNotMatch(exportPrompt, /do not send the zip here/i)
 })
 
+test('both copyable export prompts keep completion and continuation markers inside the pack', () => {
+  const exportPrompt = readFileSync(join(SKILL_DIR, 'references', 'export-prompt.md'), 'utf8')
+  const [en, zh] = [...exportPrompt.matchAll(/```\n([\s\S]*?)```/g)].map(match => match[1])
+  assert.match(en, /On the last line inside the code block, write "Export complete" only if the pack is finished; otherwise write "Remaining sections:"/)
+  assert.match(en, /put the remaining-sections marker inside the code block, then close the fence/)
+  assert.match(zh, /代码块内的最后一行：全部导出时写「导出完成」；尚未导完时写「剩余板块：」/)
+  assert.match(zh, /在代码块内写明剩余板块，再关闭代码块/)
+  assert.doesNotMatch(exportPrompt, /After (?:that|the) code block,|代码块结束后/)
+})
+
+test('a missing prompt-pack end marker blocks planning until completeness is verified', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  assert.match(review, /If sections remain, ask the user to request and send them, then join the parts in heading order/)
+  assert.match(review, /If the end marker is missing, treat the pack as possibly truncated/)
+  assert.match(review, /Ask the user to request the remaining sections from the source or explicitly confirm that the pack is complete/)
+  assert.match(review, /Do not plan writes until you have the complete pack or the user's explicit confirmation/)
+})
+
 test('import write-up uses real DS Bot tools, UI paths, and secret routing', () => {
   const combined = skillFiles().map(file => readFileSync(file, 'utf8')).join('\n')
   for (const needle of [
@@ -255,6 +273,20 @@ test('same-scope matches in a different memory file require a placement decision
   assert.match(review, /keep it there or, if a supported move is available, move it with explicit approval/)
   assert.match(review, /If the user wants a move that isn't supported, leave the row pending/)
   assert.match(write, /Do not delete and re-add the fact to move it/)
+})
+
+test('repeat imports skip superseded facts and leave ambiguous conflicts pending', () => {
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+  assert.match(review, /Search by subject, not just exact wording/)
+  assert.match(review, /Skip a fact clearly superseded by a newer entry, even if its old text is no longer stored/)
+  assert.match(review, /equivalent wording elsewhere in the same scope as a placement conflict/)
+  assert.match(write, /Before each memory write, use `bot_recall` in the approved scope to search for the same subject/)
+  assert.match(write, /or an equivalent fact there worded differently/)
+  assert.match(write, /Compare the imported fact's original date with dates in the recalled facts where available/)
+  assert.match(write, /Do not re-add an older fact alongside its replacement or use it to overwrite the newer fact/)
+  assert.match(write, /If conflicting facts have missing or ambiguous chronology, show the conflict and leave the row pending/)
+  assert.match(write, /uses `replace` only after the user confirmed that update/)
 })
 
 test('possible duplicate group reminders require a skip or create choice without a Settings check', () => {

@@ -14,7 +14,7 @@ Keep the user's own wording **verbatim** — especially instructions, preference
 
 Each fact is one line: `[YYYY-MM-DD] - …` using the original date when known, or `[unknown] - …`. Sort **oldest first** so a later import can see what superseded what.
 
-After that code block, in plain text, say whether the export is **complete** or which numbered sections still remain, so a truncated reply can continue from the next heading.
+The last line inside each code block must say whether the export is **complete** or which numbered sections still remain, so the status is included when copied.
 
 1. User profile and lasting facts — name or preferred address, role, time zone, long-term preferences, usual machines and folders.
 2. Collaboration style and standing rules — tone, format, things to avoid, workflow conventions.
@@ -31,13 +31,13 @@ The source must **not** export passwords, API keys, tokens, cookies, private key
 ## English prompt
 
 ```
-Export a migration pack I can import into another assistant (DS Bot). Put the entire pack in ONE fenced Markdown code block (so I can copy it in one click). Use my current language. After that code block, in plain text, say "Export complete" or list which numbered sections still remain.
+Export a migration pack I can import into another assistant (DS Bot). Put the entire pack in ONE fenced Markdown code block (so I can copy it in one click). Use my current language. On the last line inside the code block, write "Export complete" only if the pack is finished; otherwise write "Remaining sections:" followed by the numbered sections still to send.
 
 Keep my own wording verbatim — especially instructions, preferences, and corrections. Do not summarize, merge, or omit. Standing rules come only from stored memory or custom instructions; do not invent rules from casual chat.
 
 Include only durable facts, standing rules, and reusable workflows — not a full chat dump, not one-off debugging, not file paths that only made sense in a past task. Skip a heading when you have nothing durable to say.
 
-Each fact is one line: "[YYYY-MM-DD] - …" using the original date when known, or "[unknown] - …". Sort oldest first. If this reply would be truncated, stop at a heading boundary inside the code block, close the fence, and tell me the next heading to continue from.
+Each fact is one line: "[YYYY-MM-DD] - …" using the original date when known, or "[unknown] - …". Sort oldest first. If this reply would be truncated, stop at a heading boundary, put the remaining-sections marker inside the code block, then close the fence.
 
 # Migration pack
 
@@ -69,13 +69,13 @@ Do not include passwords, API keys, tokens, cookies, private keys, recovery code
 ## Chinese prompt
 
 ```
-请导出一份我可以导入到另一个助手（DS Bot）的迁移包。把整份迁移包放进「一个」Markdown 代码块里，方便我一键复制、避免格式被改写。用我现在的语言。代码块结束后，用普通文本写「导出完成」，或列出还剩哪些编号板块，方便分轮续传。
+请导出一份我可以导入到另一个助手（DS Bot）的迁移包。把整份迁移包放进「一个」Markdown 代码块里，方便我一键复制、避免格式被改写。用我现在的语言。代码块内的最后一行：全部导出时写「导出完成」；尚未导完时写「剩余板块：」，并列出还需发送的板块编号。
 
 尽量逐字保留我的原话——尤其是指令、偏好和纠正。不要总结、合并或省略。规则只取已存记忆或自定义指令，不要从闲聊里脑补。
 
 只写仍然长期有用的事实、规则和可复用工作流，不要倒出整段聊天，不要一次性排障记录，也不要只对旧任务有意义的文件路径。某一节没有长期可迁移的内容就跳过。
 
-每条一行，格式「[YYYY-MM-DD] - …」；日期未知写「[unknown] - …」。按从旧到新排序。如果回复可能被截断，请停在某个标题边界、关闭代码块，并告诉我下一节从哪个标题继续。
+每条一行，格式「[YYYY-MM-DD] - …」；日期未知写「[unknown] - …」。按从旧到新排序。如果回复可能被截断，请停在某个标题边界，在代码块内写明剩余板块，再关闭代码块。
 
 # 迁移包
 
@@ -108,7 +108,7 @@ Do not include passwords, API keys, tokens, cookies, private keys, recovery code
 
 Give only the tips that match the source the user named. If they did not name one, give the generic block.
 
-- **Generic:** Prefer the seven-section pack in one code block. They may instead attach JSON or Markdown, or an official ZIP. If a reply is cut off, tell the source to continue from the last heading. After the code block, the source should say whether the export is complete.
+- **Generic:** Prefer the seven-section pack in one code block, with its completion or remaining-sections marker inside the block. They may instead attach JSON or Markdown, or an official ZIP. If a reply is cut off, tell the source to continue from the last heading.
 - **ChatGPT / Custom GPT:** Paste the prompt into that chat (or the Custom GPT you are moving). A ChatGPT data-export ZIP is also valid here — look for `conversations.json` inside it. Extract durable facts only; keep original timestamps; process oldest first. Do not send `.env` or credential files.
 - **Claude:** Paste into that Project or chat, or attach Claude's memory Markdown ZIP. Prefer project instructions and memory files; a full conversation export is usable if they attach it, with the same durable-only, oldest-first rules.
 - **Cursor / Grok Bot:** Ask it to export User Rules, memories, and skills **verbatim** into the seven sections. Do not dump the repository or agent transcripts.
