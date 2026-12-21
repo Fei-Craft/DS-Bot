@@ -502,11 +502,13 @@ export function createStreamingSpeechQueue({
           queue = []
           abortAll()
         }
-        onState?.(outcome === 'failed' ? 'failed' : 'idle', '')
+        // Resolve and clear this cycle's donePromise BEFORE firing onState so a
+        // re-entrant enqueue()/finish() inside onState('idle') owns its fresh promise.
         const resolve = resolveDone
         resolveDone = null
         donePromise = Promise.resolve('done')
         resolve?.(outcome)
+        onState?.(outcome === 'failed' ? 'failed' : 'idle', '')
       }
     }
     return outcome

@@ -164,7 +164,7 @@ export function createRealtimeLiveSession({
   }
 
   const playGeminiPcm24k = (base64) => {
-    if (!active || muted || !base64) return
+    if (!active || muted || suspendedByReadAloud || !base64) return
     if (!outAudioCtx) outAudioCtx = new AudioContext({ sampleRate: 24000 })
     if (outAudioCtx.state === 'suspended' && typeof outAudioCtx.resume === 'function') {
       void outAudioCtx.resume().catch(() => {})
@@ -498,7 +498,7 @@ export function createRealtimeLiveSession({
       if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
     },
     notifyWorkEvent(summary) {
-      if (!active || muted || !connected || !summary) return
+      if (!active || muted || suspendedByReadAloud || !connected || !summary) return
       if (dc?.readyState === 'open') {
         dc.send(JSON.stringify({
           type: 'conversation.item.create',

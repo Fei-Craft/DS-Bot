@@ -52539,11 +52539,11 @@ function createStreamingSpeechQueue({
           queue2 = [];
           abortAll();
         }
-        onState?.(outcome === "failed" ? "failed" : "idle", "");
         const resolve2 = resolveDone;
         resolveDone = null;
         donePromise = Promise.resolve("done");
         resolve2?.(outcome);
+        onState?.(outcome === "failed" ? "failed" : "idle", "");
       }
     }
     return outcome;
@@ -116561,6 +116561,7 @@ function createCascadeLiveSession({
   let activeAttemptId = null;
   let silencedAttemptId = null;
   let silencedMessageSeq = null;
+  let silencedCoverText = "";
   let turnTtsFailed = false;
   let lastStreamRaw = "";
   let streamedCoverText = "";
@@ -116671,7 +116672,7 @@ function createCascadeLiveSession({
     return speechQueue;
   };
   const flushAnnouncement = () => {
-    if (!active || muted || phase !== "listening" && phase !== "thinking" || pendingAnnounce.length === 0) return;
+    if (!active || muted || suspendedByReadAloud || phase !== "listening" && phase !== "thinking" || pendingAnnounce.length === 0) return;
     const next = pendingAnnounce.shift();
     if (!next) return;
     const q2 = ensureQueue();
@@ -116697,22 +116698,26 @@ function createCascadeLiveSession({
     }
     const priorInFlight = streamInFlight || activeReplyTurn;
     const priorAttempt = activeAttemptId ?? silencedAttemptId;
+    const priorRaw = lastStreamRaw;
     stopPlayback({ silenceCurrent: true });
     onCaption?.({ role: "user", text: clean });
     splitter.reset();
     spokenWindow = "";
     lastStreamRaw = "";
     streamedCoverText = "";
+    streamedCoverSeq = null;
     turnTtsFailed = false;
     silencedMessageSeq = null;
     if (priorInFlight) {
       replySilenced = true;
       silencedAttemptId = priorAttempt;
+      silencedCoverText = plainSpeakableText(priorRaw);
       awaitingNewAttempt = true;
       activeReplyTurn = false;
     } else {
       replySilenced = false;
       silencedAttemptId = null;
+      silencedCoverText = "";
       awaitingNewAttempt = false;
       activeAttemptId = null;
       activeReplyTurn = false;
@@ -116744,6 +116749,7 @@ function createCascadeLiveSession({
         replySilenced = false;
         silencedAttemptId = null;
         silencedMessageSeq = null;
+        silencedCoverText = "";
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         streamInFlight = true;
@@ -116758,8 +116764,12 @@ function createCascadeLiveSession({
       if (data.phase === "end") {
         if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) {
           streamInFlight = false;
-          awaitingNewAttempt = false;
-          replySilenced = false;
+          const covered = plainSpeakableText(lastStreamRaw);
+          if (covered) silencedCoverText = covered;
+          if (awaitingNewAttempt) {
+            awaitingNewAttempt = false;
+            replySilenced = false;
+          }
           return;
         }
         if (!replySilenced && !awaitingNewAttempt && !turnTtsFailed && !muted && !suspendedByReadAloud && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
@@ -116777,17 +116787,22 @@ function createCascadeLiveSession({
         return;
       }
       if (data.phase !== void 0) return;
-      if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) return;
+      if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) {
+        if (data.text) lastStreamRaw = String(data.text);
+        return;
+      }
       if (data.attemptId !== void 0 && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || activeAttemptId !== null && data.attemptId !== activeAttemptId)) {
         replySilenced = false;
         silencedAttemptId = null;
         silencedMessageSeq = null;
+        silencedCoverText = "";
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         activeAttemptId = data.attemptId;
         activeReplyTurn = false;
         lastStreamRaw = "";
         streamedCoverText = "";
+        streamedCoverSeq = null;
         splitter.reset();
       } else if (awaitingNewAttempt) {
         return;
@@ -116861,6 +116876,13 @@ function createCascadeLiveSession({
         return;
       }
       const cleanBlock = plainSpeakableText(text);
+      if (silencedCoverText && cleanBlock && (silencedCoverText.includes(cleanBlock) || cleanBlock.startsWith(silencedCoverText))) {
+        if (msgSeq !== null) silencedMessageSeq = msgSeq;
+        silencedCoverText = "";
+        splitter.reset();
+        return;
+      }
+      silencedCoverText = "";
       let remaining = [];
       if (activeReplyTurn) {
         remaining = splitter.flush(text);
@@ -116873,6 +116895,16 @@ function createCascadeLiveSession({
         if (msgSeq !== null) streamedCoverSeq = msgSeq;
         else streamedCoverText = "";
         remaining = [];
+      } else if (cleanBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && cleanBlock.startsWith(streamedCoverText)) {
+        const suffix = cleanBlock.slice(streamedCoverText.length).trim();
+        streamedCoverText = cleanBlock;
+        if (msgSeq !== null) streamedCoverSeq = msgSeq;
+        else streamedCoverText = "";
+        if (suffix) {
+          splitter.reset();
+          remaining = splitter.flush(suffix);
+          splitter.reset();
+        }
       } else if (cleanBlock) {
         streamedCoverText = "";
         streamedCoverSeq = null;
@@ -117061,6 +117093,7 @@ function createCascadeLiveSession({
     activeAttemptId = null;
     silencedAttemptId = null;
     silencedMessageSeq = null;
+    silencedCoverText = "";
     turnTtsFailed = false;
     lastStreamRaw = "";
     streamedCoverText = "";
@@ -117364,7 +117397,7 @@ function createRealtimeLiveSession({
     return { ok: false, error: `Unknown tool: ${name}` };
   };
   const playGeminiPcm24k = (base64) => {
-    if (!active || muted || !base64) return;
+    if (!active || muted || suspendedByReadAloud || !base64) return;
     if (!outAudioCtx) outAudioCtx = new AudioContext({ sampleRate: 24e3 });
     if (outAudioCtx.state === "suspended" && typeof outAudioCtx.resume === "function") {
       void outAudioCtx.resume().catch(() => {
@@ -117698,7 +117731,7 @@ function createRealtimeLiveSession({
       if (active && phase === "speaking") emitPhase(muted ? "muted" : "listening");
     },
     notifyWorkEvent(summary) {
-      if (!active || muted || !connected || !summary) return;
+      if (!active || muted || suspendedByReadAloud || !connected || !summary) return;
       if (dc?.readyState === "open") {
         dc.send(JSON.stringify({
           type: "conversation.item.create",
@@ -131956,6 +131989,18 @@ ${rules.join("\n")}` : rules.join("\n");
           let lastStreamText = "";
           let lastOpenTurn = null;
           let lastClosedTurn = -1;
+          {
+            const initSnap = conversation.target("chat").getSnapshot();
+            const initOpen = conversation.openTurn.getSnapshot();
+            const initTurns = initSnap?.timeline?.turns;
+            if (initTurns) {
+              for (const key of initTurns.keys()) {
+                if (Number.isInteger(key) && key !== initOpen && key > lastClosedTurn) {
+                  lastClosedTurn = key;
+                }
+              }
+            }
+          }
           const notify2 = () => {
             const snap = conversation.target("chat").getSnapshot();
             const openTurn = conversation.openTurn.getSnapshot();

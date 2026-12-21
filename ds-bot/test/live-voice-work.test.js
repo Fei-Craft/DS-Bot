@@ -1297,6 +1297,33 @@ test('createCascadeLiveSession recovers cleanly when settled reply TTS fails and
     emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 4, text: 'Done.' } })
     await tick()
     assert.equal(spoken.at(-1), 'Done.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Clicking Stop speaking (interrupt) mid-stream followed by stream end + settled message
+    // MUST stay silenced and never replay from sentence 0.
+    const countBeforeStop = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'stop1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'stop1', text: 'Alpha sentence. Beta' })
+    await tick()
+    assert.equal(spoken.length, countBeforeStop + 1)
+    session.interrupt()
+    emit('stream', { sessionId: 'b1', attemptId: 'stop1', text: 'Alpha sentence. Beta sentence.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'stop1', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 5, text: 'Alpha sentence. Beta sentence.' } })
+    await tick()
+    assert.equal(spoken.length, countBeforeStop + 1)
+
+    // Partial stream followed by a settled message with extra text speaks ONLY the suffix.
+    emit('stream', { sessionId: 'b1', attemptId: 'part1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'part1', text: 'Part one.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'part1', phase: 'end' })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 6, text: 'Part one. Part two.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Part two.')
     session.stop()
   } finally {
     globalThis.window = prevWin
@@ -1305,4 +1332,32 @@ test('createCascadeLiveSession recovers cleanly when settled reply TTS fails and
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
   }
+})
+
+test('createStreamingSpeechQueue resolves finish() before onState(idle) so re-entrant announcements keep their own donePromise', async () => {
+  setupAudioEnv()
+  let secondFinish = null
+  let secondSettled = false
+  const q = createStreamingSpeechQueue({
+    synthesize: async () => clip(),
+    voice: 'stella',
+    prefetch: 1,
+    onState: (status) => {
+      if (status === 'idle' && !secondFinish) {
+        q.enqueue('Announcement waiting.')
+        secondFinish = q.finish().then(() => { secondSettled = true })
+      }
+    },
+  })
+  q.enqueue('Reply finished.')
+  const firstDone = q.finish()
+  await tick()
+  FakeAudio.all[0].end()
+  assert.equal(await firstDone, 'done')
+  await tick()
+  // Announcement clip is still playing — its finish() promise must NOT have resolved prematurely!
+  assert.equal(secondSettled, false)
+  FakeAudio.all[1].end()
+  await secondFinish
+  assert.equal(secondSettled, true)
 })

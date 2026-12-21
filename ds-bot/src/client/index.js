@@ -929,7 +929,21 @@ export function apply(ctx) {
           let activeAttempt = null
           let lastStreamText = ''
           let lastOpenTurn = null
+          // Baseline existing closed turns at subscribe time so historical replies
+          // are never spuriously spoken aloud when opening Live voice on an old chat.
           let lastClosedTurn = -1
+          {
+            const initSnap = conversation.target('chat').getSnapshot()
+            const initOpen = conversation.openTurn.getSnapshot()
+            const initTurns = initSnap?.timeline?.turns
+            if (initTurns) {
+              for (const key of initTurns.keys()) {
+                if (Number.isInteger(key) && key !== initOpen && key > lastClosedTurn) {
+                  lastClosedTurn = key
+                }
+              }
+            }
+          }
           const notify = () => {
             const snap = conversation.target('chat').getSnapshot()
             const openTurn = conversation.openTurn.getSnapshot()

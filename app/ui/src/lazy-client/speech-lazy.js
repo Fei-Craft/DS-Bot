@@ -48,6 +48,7 @@ const IDLE_SPEECH = Object.freeze({ activeKey: null, status: 'idle' })
 const listeners = new Set()
 let boundReal = false
 let pendingGen = 0
+let pendingKey = null
 
 const bindReal = (mod) => {
   if (boundReal || !mod?.speechController) return
@@ -65,12 +66,17 @@ export const speechController = {
     return () => { listeners.delete(listener) }
   },
   stop(onlyKey) {
-    pendingGen += 1
+    if (onlyKey === undefined || onlyKey === pendingKey) {
+      pendingGen += 1
+      pendingKey = null
+    }
     loadedMod?.speechController?.stop(onlyKey)
   },
   toggleMessage(options) {
     const own = ++pendingGen
+    pendingKey = options?.key ?? null
     if (loadedMod?.speechController) {
+      pendingKey = null
       bindReal(loadedMod)
       loadedMod.speechController.toggleMessage(options)
       return
@@ -78,9 +84,11 @@ export const speechController = {
     void loadSpeech().then((mod) => {
       bindReal(mod)
       if (own !== pendingGen) return
+      pendingKey = null
       mod.speechController?.toggleMessage(options)
     }).catch(() => {
       if (own !== pendingGen) return
+      pendingKey = null
       options?.onError?.("Couldn't read the reply")
     })
   },
