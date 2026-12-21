@@ -517,9 +517,21 @@ test('#3819: a second OAuth probe gets sign-in guidance without another upstream
   assert.equal((await probe(3)).error.code, -32001)
   assert.equal(hits, 2, 'explicit retry probes again')
   assert.equal(warnings, 2)
+
+  // A late 401 from a request sent before an explicit retry must not re-arm
+  // needs-sign-in and suppress the retry mount's fresh upstream probe.
+  const sentBeforeRetry = rt.connectorsInternals.upstreamOf('srv')
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  assert.equal(await refreshConnector('srv', sentBeforeRetry), false)
+  assert.equal(statuses.has('srv'), false, 'stale pre-retry 401 must not re-arm needs-sign-in')
+  assert.equal(warnings, 2)
+  assert.equal((await probe(30)).error.code, -32001)
+  assert.equal(hits, 3, 'retry mount still probes upstream after a late pre-retry 401')
+  assert.equal(warnings, 3)
+
   await setToken('renewed')
   assert.deepEqual((await probe(4)).result, {}, 'replacing the access credential unblocks requests')
-  assert.equal(hits, 3)
+  assert.equal(hits, 4)
 
   // A legacy server may reject just server/discover. Without evidence of
   // expiry the client must still get to try initialize with the same token.
@@ -528,8 +540,8 @@ test('#3819: a second OAuth probe gets sign-in guidance without another upstream
   await rt.connectorEndpoint('connector-retry', { id: 'srv' })
   assert.equal((await probe(1)).error.code, -32001)
   assert.equal((await probe(2)).error.code, -32001)
-  assert.equal(hits, 5)
-  assert.equal(warnings, 3)
+  assert.equal(hits, 6)
+  assert.equal(warnings, 4)
 })
 
 test('#3819: the missing refresh warning is scoped to the current OAuth credentials', async (t) => {

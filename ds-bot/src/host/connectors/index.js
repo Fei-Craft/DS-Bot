@@ -61,6 +61,7 @@ export function install(rt) {
   const pendings = new Map()
   const refreshes = new Map()
   const connectionEpochs = new Map()
+  const retryGenerations = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
   const pluginP = { p: null }
@@ -157,7 +158,7 @@ export function install(rt) {
         url = String(parsed)
       }
     }
-    return { url, headers, epoch: epochOf(id) }
+    return { url, headers, epoch: epochOf(id), retry: retryOf(id) }
   }
 
   const gateway = async () => {
@@ -219,6 +220,12 @@ export function install(rt) {
   const bumpEpoch = (id) => {
     const next = epochOf(id) + 1
     connectionEpochs.set(id, next)
+    return next
+  }
+  const retryOf = id => retryGenerations.get(id) ?? 0
+  const bumpRetry = (id) => {
+    const next = retryOf(id) + 1
+    retryGenerations.set(id, next)
     return next
   }
 
@@ -931,8 +938,8 @@ export function install(rt) {
       let path = saved?.client?.via ?? 'inferred'
       if (refresh === undefined || saved?.oauth === undefined) {
         const status = { state: 'needs-sign-in', owner: 'refresh' }
-        // A late 401 for a previous sign-in cannot invalidate its replacement.
-        if (sent && sent.epoch !== epoch) return false
+        // A late 401 for a previous sign-in or pre-retry request cannot invalidate its replacement.
+        if (sent && (sent.epoch !== epoch || (sent.retry !== undefined && sent.retry !== retryOf(id)))) return false
         if (saved?.oauth !== undefined && entryFor(id)?.auth.kind === 'oauth') {
           if (sent && sent.headers.Authorization !== credentialOf(id)?.Authorization) return false
           if (missingRefresh(id)) return false
@@ -1433,6 +1440,7 @@ export function install(rt) {
         await xApi.retry()
         return connectorsView()
       }
+      bumpRetry(entry.id)
       statuses.delete(entry.id)
       await rt.loadSecrets()
       await sync(true)
