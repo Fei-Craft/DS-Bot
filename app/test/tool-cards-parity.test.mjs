@@ -266,6 +266,13 @@ test('a pending MCP call warns after two minutes and an interruption leaves its 
     assert.doesNotMatch(draw({ ...interrupted, error: { code: 'ABORTED_BEFORE_DISPATCH' } }), /outcome is unknown/)
     assert.doesNotMatch(draw({ ...interrupted, error: undefined }), /Check the external service/)
     assert.doesNotMatch(draw({ ...pending, name: 'bash' }), /Check the external service/)
+
+    // A Classic run_code card must surface an unknown outcome from its MCP child.
+    const ptcUnknown = {
+      ...h.makeBlock('run_code', {}, { phase: 'start', callId: 'ptc-parent' }),
+      subCalls: [{ ...interrupted, callId: 'ptc-child', parentCallId: 'ptc-parent' }],
+    }
+    assert.match(draw(ptcUnknown), /outcome is unknown/)
   } finally { card.unmount() }
 })
 
@@ -295,6 +302,21 @@ test('a pending MCP call is not timed while its approval waits, and the clock re
     approvals = []
     draw() // React re-renders at once after the render-phase setState; the stub needs a second pass
     assert.doesNotMatch(draw(), /Check the external service/, 'answering the approval restarts the clock')
+
+    // Virtualizing the row after approval must retain the post-approval start time.
+    wait.unmount()
+    now += 20 * 60_000
+    const remounted = h.mount(McpToolWait, props)
+    try {
+      assert.doesNotMatch(h.textOf(remounted.render(props)), /Check the external service/,
+        'remounting must not restore the time spent waiting for approval')
+      now += 120_000
+      fire()
+      const remountedStalled = h.textOf(remounted.render(props))
+      assert.match(remountedStalled, /Check the external service/)
+      assert.match(remountedStalled, /2m 0s/, 'remount keeps only post-approval elapsed time')
+    } finally { remounted.unmount() }
+
     now += 120_000
     fire()
     const stalled = draw()
