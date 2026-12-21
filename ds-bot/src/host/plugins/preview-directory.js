@@ -8,6 +8,7 @@ const MAX_ENTRIES = 2048
 const MAX_FILE = 8 * 1024 * 1024
 const MAX_TOTAL = 64 * 1024 * 1024
 const MANIFEST = /^(?:plugin\.json|mcp\.json|skills\/[^/]+\/SKILL\.md)$/
+const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
 // Bind the bytes we parse to the opened file, even if an entry changes during traversal.
 async function readEntry(path, expected) {
@@ -15,7 +16,7 @@ async function readEntry(path, expected) {
   try {
     const stat = await handle.stat()
     if (!stat.isFile() || stat.nlink !== 1 || stat.ino !== expected.ino || stat.dev !== expected.dev
-      || stat.size !== expected.size || relative(path, await realpath(path))) throw new Error('Plugin entry changed')
+      || stat.size !== expected.size || relative(path, await realpath(path))) throw invalid('Plugin entry changed')
     const bytes = Buffer.alloc(stat.size + 1)
     let offset = 0
     while (offset < bytes.length) {
@@ -23,16 +24,16 @@ async function readEntry(path, expected) {
       if (!bytesRead) break
       offset += bytesRead
     }
-    if (offset !== stat.size) throw new Error('Plugin file changed size')
-    return bytes.subarray(0, offset)
+    if (offset !== stat.size) throw invalid('Plugin file changed size')
+    return { bytes: bytes.subarray(0, offset), executable: Boolean(stat.mode & 0o100) }
   } finally {
     await handle.close()
   }
 }
 
 export async function previewPluginDirectory(path, signal, onMcp) {
-  if (typeof path !== 'string' || !isAbsolute(path) || /^[/\\]{2}/.test(path)
-    || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw new Error('Choose a local plugin directory')
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0') || /^[/\\]{2}/.test(path)
+    || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw invalid('Choose a local plugin directory')
   const root = resolve(path)
   const files = new Map()
   const directories = new Set()
@@ -41,17 +42,17 @@ export async function previewPluginDirectory(path, signal, onMcp) {
   let total = 0
 
   async function walk(dir, prefix, depth) {
-    if (depth > 32 || relative(dir, await realpath(dir))) throw new Error('Unsafe plugin directory')
+    if (depth > 32 || relative(dir, await realpath(dir))) throw invalid('Unsafe plugin directory')
     const names = []
     for await (const entry of await opendir(dir)) {
-      if (++count > MAX_ENTRIES) throw new Error('Too many plugin entries')
+      if (++count > MAX_ENTRIES) throw invalid('Too many plugin entries')
       names.push(entry.name)
     }
-    if (!prefix && !names.includes('plugin.json')) throw new Error('Missing plugin.json')
+    if (!prefix && !names.includes('plugin.json')) throw invalid('Missing plugin.json')
     for (const name of names.sort()) {
       signal?.throwIfAborted()
       const key = prefix + name
-      if (key.length > 1024 || /[\\:\u0000-\u001f\ufffd]/.test(name)) throw new Error('Invalid plugin path')
+      if (key.length > 1024 || /[\\:\u0000-\u001f\ufffd]/.test(name)) throw invalid('Invalid plugin path')
       const full = join(dir, name)
       const stat = await lstat(full)
       if (stat.isDirectory()) {
@@ -59,18 +60,25 @@ export async function previewPluginDirectory(path, signal, onMcp) {
         hash.update(JSON.stringify(['dir', key]))
         await walk(full, key + '/', depth + 1)
       } else {
-        if (!stat.isFile() || stat.nlink !== 1) throw new Error('Plugin links and special files are not supported')
+        if (!stat.isFile() || stat.nlink !== 1) throw invalid('Plugin links and special files are not supported')
         total += stat.size
         const manifest = MANIFEST.test(key)
-        if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw new Error('Plugin size limit exceeded')
-        const bytes = await readEntry(full, stat)
-        hash.update(JSON.stringify(['file', key, bytes.length])).update(bytes)
+        if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw invalid('Plugin size limit exceeded')
+        const { bytes, executable } = await readEntry(full, stat)
+        hash.update(JSON.stringify(['file', key, bytes.length, executable])).update(bytes)
         files.set(key, manifest ? bytes : null)
       }
     }
   }
 
-  if (!(await lstat(root)).isDirectory()) throw new Error('Choose a directory without links')
-  await walk(root, '', 0)
-  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp) }
+  const rootStat = await lstat(root).catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw invalid('Choose a local plugin directory')
+    throw error
+  })
+  if (!rootStat.isDirectory()) throw invalid('Choose a directory without links')
+  const rootReal = await realpath(root)
+  const current = await lstat(rootReal)
+  if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino) throw invalid('Plugin directory changed')
+  await walk(rootReal, '', 0)
+  return { sourceCandidate: root, canonicalSourcePath: rootReal, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp) }
 }

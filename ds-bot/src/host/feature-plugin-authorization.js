@@ -41,28 +41,31 @@ function validSession(s) {
 // can resolve a privacy prompt into fresh facts. A confirmation flag has no authority.
 export function decidePluginAuthorization(facts) {
   const { request, current, grant, session } = facts ?? {}
+  if (!validScope(request) || !validSession(session)) return deny('incomplete')
+
+  const { intent, channel, group, recipient, privacy, actor } = session
+  const { subject } = request
+  if (intent === 'select' && channel !== 'local') {
+    if (channel !== 'bot' || subject.kind !== 'bot' ||
+        (actor.id !== subject.id && (!actor.main || session.privateBot))) return deny('forbidden-selection')
+  }
+
   if (current?.terminated === true) return deny('terminated')
   if (current?.enabled === false) return deny('disabled')
-  if (current?.terminated !== false || current.enabled !== true || !validScope(request) ||
-      !validScope(current) || (grant !== null && !validScope(grant)) || !validSession(session)) {
+  if (current?.terminated !== false || current.enabled !== true ||
+      !validScope(current) || (grant !== null && !validScope(grant))) {
     return deny('incomplete')
   }
   if (request.generation !== current.generation) return deny('stale-generation')
   if (request.revision !== current.revision) return deny('stale-revision')
   if (!sameScope(request, current)) return deny('stale-request')
 
-  const { intent, channel, group, recipient, privacy, actor } = session
-  const { subject } = request
   if (!session.hardAllowed || group === 'deny' || (group === 'inherit' && !session.memberAllowed)) {
     return deny('session-denied')
   }
   if (recipient !== null && (subject.kind !== 'bot' || recipient !== subject.id)) return deny('wrong-recipient')
   if (privacy === 'blocked' || (privacy === 'share' && intent !== 'execute')) return deny('private')
   if (session.readOnly && (intent !== 'execute' || privacy === 'share')) return deny('read-only')
-  if (intent === 'select' && channel !== 'local') {
-    if (channel !== 'bot' || subject.kind !== 'bot' ||
-        (actor.id !== subject.id && (!actor.main || session.privateBot))) return deny('forbidden-selection')
-  }
   if (intent !== 'grant') {
     if (!grant) return deny('ungranted')
     if (!sameScope(request, grant)) return deny('outside-grant')

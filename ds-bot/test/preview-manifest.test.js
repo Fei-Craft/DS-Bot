@@ -51,9 +51,31 @@ test('version-specific fields use the declared schema', () => {
   assert.deepEqual(preview('1.1.0', { displayName: 'Demo' }, { extended }).diagnostics, [])
   for (const root of [{ displayName: false }, { name: 'a--b' }, { name: 'x\n' }, { name: 'a'.repeat(65) },
     { version: 1 }, { author: { extra: true } }, { keywords: [1] }, { extensions: { bad: [] } }, { $schema: 'private' }]) {
-    assert.throws(() => preview('1.1.0', root, {}), /Invalid|Unsupported/u)
+    assert.throws(() => preview('1.1.0', root, {}), { code: 'bot/invalid', message: /Invalid|Unsupported/u })
   }
-  assert.throws(() => parsePluginPreview(new Map([['plugin.json', Buffer.from('private')]]), new Set()), /invalid plugin\.json/u)
+  assert.throws(() => parsePluginPreview(new Map([['plugin.json', Buffer.from('private')]]), new Set()),
+    { code: 'bot/invalid', message: /invalid plugin\.json/u })
+})
+
+test('skill descriptions distinguish quoted hashes, inline comments and block scalar headers', () => {
+  for (const description of [
+    '"Format C# and #1 headings"',
+    "'Format ''C#'' and #1 headings' # outside the value",
+    '"Format \\"C#\\" and #1 headings" # outside the value',
+    'Format C# # outside the value',
+    "'|' # a quoted indicator is text",
+    '|-  \n  Format C#',
+    '>+ # fold the description\n  Format #1 headings',
+  ]) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
+      [{ type: 'skill', id: 'demo', dependencies: [] }], description)
+  }
+  for (const description of ['"" # empty', '"unclosed # heading', '"first" "second"', '| # empty', "''"]) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
+      ['Skipped invalid skill (demo)', 'No usable components'], description)
+  }
 })
 
 test('a mismatched MCP schema skips only MCP', () => {
