@@ -76485,7 +76485,8 @@ function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm }) 
 function BotTemplatePicker({ actions, botId, form, current: current2, selected, defaultKey, settings = false, disabled, onConfirm, onClear }) {
   const [items, setItems] = (0, import_react57.useState)(null);
   const [view, setView] = (0, import_react57.useState)(null);
-  const [busy, setBusy] = (0, import_react57.useState)(false);
+  const [pending, setPending] = (0, import_react57.useState)(null);
+  const busy = pending !== null;
   const [error, setError] = (0, import_react57.useState)("");
   const request2 = (0, import_react57.useRef)(0);
   const dismiss = () => {
@@ -76493,26 +76494,26 @@ function BotTemplatePicker({ actions, botId, form, current: current2, selected, 
     setItems(null);
     setView(null);
     setError("");
-    setBusy(false);
+    setPending(null);
   };
   const fetchPreview = async (key) => {
     const seq = ++request2.current;
     setView(null);
     setError("");
-    setBusy(true);
+    setPending("preview");
     try {
       const next = await actions.previewBotTemplate({ key, botId, form });
       if (seq === request2.current) setView(next);
     } catch (failure) {
       if (seq === request2.current) setError(hostText(failure.message));
     } finally {
-      if (seq === request2.current) setBusy(false);
+      if (seq === request2.current) setPending(null);
     }
   };
   const open = async () => {
     const seq = ++request2.current;
     setError("");
-    setBusy(true);
+    setPending("preview");
     try {
       const result = await actions.botTemplates();
       if (seq !== request2.current) return;
@@ -76522,18 +76523,18 @@ function BotTemplatePicker({ actions, botId, form, current: current2, selected, 
     } catch (failure) {
       if (seq === request2.current) setError(hostText(failure.message));
     } finally {
-      if (seq === request2.current) setBusy(false);
+      if (seq === request2.current) setPending(null);
     }
   };
   const commit = async (choice, name) => {
-    setBusy(true);
+    setPending("commit");
     setError("");
     try {
       await (choice === null ? onClear() : onConfirm(choice, name));
       dismiss();
     } catch (failure) {
       setError(hostText(failure.message));
-      setBusy(false);
+      setPending(null);
     }
   };
   if (!actions.botTemplates) return null;
@@ -76545,7 +76546,7 @@ function BotTemplatePicker({ actions, botId, form, current: current2, selected, 
     (0, import_react57.createElement)(DeepViewActions, { start: chosen?.title || (activeDefault ? t("Default Bot template") : t("Bot template")), actions: [
       items === null && { label: t("Browse templates"), disabled, busy, onClick: open },
       (chosen || activeDefault) && { label: t("Continue without template"), disabled, busy, onClick: () => commit(null) },
-      items !== null && !view && { label: t("Cancel"), onClick: dismiss }
+      items !== null && !view && { label: t("Cancel"), disabled: pending === "commit", onClick: dismiss }
     ] }),
     items?.length ? (0, import_react57.createElement)(SelectMenu, {
       "aria-label": t("Bot template"),

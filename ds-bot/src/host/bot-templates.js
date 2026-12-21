@@ -88,6 +88,8 @@ function capability(rt, record, item, bot, model, library) {
 const capabilityLibrary = (rt, items) => Object.fromEntries(
   (items.length ? rt.capabilityLibraryView() : []).map(row => [row.name, row]))
 
+const effectiveModelOf = bot => bot.model ?? bot.appliedModel
+
 export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   const { definition, record } = await readTemplate(rt, key, signal)
   const current = bot ?? form ?? {}
@@ -99,7 +101,8 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
     return { field, base, current: value, candidate, keep: Object.hasOwn(baseline, field) ? value !== base : value !== '' }
   })
   const model = definition.model
-  const local = rt.isLocalAgentRef?.(model ?? current.model) === true
+  const effectiveModel = model ?? (bot ? effectiveModelOf(bot) : form?.model)
+  const local = rt.isLocalAgentRef?.(effectiveModel) === true
   const preset = local ? undefined : definition.agentPreset
   const problems = []
   if (model !== undefined) {
@@ -118,7 +121,7 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   }
   const items = definition.capabilities ?? []
   const library = capabilityLibrary(rt, items)
-  const recommendations = items.map(item => capability(rt, record, item, bot, model ?? current.model, library))
+  const recommendations = items.map(item => capability(rt, record, item, bot, effectiveModel, library))
   for (const item of recommendations) {
     if (!item.required) continue
     if (item.status === 'missing' || item.status === 'incompatible') problems.push('The required Bot template capability is unavailable: ' + item.id)
@@ -156,13 +159,14 @@ export async function assertBotTemplate(rt, bot, signal) {
     const model = await rt.resolveModel(template.model, { cwd: bot.workDir, allowProbe: false }).catch(() => undefined)
     if (model !== template.model) throw invalid('The required Bot template model is unavailable: ' + template.model)
   }
-  if (template.agentPreset !== undefined && !rt.isLocalAgentRef?.(bot.model)) await rt.checkedPreset(template.agentPreset)
+  const effectiveModel = effectiveModelOf(bot)
+  if (template.agentPreset !== undefined && !rt.isLocalAgentRef?.(effectiveModel)) await rt.checkedPreset(template.agentPreset)
   const requires = template.requires ?? []
   const library = capabilityLibrary(rt, requires)
   for (const need of requires) {
     const component = record.components.find(item => item.key === need.key)
     if ((need.key && !component) ||
-      capability(rt, record, { id: need.id, type: component?.type }, bot, bot.model, library).status !== (bot.id ? 'selected' : 'available')) {
+      capability(rt, record, { id: need.id, type: component?.type }, bot, effectiveModel, library).status !== (bot.id ? 'selected' : 'available')) {
       throw invalid('The required Bot template capability is unavailable: ' + need.id)
     }
   }

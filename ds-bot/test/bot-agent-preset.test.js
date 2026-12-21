@@ -328,6 +328,17 @@ test('installed Bot template variants preview, preserve later edits and block ru
   const sessionCount = host.created.length
   assert.match(await failure('duplicate-bot', { id: reviewer.id }), /required template capabilities are not copied/)
   assert.equal(host.created.length, sessionCount)
+
+  const pinned = await inspect('required_backend', reviewer.id)
+  assert.equal(pinned.recommendations[0].status, 'selected')
+  await ok('update-bot', { id: reviewer.id, templateChoice: choice(pinned) })
+  reviewerBot.appliedModel = 'local-codex-cli/default'
+  assert.equal((await inspect('required_backend', reviewer.id)).recommendations[0].status, 'selected')
+  delete reviewerBot.model
+  const fallback = await inspect('required_backend', reviewer.id)
+  assert.equal(fallback.recommendations[0].status, 'incompatible')
+  assert.match(await failure('update-bot', { id: reviewer.id, templateChoice: choice(fallback) }), /required Bot template capability is unavailable: notes/)
+  await assert.rejects(host.step(host.chatOf(reviewer.id)), /required Bot template capability is unavailable: notes/)
 })
 
 const completedTurnEvents = () => [

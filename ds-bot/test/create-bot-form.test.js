@@ -13,7 +13,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 // The Create Bot form, bundled once and rendered with the minimal React stand-in of
 // connectors-page.test.js: hooks are numbered by expansion order, effects never run.
 const { outputFiles } = await build({
-  stdin: { contents: "export { CreateBot } from './src/client/create-bot.js'", resolveDir: PLUGIN },
+  stdin: { contents: "export { CreateBot } from './src/client/create-bot.js'; export { BotTemplatePicker } from './src/client/bot-templates.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -28,7 +28,8 @@ const expand = (node) => {
   if (typeof node.type === 'function') return expand(node.type(node.props))
   return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
 }
-const rerender = () => { idx = 0; concrete = expand(module.exports.CreateBot(props)) }
+let component = 'CreateBot'
+const rerender = () => { idx = 0; concrete = expand(module.exports[component](props)) }
 // The props of the last ModelMenu and CliList elements the form created, caught at
 // element creation time: expand() inlines function components, so the elements
 // themselves never survive into the tree a test can search. Their callbacks close
@@ -91,7 +92,8 @@ const collect = (match) => {
   return out
 }
 const button = text => collect(n => n.type === 'button' && flatten(n).join('') === text)[0]
-const render = (roster, extra = {}) => {
+const render = (roster, extra = {}, name = 'CreateBot') => {
+  component = name
   slots.length = 0
   props = { roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions: {}, onBack() {}, onCreated() {}, ...extra }
   rerender()
@@ -120,6 +122,29 @@ test('a creation surface without template actions explicitly skips the configure
   render(roster, { actions: { botTemplates: async () => ({ items: [] }) } })
   assert.equal(button('Create').props.disabled, true)
   assert.ok(button('Continue without template'))
+})
+
+test('the template picker does not let Cancel unlock an in-flight clear', async () => {
+  const { promise: cleared, resolve } = Promise.withResolvers()
+  const { promise: preview, reject } = Promise.withResolvers()
+  render({}, {
+    defaultKey: 'reviewer',
+    settings: true,
+    actions: { botTemplates: async () => ({ items: [] }), previewBotTemplate: () => preview },
+    onClear: () => cleared,
+  }, 'BotTemplatePicker')
+  await button('Browse templates').props.onClick()
+  assert.equal(button('Cancel').props.disabled, false)
+  assert.equal(button('Continue without template').props.disabled, true)
+  reject(new Error('Template unavailable'))
+  await Promise.resolve()
+  const pending = button('Continue without template').props.onClick()
+  assert.equal(button('Cancel').props.disabled, true)
+  assert.equal(button('Continue without template').props.disabled, true)
+  resolve()
+  await pending
+  assert.equal(button('Cancel'), undefined)
+  assert.equal(button('Browse templates').props.disabled, false)
 })
 
 test('the full-column form owns all picker portals but the inline form leaves them to Settings', () => {
