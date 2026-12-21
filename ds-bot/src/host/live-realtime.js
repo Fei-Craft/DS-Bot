@@ -1,0 +1,267 @@
+// Host-side Live voice bridge:
+// 1) Prefix-cache-safe per-turn Live voice & workspace context formatting.
+// 2) Official-origin-isolated ephemeral session minting for optional native
+//    Realtime front-ends (OpenAI Realtime WebRTC & Gemini Live WebSocket).
+// Permanent API keys stay strictly on the host and never reach the renderer.
+
+const OPENAI_ORIGIN = 'https://api.openai.com'
+const GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com'
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-realtime-preview'
+const DEFAULT_GEMINI_MODEL = 'models/gemini-2.5-flash-native-audio-preview-12-2025'
+const GEMINI_LIVE_WS = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained'
+const TOKEN_TIMEOUT_MS = 20_000
+
+const MAX_FIELD = 240
+const MAX_SELECTION = 400
+
+const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+const unavailable = message => Object.assign(new Error(message), { code: 'bot/unavailable' })
+const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
+
+const isRef = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
+const clipLine = (value, max = MAX_FIELD) => {
+  const s = typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : ''
+  if (!s) return ''
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s
+}
+
+// Formats a single-line per-turn Live voice header prepended to the user turn.
+// Kept out of the static system prompt so prefix caching remains byte-stable.
+export function formatLiveContextHeader(liveContext) {
+  if (!liveContext || typeof liveContext !== 'object' || liveContext.active !== true) return ''
+  const parts = [
+    'Live voice mode: reply conversationally, lead with the conclusion in short spoken sentences, and never read code blocks, stack traces, or long file paths aloud (write details in chat or the workspace and refer to them briefly).',
+  ]
+  const ws = liveContext.workspace
+  if (ws && typeof ws === 'object') {
+    const wsBits = []
+    const filePath = clipLine(ws.filePath)
+    if (filePath) {
+      const loc = Number.isInteger(ws.line) && ws.line > 0
+        ? (Number.isInteger(ws.endLine) && ws.endLine >= ws.line ? `${filePath}:${ws.line}-${ws.endLine}` : `${filePath}:${ws.line}`)
+        : filePath
+      wsBits.push(`file=${loc}`)
+    }
+    const browserTitle = clipLine(ws.browserTitle, 120)
+    const browserUrl = clipLine(ws.browserUrl, 200)
+    if (browserTitle || browserUrl) {
+      wsBits.push(`browser=${browserTitle ? `${browserTitle} (${browserUrl})` : browserUrl}`)
+    }
+    const tab = clipLine(ws.tab, 40)
+    if (tab && wsBits.length === 0) wsBits.push(`panel=${tab}`)
+    const selection = clipLine(ws.selection, MAX_SELECTION)
+    if (selection) wsBits.push(`selection="${selection}"`)
+    if (wsBits.length > 0) parts.push(`Visible workspace: ${wsBits.join('; ')}`)
+  }
+  return `[Live voice · ${parts.join(' ')}]\n`
+}
+
+function originOf(url) {
+  if (typeof url !== 'string' || url.trim() === '') return undefined
+  try { return new URL(url.trim()).origin } catch { return 'unparseable' }
+}
+
+// Resolve an official provider API key with gateway isolation (matching
+// deepseek-services.js): if a configured provider route or env override points
+// to a non-official origin, refuse to reuse that key against the official API.
+function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin, baseUrlEnv }) {
+  const entries = ctx.llm?.listConfigurableProviders?.() ?? []
+  const settings = ctx.get?.('settings')
+  const sections = settings?.describe
+    ? new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
+    : null
+  const envGet = key => ctx.get?.('launchEnvironment')?.get?.(key)?.value
+
+  for (const id of providerIds) {
+    const entry = entries.find(item => item?.provider === id)
+    if (!entry) continue
+    const profile = sections && Array.isArray(entry.settingsPath)
+      ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
+      : undefined
+    const configuredBase = typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== ''
+      ? profile.baseURL.trim()
+      : (baseUrlEnv ? envGet(baseUrlEnv) : undefined)
+    const configuredOrigin = originOf(configuredBase)
+    const keyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : defaultRefs[0]
+    if (configuredOrigin !== undefined && configuredOrigin !== officialOrigin) {
+      return {
+        blocked: true,
+        ref: keyRef,
+        reason: `The configured ${id} endpoint points to a custom gateway; official Realtime requires an official API key.`,
+      }
+    }
+    return { blocked: false, refs: [keyRef, ...defaultRefs.filter(r => r !== keyRef)] }
+  }
+
+  const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
+  const envOrigin = originOf(envBase)
+  if (envOrigin !== undefined && envOrigin !== officialOrigin) {
+    return {
+      blocked: true,
+      ref: defaultRefs[0],
+      reason: `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`,
+    }
+  }
+  return { blocked: false, refs: defaultRefs }
+}
+
+async function readCredential(ctx, refs) {
+  const credentials = ctx.get?.('credentials')
+  for (const ref of refs) {
+    if (!isRef(ref)) continue
+    try {
+      const value = typeof credentials?.get === 'function'
+        ? await credentials.get(ref)
+        : undefined
+      if (typeof value === 'string' && value.trim() !== '') {
+        return { ref, value: value.trim() }
+      }
+    } catch {}
+    const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
+    if (typeof envVal === 'string' && envVal.trim() !== '') {
+      return { ref, value: envVal.trim() }
+    }
+  }
+  return null
+}
+
+async function describeRealtimeProvider(ctx, kind) {
+  const spec = kind === 'openai'
+    ? resolveProviderKeySpec(ctx, {
+        providerIds: ['openai', 'openai-official'],
+        defaultRefs: ['OPENAI_API_KEY'],
+        officialOrigin: OPENAI_ORIGIN,
+        baseUrlEnv: 'OPENAI_BASE_URL',
+      })
+    : resolveProviderKeySpec(ctx, {
+        providerIds: ['google', 'gemini', 'google-gemini'],
+        defaultRefs: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+        officialOrigin: GEMINI_ORIGIN,
+        baseUrlEnv: 'GEMINI_BASE_URL',
+      })
+
+  const model = kind === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_GEMINI_MODEL
+  if (spec.blocked) {
+    return { configured: false, model, reason: spec.reason, ref: spec.ref }
+  }
+  const found = await readCredential(ctx, spec.refs)
+  if (!found) {
+    return {
+      configured: false,
+      model,
+      ref: spec.refs[0],
+      reason: `API key (${spec.refs[0]}) is not configured under Settings → Models`,
+    }
+  }
+  return { configured: true, model, ref: found.ref, _secret: found.value }
+}
+
+function buildRealtimeInstructions(rt, sessionId) {
+  const selfId = rt.selfOf?.(sessionId) ?? sessionId
+  const bot = rt.botOf?.(selfId)
+  const name = bot?.name || 'DS Bot'
+  const role = bot?.role ? ` (${bot.role})` : ''
+  return [
+    `You are the live voice front-end for ${name}${role} inside DS Bot.`,
+    'Keep spoken replies natural, concise, and conclusion-first. Never read code blocks, stack traces, or long file paths aloud.',
+    'Whenever the user asks to edit files, run commands, search code, browse the web, or do multi-step work, call dispatch_work (or steer_current_work if already running) so the main Bot executes it with full tools and memory, then briefly confirm what you dispatched.',
+    'Never claim you approved a permission or entered a secret on the user\'s behalf; remind them to confirm on screen.',
+  ].join(' ')
+}
+
+export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
+  const { ctx } = rt
+
+  return {
+    'live-realtime-status': {
+      readOnly: true,
+      handler: async () => {
+        const [openai, gemini] = await Promise.all([
+          describeRealtimeProvider(ctx, 'openai'),
+          describeRealtimeProvider(ctx, 'gemini'),
+        ])
+        const pub = entry => ({
+          configured: entry.configured === true,
+          model: entry.model,
+          ...(entry.reason ? { reason: entry.reason } : {}),
+        })
+        return { providers: { openai: pub(openai), gemini: pub(gemini) } }
+      },
+    },
+    'live-realtime-session': {
+      readOnly: false,
+      handler: async ({ body, signal }) => {
+        await rt.load?.()
+        const provider = body?.provider === 'openai' || body?.provider === 'gemini' ? body.provider : ''
+        if (!provider) throw invalid('Realtime provider must be "openai" or "gemini"')
+        const sessionId = typeof body?.sessionId === 'string' && body.sessionId.trim() !== '' ? body.sessionId.trim() : ''
+        const described = await describeRealtimeProvider(ctx, provider)
+        if (!described.configured || !described._secret) {
+          throw unavailable(described.reason || `${provider} Realtime API key is not configured`)
+        }
+        const instructions = buildRealtimeInstructions(rt, sessionId)
+        const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS)
+        const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+
+        if (provider === 'openai') {
+          const model = typeof body?.model === 'string' && body.model.trim() !== '' ? body.model.trim() : DEFAULT_OPENAI_MODEL
+          const voice = typeof body?.voice === 'string' && /^[a-z0-9_-]{2,24}$/i.test(body.voice) ? body.voice : 'verse'
+          const response = await fetchImpl(`${OPENAI_ORIGIN}/v1/realtime/sessions`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${described._secret}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ model, voice, instructions }),
+            signal: reqSignal,
+          })
+          if (!response.ok) {
+            throw refused(`OpenAI Realtime session creation failed (HTTP ${response.status})`)
+          }
+          const json = await response.json().catch(() => null)
+          const token = json?.client_secret?.value
+          if (typeof token !== 'string' || token === '') {
+            throw refused('OpenAI Realtime returned no ephemeral session token')
+          }
+          return {
+            provider: 'openai',
+            token,
+            expiresAt: json?.client_secret?.expires_at ?? null,
+            model,
+            voice,
+            instructions,
+          }
+        }
+
+        // Gemini Live ephemeral auth token (v1alpha/auth_tokens)
+        const model = typeof body?.model === 'string' && body.model.trim() !== '' ? body.model.trim() : DEFAULT_GEMINI_MODEL
+        const expireTime = new Date(Date.now() + 10 * 60_000).toISOString()
+        const response = await fetchImpl(`${GEMINI_ORIGIN}/v1alpha/auth_tokens`, {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': described._secret,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ uses: 1, expireTime }),
+          signal: reqSignal,
+        })
+        if (!response.ok) {
+          throw refused(`Gemini Live token creation failed (HTTP ${response.status})`)
+        }
+        const json = await response.json().catch(() => null)
+        const token = typeof json?.name === 'string' ? json.name : (typeof json?.token === 'string' ? json.token : '')
+        if (!token) {
+          throw refused('Gemini Live returned no ephemeral auth token')
+        }
+        return {
+          provider: 'gemini',
+          token,
+          expiresAt: json?.expireTime ?? expireTime,
+          model,
+          wsUrl: GEMINI_LIVE_WS,
+          instructions,
+        }
+      },
+    },
+  }
+}

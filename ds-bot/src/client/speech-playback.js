@@ -1,15 +1,58 @@
-// Cloud text-to-speech playback for the voice pane. The Bot's reply is spoken
-// in chunks: every chunk stays far under the TTS request limit (10,000 billed
-// characters — a Chinese character bills as 2 — and 64 KiB of body), and the
-// next chunk is requested only when the previous clip ended, so stopping never
-// pays for audio the user did not hear.
+// Text-to-speech playback for Live voice and single-message read-aloud.
+// Supports strict serial playback (default for createSpeechPlayer), 1-chunk
+// prefetch (eliminating inter-sentence pauses), incremental streaming sentence
+// queues, and mutual exclusion across message read-aloud and Live voice.
+import { createSource } from './sources.js'
+import { stripHeader } from './text.js'
+
 // Han script, supplementary planes included — the same rule the host bills by.
 const CJK = /\p{Script=Han}/u
+const JP_KANA = /[\u3040-\u30ff]/
+const KO_HANGUL = /[\uac00-\ud7af]/
 const EDGE = /^\s+|\s+$/g
 const ALWAYS_END = /^[!?。！？…；;]/
 const CLOSER = /^['"”’」』）)\]]/
 const ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i
 const LIST_NUM = /(?:^|\s)\d{1,3}$/
+// A cut inside a long run steps back to the last pause in its tail when one is
+// near the end, so chunks break at clause bounds instead of mid-word.
+const SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/
+const LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\]]*\]\s*(?:\n+|$)/i
+
+// Clean Markdown/code/tables/URLs into natural spoken text. Unclosed fenced
+// blocks (mid-stream) are stripped from their opening fence onward so code is
+// never read aloud while a reply streams.
+export function plainSpeakableText(text) {
+  if (typeof text !== 'string' || text === '') return ''
+  let s = stripHeader(text).replace(LIVE_HEADER_RE, '')
+  // Complete fenced code blocks
+  s = s.replace(/```[\s\S]*?```/g, ' ')
+  // Unclosed trailing fence (mid-stream)
+  const openFence = s.indexOf('```')
+  if (openFence !== -1) s = s.slice(0, openFence)
+  // Markdown tables (header + separator + rows)
+  s = s.replace(/^\s*\|.*\|\s*$/gm, ' ')
+  // Markdown links & images: keep readable label for links, drop image syntax
+  s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  // Bare URLs
+  s = s.replace(/https?:\/\/\S+/g, ' ')
+  // Inline code & formatting tokens (drop emphasis markers without inserting spaces before punctuation)
+  s = s.replace(/`([^`]+)`/g, '$1')
+  s = s.replace(/[*_~]+/g, '')
+  s = s.replace(/[#>|]+/g, ' ')
+  return s.replace(/[ \t]+/g, ' ').replace(/[ \t]*\n(?:[ \t]*\n)+/g, '\n\n').trim()
+}
+
+// Per-chunk language tag for browser speechSynthesis so mixed-language replies
+// pick the right voice per sentence instead of locking to one global language.
+export function detectSpeechLang(text) {
+  if (typeof text !== 'string' || text === '') return 'en-US'
+  if (JP_KANA.test(text)) return 'ja-JP'
+  if (KO_HANGUL.test(text)) return 'ko-KR'
+  if (CJK.test(text)) return 'zh-CN'
+  return 'en-US'
+}
 
 // Split a paragraph at sentence boundaries without tearing apart decimals
 // (`3.14`), version numbers (`v0.3.9`), hostnames (`api.deepseek.com`),
@@ -51,9 +94,6 @@ function splitSentences(paragraph) {
   if (start < len) out.push(paragraph.slice(start))
   return out
 }
-// A cut inside a long run steps back to the last pause in its tail when one is
-// near the end, so chunks break at clause bounds instead of mid-word.
-const SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/
 
 // The billing unit of the TTS endpoint: Han characters count double.
 export const billedLength = (text) => {
@@ -95,6 +135,74 @@ export const splitSpeech = (text, limit = 800) => {
   return chunks
 }
 
+// Incremental sentence splitter for streaming replies. Feeds cumulative raw
+// markdown snapshots (or deltas) and emits each completed spoken sentence as
+// soon as a stable boundary lands, holding back unfinished tails & open fences.
+export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
+  let emittedCount = 0
+  let lastClean = ''
+  let emittedText = ''
+
+  const extractComplete = (clean) => {
+    const ready = []
+    const paragraphs = clean.split(/\n\s*\n/)
+    for (let p = 0; p < paragraphs.length; p += 1) {
+      const isLastParagraph = p === paragraphs.length - 1
+      const sentences = splitSentences(paragraphs[p])
+      for (let s = 0; s < sentences.length; s += 1) {
+        const piece = sentences[s].replace(EDGE, '')
+        if (!piece) continue
+        const isLastPiece = isLastParagraph && s === sentences.length - 1
+        // Hold back the very last piece until it ends with sentence punctuation,
+        // another paragraph starts, or exceeds the chunk limit.
+        const endsSentence = /[!?。！？…；;.]['"”’」』）)\]]*$/.test(piece)
+        const overLimit = billedLength(piece) >= limit
+        if (isLastPiece && !endsSentence && !overLimit) continue
+        if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue
+        // Also hold a single trailing '.' when the stream might still be typing a
+        // decimal or version (e.g. "v0." before "4") unless followed by whitespace.
+        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !/\s$/.test(sentences[s])) continue
+        for (const chunk of splitSpeech(piece, limit)) {
+          if (chunk) ready.push(chunk)
+        }
+      }
+    }
+    return ready
+  }
+
+  return {
+    push(raw, { cumulative = true } = {}) {
+      const text = cumulative ? String(raw ?? '') : `${lastClean}${String(raw ?? '')}`
+      const clean = plainSpeakableText(text)
+      lastClean = clean
+      if (!clean) return []
+      const all = extractComplete(clean)
+      if (all.length <= emittedCount) return []
+      const fresh = all.slice(emittedCount)
+      emittedCount = all.length
+      emittedText = all.join(' ')
+      return fresh
+    },
+    flush(finalRaw) {
+      const clean = finalRaw !== undefined ? plainSpeakableText(String(finalRaw)) : lastClean
+      lastClean = clean
+      if (!clean) return []
+      const all = splitSpeech(clean, limit)
+      if (all.length <= emittedCount) return []
+      const fresh = all.slice(emittedCount)
+      emittedCount = all.length
+      emittedText = all.join(' ')
+      return fresh
+    },
+    spokenSoFar() { return emittedText },
+    reset() {
+      emittedCount = 0
+      lastClean = ''
+      emittedText = ''
+    },
+  }
+}
+
 export const bytesOf = (base64) => {
   const text = atob(base64)
   const bytes = new Uint8Array(text.length)
@@ -134,6 +242,43 @@ export const playClip = (clip, signal) => new Promise((resolve) => {
   Promise.resolve().then(() => audio.play()).catch(() => finish('failed'))
 })
 
+// Speak one chunk through browser speechSynthesis with clean abort support.
+export const playSystemChunk = (text, { signal, rate = 1, voiceURI = '' } = {}) => new Promise((resolve) => {
+  if (signal?.aborted) { resolve('aborted'); return }
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  if (!synth || typeof SpeechSynthesisUtterance !== 'function') { resolve('failed'); return }
+  const clean = String(text ?? '').trim()
+  if (!clean) { resolve('done'); return }
+  const utterance = new SpeechSynthesisUtterance(clean)
+  const lang = detectSpeechLang(clean)
+  utterance.lang = lang
+  if (Number.isFinite(rate) && rate >= 0.5 && rate <= 2) utterance.rate = rate
+  if (voiceURI && typeof synth.getVoices === 'function') {
+    const match = synth.getVoices().find(v => v?.voiceURI === voiceURI || v?.name === voiceURI)
+    if (match) utterance.voice = match
+  }
+  let settled = false
+  const finish = (outcome) => {
+    if (settled) return
+    settled = true
+    signal?.removeEventListener('abort', onAbort)
+    utterance.onend = utterance.onerror = null
+    resolve(outcome)
+  }
+  const onAbort = () => {
+    try { synth.cancel() } catch {}
+    finish('aborted')
+  }
+  utterance.onend = () => finish('done')
+  utterance.onerror = (event) => finish(event?.error === 'canceled' || event?.error === 'interrupted' ? 'aborted' : 'failed')
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    synth.speak(utterance)
+  } catch {
+    finish('failed')
+  }
+})
+
 // The team pref `prefs.deepseekServices` picks the reply voice: 'deepseek'
 // plays the answer through the TTS endpoint, anything else keeps the browser's
 // own synthesizer. The pane trusts the choice the settings page gated on a
@@ -156,54 +301,315 @@ export const settleSpeech = async (said, current, { failed, done } = {}) => {
   return outcome
 }
 
-// Serial speaker. say() replaces the current speech (each reply is spoken
-// once). At most one synthesize request is in flight: the next chunk goes out
-// only after the current clip ends. stop() aborts that request — a late answer
-// is dropped — silences the current clip and revokes its URL.
-export const createSpeechPlayer = (synthesize) => {
+// Chunk player. Default `prefetch: 0` requests chunks strictly serially (the
+// next chunk only starts after the previous clip ends). Setting `prefetch: 1`
+// overlaps synthesis of chunk n+1 with playback of chunk n for gap-free Live
+// speech while still aborting any in-flight prefetch on stop().
+export const createSpeechPlayer = (synthesize, { prefetch = 0, limit = 800 } = {}) => {
   let generation = 0
-  let active = null
+  const activeControllers = new Set()
   let playing = Promise.resolve('done')
+
+  const abortAll = () => {
+    for (const ctl of activeControllers) ctl.abort()
+    activeControllers.clear()
+  }
+
+  const startSynth = (chunk, voice) => {
+    const abort = new AbortController()
+    activeControllers.add(abort)
+    let raw
+    try {
+      raw = synthesize(chunk, voice, abort.signal)
+    } catch {
+      return { abort, promise: Promise.resolve({ ok: false }) }
+    }
+    const promise = Promise.resolve(raw).then(clip => ({ ok: true, clip }), () => ({ ok: false }))
+    return { abort, promise }
+  }
+
   const run = async (text, voice, own) => {
-    for (const chunk of splitSpeech(text)) {
+    const chunks = splitSpeech(text, limit)
+    if (chunks.length === 0) return 'done'
+    const lookahead = Math.max(0, Math.min(2, Math.floor(prefetch)))
+    const jobs = new Array(chunks.length)
+    const ensureJob = (index) => {
+      if (index >= chunks.length || jobs[index] !== undefined || own !== generation) return
+      jobs[index] = startSynth(chunks[index], voice)
+    }
+
+    for (let i = 0; i < chunks.length; i += 1) {
       if (own !== generation) return 'aborted'
-      const abort = new AbortController()
-      active = abort
-      let clip
-      try {
-        clip = await synthesize(chunk, voice, abort.signal)
-      } catch {
-        if (active === abort) active = null
-        return own === generation ? 'failed' : 'aborted'
-      }
-      // A stop that raced the answer still discards it: nothing plays and no
-      // URL is made. active is cleared only while it still names this run's
-      // controller — a late answer may land after a newer say installed its own.
+      ensureJob(i)
+      const current = jobs[i]
+      const result = await current.promise
       if (own !== generation) {
-        if (active === abort) active = null
+        activeControllers.delete(current.abort)
         return 'aborted'
       }
-      const outcome = await playClip(clip, abort.signal)
-      if (active === abort) active = null
+      if (!result.ok) {
+        activeControllers.delete(current.abort)
+        abortAll()
+        return own === generation ? 'failed' : 'aborted'
+      }
+      // Start prefetching next chunk(s) only once the current chunk is ready to play.
+      for (let ahead = 1; ahead <= lookahead; ahead += 1) ensureJob(i + ahead)
+      const outcome = await playClip(result.clip, current.abort.signal)
+      activeControllers.delete(current.abort)
       if (own !== generation || outcome === 'aborted') return 'aborted'
-      if (outcome === 'failed') return 'failed'
+      if (outcome === 'failed') {
+        abortAll()
+        return 'failed'
+      }
     }
     return 'done'
   }
+
   return {
     say(text, voice) {
       generation += 1
-      active?.abort()
-      active = null
+      abortAll()
       const own = generation
       playing = run(text, voice, own)
       return playing
     },
     stop() {
       generation += 1
-      active?.abort()
-      active = null
+      abortAll()
     },
     wait() { return playing },
   }
 }
+
+// Incremental streaming speech queue: accepts sentences as they arrive during a
+// streaming reply (or batch chunks for message read-aloud), overlaps cloud TTS
+// prefetch with current playback, and clears cleanly on barge-in or stop().
+export function createStreamingSpeechQueue({
+  synthesize = null,
+  voice = null,
+  systemRate = 1,
+  systemVoiceURI = '',
+  prefetch = 1,
+  limit = 800,
+  onState = null,
+} = {}) {
+  let generation = 0
+  let queue = []
+  let ended = false
+  let running = false
+  let wake = null
+  let donePromise = Promise.resolve('done')
+  let resolveDone = null
+  const activeControllers = new Set()
+
+  const useCloud = typeof synthesize === 'function' && typeof voice === 'string' && voice !== ''
+  const lookahead = useCloud ? Math.max(0, Math.min(2, Math.floor(prefetch))) : 0
+
+  const abortAll = () => {
+    for (const ctl of activeControllers) ctl.abort()
+    activeControllers.clear()
+    if (!useCloud && typeof window !== 'undefined') {
+      try { window.speechSynthesis?.cancel() } catch {}
+    }
+  }
+
+  const notify = () => {
+    if (wake) {
+      const fn = wake
+      wake = null
+      fn()
+    }
+  }
+
+  const startSynth = (item) => {
+    if (!useCloud || item.job) return
+    const abort = new AbortController()
+    activeControllers.add(abort)
+    item.abort = abort
+    item.job = Promise.resolve()
+      .then(() => synthesize(item.text, voice, abort.signal))
+      .then(clip => ({ ok: true, clip }), () => ({ ok: false }))
+  }
+
+  const pump = async (own) => {
+    running = true
+    let outcome = 'done'
+    try {
+      while (own === generation) {
+        if (queue.length === 0) {
+          if (ended) break
+          await new Promise((resolve) => { wake = resolve })
+          continue
+        }
+        const item = queue.shift()
+        if (own !== generation) { outcome = 'aborted'; break }
+        if (useCloud) {
+          startSynth(item)
+          onState?.('loading', item.text)
+          const res = await item.job
+          if (own !== generation) {
+            activeControllers.delete(item.abort)
+            outcome = 'aborted'
+            break
+          }
+          if (!res.ok) {
+            activeControllers.delete(item.abort)
+            outcome = 'failed'
+            break
+          }
+          // Prefetch upcoming queued items while this clip plays.
+          for (let i = 0; i < Math.min(lookahead, queue.length); i += 1) startSynth(queue[i])
+          onState?.('speaking', item.text)
+          const played = await playClip(res.clip, item.abort.signal)
+          activeControllers.delete(item.abort)
+          if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
+          if (played === 'failed') { outcome = 'failed'; break }
+        } else {
+          const abort = new AbortController()
+          activeControllers.add(abort)
+          onState?.('speaking', item.text)
+          const played = await playSystemChunk(item.text, { signal: abort.signal, rate: systemRate, voiceURI: systemVoiceURI })
+          activeControllers.delete(abort)
+          if (own !== generation || played === 'aborted') { outcome = 'aborted'; break }
+          if (played === 'failed') { outcome = 'failed'; break }
+        }
+      }
+    } finally {
+      if (own === generation) {
+        running = false
+        if (outcome === 'failed') abortAll()
+        onState?.('idle', '')
+        resolveDone?.(outcome)
+        resolveDone = null
+      }
+    }
+    return outcome
+  }
+
+  const ensureRunning = () => {
+    if (running) return
+    const own = generation
+    donePromise = new Promise((resolve) => { resolveDone = resolve })
+    void pump(own)
+  }
+
+  return {
+    enqueue(text) {
+      const pieces = splitSpeech(String(text ?? ''), limit)
+      if (pieces.length === 0) return
+      for (const piece of pieces) queue.push({ text: piece, job: null, abort: null })
+      ensureRunning()
+      // If we are currently playing and prefetch slot is free, start prefetch immediately.
+      if (useCloud && lookahead > 0) {
+        for (let i = 0; i < Math.min(lookahead, queue.length); i += 1) startSynth(queue[i])
+      }
+      notify()
+    },
+    finish() {
+      ended = true
+      if (!running && queue.length === 0) {
+        resolveDone?.('done')
+        resolveDone = null
+      } else {
+        notify()
+      }
+      return donePromise
+    },
+    stop() {
+      generation += 1
+      queue = []
+      ended = true
+      running = false
+      abortAll()
+      const r = resolveDone
+      resolveDone = null
+      notify()
+      r?.('aborted')
+      onState?.('idle', '')
+    },
+    reset() {
+      this.stop()
+      ended = false
+      donePromise = Promise.resolve('done')
+    },
+    isActive() { return running || queue.length > 0 },
+    wait() { return donePromise },
+  }
+}
+
+// App-wide singleton coordinator so message read-aloud and Live voice never speak
+// over each other. Clicking Read Aloud on a second message immediately stops the
+// first; opening Live voice stops any active message read-aloud.
+function createSpeechController() {
+  const state = createSource({ activeKey: null, status: 'idle' })
+  let activeQueue = null
+  let liveOwner = null
+  let seq = 0
+
+  const set = (activeKey, status) => {
+    const prev = state.getSnapshot()
+    if (prev.activeKey === activeKey && prev.status === status) return
+    state.set({ activeKey, status })
+  }
+
+  const stopMessage = (onlyKey) => {
+    const cur = state.getSnapshot()
+    if (onlyKey !== undefined && cur.activeKey !== onlyKey) return
+    seq += 1
+    activeQueue?.stop()
+    activeQueue = null
+    set(null, 'idle')
+  }
+
+  return {
+    getSnapshot: () => state.getSnapshot(),
+    subscribe: listener => state.subscribe(listener),
+    stop: stopMessage,
+    claimLive(onInterrupt) {
+      stopMessage()
+      liveOwner = onInterrupt
+    },
+    releaseLive(onInterrupt) {
+      if (liveOwner === onInterrupt) liveOwner = null
+    },
+    toggleMessage({ key, text, prefs, synthesizeSpeech, onError }) {
+      if (!key) return
+      if (state.getSnapshot().activeKey === key) {
+        stopMessage(key)
+        return
+      }
+      const spoken = plainSpeakableText(text)
+      if (!spoken) return
+      // Reading a specific message pauses/interrupts Live playback if active.
+      liveOwner?.()
+      stopMessage()
+      const own = ++seq
+      const cloudVoice = typeof synthesizeSpeech === 'function' ? replyVoice(prefs) : null
+      if (!cloudVoice && (typeof window === 'undefined' || !window.speechSynthesis)) {
+        onError?.('Speech playback is not available in this browser')
+        return
+      }
+      set(key, cloudVoice ? 'loading' : 'speaking')
+      const queue = createStreamingSpeechQueue({
+        synthesize: cloudVoice ? (chunk, voice, signal) => synthesizeSpeech({ text: chunk, voice }, signal) : null,
+        voice: cloudVoice,
+        prefetch: 1,
+        onState: (nextStatus) => {
+          if (seq !== own) return
+          if (nextStatus === 'idle') set(null, 'idle')
+          else set(key, nextStatus)
+        },
+      })
+      activeQueue = queue
+      queue.enqueue(spoken)
+      void queue.finish().then((outcome) => {
+        if (seq !== own) return
+        activeQueue = null
+        set(null, 'idle')
+        if (outcome === 'failed') onError?.("Couldn't read the reply")
+      })
+    },
+  }
+}
+
+export const speechController = createSpeechController()

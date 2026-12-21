@@ -1238,7 +1238,8 @@ html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:
 /* A below-message toolbar bridges only its 2px gap. The bridge stays under the
    toolbar in its stacking context, clear of the message text and reactions. */
 .bt-tools::after{position:absolute;inset:-2px 0 auto;height:2px;z-index:-1}
-.bt-msg:hover>.bt-msg-line>.bt-tools,.bt-msg:focus-within>.bt-msg-line>.bt-tools,.bt-tools[data-open]{opacity:1;visibility:visible}
+.bt-msg:hover>.bt-msg-line>.bt-tools,.bt-msg:focus-within>.bt-msg-line>.bt-tools,.bt-tools[data-open],.bt-tools:has([data-reading]){opacity:1;visibility:visible}
+.bt-tool[data-reading]{color:var(--bt-accent);background:var(--bt-accent-soft)}
 /* The flat layout: a Bot's text has no bubble and takes its own share of the column
    (the whole of it unless set). The toolbar hangs below the message's bottom right,
    clear of its last line. */
@@ -1923,6 +1924,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @keyframes bt-mic-pulse{0%,100%{transform:scale(1);opacity:.35}50%{transform:scale(1.36);opacity:0}}
 @media (prefers-reduced-motion:reduce){.bt-mic[aria-pressed=true]::after{animation:none;opacity:0}}
 .bt-voice{display:none;background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-voice[data-live]{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-voice:hover{background-color:color-mix(in srgb,var(--bt-accent) 90%,transparent)}
 .bt-mic:active,.bt-voice:active{scale:.9}
 /* Touch devices never hover: tap-open toolbars (data-open on the message), always

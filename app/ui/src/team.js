@@ -793,6 +793,14 @@ export function createTeam({ onPluginsChange } = {}) {
       closingReply: (sessionId, turn) => sessionStore.closingReply(sessionId, turn),
       turnFacts: sessionId => sessionStore.turnFacts(sessionId),
       watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
+      watchStream: (sessionId, listener) => {
+        if (!sessionId || typeof listener !== 'function') return () => {}
+        return chat.on((event, data) => {
+          if ((event === 'stream' || event === 'message') && data?.sessionId === sessionId) {
+            listener(event, data)
+          }
+        })
+      },
       drafts: draftFilesCtrl,
       account: accountBridge,
     },

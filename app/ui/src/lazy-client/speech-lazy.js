@@ -40,3 +40,40 @@ export const requestPreparation = async (...args) => {
 }
 export const openCapture = async (...args) => (await loadSpeech()).openCapture(...args)
 export const transcribeWave = async (...args) => (await loadSpeech()).transcribeWave(...args)
+
+// Lazy proxy for speechController: stays zero-cost until a user actually clicks
+// Read Aloud, keeping speech-playback.js out of the desktop eager JS bundle.
+const IDLE_SPEECH = Object.freeze({ activeKey: null, status: 'idle' })
+const listeners = new Set()
+let boundReal = false
+
+const bindReal = (mod) => {
+  if (boundReal || !mod?.speechController) return
+  boundReal = true
+  mod.speechController.subscribe(() => {
+    for (const fn of listeners) fn()
+  })
+}
+
+export const speechController = {
+  getSnapshot: () => (loadedMod?.speechController ? loadedMod.speechController.getSnapshot() : IDLE_SPEECH),
+  subscribe(listener) {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  },
+  stop(onlyKey) {
+    loadedMod?.speechController?.stop(onlyKey)
+  },
+  toggleMessage(options) {
+    if (loadedMod?.speechController) {
+      loadedMod.speechController.toggleMessage(options)
+      return
+    }
+    void loadSpeech().then((mod) => {
+      bindReal(mod)
+      mod.speechController?.toggleMessage(options)
+    }).catch(() => {
+      options?.onError?.("Couldn't read the reply")
+    })
+  },
+}

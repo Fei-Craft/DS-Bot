@@ -920,6 +920,48 @@ export function apply(ctx) {
           return () => {}
         }
       },
+      watchStream: (sessionId, listener) => {
+        try {
+          const binding = ctx.sessions.binding(sessionId)
+          if (binding === undefined || typeof listener !== 'function') return () => {}
+          const conversation = ctx.uiConversation.binding(binding)
+          let lastStreamText = ''
+          let lastClosedTurn = -1
+          const notify = () => {
+            const snap = conversation.target('chat').getSnapshot()
+            const openTurn = conversation.openTurn.getSnapshot()
+            const turns = snap?.timeline?.turns
+            if (!turns) return
+            if (Number.isInteger(openTurn)) {
+              const loc = turns.get(openTurn)
+              const liveText = (loc?.data?.get('turn-tail')?.closing?.blocks ?? [])
+                .filter(b => b.kind === 'text' && typeof b.text === 'string')
+                .map(b => b.text)
+                .join('\n\n')
+              if (liveText && liveText !== lastStreamText) {
+                lastStreamText = liveText
+                listener('stream', { sessionId, text: liveText })
+              }
+            } else {
+              let maxTurn = -1
+              for (const key of turns.keys()) if (Number.isInteger(key) && key > maxTurn) maxTurn = key
+              if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
+                const closed = closingReplyText(snap, maxTurn)
+                if (typeof closed === 'string' && closed !== '') {
+                  lastClosedTurn = maxTurn
+                  lastStreamText = ''
+                  listener('message', { sessionId, item: { kind: 'bot', text: closed, turn: maxTurn } })
+                }
+              }
+            }
+          }
+          const offChat = conversation.target('chat').subscribe(notify)
+          const offOpen = conversation.openTurn.subscribe(notify)
+          return () => { offChat(); offOpen() }
+        } catch {
+          return () => {}
+        }
+      },
       drafts: {
         draftFiles: (ids) => {
           const conversation = ctx.get('conversation')
