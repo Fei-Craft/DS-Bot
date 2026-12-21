@@ -74,35 +74,36 @@ export function useSessionControlsSlice(store, sessionId, field = null, enabled 
 export function useSessionControlsPoll(store, sessionId, actions, feed) {
   const sidRef = useRef(sessionId)
   sidRef.current = sessionId
+  const actionsRef = useRef(actions)
+  actionsRef.current = actions
   const update = useCallback((next) => {
     if (sessionId && sidRef.current === sessionId) store.update(sessionId, next)
   }, [sessionId, store])
-  const fetchControls = useCallback(() => {
-    if (!sessionId || typeof actions?.sessionControls !== 'function') return
-    const target = sessionId
-    const token = store.beginFetch(target)
-    void Promise.resolve(actions.sessionControls(target))
-      .then((val) => {
-        if (sidRef.current === target && val) store.commitFetch(token, val)
-      })
-      .catch(() => {})
-  }, [sessionId, actions, store])
-  const fetchRef = useRef(fetchControls)
-  fetchRef.current = fetchControls
   useEffect(() => {
     store.reset(sessionId)
     if (!sessionId) return undefined
-    fetchRef.current()
+    let cancelled = false
+    const run = () => {
+      if (cancelled || typeof actionsRef.current?.sessionControls !== 'function') return
+      const token = store.beginFetch(sessionId)
+      void Promise.resolve(actionsRef.current.sessionControls(sessionId))
+        .then((val) => {
+          if (!cancelled && sidRef.current === sessionId && val) store.commitFetch(token, val)
+        })
+        .catch(() => {})
+    }
+    run()
     let timer = 0
     const off = feed?.on?.((event, data) => {
       if (event === 'hello' && data?.resumed !== true) {
         if (timer) { clearTimeout(timer); timer = 0 }
-        fetchRef.current()
+        run()
       } else if ((event === 'live' || event === 'revision') && !timer) {
-        timer = setTimeout(() => { timer = 0; fetchRef.current() }, THROTTLE_MS)
+        timer = setTimeout(() => { timer = 0; run() }, THROTTLE_MS)
       }
     })
     return () => {
+      cancelled = true
       if (timer) clearTimeout(timer)
       off?.()
     }

@@ -175,6 +175,7 @@ const entryCode = `
   export { createElement, act, Profiler, useSyncExternalStore } from 'react'
   export { createRoot } from 'react-dom/client'
   export { App, StandaloneIsland, createSessionControlsStore } from './ui/src/app.js'
+  export { useSessionControlsPoll } from './ui/src/session-controls-store.js'
 `
 
 const { outputFiles } = await build({
@@ -212,7 +213,7 @@ const { outputFiles } = await build({
 
 const bundlePath = join(dir, 'app-bundle.mjs')
 writeFileSync(bundlePath, outputFiles[0].text)
-const { createElement: h, act, Profiler, useSyncExternalStore, createRoot, App, createSessionControlsStore } = await import(pathToFileURL(bundlePath).href)
+const { createElement: h, act, Profiler, useSyncExternalStore, createRoot, App, createSessionControlsStore, useSessionControlsPoll } = await import(pathToFileURL(bundlePath).href)
 
 // Second minimal bundle for testing ComposerArea's fallback feed listener directly.
 const composerEntryCode = `
@@ -789,6 +790,42 @@ test('ComposerArea fallback listener throttles at 250ms, rejects out-of-order po
     customFetch = null
   } finally {
     await composerMod.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('useSessionControlsPoll cancels in-flight fetches on unmount so shared store is not mutated', async () => {
+  const store = createSessionControlsStore()
+  let resolveFetch = null
+  const actions = {
+    sessionControls: () => new Promise((resolve) => { resolveFetch = resolve }),
+  }
+  const feed = { on: () => () => {} }
+  function Poller() {
+    useSessionControlsPoll(store, 's-shared', actions, feed)
+    return h('div', null, 'poller')
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  let notifications = 0
+  const unsub = store.subscribe(() => { notifications += 1 })
+  try {
+    await act(async () => { root.render(h(Poller)) })
+    assert.equal(typeof resolveFetch, 'function', 'initial fetch started')
+    const notificationsBeforeUnmount = notifications
+
+    await act(async () => { root.unmount() })
+    await act(async () => {
+      resolveFetch({ contextPressure: 0.99 })
+      await wait(10)
+    })
+
+    assert.equal(notifications, notificationsBeforeUnmount, 'unmounted poller must not commit to shared store')
+    assert.deepEqual(store.getSnapshot(), { sessionId: 's-shared', value: null })
+  } finally {
+    unsub()
     container.remove()
   }
 })
