@@ -35,7 +35,7 @@ import {
   logoOf,
   modelsFor,
   splitProfileRoute as clientSplitProfileRoute,
-} from '../src/client/agent-routes.js'
+} from '../src/shared/agent-routes.js'
 import { fakeContext } from './fake-ctx.js'
 
 function writeNodeModule(dir, name, body) {

@@ -502,6 +502,26 @@ export function accountIdOf(route) {
   return split === null ? `${route}:global` : route
 }
 
+// Account login/logout must verify the CLI's real OpenAI credential, never the
+// "unknown" answer a custom-provider config produces for inventory probes.
+function withoutCodexCustomProvider(check) {
+  if (check === null || typeof check !== 'object') return check
+  let next = check
+  if (check.codexCustomProvider === true) next = { ...next, codexCustomProvider: false }
+  if (check.fallback !== undefined) {
+    const fallback = withoutCodexCustomProvider(check.fallback)
+    if (fallback !== check.fallback) next = { ...next, fallback }
+  }
+  return next
+}
+
+function isCodexCustomProviderCheck(check) {
+  for (let current = check; current !== undefined; current = current.fallback) {
+    if (current?.codexCustomProvider === true) return true
+  }
+  return false
+}
+
 // ---------------------------------------------------------------------------
 // The manager: owns every in-flight login, the per-account mutex, and the
 // sanitized status snapshots the endpoints serve.
@@ -1498,7 +1518,7 @@ export class AccountManager {
     const check = signedInFor(run.spec, run.executable, { platform })
     if (check === undefined) return Promise.resolve(null)
     const probe = this.deps.probeSignIn ?? probeSignIn
-    return probe(run.executable, check, {
+    return probe(run.executable, withoutCodexCustomProvider(check), {
       extraEnv: run.spec.env,
       isolated: run.spec.profile === true,
       platform,
@@ -1820,6 +1840,7 @@ export class AccountManager {
           }
           const executable = this.executableOf(spec)
           if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
+          const customProviderRoute = isCodexCustomProviderCheck(signedInFor(spec, executable))
           let result = { ok: true, timedOut: false }
           const startFingerprint = this.fingerprintOf(spec)
           const startStateEpoch = this.deps.stateEpoch?.()
@@ -1959,7 +1980,7 @@ export class AccountManager {
             // continued. Invalidation completes before the gate releases; a cleanup
             // that never persisted fails the logout honestly — the gate stays
             // parked, and the retry of any login or logout finishes the job.
-            const cleaned = await runLogoutInvalidation(this.disposed || stateEpochChanged ? undefined : false)
+            const cleaned = await runLogoutInvalidation(this.disposed || stateEpochChanged || customProviderRoute ? undefined : false)
             if (!cleaned) {
               logoutOp.cleanupFailed = true
               throw Object.assign(

@@ -1748,11 +1748,12 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeSend } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeSend, beforeDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeSend })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeSend, beforeDispatch })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
+      beforeDispatch?.()
       if (this.retired) {
         throw Object.assign(new Error(`${this.engine.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
       }
@@ -1766,6 +1767,7 @@ export class AcpEngine {
     }
     // ACP notices have no turn id. Give cancellation a bounded grace period
     // before accepting notices for another prompt on the same session.
+    checkSessionActive()
     await this.waitForPrompt(session, signal)
     checkSessionActive()
     const peer = await this.ensure()
@@ -1794,6 +1796,7 @@ export class AcpEngine {
     if (!this.modeHeld(session)) throw modeRefused(this.engine.name, session.requiredPreset())
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
+    beforeDispatch?.(true)
     beforeSend?.()
     const turn = session.promptTurn = {
       cancelled: false,
@@ -1878,13 +1881,13 @@ export class AcpEngine {
 
   // The agent's own compaction, through the command it lists for it. False when it
   // lists none: it then condenses only on its own.
-  compact(session, { signal, beforeSend } = {}) {
+  compact(session, { signal, beforeSend, beforeDispatch, onDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.compact(session, { signal, beforeSend })
+    if (worker !== undefined && worker !== this) return worker.compact(session, { signal, beforeSend, beforeDispatch, onDispatch })
     // A loaded session may list nothing again: what this CLI listed last stands in.
     const listed = this.commands.get(session.acpSessionId) ?? [...this.commands.values()].at(-1) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeSend }).catch((error) => {
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeSend, beforeDispatch, onDispatch }).catch((error) => {
       session.push({ type: 'error', error })
     })
     return true

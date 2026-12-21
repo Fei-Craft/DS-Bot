@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTurnFacts } from './btw.js'
-import { agentEditRows, answerFailure, lineDiff, proposalCards, proposalPlacement, withoutEntry } from './learning-card-model.js'
+import { agentEditRows, answerFailure, lineDiff, proposalCards, proposalPlacement, withoutEntry } from '../shared/learning-card-model.js'
 import { currentPart } from './text.js'
 import { t } from './i18n.js'
 import { CheckIcon, MemoryIcon, PencilIcon } from './icons.js'
