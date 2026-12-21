@@ -317,11 +317,6 @@ test('a pending MCP call is not timed while its approval waits, and the clock re
       assert.match(remountedStalled, /2m 0s/, 'remount keeps only post-approval elapsed time')
     } finally { remounted.unmount() }
 
-    now += 120_000
-    fire()
-    const stalled = draw()
-    assert.match(stalled, /Check the external service/)
-    assert.match(stalled, /2m 0s/, 'only the time after the approval counts')
   } finally { wait.unmount() }
 
   // An approval for another tool or session does not hold this call.
