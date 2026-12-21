@@ -4,7 +4,7 @@
 // trust recommendations.
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { cliPath as officeCliPath } from './office-skills.js'
 import {
@@ -278,8 +278,9 @@ export function install(rt) {
   const lastUserActivityByBot = new Map() // botId -> timestampMs
   // FIFO queue of active/queued autonomy turns per Bot (strictly matched by sessionId so
   // unrelated group/task/subagent turns never finalize or strip the L3 firewall of an own-chat turn).
-  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, exchangeId, started, turnId, fingerprint, title, category, tier, approvedByHuman, startedAt }>
+  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, exchangeId, started, dispatching, turnId, retriedFromTurnId, fingerprint, title, category, tier, approvedByHuman, startedAt }>
   const activeTurnBySession = new Map() // sessionId -> current DSH turn number (set on turn/start, cleared on turn/end)
+  const sessionCwdBySession = new Map() // sessionId -> absolute cwd updated by allowed working_directory calls
   const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
   let reconciledStartup = false
 
@@ -363,10 +364,15 @@ export function install(rt) {
     if (busy || unreadCount > 0) return
     // If the Bot's own chat is completely idle with no unread messages, evict stale
     // unstarted/orphaned entries older than 30s AND settle their SQLite `running` rows
-    // so they are never stranded permanently in SQLite.
+    // so they are never stranded permanently in SQLite. Never evict entries whose
+    // `rt.deliver()` (cold activation / MCP ensureCapabilities) is still in flight!
     const evicted = []
     const kept = []
     for (const item of q) {
+      if (item.dispatching === true) {
+        kept.push(item)
+        continue
+      }
       if (nowMs - item.startedAt >= 30_000) evicted.push(item)
       else kept.push(item)
     }
@@ -576,7 +582,9 @@ export function install(rt) {
         sessionId: delivery.sessionId ?? row.session_id ?? rt.chatOf?.(row.bot_id) ?? row.bot_id,
         exchangeId: row.exchange_id ?? null,
         started: delivery.status === 'running',
+        dispatching: false,
         turnId: Number.isInteger(delivery.turn) ? delivery.turn : null,
+        retriedFromTurnId: null,
         fingerprint: row.fingerprint,
         title: row.title,
         category: row.category,
@@ -880,22 +888,52 @@ export function install(rt) {
     return false
   }
 
+  function resolveLiveSessionCwd(exec, bot) {
+    const sid = exec?.agent?.id
+    const session = exec?.agent?.session
+    const dshLiveWd = typeof session?.snapshotEvents === 'function'
+      ? ctx.get?.('workingDirectory')?.get?.(session)
+      : undefined
+    if (typeof dshLiveWd === 'string' && dshLiveWd.trim() !== '') return dshLiveWd.trim()
+    if (typeof sid === 'string' && sid !== '' && sessionCwdBySession.has(sid)) {
+      return sessionCwdBySession.get(sid)
+    }
+    const fromFolder = session ? rt.sessionFolder?.(session) : undefined
+    if (typeof fromFolder === 'string' && fromFolder.trim() !== '') return fromFolder.trim()
+    const fromHeader = session?.header?.cwd ?? exec?.agent?.cwd ?? exec?.agent?.workingDirectory
+    if (typeof fromHeader === 'string' && fromHeader.trim() !== '') return fromHeader.trim()
+    const fallback = effectiveBotWorkDir(bot)
+    return typeof fallback === 'string' && fallback.trim() !== '' ? fallback.trim() : null
+  }
+
+  function resolveAgainstCwd(target, baseCwd) {
+    const clean = String(target ?? '').trim()
+    if (clean === '') return ''
+    if (clean.startsWith('~') || isAbsolute(clean) || /^[A-Za-z]:[/\\]/.test(clean) || /[$*?]/.test(clean)) {
+      return clean
+    }
+    return baseCwd ? resolve(baseCwd, clean) : clean
+  }
+
   function evaluateBotBoundary(botId, actionRequest) {
     const bot = rt.botOf(botId)
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const req = { ...(actionRequest ?? {}) }
     if (String(req.action ?? '').toLowerCase() === 'file_write' && typeof req.targetPath === 'string') {
       const roots = [effectiveBotWorkDir(bot), ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
+      const baseDir = typeof req.cwd === 'string' && req.cwd.trim() !== ''
+        ? req.cwd.trim()
+        : effectiveBotWorkDir(bot)
       // Fail closed when a Bot has NO configured workspace root (e.g. Private Bot without workDir/extraDirs)
-      // so arbitrary absolute-path writes can never escape an unconfigured workspace.
-      if (roots.length === 0 || !isPathInsideRoots(req.targetPath, roots)) {
+      // or when targetPath (resolved against live session cwd) escapes workspace roots / symlinks.
+      if (roots.length === 0 || !isPathInsideRoots(req.targetPath, roots, { baseDir })) {
         req.outsideWorkspace = true
       }
     }
     return evaluateAutonomyBoundary(req, { autonomy })
   }
 
-  function extractToolActionRequests(toolName, args) {
+  function extractToolActionRequests(toolName, args, { sessionCwd = null } = {}) {
     const name = String(toolName ?? '').trim().toLowerCase()
     const payload = args && typeof args === 'object' ? args : {}
     if (BILLING_TOOL_RE.test(name)) {
@@ -911,7 +949,16 @@ export function install(rt) {
     if (WORKING_DIR_TOOL_NAMES.has(name)) {
       const targetDir = payload.path ?? payload.directory ?? payload.cwd ?? payload.dir ?? payload.working_directory ?? null
       if (typeof targetDir === 'string' && targetDir.trim() !== '') {
-        return [{ action: 'file_write', targetPath: targetDir.trim(), tool: name, reason: 'working_directory_check' }]
+        const cleanDir = targetDir.trim()
+        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir)
+        return [{
+          action: 'file_write',
+          targetPath: badPattern ? cleanDir : resolveAgainstCwd(cleanDir, sessionCwd),
+          ...(sessionCwd ? { cwd: sessionCwd } : {}),
+          ...(badPattern ? { outsideWorkspace: true } : {}),
+          tool: name,
+          reason: 'working_directory_check',
+        }]
       }
       return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'working_directory_unparsed' }]
     }
@@ -924,7 +971,7 @@ export function install(rt) {
         return ops.map(({ op, targetPath }) => (
           op === 'Delete File'
             ? { action: 'delete_user_data', targetPath, tool: name, reason: 'apply_patch_delete' }
-            : { action: 'file_write', targetPath, tool: name }
+            : { action: 'file_write', targetPath, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name }
         ))
       }
       // Fail closed if `apply_patch` arrives with an unrecognized payload key/header.
@@ -933,7 +980,7 @@ export function install(rt) {
     if (FILE_WRITE_TOOL_NAMES.has(name)) {
       const targetPath = payload.file_path ?? payload.path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
       if (typeof targetPath === 'string' && targetPath.trim() !== '') {
-        return [{ action: 'file_write', targetPath: targetPath.trim(), tool: name }]
+        return [{ action: 'file_write', targetPath: targetPath.trim(), ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name }]
       }
       // Fail closed if a file-write tool arrives without a recognizable path argument.
       return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' }]
@@ -941,6 +988,9 @@ export function install(rt) {
     if (SHELL_TOOL_NAMES.has(name)) {
       const rawCwd = payload.cwd ?? payload.workdir ?? payload.working_directory ?? null
       const explicitCwd = typeof rawCwd === 'string' && rawCwd.trim() !== '' ? rawCwd.trim() : null
+      const effectiveShellCwd = explicitCwd
+        ? resolveAgainstCwd(explicitCwd, sessionCwd)
+        : sessionCwd
       const allowedNodeScripts = [officeCliPath()].filter(Boolean)
       const candidates = [
         payload.command, payload.cmd, payload.script, payload.text,
@@ -952,12 +1002,12 @@ export function install(rt) {
         if (explicitCwd.startsWith('~') || /[$*?]/.test(explicitCwd)) {
           reqs.push({ action: 'file_write', targetPath: explicitCwd, outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
         } else {
-          reqs.push({ action: 'file_write', targetPath: explicitCwd, tool: name, reason: 'shell_cwd_check' })
+          reqs.push({ action: 'file_write', targetPath: effectiveShellCwd, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name, reason: 'shell_cwd_check' })
         }
       }
       for (const cmd of candidates) {
-        for (const redline of inspectShellRedlinesAll(cmd, { cwd: explicitCwd, allowedNodeScripts })) {
-          reqs.push({ ...redline, tool: name })
+        for (const redline of inspectShellRedlinesAll(cmd, { cwd: effectiveShellCwd, allowedNodeScripts })) {
+          reqs.push({ ...redline, ...(effectiveShellCwd ? { cwd: effectiveShellCwd } : {}), tool: name })
         }
       }
       return reqs
@@ -1051,7 +1101,9 @@ export function install(rt) {
       sessionId,
       exchangeId,
       started: false,
+      dispatching: false,
       turnId: null,
+      retriedFromTurnId: null,
       fingerprint: signal.fingerprint,
       title: signal.title,
       category: signal.category,
@@ -1081,6 +1133,7 @@ export function install(rt) {
       // and retries/restarts deduplicate via `idempotencyKey`.
       // NEVER place untrusted `signal.title` in the trusted delivery header (`note`); use a static enum label.
       const safeNote = SAFE_DELIVERY_NOTES[signal.source] ?? 'workspace signal'
+      entry.dispatching = true
       enqueueActiveTurn(entry)
       try {
         const deliveredId = await rt.deliver({
@@ -1093,12 +1146,19 @@ export function install(rt) {
           idempotencyKey: exchangeId,
           wake: true,
         })
+        entry.dispatching = false
+        entry.startedAt = now()
         if (typeof deliveredId === 'string' && deliveredId !== '' && deliveredId !== entry.exchangeId) {
           entry.exchangeId = deliveredId
         }
         return { settled: false, exchangeId: entry.exchangeId }
       } catch (err) {
-        if (!isDeliveryEnqueuedError(err)) removeActiveTurn(bot.id, oppId)
+        entry.dispatching = false
+        if (!isDeliveryEnqueuedError(err)) {
+          removeActiveTurn(bot.id, oppId)
+        } else {
+          entry.startedAt = now()
+        }
         throw err
       }
     }
@@ -1359,6 +1419,7 @@ export function install(rt) {
     const deferred = []
     const skipped = [...allSkipped]
     let yieldedToHuman = false
+    let stateChanged = false
 
     for (const signal of allSignals) {
       // Boundary B4: Persistent dismissal memory across ticks, cold restarts, and tier upgrades
@@ -1383,8 +1444,16 @@ export function install(rt) {
         continue
       }
 
-      // Boundary B3: Dirty workspace non-interference (conservative yield when human has dirty/recent edits,
-      // including live lstat check on explicit targetPaths if a deep workspace walk hit its cap).
+      // Boundary B3: Dirty workspace non-interference (conservative yield when `git status`
+      // timed out/failed or human has dirty/recent edits, including live lstat check on
+      // explicit targetPaths if a deep workspace walk hit its cap).
+      if (workspace.gitStatusIndeterminate === true && autonomy !== 'controlled') {
+        yieldedToHuman = true
+        meta.pausedReason = 'dirty_workspace'
+        incrementCounter(conn, bot.id, 'human_yields', 1)
+        deferred.push({ fingerprint: signal.fingerprint, reason: 'git_status_indeterminate' })
+        continue
+      }
       const liveRecentTargets = []
       if (workspace.root && Array.isArray(signal.targetPaths) && signal.targetPaths.length > 0) {
         for (const tp of signal.targetPaths) {
@@ -1436,26 +1505,37 @@ export function install(rt) {
           signal.riskTier, signal.deliverableKind, signal.untrusted === true ? 1 : 0, receipt.id, nowMs, nowMs,
         )
         proposals.push(mapOpportunityRow(conn.prepare('SELECT * FROM opportunities WHERE id = ?').get(oppId)))
+        stateChanged = true
         continue
       }
 
       // Route B: `proactive` / `autonomous` L1 execution — check controllable daily unprompted budget & cooldown!
+      if (policy.maxUnpromptedPerDay === 0) {
+        // Explicit daily limit 0 cleanly disables unprompted execution without rewriting
+        // `deferred` SQLite rows on every tick or pinning the adaptive heartbeat at 60s.
+        skipped.push({ fingerprint: signal.fingerprint, reason: 'unprompted_disabled_by_limit' })
+        continue
+      }
       const usedToday = unpromptedUsedToday(conn, bot.id, nowMs)
       if (usedToday >= policy.maxUnpromptedPerDay) {
         meta.pausedReason = null
+        const alreadyBudgetDeferred = existing?.status === 'deferred' && existing?.deferred_reason === 'budget_exhausted'
         const oppId = existing?.id ?? `auto_${randomUUID().slice(0, 12)}`
-        conn.prepare(`
-          INSERT INTO opportunities (
-            id, bot_id, fingerprint, source, category, title, summary, provenance_json,
-            risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deferred', 'budget_exhausted', NULL, NULL, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            untrusted = excluded.untrusted, status = 'deferred', deferred_reason = 'budget_exhausted', updated_at = excluded.updated_at
-        `).run(
-          oppId, bot.id, signal.fingerprint, signal.source, signal.category,
-          signal.title, signal.summary, JSON.stringify(signal.provenance),
-          signal.riskTier, signal.deliverableKind, 1, nowMs, nowMs,
-        )
+        if (!alreadyBudgetDeferred) {
+          conn.prepare(`
+            INSERT INTO opportunities (
+              id, bot_id, fingerprint, source, category, title, summary, provenance_json,
+              risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deferred', 'budget_exhausted', NULL, NULL, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              untrusted = excluded.untrusted, status = 'deferred', deferred_reason = 'budget_exhausted', updated_at = excluded.updated_at
+          `).run(
+            oppId, bot.id, signal.fingerprint, signal.source, signal.category,
+            signal.title, signal.summary, JSON.stringify(signal.provenance),
+            signal.riskTier, signal.deliverableKind, 1, nowMs, nowMs,
+          )
+          stateChanged = true
+        }
         deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: 'budget_exhausted', usedToday, limit: policy.maxUnpromptedPerDay })
         continue
       }
@@ -1588,8 +1668,10 @@ export function install(rt) {
       ?? (deferred.some(d => d.reason === 'budget_exhausted') ? 'budget_exhausted'
         : deferred.some(d => d.reason === 'oscillation_locked') ? 'oscillation_locked' : null)
     runtimeBotState.set(bot.id, meta)
-    if (proposals.length > 0 || actions.length > 0 || deferred.length > 0) {
+    if (proposals.length > 0 || actions.length > 0) {
       heartbeatStepIndex = 0
+      rt.inboxChanged?.()
+    } else if (stateChanged) {
       rt.inboxChanged?.()
     }
     return {
@@ -2123,6 +2205,11 @@ export function install(rt) {
     runtimeBotState.delete(botId)
     lastUserActivityByBot.delete(botId)
     inFlightScanByBot.delete(botId)
+    for (const sid of [...sessionCwdBySession.keys()]) {
+      if (sid === botId || rt.selfOf?.(sid) === botId || rt.chatOf?.(botId) === sid) {
+        sessionCwdBySession.delete(sid)
+      }
+    }
     if (!existsSync(dbPath) || rt.readOnly?.() !== undefined) return
     try {
       const conn = ensureDb({ write: true })
@@ -2172,6 +2259,64 @@ export function install(rt) {
     }
   })
 
+  // Keep active autonomy turn & L3 firewall armed across automatic `turns.js` retries
+  // (written tool call / promised work): called synchronously by `turns.js:retryTurn`
+  // BEFORE `autonomy.js`'s `turn/end` listener runs for Turn 1.
+  function noteAutonomyTurnRetry(sessionId, { oldExchangeId, newExchangeId } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof newExchangeId !== 'string' || newExchangeId === '') {
+      return false
+    }
+    const botId = rt.selfOf?.(sessionId)
+    if (!botId) return false
+    const q = queueOfBot(botId)
+    if (q.length === 0) return false
+    const entry = (typeof oldExchangeId === 'string' && oldExchangeId !== ''
+      ? q.find(item => item.exchangeId === oldExchangeId)
+      : null) ?? activeStartedTurnForSession(botId, sessionId)
+    if (!entry) return false
+    const currentTurnNo = activeTurnBySession.get(sessionId) ?? entry.turnId ?? null
+    entry.exchangeId = newExchangeId
+    entry.started = false
+    entry.dispatching = true
+    entry.turnId = null
+    entry.retriedFromTurnId = currentTurnNo
+    entry.startedAt = now()
+    if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
+      try {
+        const conn = ensureDb({ write: true })
+        conn.prepare('UPDATE opportunities SET exchange_id = ?, updated_at = ? WHERE id = ?')
+          .run(newExchangeId, now(), entry.oppId)
+      } catch {}
+    }
+    return true
+  }
+
+  function settleAutonomyRetryDispatch(sessionId, retryExchangeId, { ok = false, deliveredId = null, enqueued = false, error = null } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof retryExchangeId !== 'string' || retryExchangeId === '') {
+      return false
+    }
+    const botId = rt.selfOf?.(sessionId)
+    if (!botId) return false
+    const q = queueOfBot(botId)
+    const entry = q.find(item => item.exchangeId === retryExchangeId)
+    if (!entry) return false
+    entry.dispatching = false
+    entry.startedAt = now()
+    if (ok) {
+      if (typeof deliveredId === 'string' && deliveredId !== '' && deliveredId !== entry.exchangeId) {
+        entry.exchangeId = deliveredId
+      }
+      return true
+    }
+    if (!enqueued) {
+      finalizeActiveTurn(botId, entry, {
+        status: 'failed',
+        error: error?.message ?? String(error ?? 'retry_dispatch_failed'),
+      })
+    }
+    return false
+  }
+
   rt.autonomyView = autonomyView
   rt.autonomyScan = autonomyScan
   rt.autonomyAnswer = autonomyAnswer
@@ -2180,6 +2325,8 @@ export function install(rt) {
   rt.autonomyVerifyReceipt = verifyReceipt
   rt.purgeBotAutonomy = purgeBotAutonomy
   rt.reconcileAutonomyStartup = reconcileRunningOpportunitiesOnStartup
+  rt.noteAutonomyTurnRetry = noteAutonomyTurnRetry
+  rt.settleAutonomyRetryDispatch = settleAutonomyRetryDispatch
   rt.autonomyNoteUserActivity = (botId) => {
     if (typeof botId === 'string' && botId !== '') lastUserActivityByBot.set(botId, now())
   }
@@ -2220,8 +2367,23 @@ export function install(rt) {
         parentSid = ctx.get?.('agents')?.get?.(parentSid)?.session?.header?.parentSession
       }
     }
-    if (!botId || !active) return decision
-    const reqs = extractToolActionRequests(exec.name, exec.arguments)
+    if (!botId || !active) {
+      // Track allowed `working_directory` changes even during non-autonomy turns so a
+      // subsequent autonomy turn on the same persistent session resolves relative paths accurately.
+      const nonAutoName = String(exec.name ?? '').trim().toLowerCase()
+      if (botId && WORKING_DIR_TOOL_NAMES.has(nonAutoName)) {
+        const rawDir = exec.arguments?.path ?? exec.arguments?.directory ?? exec.arguments?.cwd ?? exec.arguments?.dir ?? exec.arguments?.working_directory ?? null
+        if (typeof rawDir === 'string' && rawDir.trim() !== '' && !rawDir.trim().startsWith('~')) {
+          const base = resolveLiveSessionCwd(exec, rt.botOf(botId))
+          const resolvedDir = resolveAgainstCwd(rawDir.trim(), base)
+          if (resolvedDir) sessionCwdBySession.set(callerSessionId, resolvedDir)
+        }
+      }
+      return decision
+    }
+    const bot = rt.botOf(botId)
+    const sessionCwd = resolveLiveSessionCwd(exec, bot)
+    const reqs = extractToolActionRequests(exec.name, exec.arguments, { sessionCwd })
     if (reqs.length === 0) return decision
     for (const req of reqs) {
       // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
@@ -2239,6 +2401,11 @@ export function install(rt) {
         } catch {}
         return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
       }
+    }
+    // Update tracked session cwd when an allowed `working_directory` tool runs inside workspace roots.
+    const toolNameLower = String(exec.name ?? '').trim().toLowerCase()
+    if (WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== '') {
+      sessionCwdBySession.set(callerSessionId, reqs[0].targetPath)
     }
     return decision
   })
@@ -2280,9 +2447,15 @@ export function install(rt) {
           : null
       if (match) {
         match.started = true
+        match.dispatching = false
         match.sessionId = sid
         const liveTurn = activeTurnBySession.get(sid)
-        if (liveTurn !== undefined && liveTurn !== null) match.turnId = liveTurn
+        if (liveTurn !== undefined && liveTurn !== null) {
+          match.turnId = liveTurn
+          if (match.retriedFromTurnId !== null && liveTurn !== match.retriedFromTurnId) {
+            match.retriedFromTurnId = null
+          }
+        }
       }
       return
     }
@@ -2291,6 +2464,7 @@ export function install(rt) {
       const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : (activeTurnBySession.get(sid) ?? null)
       activeTurnBySession.delete(sid)
       const ending = activeStartedTurnsForSession(botId, sid, turnNo)
+        .filter(item => !(item.retriedFromTurnId !== null && turnNo !== null && item.retriedFromTurnId === turnNo))
       if (ending.length === 0) return
       const nested = event.data?.reason
       const reasonKind = nested?.kind ?? event.reason
@@ -2364,6 +2538,16 @@ export function install(rt) {
     const unhookLoad = typeof rt.onLoad === 'function'
       ? rt.onLoad(() => reconcileRunningOpportunitiesOnStartup())
       : null
+    const unhookAdopted = typeof rt.onAdopted === 'function'
+      ? rt.onAdopted(() => {
+          if (disposed || rt.readOnly?.() !== undefined) return
+          if (dbReadOnly) closeDb()
+          reconciledStartup = false
+          heartbeatStepIndex = 0
+          void reconcileRunningOpportunitiesOnStartup().catch(() => {})
+          scheduleHeartbeat()
+        })
+      : null
     if (typeof rt.onLoad !== 'function') {
       void reconcileRunningOpportunitiesOnStartup().catch(() => {})
     }
@@ -2371,8 +2555,10 @@ export function install(rt) {
     return () => {
       disposed = true
       unhookLoad?.()
+      unhookAdopted?.()
       activeTurnsByBot.clear()
       activeTurnBySession.clear()
+      sessionCwdBySession.clear()
       if (heartbeatTimer !== null) {
         clearTimeout(heartbeatTimer)
         heartbeatTimer = null

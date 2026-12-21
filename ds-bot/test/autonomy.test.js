@@ -1646,3 +1646,193 @@ test('round-7 dual-review hardening: subshell/grouping/control-flow/wrapper/git-
   assert.deepEqual(safeView.pending, [])
   assert.ok(Array.isArray(corruptHost.rt.inboxView?.()?.items))
 })
+
+test('round-8 dual-review hardening: strict fail-closed shell executable & env allowlist, in-flight deliver() orphan protection, turns.js automatic retry L3 continuity, live session cwd symlink enforcement, rt.onAdopted multi-window takeover, indeterminate git status fail-safe, and maxUnpromptedPerDay=0 zero-write backoff', async (t) => {
+  const officeCli = officeCliPath()
+
+  // 1. P0 strict executable allowlist + P1-1 safe env-var allowlist + git subcommand allowlist + redirection stripping
+  assert.ok(inspectShellRedlinesAll('mkdir -p .empty && rsync -a --delete .empty/ ~/Documents/').some(r => r.reason === 'unverified_shell_executable'))
+  assert.ok(inspectShellRedlines('tar -xf archive.tar -C /outside'))
+  assert.ok(inspectShellRedlines('unzip payload.zip -d /outside'))
+  assert.ok(inspectShellRedlines('chmod 777 /etc/hosts'))
+  assert.ok(inspectShellRedlines('ln -s /etc/passwd ./link'))
+  assert.ok(inspectShellRedlines('dd if=/dev/zero of=/outside/disk'))
+  assert.ok(inspectShellRedlines("sed '1e rm -rf /outside' file.txt"))
+  assert.ok(inspectShellRedlines("sed 's/a/b/w /outside/pwn' file.txt"))
+  assert.ok(inspectShellRedlines('rg --pre /tmp/pwn foo'))
+  assert.ok(inspectShellRedlines('fd -x rm {}'))
+  assert.ok(inspectShellRedlines('find . -fprint /outside/leak'))
+  assert.ok(inspectShellRedlines('curl -K /tmp/curl.cfg https://example.com'))
+  // Env-var bypasses MUST fail closed (only display/locale env vars allowed)
+  assert.equal(inspectShellRedlines("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!rm -rf /outside' git x")?.reason, 'unsafe_env_override')
+  assert.equal(inspectShellRedlines("GIT_SSH_COMMAND='sh -c pwn' git fetch")?.reason, 'unsafe_env_override')
+  assert.equal(inspectShellRedlines('GIT_DIR=/outside/.git git status')?.reason, 'unsafe_env_override')
+  assert.equal(inspectShellRedlines(`NODE_OPTIONS='--require=/tmp/pwn.js' node "${officeCli}" inspect doc.docx`, { allowedNodeScripts: [officeCli] })?.reason, 'unsafe_env_override')
+  assert.equal(inspectShellRedlines('env GIT_PAGER=pwn git log')?.reason, 'unsafe_env_override')
+  // Unknown git subcommands/aliases and `git config` MUST fail closed
+  assert.equal(inspectShellRedlines('git config core.fsmonitor /tmp/pwn')?.reason, 'git_unverified_subcommand')
+  assert.equal(inspectShellRedlines('git my-custom-alias')?.reason, 'git_unverified_subcommand')
+  // Trailing redirection MUST NOT mask earlier cp write target
+  const cpMasked = inspectShellRedlinesAll('cp a.txt /outside/pwn.txt > ./inside.txt')
+  assert.ok(cpMasked.some(r => r.targetPath === '/outside/pwn.txt'), 'cp destination must not be masked by trailing > redirection')
+  // Safe commands & benign env vars & `2>&1` remain allowed
+  assert.deepEqual(inspectShellRedlinesAll('NO_COLOR=1 git status 2>&1'), [])
+  assert.deepEqual(inspectShellRedlinesAll('CI=1 ls -la 2>&1'), [])
+  assert.deepEqual(inspectShellRedlinesAll('git diff --stat'), [])
+  assert.deepEqual(inspectShellRedlinesAll(`NO_COLOR=1 node "${officeCli}" inspect report.docx`, { allowedNodeScripts: [officeCli] }), [])
+
+  // 2. Live session cwd symlink enforcement (working_directory + relative write/bash) & in-flight rt.deliver() 30s orphan protection & turns.js automatic retry L3 continuity
+  const nowRef = { value: Date.UTC(2026, 11, 21, 14, 0, 0) }
+  const { ctx, home, teamPath, rt } = startHost(t, {
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+        b2: { id: 'b2', sessionId: 'b2', name: 'Ops', role: 'Ops', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 2 },
+      },
+    }),
+  })
+  await rt.load()
+  delete rt.config.autonomyDispatcher
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r8-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 }))
+  const outsideTarget = join(outsideDir, 'secret.txt')
+  writeFileSync(outsideTarget, 'sensitive', 'utf8')
+  const subDir = join(teamPath, 'sub')
+  mkdirSync(subDir, { recursive: true })
+  symlinkSync(outsideTarget, join(subDir, 'out.txt'))
+
+  const emitSession = (session, event) => {
+    for (const fn of ctx.listeners.get('session/event') ?? []) fn(session, event)
+  }
+  const runPreExecute = async (exec) => {
+    const hooks = ctx.listeners.get('tools/pre-execute') ?? []
+    let idx = 0
+    const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
+    return next()
+  }
+
+  // Simulate a slow cold `rt.deliver()` (>45s) while a heartbeat scan fires mid-deliver!
+  let releaseSlowDeliver
+  const slowDeliverPayloads = []
+  rt.deliver = (opts) => new Promise((resolveDeliver) => {
+    slowDeliverPayloads.push(opts)
+    releaseSlowDeliver = () => {
+      emitSession({ id: opts.toId }, { type: 'turn/start', data: { turn: 31 } })
+      emitSession({ id: opts.toId }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: opts.exchangeId, role: opts.role } } })
+      resolveDeliver(opts.exchangeId)
+    }
+  })
+
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Update project brief [id: r8_slow; added: 2026-12-20]\n')
+  const scSlow = await rt.autonomyScan('b1')
+  const propSlow = scSlow.proposals[0]
+  assert.ok(propSlow)
+
+  const approvePromise = rt.autonomyAnswer({ id: propSlow.id, approve: true })
+  // Wait for rt.deliver to be entered
+  await new Promise(r => setImmediate(r))
+  assert.equal(slowDeliverPayloads.length, 1)
+  // Advance clock by 45s while rt.deliver() is STILL in flight (cold activation / MCP ensureCapabilities)
+  nowRef.value += 45_000
+  const midScan = await rt.autonomyScan('b1')
+  assert.equal(midScan.pausedReason, 'human_active', 'in-flight rt.deliver() must NOT be evicted as orphaned after 30s')
+
+  // Now complete cold deliver() -> Turn 31 starts -> L3 firewall MUST still be armed!
+  releaseSlowDeliver()
+  const ansSlow = await approvePromise
+  assert.equal(ansSlow.status, 'running')
+
+  // P1-4: working_directory into `sub` (allowed), then relative write/bash into symlink `out.txt` -> MUST BE DENIED!
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'working_directory', arguments: { path: subDir } })).kind, 'allow')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: 'out.txt', content: 'pwn' } })).kind, 'deny', 'relative write in subdir must follow live session cwd and block symlink escape')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'echo payload > out.txt' } })).kind, 'deny', 'relative bash redirect in subdir must follow live session cwd and block symlink escape')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'echo ok > safe.txt' } })).kind, 'allow')
+
+  // P1-3: Simulate turns.js automatic retry on Turn 31 (`<tool_call>` written as text)!
+  // Replace rt.deliver to capture the automatic retry dispatch from turns.js!
+  const retryDeliveries = []
+  rt.deliver = async (opts) => {
+    retryDeliveries.push(opts)
+    return opts.exchangeId
+  }
+  // Emit written tool-call text on Turn 31 then end Turn 31 -> real turns.js listener runs BEFORE autonomy.js!
+  emitSession({ id: 'b1' }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '<tool_call><function=bash><parameter=command>ls</parameter></function></tool_call>' }] } } })
+  emitSession({ id: 'b1' }, { type: 'turn/end', data: { turn: 31, reason: { kind: 'completed' } } })
+
+  assert.equal(retryDeliveries.length, 1, 'turns.js must dispatch automatic retry')
+  assert.equal(retryDeliveries[0].role, 'autonomy-approved', 'retry MUST preserve autonomy-approved role')
+  assert.ok(retryDeliveries[0].exchangeId.startsWith('auto_retry_'), 'retry MUST rotate to fresh auto_retry_ exchangeId')
+  assert.equal(rt.autonomyView('b1').recent.some(r => r.id === propSlow.id), false, 'Turn 1 retry MUST NOT prematurely finalize opportunity as delivered')
+
+  // Now Turn 32 (the retry turn) starts and attempts L3 violation -> MUST BE DENIED!
+  emitSession({ id: 'b1' }, { type: 'turn/start', data: { turn: 32 } })
+  emitSession({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: retryDeliveries[0].exchangeId, role: retryDeliveries[0].role, retried: true } } })
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git push origin main' } })).kind, 'deny', 'L3 firewall MUST remain armed during turns.js retry turn')
+  // Turn 32 finishes -> NOW opportunity settles as `delivered`!
+  emitSession({ id: 'b1' }, { type: 'turn/end', data: { turn: 32, reason: { kind: 'completed' } } })
+  const deliveredAfterRetry = rt.autonomyView('b1').recent.find(r => r.id === propSlow.id)
+  assert.equal(deliveredAfterRetry?.status, 'delivered')
+  assert.equal(rt.autonomyVerifyReceipt(deliveredAfterRetry.receiptId).valid, true)
+
+  // 3. P2-3: maxUnpromptedPerDay === 0 cleanly skips L1 unprompted work with 0 deferred SQLite writes!
+  await rt.autonomyUpdatePolicy({ maxUnpromptedPerDay: 0 })
+  writeBotMemory(home, 'b2', '# Memory\n- TODO: Zero-limit quiet check [id: r8_zero; added: 2026-12-20]\n')
+  const zeroScan1 = await rt.autonomyScan('b2')
+  assert.equal(zeroScan1.actions.length, 0)
+  assert.equal(zeroScan1.deferred.length, 0, 'maxUnpromptedPerDay=0 must not create deferred rows')
+  assert.equal(zeroScan1.skipped.some(s => s.reason === 'unprompted_disabled_by_limit'), true)
+  assert.equal(rt.autonomyView('b2').deferred.length, 0, 'maxUnpromptedPerDay=0 must write 0 deferred rows to SQLite')
+  assert.equal(rt.autonomyView('b2').recent.length, 0)
+
+  // 4. P2-2: Indeterminate `git status` (broken `.git` dir) yields conservatively for proactive Bot!
+  await rt.autonomyUpdatePolicy({ maxUnpromptedPerDay: 3 })
+  const brokenGitDir = join(teamPath, '.git')
+  writeFileSync(brokenGitDir, 'gitdir: /nonexistent/ds-bot-broken-git-dir\n', 'utf8')
+  const brokenScan = await rt.autonomyScan('b2')
+  assert.equal(brokenScan.yieldedToHuman, true, 'indeterminate git status must yield conservatively for mutating tier')
+  assert.equal(brokenScan.deferred.some(d => d.reason === 'git_status_indeterminate'), true)
+  rmSync(brokenGitDir, { force: true })
+
+  // 5. P2-1: Secondary read-only window reconciles running rows after write-lock takeover (`rt.onAdopted`)!
+  const adoptHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r8-adopt-'))
+  t.after(() => rmSync(adoptHome, { recursive: true, force: true, maxRetries: 5 }))
+  // Window A creates a running human-approved row then exits
+  const winA = startHost(t, {
+    home: adoptHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await winA.rt.load()
+  delete winA.rt.config.autonomyDispatcher
+  winA.rt.deliver = async (opts) => opts.exchangeId
+  writeBotMemory(adoptHome, 'b1', '# Memory\n- TODO: Survive multi-window takeover [id: r8_adopt; added: 2026-12-20]\n')
+  const adoptScanA = await winA.rt.autonomyScan('b1')
+  const adoptProp = adoptScanA.proposals[0]
+  await winA.rt.autonomyAnswer({ id: adoptProp.id, approve: true })
+  await winA.ctx.dispose()
+
+  // Simulate another live window holding `state.lock` while Window B boots read-only!
+  const lockFile = join(adoptHome, 'state.lock')
+  writeFileSync(lockFile, JSON.stringify({ pid: 424242, host: 'other-window-host', token: 'win-a-tok', since: Date.now() }), 'utf8')
+  const winB = startHost(t, { home: adoptHome, nowRef })
+  winB.rt.queryDeliveryStatus = async () => ({ status: 'not_found' })
+  await winB.rt.load()
+  assert.notEqual(winB.rt.readOnly(), undefined, 'Window B must start read-only while another window holds state.lock')
+  assert.equal(winB.rt.autonomyView('b1').pending.some(p => p.id === adoptProp.id), false, 'read-only Window B must not mutate running row before takeover')
+
+  // Other window closes (releases lock) -> Window B refreshes & adopts write lock (`rt.onAdopted` fires!)
+  rmSync(lockFile, { force: true })
+  await winB.rt.refresh()
+  assert.equal(winB.rt.readOnly(), undefined, 'Window B must become writable after refresh takeover')
+  for (let i = 0; i < 30; i += 1) {
+    if (winB.rt.autonomyView('b1').pending.some(p => p.id === adoptProp.id)) break
+    await new Promise(r => setTimeout(r, 15))
+  }
+  assert.equal(winB.rt.autonomyView('b1').pending.some(p => p.id === adoptProp.id), true, 'rt.onAdopted must reconcile stranded running approval into pending Inbox')
+})

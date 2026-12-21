@@ -111,16 +111,22 @@ function resolvePathThroughSymlinks(targetPath, maxHops = 40) {
 
 // Verifies that `targetPath` stays strictly inside at least one allowed workspace root,
 // resolving symlinks (including dangling symlinks for not-yet-created target files) so
-// symlink escapes are blocked at L3.
-export function isPathInsideRoots(targetPath, roots = []) {
+// symlink escapes are blocked at L3. Relative paths resolve against `baseDir` (live session cwd)
+// when supplied, or `validRoots[0]` otherwise.
+export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
+  const trimmed = targetPath.trim()
+  if (trimmed.startsWith('~')) return false
   const validRoots = roots
     .filter(r => typeof r === 'string' && r.trim() !== '')
     .map(r => resolvePathThroughSymlinks(r) ?? safeRealpath(r))
     .filter(Boolean)
   if (validRoots.length === 0) return false
-  const primaryRoot = validRoots[0]
-  const absTarget = resolve(primaryRoot, targetPath)
+  const base = (typeof baseDir === 'string' && baseDir.trim() !== '')
+    ? (resolvePathThroughSymlinks(baseDir.trim()) ?? safeRealpath(baseDir.trim()))
+    : validRoots[0]
+  if (!base) return false
+  const absTarget = resolve(base, trimmed)
   const realTarget = resolvePathThroughSymlinks(absTarget)
   if (realTarget === null) return false
   return validRoots.some(root => realTarget === root || realTarget.startsWith(root + sep))
@@ -144,6 +150,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
       isGitRepo: false,
       headSha: null,
       dirtyFiles: [],
+      gitStatusIndeterminate: false,
       recentFiles: [],
       digest: 'no-workspace',
     }
@@ -152,6 +159,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
   let isGitRepo = false
   let headSha = null
   let dirtyFiles = []
+  let gitStatusIndeterminate = false
 
   if (existsSync(join(root, '.git'))) {
     isGitRepo = true
@@ -183,6 +191,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
         .slice(0, 64)
     } catch {
       dirtyFiles = []
+      gitStatusIndeterminate = true
     }
   }
 
@@ -245,6 +254,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     isGitRepo,
     headSha,
     dirtyFiles,
+    gitStatusIndeterminate,
     statTokens,
   })
 
@@ -254,6 +264,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     isGitRepo,
     headSha,
     dirtyFiles,
+    gitStatusIndeterminate,
     recentFiles,
     scanTruncated,
     digest,

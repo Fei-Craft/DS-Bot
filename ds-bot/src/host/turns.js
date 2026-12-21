@@ -285,22 +285,36 @@ export function install(rt) {
   }
 
   // The retry goes where the turn's trigger came from: a group round's waiter or a
-  // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
+  // Bot's request keeps its exchange; autonomy turns rotate their exchangeId while
+  // keeping their autonomy role & runtime L3 firewall armed until the retry finishes;
+  // anything else is a nudge in the Bot's own chat.
   const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
     const keeps = info !== undefined && (info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
+    const isAutonomy = info !== undefined && (info.role === 'autonomy' || info.role === 'autonomy-approved')
+    const autonomyRetryExchangeId = isAutonomy ? `auto_retry_${randomUUID()}` : undefined
+    if (isAutonomy) {
+      rt.noteAutonomyTurnRetry?.(id, {
+        oldExchangeId: info.exchangeId,
+        newExchangeId: autonomyRetryExchangeId,
+      })
+    }
     const hasCoordWork = typeof info?.coordWorkId === 'string' && info.coordWorkId !== ''
     const hasCoordClaim = hasCoordClaimOnInfo(info)
     const nextCoordKey = hasCoordClaim && typeof retryDeliveryKey === 'string' && retryDeliveryKey !== ''
       ? retryDeliveryKey
       : undefined
-    return rt.deliver({
+    const deliveryPromise = rt.deliver({
       ...(keeps && info.senderSessionId ? { fromId: info.senderSessionId } : {}),
       toId: rt.selfOf(id),
       sessionId: id,
-      role: keeps ? info.role : 'retry',
+      role: keeps || isAutonomy ? info.role : 'retry',
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
-      ...(keeps && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
-      ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' ? { idempotencyKey: randomUUID() } : {})),
+      ...(isAutonomy
+        ? { exchangeId: autonomyRetryExchangeId }
+        : (keeps && info.exchangeId ? { exchangeId: info.exchangeId } : {})),
+      ...(isAutonomy
+        ? { idempotencyKey: autonomyRetryExchangeId }
+        : (nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' ? { idempotencyKey: randomUUID() } : {}))),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -337,6 +351,21 @@ export function install(rt) {
       retried: true,
       text,
     })
+    if (!isAutonomy) return deliveryPromise
+    return deliveryPromise.then(
+      (deliveredId) => {
+        rt.settleAutonomyRetryDispatch?.(id, autonomyRetryExchangeId, { ok: true, deliveredId })
+        return deliveredId
+      },
+      (error) => {
+        rt.settleAutonomyRetryDispatch?.(id, autonomyRetryExchangeId, {
+          ok: false,
+          enqueued: error?.delivered === true || error?.enqueued === true,
+          error,
+        })
+        throw error
+      },
+    )
   }
   const retryWrittenCall = (id, info, opts) => retryTurn(id, info, 'your tool call did not run', RETRY_TEXT, opts)
   const retryPromisedWork = (id, info, opts) => retryTurn(id, info, 'you stopped before calling any tool', RETRY_PROMISE_TEXT, opts)

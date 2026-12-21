@@ -1120,6 +1120,8 @@ export interface HostRuntime {
   needInputWorksFor: any
   /** @owner src/host/bot-tasks.js */
   noteAdmittedRpc: any
+  /** @owner src/host/autonomy.js */
+  noteAutonomyTurnRetry: any
   /** @owner src/host/session-recovery.js */
   noteCorruptSession: any
   /** @owner src/host/parts.js */
@@ -1734,6 +1736,8 @@ export interface HostRuntime {
   setRoomTodoDone: any
   /** @owner src/host/folders.js */
   setTeamWorkspace: any
+  /** @owner src/host/autonomy.js */
+  settleAutonomyRetryDispatch: any
   /** @owner src/host/turns.js */
   settleEffortReplay: any
   /** @owner src/host/issue-report.js */
