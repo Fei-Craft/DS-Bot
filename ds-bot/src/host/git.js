@@ -468,7 +468,9 @@ const resolveInAllowedRoots = async (rt, primary, roots, self, raw, platform = p
   const candidate = isUncLike(input, platform)
     ? win32Path.resolve(base, input)
     : resolvePathFor(base, input, platform)
-  if (!roots.some(root => withinRoot(candidate, root, platform))) throw refused(outside)
+  if ((platform === 'win32' || isUncLike(input, platform)) && !roots.some(root => withinRoot(candidate, root, platform))) {
+    throw refused(outside)
+  }
   const checked = await assertEntryReadable(rt, roots, self, candidate, outside, {
     requireInsideEvenIfMissing: true,
     platform,

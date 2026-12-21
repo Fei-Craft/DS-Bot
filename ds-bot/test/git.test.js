@@ -1768,6 +1768,21 @@ test('absolute multi-root lookup preserves a protected folder refusal', async (t
   assert.equal(outside?.message, 'That path is outside the allowed working folders')
 })
 
+test('absolute POSIX aliases can point to an allowed working folder', { skip: process.platform === 'win32' }, async (t) => {
+  const primary = tempRepo(t, 'alias-primary')
+  const extra = tempRepo(t, 'alias-extra')
+  const aliases = tempRepo(t, 'alias-container')
+  const alias = join(aliases, 'shortcut')
+  symlinkSync(extra, alias)
+  const routes = gitRoutes(rtFor(primary, {
+    resolveWorkspaceRoots: async () => [
+      { path: primary, primary: true },
+      { path: extra, primary: false },
+    ],
+  }))
+  assert.equal((await call(routes, 'git-repo', { sessionId: 's1', path: alias })).root, extra)
+})
+
 test('git-log requires a full ref when a branch and tag have the same short name', async (t) => {
   const dir = tempRepo(t, 'ambiguous-ref')
   writeFileSync(join(dir, 'tracked.txt'), 'one\n')
