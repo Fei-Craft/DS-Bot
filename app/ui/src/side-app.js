@@ -62,7 +62,7 @@ function SideApp({ state }) {
         onCloseOtherTabs: actions.closeOtherWorkspaceTabs, onCloseTabsToRight: actions.closeWorkspaceTabsToRight,
         render: (_, visible) => h(Suspense, { fallback: null }, h(Workspace, {
           sessionId: state.sessionId, panel, team, visible, readOnly: Boolean(roster.readOnly),
-          hasSubjectDetails: Boolean(subject),
+          hasSubjectDetails: Boolean(subject), refreshNonce: state.refreshNonce,
         })),
       },
     })),

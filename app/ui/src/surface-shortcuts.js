@@ -2,6 +2,8 @@
 // dispatcher shared by window keydown listeners and Electron's macOS File/View menu IPC.
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 
+import { resolveActiveModal } from './shortcuts.js'
+
 const CLASSIC_BROWSER_OWNER = 'classic'
 
 function matchesLetter(event, letter, fallbackCode) {
@@ -55,6 +57,8 @@ function closeTopUiModal(uiSnap, actions) {
  * and `false` when nothing closable is open so macOS can close/hide the window as usual.
  */
 export function closeActiveSurface({
+  fromSideApp = false,
+  hasTeamLayer = false,
   uiSnap,
   rosterSnap,
   surfaceMode = 'bot',
@@ -64,9 +68,14 @@ export function closeActiveSurface({
   closeActiveTerminal,
   isRecording,
 } = {}) {
-  if (isRecording?.() === true) return true
-  if (closeTopOverlay?.() === true) return true
-  if (closeTopUiModal(uiSnap, actions)) return true
+  if (fromSideApp) {
+    // Decline to the originating window without invoking any team-window dismiss handler.
+    if (hasTeamLayer || resolveActiveModal(uiSnap) || isRecording?.()) return false
+  } else {
+    if (isRecording?.() === true) return true
+    if (closeTopOverlay?.() === true) return true
+    if (closeTopUiModal(uiSnap, actions)) return true
+  }
 
   if (uiSnap?.details) {
     if (uiSnap.view === 'workspace') {

@@ -12,7 +12,7 @@ import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
 import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
 import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
-import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { closeTopCloseLayer, hasCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { useTheme, useMentions } from './window-appearance.js'
@@ -646,12 +646,13 @@ export function App({ initialTeam } = {}) {
   const runShortcutRef = useRef(runShortcut)
   runShortcutRef.current = runShortcut
 
-  const closeActiveNow = useCallback(() => {
+  const closeActiveNow = useCallback(({ fromSideApp = false } = {}) => {
     const uiSnap = team.snapshots?.ui?.() ?? {}
     const rosterSnap = team.snapshots?.roster?.() ?? {}
     const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
     const browserTabsSnap = team.snapshots?.browserTabs?.() ?? {}
     return closeActiveSurface({
+      fromSideApp, hasTeamLayer: fromSideApp && hasCloseLayer(),
       uiSnap,
       rosterSnap,
       surfaceMode,
@@ -758,7 +759,7 @@ export function App({ initialTeam } = {}) {
       if (modal && !(def.allowInModal && def.allowInModal.includes(modal))) return
       runShortcutRef.current(id)
     })
-    const offCloseActive = bridge.onCloseActive?.(() => closeActiveRef.current())
+    const offCloseActive = bridge.onCloseActive?.(request => closeActiveRef.current(request))
     const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView } = {}) => reloadActiveRef.current({ fromBrowserView }))
     const offReloadTeam = bridge.onReloadTeam?.(({ go, cancel }) => requestWindowReload({ reload: go, onCancel: cancel }))
     return () => {
@@ -1069,6 +1070,6 @@ export function App({ initialTeam } = {}) {
     })) : null,
     h(ShellOverlayHost, { registry: slots, views })),
   h(ReloadConfirmHost),
-  h(Suspense, { fallback: null }, h(LazySideAppCoordinator, { team, actions })),
+  h(Suspense, { fallback: null }, h(LazySideAppCoordinator, { team, actions, refreshNonce: rightPanelRefreshNonce })),
   h(ErrorToast, views))
 }

@@ -57,6 +57,7 @@ export function sideAppSnapshot(now) {
       activity, work, computer, tabs, pages, holds,
     }),
     panel: serializable(ui.rightPanel ?? null),
+    refreshNonce: now.refreshNonce ?? 0,
     tab: ui.rightPanel?.tab ?? null,
     sessionId: shown ?? null,
     fileTabs: serializable(ui.fileTabs?.[subject?.id ?? pane.id] ?? []),
@@ -68,7 +69,7 @@ export function sideAppSnapshot(now) {
   }
 }
 
-export function SideAppCoordinator({ team, actions }) {
+export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
   const bridge = globalThis.dsBotApp?.sideApp
   const { hooks } = team
   const ui = hooks.useUi(value => value)
@@ -102,7 +103,7 @@ export function SideAppCoordinator({ team, actions }) {
   const latest = useRef({})
   latest.current = {
     pane, roster, sessions, status, activity, work, computer, tabs, pages, holds, ui, shown, surface,
-    registryVersion, actions, language: document.documentElement.lang || 'en',
+    registryVersion, actions, refreshNonce, language: document.documentElement.lang || 'en',
   }
   const generation = useRef(null)
   const epoch = useRef(0)
@@ -234,7 +235,7 @@ export function SideAppCoordinator({ team, actions }) {
     if (!bridge || !open || !pane || timer.current) return
     timer.current = setTimeout(() => { timer.current = 0; send() }, SEND_MS)
   })
-  useEffect(() => { if (bridge && open) send() }, [open])
+  useEffect(() => { if (bridge && open) send() }, [open, refreshNonce])
   useEffect(() => () => {
     clearTimeout(timer.current)
     timer.current = 0

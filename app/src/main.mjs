@@ -3118,7 +3118,7 @@ function dispatchMenuAction(channel, map, focusedWindow, fallback) {
   }, MENU_ACTION_TIMEOUT_MS)
   timer.unref?.()
   map.set(id, { timer, target, fallback })
-  if (!sendToMainFrame(contents, channel, { id, fromBrowserView })) settleMenuAction(map, { id })
+  if (!sendToMainFrame(contents, channel, { id, fromBrowserView, fromSideApp: side })) settleMenuAction(map, { id })
 }
 
 function handleMenuClose(focusedWindow) {
