@@ -15,28 +15,8 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { transformSync } from 'esbuild'
 
-import * as clientAgentLogos from '../src/client/agent-logos.js'
-import * as clientAgentRoutes from '../src/client/agent-routes.js'
-import * as clientCharacters from '../src/client/characters.js'
-import * as clientInboxText from '../src/client/inbox-text.js'
-import * as clientInks from '../src/client/inks.js'
-import * as clientLearningCardModel from '../src/client/learning-card-model.js'
-import * as clientLru from '../src/client/lru.js'
-import * as clientMarkStates from '../src/client/mark-states.js'
 import * as clientMotionRest from '../src/client/motion-rest.js'
-import * as clientProviderLogoData from '../src/client/provider-logo-data.js'
-import * as clientUsageData from '../src/client/usage-data.js'
-import * as sharedAgentLogos from '../src/shared/agent-logos.js'
-import * as sharedAgentRoutes from '../src/shared/agent-routes.js'
-import * as sharedCharacters from '../src/shared/characters.js'
-import * as sharedInboxText from '../src/shared/inbox-text.js'
-import * as sharedInks from '../src/shared/inks.js'
-import * as sharedLearningCardModel from '../src/shared/learning-card-model.js'
-import * as sharedLru from '../src/shared/lru.js'
-import * as sharedMarkStates from '../src/shared/mark-states.js'
 import * as sharedMotionRest from '../src/shared/motion-rest.js'
-import * as sharedProviderLogoData from '../src/shared/provider-logo-data.js'
-import * as sharedUsageData from '../src/shared/usage-data.js'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
@@ -44,14 +24,14 @@ const JS_EXTS = ['.js', '.mjs']
 const MOBILE_EXTS = ['.ts', '.tsx', '.js', '.mjs']
 
 // Remaining `ds-bot/src/client/` modules still imported by `mobile/src/` (deferred out of P1-3 slice 1:
-// avatar rendering closure, themes, and zh locale dictionary). This set may only shrink.
+// avatar rendering closure and zh locale dictionary; `themes.js` migrated to `src/shared/theme-palette.js`).
+// This set may only shrink.
 const ALLOWED_MOBILE_CLIENT_IMPORTS = new Set([
   'ds-bot/src/client/avatar/engine.js',
   'ds-bot/src/client/avatar/render.js',
   'ds-bot/src/client/avatar/rig.js',
   'ds-bot/src/client/avatar/stage.js',
   'ds-bot/src/client/locales/zh.js',
-  'ds-bot/src/client/themes.js',
 ])
 
 const FORBIDDEN_SHARED_PACKAGES = ['react', 'react-dom', 'electron']
@@ -347,25 +327,7 @@ test('boundary 3: mobile/src/ imports from ds-bot/src/client/ only shrink (locke
   )
 })
 
-test('client compatibility shims re-export the exact same bindings as src/shared/', () => {
-  const pairs = [
-    ['agent-logos.js', clientAgentLogos, sharedAgentLogos],
-    ['agent-routes.js', clientAgentRoutes, sharedAgentRoutes],
-    ['characters.js', clientCharacters, sharedCharacters],
-    ['inbox-text.js', clientInboxText, sharedInboxText],
-    ['inks.js', clientInks, sharedInks],
-    ['learning-card-model.js', clientLearningCardModel, sharedLearningCardModel],
-    ['lru.js', clientLru, sharedLru],
-    ['mark-states.js', clientMarkStates, sharedMarkStates],
-    ['provider-logo-data.js', clientProviderLogoData, sharedProviderLogoData],
-    ['usage-data.js', clientUsageData, sharedUsageData],
-  ]
-  for (const [name, clientMod, sharedMod] of pairs) {
-    assert.deepEqual(Object.keys(clientMod).sort(), Object.keys(sharedMod).sort(), `${name} export names match`)
-    for (const key of Object.keys(sharedMod)) {
-      assert.strictEqual(clientMod[key], sharedMod[key], `${name} re-exports exact ${key} binding`)
-    }
-  }
+test('client motion-rest.js re-exports REST_MS from src/shared/ and defines installMotionRest', () => {
   assert.strictEqual(clientMotionRest.REST_MS, sharedMotionRest.REST_MS)
   assert.equal(typeof clientMotionRest.installMotionRest, 'function')
   assert.equal('installMotionRest' in sharedMotionRest, false)

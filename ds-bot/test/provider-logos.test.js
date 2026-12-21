@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PROVIDER_LOGO_IDS, matchProviderId, providerLogoSpec, providerSvgXml } from '../src/client/provider-logo-data.js'
+import { PROVIDER_LOGO_IDS, matchProviderId, providerLogoSpec, providerSvgXml } from '../src/shared/provider-logo-data.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo } from '../src/client/provider-logos.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 
@@ -64,6 +64,8 @@ test('matchProviderId distinguishes provider-first (Providers page) vs model-fir
   assert.equal(matchProviderId({ provider: 'modelgo' }), 'modelgo')
   assert.equal(matchProviderId({ provider: 'openai-chatgpt', providerName: 'ChatGPT Plan' }), 'openai')
   assert.equal(matchProviderId({ provider: 'xai-plan', providerName: 'xAI Plan' }), 'xai')
+  assert.equal(matchProviderId({ provider: 'xai-plan', providerName: 'SpaceXSI Plan' }), 'xai')
+  assert.equal(matchProviderId({ provider: 'xai', providerName: 'SpaceXSI' }), 'xai')
   assert.equal(matchProviderId({ provider: 'stepfun' }), 'stepfun')
   assert.equal(matchProviderId({ provider: 'stepfun-cn' }), 'stepfun')
   assert.equal(matchProviderId({ provider: 'stepfun-plan' }), 'stepfun')

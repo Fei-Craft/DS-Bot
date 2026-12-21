@@ -10,7 +10,7 @@ const MODEL_MATCHERS = [
   ['anthropic', /(?<![a-z0-9])(?:anthropic|claude|(?:sonnet|opus|haiku)[-_.\s]?\d)/i],
   ['openai', /(?<![a-z0-9])(?:openai|chatgpt|codex)(?![a-z0-9])|(^|[/:\s_-])(gpt|o1|o3|o4)([-\d.\s/:]|$)/i],
   ['google', /(?<![a-z0-9])(?:google|gemini|vertex|gemma)/i],
-  ['xai', /(?<![a-z0-9])(?:xai|x[.-]ai|grok(?:\d|(?![a-z]))|spacexai)/i],
+  ['xai', /(?<![a-z0-9])(?:xai|x[.-]ai|grok(?:\d|(?![a-z]))|spacex[as]i)/i],
   ['qwen', /(^|[/:\s_-])(?:qwen|qwq|qvq)|(?<![a-z0-9])(?:dashscope|alibaba|aliyun|bailian|tongyi)(?![a-z0-9])|阿里云|百炼|通义/i],
   ['kimi', /(?<![a-z0-9])(?:moonshot(?:ai)?|kimi(?:\d|(?![a-z])))|月之暗面/i],
   ['zhipu', /(?<![a-z0-9])(?:zhipu|bigmodel|chatglm|z\.ai|zai(?![a-z0-9]))|(^|[/:\s_-])glm([-\d.\s/:]|$)|智谱/i],

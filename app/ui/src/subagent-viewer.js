@@ -32,7 +32,7 @@ export function SubagentLineageBar({ stack, rootLabel, running = false, onBack, 
       if (event.isComposing || event.keyCode === 229) return
       if (hasEscapeLayer()) return
       if (isEditableElement(event.target) || isEditableElement(typeof document !== 'undefined' ? document.activeElement : null)) return
-      if (typeof document !== 'undefined' && document.querySelector?.('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [data-approval-dock]')) return
+      if (typeof document !== 'undefined' && document.querySelector?.('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [data-approval-card]')) return
       event.preventDefault()
       onBack()
     }

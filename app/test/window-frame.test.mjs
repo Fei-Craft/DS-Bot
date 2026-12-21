@@ -65,8 +65,8 @@ test('a theme id does not reach the native theme', () => {
 
 test('the Settings scrim dims without backdrop blur over macOS window material (#2619)', () => {
   const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
-  const rule = /html\[data-windows-titlebar\] body\[data-bt-os=macos\]\[data-bt-material=on\] \.bt-settings-layer>\.bt-scrim\{([^}]*)\}/u.exec(css)
-  assert.ok(rule, 'the vibrancy override is scoped to the Settings scrim with window material on')
+  const rule = /html\[data-windows-titlebar\] body\[data-bt-os=macos\]\[data-bt-material=on\] \.bt-ui-dialog-mask\[data-variant="console"\]\{([^}]*)\}/u.exec(css)
+  assert.ok(rule, 'the vibrancy override is scoped to the Settings console dialog mask with window material on')
   assert.match(rule[1], /(?:^|;)\s*-webkit-backdrop-filter:\s*none;/u)
   assert.match(rule[1], /(?:^|;)\s*backdrop-filter:\s*none;/u)
   assert.doesNotMatch(rule[1], /\b(?:background|opacity|animation)\b/u)
@@ -102,14 +102,20 @@ test('modal cards, pickers and app-shell dialogs keep a top drag strip in framel
   assert.match(startJs, /root\.dataset\.frame = next\.frame === 'system' \? 'system' : 'band'/u)
 
   const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
-  const shellStrip = /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) :is\(([^)]+)\)::before,html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) \.dsb-preset-modal-layer>\.dsb-preset-modal-scrim::before\{([^}]*)\}/u.exec(appCss)
-  assert.ok(shellStrip, 'app.css defines a top drag strip for app-shell modal layers and preset scrim')
-  for (const cls of ['.dsb-lightbox', '.dsb-shortcuts-layer', '.dsb-risk-layer', '.dsb-fb-backdrop', '.dsb-drawer-scrim']) {
-    assert.ok(shellStrip[1].includes(cls), `app.css drag strip includes ${cls}`)
-  }
-  assert.match(shellStrip[2], /z-index:1/)
-  assert.match(shellStrip[2], /-webkit-app-region:drag/)
-  assert.match(shellStrip[2], /app-region:drag/)
+  const drawerStrip = /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) \.dsb-drawer-scrim::before\{([^}]*)\}/u.exec(appCss)
+  assert.ok(drawerStrip, 'app.css defines a top drag strip for the mobile drawer scrim')
+  assert.match(drawerStrip[1], /z-index:1/)
+  assert.match(drawerStrip[1], /-webkit-app-region:drag/)
+  assert.match(drawerStrip[1], /app-region:drag/)
+
+  // Unified Dialog masks (modals, shortcuts, presets, feedback, sign-in, lightbox) own the frameless drag strip centrally in ui/dialog.js.
+  const dialogJs = readFileSync(new URL('../../ds-bot/src/client/ui/dialog.js', import.meta.url), 'utf8')
+  const dialogStrip = /:where\(:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-ui-dialog-mask:not\(\[data-has-scrim\]\)\)::before,:where\(:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-ui-dialog-mask\[data-has-scrim\]>\[data-bt-dialog-scrim\]\)::before\{([^}]*)\}/u.exec(dialogJs)
+  assert.ok(dialogStrip, 'DIALOG_CSS defines a top drag strip for all masked dialogs including lightbox and modals')
+  assert.match(dialogStrip[1], /z-index:1/)
+  assert.match(dialogStrip[1], /-webkit-app-region:drag/)
+  assert.match(dialogStrip[1], /app-region:drag/)
+  assert.match(dialogJs, /:where\(\.bt-ui-dialog\)\{[^}]*z-index:2[^}]*-webkit-app-region:no-drag;app-region:no-drag/)
 
   assert.match(appCss, /\.dsb-lightbox>:is\(\.dsb-lightbox-close,\.dsb-lightbox-save\)\{[^}]*z-index:3[^}]*-webkit-app-region:no-drag/)
   assert.match(appCss, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) \.dsb-lightbox>:is\(\.dsb-lightbox-close,\.dsb-lightbox-save\)\{top:calc\(var\(--bt-titlebar-h,var\(--dsb-band\)\) \+ 12px\)\}/)
@@ -126,11 +132,11 @@ test('side panels and panes do not double-offset Windows caption buttons horizon
   assert.doesNotMatch(appCss, /\.bt-panel \.bt-ptabs\{[^}]*padding-right:/)
   assert.doesNotMatch(appCss, /\.bt-pane :is\(\.bt-to,\.bt-create-head\)\{[^}]*padding-right:/)
   // Strip-less drawer top rows breathe cleanly inside the unified 52px top band,
-  // Windows keeps a hairline separating the OS caption band from the panel toolbar below,
+  // Windows keeps a hairline below the OS caption band except in the strip-less details view,
   // and macOS panels reach the window's top edge with no dead caption band.
   assert.equal(CAPTION_HEIGHT, 52)
   assert.match(stylesJs, /:is\(\.bt-drawer-top,\.bt-subhead\)\[data-window-drag\]\{padding-top:11px\}/)
-  assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.bt-panel::before\{border-bottom:\.5px solid var\(--bt-line\);box-sizing:border-box\}/)
+  assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=windows\] \.bt-panel:is\(:not\(\[data-view=details\]\),:has\(>\.bt-ptabs\)\)::before\{border-bottom:\.5px solid var\(--bt-line\);box-sizing:border-box\}/)
   assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel\{--bt-caption-band:0px;padding-top:0\}/)
   assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel::before\{display:none\}/)
   assert.match(stylesJs, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel\[data-overlay\]>\.bt-ptabs,html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body\[data-bt-os=macos\] \.bt-panel\[data-overlay\]>\.bt-panel-view>:is\(\.bt-drawer-top,\.bt-subhead\)\{padding-left:calc\(var\(--bt-caption-start,76px\) \+ 12px\)\}/)
@@ -167,10 +173,11 @@ test('chat layout chain locks full viewport height and pins composer to the bott
     ruleBodies(css, selector).split(';').map(s => s.trim()).filter(Boolean),
   )
 
-  // Viewport roots use overflow:clip so focus/scrollIntoView can never scroll #root/body and lift .dsb-main off the bottom.
+  // Viewport roots use overflow:clip and overscroll-behavior:none so focus/scrollIntoView/rubber-banding can never shift .dsb-main or clip the floating header pill.
   const rootDecls = declsOf(appCss, 'html,body,#root')
   assert.ok(rootDecls.has('height:100%'))
   assert.ok(rootDecls.has('overflow:clip'))
+  assert.ok(rootDecls.has('overscroll-behavior:none'))
 
   // .dsb-frame locks row 1 unconditionally to 100% so implicit extra rows can never steal vertical height from .dsb-main.
   const frameDecls = declsOf(appCss, '.dsb-frame')
@@ -191,7 +198,7 @@ test('chat layout chain locks full viewport height and pins composer to the bott
   // .dsb-conversation-seat is a real flex column (not display:contents) so Bot-switch remounts cannot collapse flex height in Chromium.
   assert.doesNotMatch(sidebarSlotsCss, /\.dsb-conversation-seat[^{]*\{[^}]*display\s*:\s*contents/)
   const seatDecls = declsOf(sidebarSlotsCss, '.dsb-conversation-seat')
-  for (const decl of ['display:flex', 'flex-direction:column', 'flex:1 1 0%', 'min-width:0', 'min-height:0', 'height:100%']) {
+  for (const decl of ['display:flex', 'flex-direction:column', 'flex:1 1 0%', 'min-width:0', 'min-height:0', 'height:100%', 'overflow:clip']) {
     assert.ok(seatDecls.has(decl), `.dsb-conversation-seat missing ${decl}`)
   }
   assert.ok(declsOf(sidebarSlotsCss, '.dsb-conversation-seat[hidden]').has('display:none'))
@@ -205,11 +212,15 @@ test('chat layout chain locks full viewport height and pins composer to the bott
   const scrollDecls = declsOf(appCss, '.dsb-scroll')
   assert.ok(scrollDecls.has('flex:1 1 0%'))
   assert.ok(scrollDecls.has('min-height:0'))
+  assert.ok(scrollDecls.has('overscroll-behavior:contain'))
   assert.ok(declsOf(appCss, '.dsb-composer-root').has('flex:none'))
   assert.ok(declsOf(appCss, '.dsb-classic-panels').has('flex:1 1 0%'))
   assert.ok(declsOf(appCss, '.dsb-classic-conversation').has('height:100%'))
 
-  // Bot-switch focus paths avoid triggering ancestor scroll.
+  // Composer and clipboard focus paths avoid triggering ancestor scroll.
+  const primitivesJs = readFileSync(new URL('../ui/src/primitives.js', import.meta.url), 'utf8')
   assert.match(appJs, /querySelector\('\[data-bt-composer-input\]'\)\?\.focus\?\.\(\{\s*preventScroll:\s*true\s*\}\)/)
   assert.match(composerAreaJs, /field\.current\?\.focus\?\.\(\{\s*preventScroll:\s*true\s*\}\)/)
+  assert.doesNotMatch(composerAreaJs, /\.focus\?\.\(\s*\)/)
+  assert.doesNotMatch(primitivesJs, /\.focus\(\s*\)/)
 })

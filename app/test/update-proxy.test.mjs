@@ -209,7 +209,7 @@ test('a refused, stalled or missing proxy fails the check cleanly, leaks no cred
   })
   const bridgeSecret = new URL(bridge.proxyUrl).password
   const log = capture()
-  const watcher = watchReleases({ current: CURRENT, arch: 'x64', fetch: bridge.createFetch(), feed: `http://${RELEASE_HOST}${RELEASES_PATH}`, log, asset: DEB, autoUpdate: false, channel: 'stable', ask: () => Promise.resolve(false), open: () => {} })
+  const watcher = watchReleases({ current: CURRENT, arch: 'x64', fetch: bridge.createFetch({ headersTimeoutMs: 400 }), feed: `http://${RELEASE_HOST}${RELEASES_PATH}`, log, asset: DEB, autoUpdate: false, channel: 'stable', ask: () => Promise.resolve(false), open: () => {} })
   const failedCheck = async (what) => {
     const started = Date.now()
     assert.equal(await checkOnce(watcher), null, what)

@@ -33,6 +33,10 @@ const entryCode = `
     DefaultPermissionPresetItem,
   } from './ui/src/engine-settings.js'
   export {
+    createEngineSettingsHandlers,
+    engineCaches,
+  } from './ui/src/engine-settings/state.js'
+  export {
     publishDesktopAccountState,
     createDesktopAccountBridge,
   } from './ui/src/deepseek-account.js'
@@ -62,7 +66,7 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'engine-settings-stubs',
     setup(bundler) {
-      bundler.onResolve({ filter: /(src\/client\/(cells|api)|ui\/src\/primitives)\.js$|^\.\/primitives\.js$/ }, (args) => {
+      bundler.onResolve({ filter: /(src\/client\/(cells|api)|ui\/src\/primitives)\.js$|^\.\.?\/primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name, namespace: 'es-stub' }
       })
@@ -2065,7 +2069,11 @@ test('PluginsSettingsPage surfaces custom profile plugins, DSH Web UI-only label
   assert.match(textOf(uiRow), /Ocean Skin/)
   assert.match(textOf(uiRow), /Theme/)
   const openFolderBtn = findAll(tree, n => n.type === 'button' && /Open folder/.test(textOf(n)))[0]
+  const reloadBtn = findAll(tree, n => n.type === 'button' && /Reload/.test(textOf(n)))[0]
   assert.ok(openFolderBtn, 'Open folder button is rendered')
+  assert.ok(reloadBtn, 'Reload button is rendered')
+  assert.equal(reloadBtn.props.className, openFolderBtn.props.className, 'Open folder and Reload share the same section-action button carrier')
+  assert.equal(openFolderBtn.props.className, 'bt-soft bt-soft-sm bt-with-icon')
   openFolderBtn.props.onClick()
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.ok(calls.some(([ep]) => ep === 'engine-plugins-open-ui-dir'))
@@ -2841,4 +2849,319 @@ test('OpenDocumentAction, DefaultPermissionPresetItem, WebSearch empty schema fi
   webTree = webHarness.render({ readOnly: false })
   const credRowAfter = findAll(webTree, n => n.props?.['data-credential-ref'] === 'CUSTOM_WEB_KEY')[0]
   assert.equal(findAll(credRowAfter, n => n.type === 'input')[0].props.type, 'text', 'Show/Hide toggle reveals secret input')
+})
+
+test('PluginsSettingsPage onlyWindowPlugins mode skips RPCs, hides when empty, renders approval/killed states immediately, and EngineDiagnosticsSection expands items independently', async () => {
+  const calls = []
+  const { mod } = loadMod(async (endpoint, body) => {
+    calls.push([endpoint, body])
+    if (endpoint === 'engine-plugins-list') {
+      // Never resolves during the immediate-render check below.
+      return await new Promise(() => {})
+    }
+    if (endpoint === 'engine-settings-list') {
+      return {
+        writable: true,
+        namespaces: [
+          { ns: 'shell', value: { timeoutMs: 1000 }, schema: { type: 'object', dict: { timeoutMs: { type: 'number', value: 1000 } } } },
+          { ns: 'agent-loop', value: { maxSteps: 20 }, schema: { type: 'object', dict: { maxSteps: { type: 'number', value: 20 } } } },
+        ],
+      }
+    }
+    return {}
+  })
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+
+  // 1) onlyWindowPlugins returns null when runtime has no external/errored window plugins and makes zero RPC calls.
+  const emptyHarness = createHarness(mod.PluginsSettingsPage, { readOnly: false, runtime, onlyWindowPlugins: true })
+  const emptyTree = emptyHarness.render()
+  assert.equal(emptyTree, null, 'onlyWindowPlugins returns null when no window plugins exist')
+  assert.equal(calls.length, 0, 'onlyWindowPlugins must not call engine-plugins-list or engine-settings-list')
+
+  // 2) With consentRequired + killed drop-in plugins, onlyWindowPlugins renders Approve/Stopped/Reload immediately with zero RPC calls.
+  runtime.use({
+    id: 'local:demo-badge',
+    name: 'Demo Badge',
+    source: 'local',
+    kind: 'esm',
+    external: true,
+    gateStatus: 'consent-required',
+    consentRequired: true,
+    initialError: 'Approval required before this local UI plugin can run.',
+  })
+  runtime.use({
+    id: 'local:killed-badge',
+    name: 'Killed Badge',
+    source: 'local',
+    kind: 'esm',
+    external: true,
+    gateStatus: 'killed',
+    killed: true,
+    initialError: 'Blocked by plugin kill list: Revoked in 1.x',
+  })
+
+  const inlineHarness = createHarness(mod.PluginsSettingsPage, { readOnly: false, runtime, onlyWindowPlugins: true })
+  const inlineTree = inlineHarness.render()
+  assert.equal(calls.length, 0, 'onlyWindowPlugins renders populated Window plugins without calling engine RPCs')
+  const demoRow = findAll(inlineTree, n => n.props?.['data-ui-plugin'] === 'local:demo-badge')[0]
+  const killedRow = findAll(inlineTree, n => n.props?.['data-ui-plugin'] === 'local:killed-badge')[0]
+  assert.ok(demoRow, 'consentRequired plugin renders inline')
+  assert.match(textOf(demoRow), /Approval needed/)
+  assert.equal(findAll(demoRow, n => n.type === 'button' && textOf(n) === 'Approve').length, 1, 'Approve button shown for consentRequired plugin')
+  assert.ok(killedRow, 'killed plugin renders inline')
+  assert.match(textOf(killedRow), /Stopped/)
+  assert.equal(findAll(killedRow, n => n.type === 'button' && textOf(n) === 'Approve').length, 0, 'killed plugin must never show Approve button')
+  assert.equal(findAll(inlineTree, n => n.type === 'button' && /Reload/.test(textOf(n))).length, 1, 'Reload button shown inline')
+
+  // 3) Full PluginsSettingsPage renders Window plugins immediately even while engine-plugins-list is still pending.
+  const fullHarness = createHarness(mod.PluginsSettingsPage, { readOnly: false, runtime })
+  const fullTree = fullHarness.render()
+  assert.equal(findAll(fullTree, n => n.props?.['data-ui-plugin'] === 'local:demo-badge').length, 1, 'Window plugins render immediately before engine-plugins-list resolves')
+
+  // 4) EngineDiagnosticsSection keeps summary hint rendered across toggle and expands items independently.
+  const diagHarness = createHarness(mod.EngineDiagnosticsSection, { readOnly: false })
+  let diagTree = diagHarness.render({ readOnly: false })
+  const toggleBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-engine-diagnostics-toggle'] !== undefined)[0]
+  assert.equal(findAll(toggleBtn, n => n.props?.className === 'bt-set-hint').length, 1, 'collapsed toggle renders summary hint')
+  toggleBtn.props.onClick()
+  diagHarness.render({ readOnly: false })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  diagTree = diagHarness.render({ readOnly: false })
+  const openToggleBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-engine-diagnostics-toggle'] !== undefined)[0]
+  assert.equal(findAll(openToggleBtn, n => n.props?.className === 'bt-set-hint').length, 1, 'expanded toggle keeps summary hint for stable header height')
+
+  const shellBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0]
+  const loopBtn = findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0]
+  assert.ok(shellBtn && loopBtn)
+  shellBtn.props.onClick()
+  diagTree = diagHarness.render({ readOnly: false })
+  findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0].props.onClick()
+  diagTree = diagHarness.render({ readOnly: false })
+  assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0].props['aria-expanded'], true)
+  assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0].props['aria-expanded'], true)
+})
+
+test('Engine PluginsSettingsPage keeps switch enabled to turn off an already-enabled unsupported-platform bundle (e.g. synced CUA) while blocking enabling a disabled one', async () => {
+  const toggled = []
+  let cuaEnabled = true
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    if (endpoint === 'engine-plugins-toggle-bundle') {
+      toggled.push(payload)
+      if (payload.name === '@deepseek-ai/dsh-cua-bundle') cuaEnabled = payload.enabled
+      return { changed: true, application: 'applied' }
+    }
+    if (endpoint === 'engine-plugins-list') {
+      return {
+        available: true,
+        bundles: [
+          {
+            name: '@deepseek-ai/dsh-cua-bundle',
+            official: true,
+            availability: 'installation',
+            installed: false,
+            optional: true,
+            enabled: cuaEnabled,
+            removable: false,
+            error: { code: 'unsupported-platform' },
+            meta: { title: { en: 'Computer use' } },
+          },
+          {
+            name: '@vendor/darwin-off',
+            official: false,
+            availability: 'profile',
+            installed: true,
+            optional: false,
+            enabled: false,
+            removable: true,
+            error: { code: 'unsupported-platform' },
+            meta: { title: { en: 'Darwin Off' } },
+          },
+        ],
+        plugins: [],
+      }
+    }
+    return {}
+  })
+
+  const harness = createHarness(mod.PluginsSettingsPage, { readOnly: false })
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  let tree = harness.render()
+  const moreBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-plug-more-btn')[0]
+  if (moreBtn) {
+    moreBtn.props.onClick()
+    tree = harness.render()
+  }
+
+  const cuaRow = findAll(tree, n => n.props?.['data-plugin-bundle'] === '@deepseek-ai/dsh-cua-bundle')[0]
+  const offRow = findAll(tree, n => n.props?.['data-plugin-bundle'] === '@vendor/darwin-off')[0]
+  assert.ok(cuaRow, 'enabled unsupported CUA bundle renders in Engine plugins')
+  assert.ok(offRow, 'disabled unsupported third-party bundle renders in Engine plugins')
+  assert.match(textOf(cuaRow), /Not supported/)
+  assert.match(textOf(cuaRow), /Not supported on this platform\./)
+  assert.doesNotMatch(textOf(cuaRow), /Failed to load/)
+
+  const cuaSwitch = findAll(cuaRow, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  const offSwitch = findAll(offRow, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  assert.ok(cuaSwitch && offSwitch)
+  assert.equal(cuaSwitch.props.disabled, false, 'already-enabled unsupported bundle must remain switchable off')
+  assert.equal(offSwitch.props.disabled, true, 'disabled unsupported bundle stays non-enableable')
+
+  cuaSwitch.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.deepEqual(
+    toggled.map(item => ({ name: item.name, enabled: item.enabled })),
+    [{ name: '@deepseek-ai/dsh-cua-bundle', enabled: false }],
+  )
+})
+
+test('PluginsSettingsPage shares engine settings handlers with cache sync, combined bot/stale reload, and busyKey locking', async () => {
+  let rev = 1
+  let timeoutMs = 30000
+  let secretSet = false
+  let rejectStale = false
+  let holdMutate = null
+  const calls = []
+  const { mod } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [], plugins: [] }
+    if (endpoint === 'engine-settings-list') {
+      return {
+        available: true,
+        writable: true,
+        documentPath: '/tmp/profile/cordis.patch.yml',
+        namespaces: [{
+          ns: 'custom-plugin',
+          autoGenerate: true,
+          revision: rev,
+          value: { timeoutMs },
+          base: { timeoutMs: 30000 },
+          user: timeoutMs === 30000 ? {} : { timeoutMs },
+          secrets: [{ path: ['apiKey'], set: secretSet }],
+          schema: {
+            type: 'object',
+            dict: {
+              timeoutMs: { type: 'number', meta: { default: 30000 } },
+              apiKey: { type: 'string', meta: { role: 'secret' } },
+            },
+          },
+        }],
+      }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      if (holdMutate) {
+        await holdMutate
+      }
+      if (rejectStale) {
+        const err = new Error('stale revision')
+        err.code = 'bot/stale'
+        rev += 1
+        timeoutMs = 90000
+        throw err
+      }
+      rev += 1
+      for (const op of payload.ops) {
+        if (op.path[0] === 'timeoutMs' && op.op === 'set') timeoutMs = op.value
+        if (op.path[0] === 'apiKey' && op.op === 'set') secretSet = true
+      }
+      return {
+        ns: 'custom-plugin',
+        autoGenerate: true,
+        revision: rev,
+        value: { timeoutMs },
+        base: { timeoutMs: 30000 },
+        user: timeoutMs === 30000 ? {} : { timeoutMs },
+        secrets: [{ path: ['apiKey'], set: secretSet }],
+        schema: {
+          type: 'object',
+          dict: {
+            timeoutMs: { type: 'number', meta: { default: 30000 } },
+            apiKey: { type: 'string', meta: { role: 'secret' } },
+          },
+        },
+      }
+    }
+    return {}
+  })
+
+  const props = { readOnly: false, subTarget: 'custom-plugin' }
+  const harness = createHarness(mod.PluginsSettingsPage, props)
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  let tree = harness.render(props)
+
+  // 1. Staged settings save mutates namespace and synchronizes engineCaches.settings.
+  const numberInput = () => findAll(tree, n => n.type === 'input' && n.props?.type === 'number')[0]
+  numberInput().props.onChange({ target: { value: '45000' } })
+  tree = harness.render(props)
+  const formSaveBtn = () => findAll(tree, n => n.type === 'button' && textOf(n) === 'Save').at(-1)
+  assert.equal(formSaveBtn().props.disabled, false)
+  formSaveBtn().props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 2, 'saveNamespaces updates engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].value.timeoutMs, 45000, 'saveNamespaces updates engineCaches.settings value')
+
+  // 2. Secret field mutation (mutateField) synchronizes engineCaches.settings and sets shared busyKey while in-flight.
+  let releaseMutate
+  holdMutate = new Promise((resolve) => { releaseMutate = resolve })
+  const secretInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'password')[0]
+  secretInput.props.onChange({ target: { value: 'sk-plugin-key' } })
+  tree = harness.render(props)
+  const secretSaveBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Save')[0]
+  secretSaveBtn.props.onClick()
+  tree = harness.render(props)
+  assert.equal(numberInput().props.disabled, true, 'in-flight mutateField disables sibling controls via shared busyKey')
+  releaseMutate()
+  holdMutate = null
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 3, 'mutateField updates engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].secrets[0].set, true, 'mutateField updates engineCaches.settings secrets')
+  assert.equal(numberInput().props.disabled, false, 'controls re-enable after mutateField settles')
+
+  // 3. bot/stale error in PluginsSettingsPage triggers combined load (both engine-plugins-list and engine-settings-list).
+  const callsBeforeStale = calls.length
+  rejectStale = true
+  numberInput().props.onChange({ target: { value: '50000' } })
+  tree = harness.render(props)
+  formSaveBtn().props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  const staleCalls = calls.slice(callsBeforeStale).map(([ep]) => ep)
+  assert.ok(staleCalls.includes('engine-settings-mutate'), 'attempted settings mutation')
+  assert.ok(staleCalls.includes('engine-plugins-list'), 'bot/stale in PluginsSettingsPage reloads plugins list via combined load')
+  assert.ok(staleCalls.includes('engine-settings-list'), 'bot/stale in PluginsSettingsPage reloads settings list via combined load')
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 4, 'combined reload refreshes engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].value.timeoutMs, 90000, 'combined reload refreshes engineCaches.settings value')
+  assert.equal(numberInput().props.value, '50000', 'preserves unsaved draft across bot/stale reload')
+
+  // Retrying Save after bot/stale reload sends the refreshed revision (4) and succeeds.
+  rejectStale = false
+  formSaveBtn().props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  const lastMutate = calls.filter(([ep]) => ep === 'engine-settings-mutate').at(-1)
+  assert.equal(lastMutate[1].expectedRevision, 4, 'retry after bot/stale reload uses refreshed revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 5, 'retry updates engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].value.timeoutMs, 50000, 'retry updates engineCaches.settings value')
+
+  // 4. Shared busyKey lock blocks all handlers returned by createEngineSettingsHandlers.
+  const callsBeforeBusy = calls.length
+  const locked = mod.createEngineSettingsHandlers({
+    readOnly: false,
+    settingsData: mod.engineCaches.settings,
+    busyKey: 'bundle:demo',
+    setBusyKey: () => {},
+    setError: () => {},
+    setSettingsData: () => {},
+    mounted: { current: true },
+    load: async () => {},
+  })
+  await locked.mutateField(mod.engineCaches.settings.namespaces[0], { op: 'set', path: ['apiKey'], value: 'blocked' })
+  const batchRes = await locked.saveNamespaces([{ descriptor: mod.engineCaches.settings.namespaces[0], ops: [{ op: 'set', path: ['timeoutMs'], value: 1234 }] }])
+  await locked.openConfigFile()
+  assert.deepEqual(structuredClone(batchRes), { ok: false, saved: [] })
+  assert.equal(calls.length, callsBeforeBusy, 'non-empty busyKey blocks mutateField, saveNamespaces, and openConfigFile RPCs')
 })

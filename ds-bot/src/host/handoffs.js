@@ -6,11 +6,11 @@
 // and no hardcoded WORK_ASK_BACK_LIMIT or WORK_REWORK_CHECKPOINT counters.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { access, mkdir, readdir, rm, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
-import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
+import { replaceFile, replaceFileSync, syncDir, syncDirSync, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
@@ -244,9 +244,46 @@ export function install(rt) {
   const hasExistingCoordDb = () => existingCoordDb() !== null
   const writableCoordDb = () => hasCoordDb() && rt.coordDb.readonly !== true && writes()
 
-  // In-memory cache of full result bodies written during this process lifetime,
+  // Bounded LRU in-memory cache of full result bodies written during this process lifetime
+  // (resultText() transparently falls back to <home>/handoff-results/<id>.txt on eviction),
   // and bounded fallback map for non-work reply exchange IM origins (never written to state.json).
   const whole = new Map()
+  const unbackedWhole = new Map()
+  let wholeChars = 0
+  const WHOLE_CACHE_MAX = 32
+  const WHOLE_CACHE_MAX_CHARS = 4 * 1024 * 1024
+  const setWhole = (id, body) => {
+    unbackedWhole.delete(id)
+    if (whole.has(id)) {
+      wholeChars -= whole.get(id).length
+      whole.delete(id)
+    }
+    if (body.length > WHOLE_CACHE_MAX_CHARS) return
+    whole.set(id, body)
+    wholeChars += body.length
+    while (whole.size > WHOLE_CACHE_MAX || wholeChars > WHOLE_CACHE_MAX_CHARS) {
+      const oldest = whole.keys().next().value
+      if (oldest === undefined) break
+      wholeChars -= whole.get(oldest).length
+      whole.delete(oldest)
+    }
+  }
+  const setUnbackedWhole = (id, body) => {
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+    unbackedWhole.set(id, body)
+  }
+  const deleteWhole = (id) => {
+    unbackedWhole.delete(id)
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+  }
   const transientImOrigins = new Map()
   const TRANSIENT_IM_MAX = 200
   // Bounded process-local cache of abandoned work metadata so late subagent/reply checks stay O(1).
@@ -256,6 +293,7 @@ export function install(rt) {
   const heldAnswers = new Map()
   let disposed = false
   const activePrunes = new Set()
+  const activeResultWrites = new Set()
 
   let workRefSeq = null
   const resetWorkRefSeq = () => { workRefSeq = null }
@@ -316,15 +354,194 @@ export function install(rt) {
   let startupSweepDone = typeof ctx?.effect !== 'function'
   // A new file is not a crash orphan while its result is still being committed.
   const uncommittedStartupResults = new Set()
+  // Ref-counted filenames currently staged or being written asynchronously before SQLite commit.
+  const stagedResultFiles = new Map()
+  // Monotonic per-name generation counter and serialization chain so a losing async discard
+  // can never unlink a file republished or committed by a concurrent winner for the same name.
+  const resultFileGen = new Map()
+  const resultFileOps = new Map()
+  const retainStagedResult = (name) => {
+    stagedResultFiles.set(name, (stagedResultFiles.get(name) ?? 0) + 1)
+  }
+  const releaseStagedResult = (name) => {
+    const next = (stagedResultFiles.get(name) ?? 0) - 1
+    if (next <= 0) {
+      stagedResultFiles.delete(name)
+      return true
+    }
+    stagedResultFiles.set(name, next)
+    return false
+  }
+  const bumpResultFileGen = (name) => {
+    const next = (resultFileGen.get(name) ?? 0) + 1
+    resultFileGen.set(name, next)
+    return next
+  }
+  const enqueueResultFileOp = (name, fn) => {
+    const prev = resultFileOps.get(name)
+    const run = (prev ? prev.then(fn, fn) : Promise.resolve().then(fn))
+    resultFileOps.set(name, run)
+    run.then(
+      () => { if (resultFileOps.get(name) === run) resultFileOps.delete(name) },
+      () => { if (resultFileOps.get(name) === run) resultFileOps.delete(name) },
+    )
+    activeResultWrites.add(run)
+    run.then(
+      () => activeResultWrites.delete(run),
+      () => activeResultWrites.delete(run),
+    )
+    return run
+  }
   const finishStartupSweep = () => {
     startupSweepDone = true
     uncommittedStartupResults.clear()
   }
 
+  function commitStagedResultFile(id, refOrName, text) {
+    const name = keptName(refOrName)
+    if (name !== undefined) {
+      releaseStagedResult(name)
+      uncommittedStartupResults.delete(name)
+      if (id !== undefined && text !== undefined) setWhole(id, String(text))
+    } else if (id !== undefined && text !== undefined) {
+      setUnbackedWhole(id, String(text))
+    }
+  }
+
+  function discardStagedResultFile(id, refOrName) {
+    const name = keptName(refOrName)
+    if (name === undefined) return Promise.resolve(false)
+    const gen = resultFileGen.get(name) ?? 0
+    const unreferenced = releaseStagedResult(name)
+    uncommittedStartupResults.delete(name)
+    if (!unreferenced) return Promise.resolve(false)
+    return enqueueResultFileOp(name, async () => {
+      // Re-check refcount, generation, and committed SQLite state right before unlink.
+      if ((stagedResultFiles.get(name) ?? 0) > 0) return false
+      if ((resultFileGen.get(name) ?? 0) !== gen) return false
+      if (id !== undefined && hasCoordDb()) {
+        try {
+          const work = rt.coordDb.getWork(id)
+          if (keptName(work?.resultRef) === name) return false
+        } catch {}
+      }
+      return unlink(resultPath(name)).then(() => true, () => false)
+    })
+  }
+
+  function keepResultAsync(id, text, { stage = false } = {}) {
+    if (typeof rt.keepResultFile === 'function' && rt.keepResultFile !== keepResult) {
+      return Promise.resolve(rt.keepResultFile(id, text))
+    }
+    const body = String(text ?? '')
+    if (body.length <= TEXT_KEPT || disposed || !writes()) return Promise.resolve(undefined)
+    const name = resultName(id)
+    const myGen = bumpResultFileGen(name)
+    const run = enqueueResultFileOp(name, async () => {
+      const path = resultPath(name)
+      const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      let deepestExisting = resultsDir
+      while (true) {
+        try {
+          await access(deepestExisting)
+          break
+        } catch {
+          const parent = dirname(deepestExisting)
+          if (parent === deepestExisting) break
+          deepestExisting = parent
+        }
+      }
+      if (disposed || !writes()) return undefined
+      if (deepestExisting !== resultsDir) {
+        for (let dir = homeDir; ;) {
+          syncedDirs.delete(dir)
+          pendingSyncDirs.add(dir)
+          if (dir === deepestExisting) break
+          const parent = dirname(dir)
+          if (parent === dir) break
+          dir = parent
+        }
+      }
+      let createdDir
+      try {
+        createdDir = await mkdir(resultsDir, { recursive: true })
+      } catch (error) {
+        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+        if (!stage) setUnbackedWhole(id, body)
+        return undefined
+      }
+      if (createdDir !== undefined) {
+        const stop = dirname(resolve(createdDir))
+        for (let dir = homeDir; ;) {
+          syncedDirs.delete(dir)
+          pendingSyncDirs.add(dir)
+          if (dir === stop) break
+          const parent = dirname(dir)
+          if (parent === dir) break
+          dir = parent
+        }
+      }
+      if (!ancestorChainSeeded) {
+        ancestorChainSeeded = true
+        for (let dir = homeDir; ;) {
+          if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
+          const parent = dirname(dir)
+          if (parent === dir) break
+          dir = parent
+        }
+      } else if (!syncedDirs.has(homeDir)) {
+        pendingSyncDirs.add(homeDir)
+      }
+      for (const dir of [...pendingSyncDirs]) {
+        if (!pendingSyncDirs.has(dir)) continue
+        try {
+          const proven = await syncDir(dir)
+          if (proven === true || process.platform === 'win32') {
+            pendingSyncDirs.delete(dir)
+            syncedDirs.add(dir)
+          } else {
+            rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+        }
+      }
+      if (disposed || !writes()) return undefined
+      if ((resultFileGen.get(name) ?? 0) !== myGen && !stage) return undefined
+      // Protect the target filename before publishing so concurrent orphan pruning
+      // cannot delete it between replaceFile and the subsequent SQLite commit.
+      retainStagedResult(name)
+      try {
+        await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
+        await replaceFile(temp, path)
+      } catch (error) {
+        releaseStagedResult(name)
+        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+        try { await rm(temp, { force: true }) } catch {}
+        if (!stage) setUnbackedWhole(id, body)
+        return undefined
+      }
+      try {
+        const resultsProven = await syncDir(resultsDir)
+        if (resultsProven !== true && process.platform !== 'win32') {
+          rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
+      }
+      if (!startupSweepDone) uncommittedStartupResults.add(name)
+      if (!stage) {
+        setWhole(id, body)
+        releaseStagedResult(name)
+      }
+      return name
+    })
+    return run
+  }
+
   function keepResult(id, text) {
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || !writes()) return undefined
-    whole.set(id, body)
     const name = resultName(id)
     const path = resultPath(name)
     // Unique random suffix: a leftover temp from a dead process can never be
@@ -358,6 +575,8 @@ export function install(rt) {
       createdDir = mkdirSync(resultsDir, { recursive: true })
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
     // Every directory that gained an entry from this mkdir must be flushed
@@ -416,10 +635,13 @@ export function install(rt) {
       // result instead of the whole text (#2238). The temp file carries mode
       // 0o600 — result bodies are user content and never world-readable.
       writeFileFlushedSync(temp, body, { encoding: 'utf8', mode: 0o600 })
+      bumpResultFileGen(name)
       replaceFileSync(temp, path)
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
     // The rename is already published atomically, so a directory-fsync failure
@@ -434,6 +656,7 @@ export function install(rt) {
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
     }
+    setWhole(id, body)
     if (!startupSweepDone) uncommittedStartupResults.add(name)
     return name
   }
@@ -450,7 +673,15 @@ export function install(rt) {
 
   function resultText(result) {
     if (result == null) return { text: '', whole: true }
-    if (result.id !== undefined && whole.has(result.id)) return { text: whole.get(result.id), whole: true }
+    if (result.id !== undefined) {
+      if (unbackedWhole.has(result.id)) return { text: unbackedWhole.get(result.id), whole: true }
+      if (whole.has(result.id)) {
+        const hit = whole.get(result.id)
+        whole.delete(result.id)
+        whole.set(result.id, hit)
+        return { text: hit, whole: true }
+      }
+    }
     const ref = result.file ?? result.resultRef ?? result.bodyRef
     const fromDisk = readResultFile(ref)
     if (fromDisk !== undefined && (result.length === undefined || fromDisk.length === result.length)) {
@@ -505,7 +736,7 @@ export function install(rt) {
       for (const file of entries) {
         if (disposed || !writes()) return
         const name = keptName(file)
-        if (name === undefined || used.has(name) || uncommittedStartupResults.has(name)) continue
+        if (name === undefined || used.has(name) || uncommittedStartupResults.has(name) || stagedResultFiles.has(name)) continue
         try { unlinkSync(resultPath(name)) } catch {}
       }
     })()
@@ -518,7 +749,10 @@ export function install(rt) {
   }
 
   async function waitForResultPrunes() {
-    if (activePrunes.size > 0) await Promise.allSettled(activePrunes)
+    while (activeResultWrites.size > 0 || activePrunes.size > 0) {
+      if (activeResultWrites.size > 0) await Promise.allSettled([...activeResultWrites])
+      if (activePrunes.size > 0) await Promise.allSettled([...activePrunes])
+    }
   }
 
   // --- Coordination DB helpers ---
@@ -824,11 +1058,13 @@ export function install(rt) {
   // The rows the active execution was dispatched on (delivered or consumed, still driving
   // the running turn). Batch membership is an exact SEQUENCE range, never a timestamp
   // inference: `(claimed_from_seq, max(claimed_inbox_seq, last_delivered_seq)]`.
-  // `claimed_from_seq` freezes the contiguous consumed watermark at claim time — every
-  // request/revise row an earlier turn consumed has `seq <=` it, because foreground batches
-  // are acked cumulatively in order — so rows of a completed earlier batch can NEVER be
-  // misclassified as in-flight, not even when an ack and the next claim land in the same
-  // millisecond, and a `queued` (unclaimed) work has no active batch at all: only its
+  // `claimed_from_seq` freezes the waking claim batch boundary at claim time — independent
+  // of `last_consumed_seq`, which `capConsumedWatermark` may hold behind an earlier unread
+  // session-scoped note — so rows of a completed earlier batch can NEVER be misclassified
+  // as in-flight, not even when an ack and the next claim land in the same millisecond or
+  // an unread scoped note sits at a lower seq. Any request/revise row already read or
+  // dropped inside a non-contiguous claimed span is listed in `meta.claimedPriorReadSeqs`
+  // and excluded here. A `queued` (unclaimed) work has no active batch at all: only its
   // unread rows are pending. Timestamps play no role: `read_at` is not monotonic across
   // claims (one millisecond can hold an ack and the next claim) and `claimed_at` is NULL on
   // an unclaimed work, so either inference collapses exactly in the cases that matter.
@@ -840,8 +1076,11 @@ export function install(rt) {
     if (!Number.isInteger(fromSeq)) return []
     const upto = Math.max(work.claimedInboxSeq ?? 0, work.lastDeliveredSeq ?? 0)
     if (upto <= fromSeq) return []
+    const priorRead = Array.isArray(work.meta?.claimedPriorReadSeqs) && work.meta.claimedPriorReadSeqs.length > 0
+      ? new Set(work.meta.claimedPriorReadSeqs)
+      : undefined
     const rows = []
-    let afterSeq = 0
+    let afterSeq = Math.max(0, fromSeq)
     while (true) {
       const page = db.listInbox(work.workId, { afterSeq, includeNotes: false, limit: 500 })
       if (page.length === 0) break
@@ -850,6 +1089,7 @@ export function install(rt) {
         if (msg.seq <= afterSeq) continue
         maxSeq = Math.max(maxSeq, msg.seq)
         if (msg.seq <= fromSeq || msg.seq > upto) continue
+        if (priorRead?.has(msg.seq)) continue
         if (msg.kind !== 'request' && msg.kind !== 'revise') continue
         rows.push(msg)
       }
@@ -1475,7 +1715,7 @@ export function install(rt) {
         },
       },
     })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
     if (res.wokenParents?.length > 0 || res.wokenAskers?.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
@@ -1556,12 +1796,27 @@ export function install(rt) {
     })
   }
 
+  // Strictly preserves the #2238 write-before-commit invariant: long bodies are persisted to
+  // disk before SQLite records `resultRef` (unless the caller already pre-staged `extra.resultRef`).
+  // When `closeWorkAsync` already attempted `keepResultAsync` and it failed, it passes
+  // `extra.skipResultWrite: true` so `closeWork` records `unbackedWhole` without re-blocking on
+  // a second synchronous `keepResult()`.
   function closeWork(id, name, text, extra = {}) {
     if (!writableCoordDb()) return undefined
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
     const body = String(text ?? '')
-    const file = keepResult(work.workId, body)
+    const hasPreStaged = typeof extra?.resultRef === 'string' && extra.resultRef !== ''
+    const skipResultWrite = !hasPreStaged && extra?.skipResultWrite === true
+    let file
+    if (hasPreStaged) {
+      file = extra.resultRef
+    } else if (skipResultWrite) {
+      file = undefined
+      if (body.length > TEXT_KEPT) setUnbackedWhole(work.workId, body)
+    } else {
+      file = keepResult(work.workId, body)
+    }
     if (body.length > TEXT_KEPT) {
       try { rt.coordDb.updateApiMeta?.(work.workId, { resultLength: body.length }) } catch {}
     }
@@ -1609,11 +1864,45 @@ export function install(rt) {
       ...(resultMeta !== undefined ? { resultMeta } : {}),
       ...(extra?.deliverDirect === true ? { notifyParents: false } : {}),
     })
-    if (res.settled && file !== undefined) uncommittedStartupResults.delete(file)
+    if (res.settled && file !== undefined) {
+      uncommittedStartupResults.delete(file)
+    }
     if (res.wokenAskers?.length > 0 || (extra?.deliverDirect !== true && res.wokenParents?.length > 0)) {
       void rt.kickScheduler?.().catch(() => {})
     }
     return work.parentWorkId ?? undefined
+  }
+
+  async function closeWorkAsync(id, name, text, extra = {}) {
+    if (!writableCoordDb()) return undefined
+    const work = findDbWork(id)
+    if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
+    const body = String(text ?? '')
+    const attemptedAsyncWrite = body.length > TEXT_KEPT && (typeof extra?.resultRef !== 'string' || extra.resultRef === '')
+    let stagedRef
+    if (attemptedAsyncWrite) {
+      stagedRef = await keepResultAsync(work.workId, body, { stage: true })
+    }
+    try {
+      const parentWorkId = closeWork(work.workId, name, body, {
+        ...extra,
+        ...(stagedRef !== undefined
+          ? { resultRef: stagedRef }
+          : (attemptedAsyncWrite ? { skipResultWrite: true } : {})),
+      })
+      if (stagedRef !== undefined) {
+        const latest = hasCoordDb() ? rt.coordDb.getWork(work.workId) : undefined
+        if (latest !== undefined && TERMINAL_STATUSES.has(latest.status) && keptName(latest.resultRef) === stagedRef) {
+          commitStagedResultFile(work.workId, stagedRef, body)
+        } else {
+          void discardStagedResultFile(work.workId, stagedRef)
+        }
+      }
+      return parentWorkId
+    } catch (error) {
+      if (stagedRef !== undefined) void discardStagedResultFile(work.workId, stagedRef)
+      throw error
+    }
   }
 
   function dropWork(id) {
@@ -1621,7 +1910,7 @@ export function install(rt) {
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status)) return
     rt.coordDb.stopWork(work.workId, { reason: 'dropped', cascadeChildren: false, notifyParents: false })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
   }
 
   // Gives up waiting on one child work/call: settles it as stopped with an explicit result
@@ -1692,6 +1981,12 @@ export function install(rt) {
         },
       },
       error: { code: 'work/abandoned', message: reason, abandoned: true },
+      // #3975-R3/P1-1: 'gone' means this work's TARGET no longer exists. When the target is
+      // the Bot itself — either a plain bot work (SQL NULL maps to `null`, never undefined)
+      // or a room work whose owner is ALSO off the roster (a gone room alone still has live
+      // members who must receive their re-anchored reports) — its zombie report rows must
+      // never be re-anchored onto a dead roster entry's foreground.
+      ...(reason === 'gone' && (work.roomId == null || rt.botOf?.(work.botId) === undefined) && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
     })
     if (res.settled) void rt.abortWorkExecution?.(work, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
     const woke = res.wokenParents?.length > 0 || res.wokenAskers?.length > 0
@@ -1751,9 +2046,9 @@ export function install(rt) {
       ...(work.meta?.fromRoom ? { senderRoomId: work.meta.fromRoom } : {}),
     }
   }
-  function answerText(workId, reply, botName) {
+  function answerText(workId, reply, botName, { consume = true } = {}) {
     const said = reply !== '' ? reply : (heldAnswers.get(workId) ?? '')
-    heldAnswers.delete(workId)
+    if (consume) heldAnswers.delete(workId)
     const db = existingCoordDb()
     if (db === null) return said || `${botName} finished without a reply.`
     const work = findDbWork(workId)
@@ -2018,7 +2313,7 @@ export function install(rt) {
     for (const work of active) {
       if (work.originKind === 'request_dedup') continue
       if (work.kind !== 'foreground') waiting.push(askedBy(work.workId))
-      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false })
+      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false, deletingBotId: botId })
     }
     const outgoingCalls = rt.coordDb.listCalls({ status: 'open', limit: 500 })
       .filter(call => call.callerBotId === botId && call.calleeBotId !== botId)
@@ -2055,7 +2350,10 @@ export function install(rt) {
     }
     const doing = (entry) => {
       const what = rt.doingOf?.(entry) ?? {}
-      if (what.tool) return `: running ${what.tool}${what.target ? ` on ${what.target}` : ''}`
+      if (what.tool) {
+        const age = Number.isFinite(what.toolSince) ? ` (${minutes(what.toolSince)})` : ''
+        return `: running ${what.tool}${what.target ? ` on ${what.target}` : ''}${age}`
+      }
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
@@ -2074,7 +2372,13 @@ export function install(rt) {
       for (const work of activeWorks) {
         if (work.originKind === 'request_dedup') continue
         if (work.status === 'paused' || work.status === 'needs_verification') {
-          lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          if (work.status === 'needs_verification' && work.kind !== 'foreground') {
+            // #1656: a delegated work interrupted mid-turn must never read as "still working"
+            // or as waiting for the user — it is held for verification and its caller decides.
+            lines.push(`interrupted work ${work.workRef ?? work.workId} (paused awaiting verification after a mid-turn transport failure; its caller was notified to cancel it or delegate it afresh)`)
+          } else {
+            lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          }
           continue
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })
@@ -2173,6 +2477,7 @@ export function install(rt) {
     workRef,
     follows,
     length,
+    displayLength,
     files,
     replyTo,
     audience,
@@ -2196,7 +2501,13 @@ export function install(rt) {
       time: now,
       ...(workRef ? { workRef } : {}),
       ...(follows ? { follows } : {}),
-      ...(length !== undefined ? { length, ...(Array.isArray(files) ? { files } : {}) } : {}),
+      ...(length !== undefined
+        ? {
+            length,
+            ...(Number.isFinite(displayLength) ? { displayLength } : {}),
+            ...(Array.isArray(files) ? { files } : {}),
+          }
+        : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(roomId ? { roomId } : {}),
@@ -2246,28 +2557,35 @@ export function install(rt) {
     const book = pairBook(from, to)
     const markKey = `${book}\u0000${id}`
     if (deliveredPairMarks.has(markKey)) return id
-    // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
-    // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
-    const existing = typeof rt.ledger.records === 'function' ? rt.ledger.records(book) : undefined
-    if (Array.isArray(existing) && existing.some(rec => rec?.event === 'delivered' && rec?.id === id)) {
+    const applyMark = () => {
+      if (!writes() || deliveredPairMarks.has(markKey)) return id
+      // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
+      // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
+      const existing = typeof rt.ledger.records === 'function' ? rt.ledger.records(book) : undefined
+      if (Array.isArray(existing) && existing.some(rec => rec?.event === 'delivered' && rec?.id === id)) {
+        deliveredPairMarks.add(markKey)
+        if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
+        return id
+      }
       deliveredPairMarks.add(markKey)
       if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
+      rt.ledger.append(book, {
+        event: 'delivered',
+        id,
+        sessionId: sessionId ?? rt.chatOf?.(to),
+        time: Date.now(),
+        ...(typeof work === 'string' && work !== '' ? { work } : {}),
+      })
+      const written = rt.ledger.written?.(book)
+      if (written && typeof written.then === 'function') {
+        return written.then(() => id)
+      }
       return id
     }
-    deliveredPairMarks.add(markKey)
-    if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
-    rt.ledger.append(book, {
-      event: 'delivered',
-      id,
-      sessionId: sessionId ?? rt.chatOf?.(to),
-      time: Date.now(),
-      ...(typeof work === 'string' && work !== '' ? { work } : {}),
-    })
-    const written = rt.ledger.written?.(book)
-    if (written && typeof written.then === 'function') {
-      return written.then(() => id)
+    if (typeof rt.ledger.openAsync === 'function' && rt.ledger.isCached?.(book) !== true) {
+      return Promise.resolve(rt.ledger.openAsync(book)).then(() => applyMark())
     }
-    return id
+    return applyMark()
   }
 
   // Subagent sub-work lifecycle helpers backed by `coordDb` (`meta.child`).
@@ -2356,6 +2674,8 @@ export function install(rt) {
 
   const offAdopted = rt.onAdopted?.(() => {
     whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
     heldAnswers.clear()
     deliveredPairMarks.clear()
     resetWorkRefSeq()
@@ -2381,7 +2701,12 @@ export function install(rt) {
       offWorkSettled?.()
       offAdopted?.()
       await waitForResultPrunes()
+      stagedResultFiles.clear()
+      resultFileGen.clear()
+      resultFileOps.clear()
       whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
       heldAnswers.clear()
       transientImOrigins.clear()
       abandonedCache.clear()
@@ -2397,6 +2722,7 @@ export function install(rt) {
     openWork,
     setWorkTargetSession,
     closeWork,
+    closeWorkAsync,
     dropWork,
     takenWork: taken,
     lateWork,
@@ -2443,6 +2769,9 @@ export function install(rt) {
     resetPairLoop,
     resetBotLoops,
     keepResultFile: keepResult,
+    keepResultAsync,
+    commitStagedResultFile,
+    discardStagedResultFile,
     waitForResultPrunes,
     readResultFile,
     // Atomically check admission dedup for `deliver_to: 'user'` delegations before
