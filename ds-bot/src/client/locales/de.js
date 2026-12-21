@@ -3957,7 +3957,7 @@ export const DE = {
   "Side App layout": "Anordnung der Seiten-App",
   "Where the Side App opens. A Bot or group chat can set its own.": "Wo die Seiten-App geöffnet wird. Jeder Bot oder Gruppenchat kann eine eigene Wahl treffen.",
   "Drawer": "Schublade",
-  "Workbench": "Arbeitsbereich",
+  "Workbench": "Werkbank",
   "Full screen": "Vollbild",
   "Separate window": "Eigenes Fenster",
   "Follow global": "Globaler Einstellung folgen",

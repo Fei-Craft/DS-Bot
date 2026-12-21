@@ -242,14 +242,17 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   // shows it, and a second copy here would take the Bot browser view back from it.
   // When that window goes, the coordinator says so and the panel is drawn here again,
   // as the sidebar. The user's saved layout is never touched by this.
-  const here = shown !== null && !sideAppWindow ? shown : null
+  const here = shown !== null && !sideAppWindow
+    ? { pane: shown, room: layout.room, overlay: layout.panel === 'overlay', mode: drawnMode(mode), fixedColumn }
+    : null
   const [kept, setKept] = useState(here)
   useEffect(() => {
     if (here) { setKept(here); return undefined }
     const timer = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS)
     return () => clearTimeout(timer)
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, here === null])
-  const pane = here ?? kept
+  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, here?.room, here?.overlay, here?.mode, here?.fixedColumn])
+  const panel = sideAppWindow ? null : here ?? kept
+  const pane = panel?.pane
 
   const shellHeld = useReadSettingsShellHeld(value => value)
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS)
@@ -396,7 +399,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: here !== null, notify: here !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${pane.fileTab ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: here === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', mode: drawnMode(mode), fixedColumn, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS })), document.body)) : null,
+    }, createPortal(wrap(h(LazyBotPanel, { ...panel, leaving: here === null, covered: coversConversation(ui), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS })), document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,

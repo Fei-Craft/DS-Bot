@@ -27195,7 +27195,7 @@ var init_de = __esm({
       "Side App layout": "Anordnung der Seiten-App",
       "Where the Side App opens. A Bot or group chat can set its own.": "Wo die Seiten-App geöffnet wird. Jeder Bot oder Gruppenchat kann eine eigene Wahl treffen.",
       "Drawer": "Schublade",
-      "Workbench": "Arbeitsbereich",
+      "Workbench": "Werkbank",
       "Full screen": "Vollbild",
       "Separate window": "Eigenes Fenster",
       "Follow global": "Globaler Einstellung folgen",
@@ -45167,6 +45167,7 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-panel-grip[data-edge=right]{left:auto;right:-5px}
 .bt-panel-grip[data-edge=right]:hover,.bt-panel[data-dragging] .bt-panel-grip[data-edge=right]{background:linear-gradient(to left,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
+.bt-panel[data-mode=workbench][data-leaving]{transform:translateX(100vw)}
 .bt-panel[data-instant]{transition:none}
 @keyframes bt-pane-in{from{transform:translateX(100%)}}
 @media (prefers-reduced-motion:reduce){.bt-panel{animation:none;transition:none}.bt-panel[data-leaving]{transition:none}}
@@ -126008,7 +126009,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
   const [last, setLast] = (0, import_react146.useState)({ view, width: panelWidth });
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth });
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers);
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers && placement !== "workbench");
   }
   const shownView = (0, import_react146.useRef)(view);
   (0, import_react146.useLayoutEffect)(() => {
@@ -126050,7 +126051,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     const onDown = (event) => {
       const target = event.target;
       if (!(target instanceof Element) || root.current?.contains(target)) return;
-      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings')) return;
+      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings, .bt-ui-dialog-mask, .bt-scrim, .bt-sapp-pill, .bt-sapp-ask')) return;
       actions.closeOverlay?.();
     };
     document.addEventListener("pointerdown", onDown);
@@ -126924,7 +126925,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     mode,
     chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max])
   });
-  const shown = open !== null && layout.panel !== "folded" ? open : null;
+  const shown = open !== null && layout.panel !== "folded" ? { pane: open, room: layout.room, overlay: layout.panel === "overlay", mode: drawnMode(mode) } : null;
   const [kept, setKept] = (0, import_react149.useState)(shown);
   (0, import_react149.useEffect)(() => {
     if (shown) {
@@ -126933,8 +126934,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     }
     const timer3 = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS);
     return () => clearTimeout(timer3);
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, shown === null]);
-  const pane = shown ?? kept;
+  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, shown?.room, shown?.overlay, shown?.mode]);
+  const panel = shown ?? kept;
+  const pane = panel?.pane;
   const shellHeld = useReadSettingsShellHeld((value) => value);
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS2);
   const memoryOwner = (id) => {
@@ -127072,7 +127074,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", mode: drawnMode(mode), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(BotPanel, { ...panel, leaving: shown === null, covered: coversConversation(ui), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react149.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -130235,13 +130237,18 @@ ${rules.join("\n")}` : rules.join("\n");
   };
   const installFrameSync = () => {
     let lastDetails = ui.getSnapshot().details;
+    const modeFor = (id) => {
+      const team = roster.getSnapshot();
+      return drawnMode(sideAppModeOf(team.prefs, id === null ? void 0 : team.byId[id] ?? team.roomsById[id]));
+    };
+    let lastMode = modeFor(lastDetails);
     const sync2 = () => {
       const s = ui.getSnapshot();
       const f = frame3.getSnapshot();
-      const opened = s.details !== null && lastDetails === null;
+      const mode = modeFor(s.details);
+      const opened = s.details !== null && (lastDetails === null || lastDetails === s.details && mode !== lastMode);
       lastDetails = s.details;
-      const team = roster.getSnapshot();
-      const mode = sideAppModeOf(team.prefs, s.details === null ? void 0 : team.byId[s.details] ?? team.roomsById[s.details]);
+      lastMode = mode;
       const layout = sideAppFrame({
         viewport: f.viewport,
         sidebarWidth: f.sidebarWidth,
@@ -130252,13 +130259,13 @@ ${rules.join("\n")}` : rules.join("\n");
       });
       if (s.details === null) {
         if (s.panelYield) actions.setPanelYield(false);
-      } else if (drawnMode(mode) !== "sidebar") {
+      } else if (mode !== "sidebar") {
         if (s.panelYield) actions.setPanelYield(false);
       } else if (!s.panelYield && opened && layout.panel === "folded") actions.setPanelYield(true);
       else if (s.panelYield && layout.panel === "shown") actions.setPanelYield(false);
       if (s.leftDrawer === true && layout.left !== "drawer") actions.setLeftDrawer(false);
     };
-    const offs = [ui.subscribe(sync2), frame3.subscribe(sync2), sidebarPref.subscribe(sync2)];
+    const offs = [ui.subscribe(sync2), frame3.subscribe(sync2), sidebarPref.subscribe(sync2), roster.subscribe(sync2)];
     return () => {
       for (const off of offs) off();
     };

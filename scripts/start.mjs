@@ -467,19 +467,31 @@ function defaultArmWatchers(onEvent) {
 // build() resolves with the watcher before the first bundle exists; wait for it.
 // emptyOutDir stays off: emptying ui/dist on every rebuild would leave a starting or
 // reloading window without index.html; stale hashed assets go at the next normal build.
-async function defaultStartUi(appDir, holdServer) {
+async function defaultStartUi(appDir) {
   const { build } = await loadVite(appDir)
-  // The config resolves its root against process.cwd(); the app directory is where it lives.
   process.chdir(appDir)
-  const built = await build({ configFile: join(appDir, 'vite.config.js'), build: { watch: {}, emptyOutDir: false }, logLevel: 'warn' })
-  holdServer(built)
-  await waitFirstBuild(built)
+  return watchUiEntries(appDir, build)
+}
+
+export async function watchUiEntries(appDir, build) {
+  const watchers = []
+  const close = () => Promise.allSettled(watchers.map(async watcher => watcher.close()))
+  try {
+    for (const config of ['vite.config.js', 'vite.side-app.config.js']) {
+      const watcher = await build({ configFile: join(appDir, config), build: { watch: {}, emptyOutDir: false }, logLevel: 'warn' })
+      watchers.push(watcher)
+      await waitFirstBuild(watcher)
+      watcher.on('event', (event) => {
+        if (event?.code === 'ERROR') warn(`${config} build failed: ${event.error?.message ?? event.error}`)
+        else if (event?.code === 'END') log(`${config} rebuilt; press Ctrl+R in the DS Bot window.`)
+      })
+    }
+  } catch (error) {
+    await close()
+    throw error
+  }
   log('UI built. Saves in app/ui/src and ds-bot/src/client rebuild it; press Ctrl+R in the DS Bot window to load it.')
-  built.on('event', (event) => {
-    if (event?.code === 'ERROR') warn(`UI build failed: ${event.error?.message ?? event.error}`)
-    else if (event?.code === 'BUNDLE_END' || event?.code === 'END') log('UI rebuilt; press Ctrl+R in the DS Bot window.')
-  })
-  return built
+  return { close }
 }
 
 // --dev: Vite watches the window build (app/ui/src and ds-bot/src/client), Electron runs
@@ -577,15 +589,14 @@ export async function runDev({ dataRoot }, hooks = {}) {
   try {
     fileWatchers = armWatchers(onWatchEvent)
     hostRestart.settle()
-    const startUi = hooks.startUi ?? ((dir) => defaultStartUi(dir, (next) => { server = next }))
+    const startUi = hooks.startUi ?? defaultStartUi
     let ui
     try {
       ui = await startUi(appDir)
     } catch (error) {
       // A signal can arrive while the first UI build runs. Once a stop is
       // requested, a failed build must not turn the clean stop into an error
-      // exit: the finally below still unbinds signals and closes whatever the
-      // build installed before failing.
+      // exit. The UI build cleans up partial watchers before rejecting.
       if (!stopping) throw error
     } finally {
       uiSettled = true

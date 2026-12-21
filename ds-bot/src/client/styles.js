@@ -376,6 +376,7 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-panel-grip[data-edge=right]{left:auto;right:-5px}
 .bt-panel-grip[data-edge=right]:hover,.bt-panel[data-dragging] .bt-panel-grip[data-edge=right]{background:linear-gradient(to left,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
+.bt-panel[data-mode=workbench][data-leaving]{transform:translateX(100vw)}
 .bt-panel[data-instant]{transition:none}
 @keyframes bt-pane-in{from{transform:translateX(100%)}}
 @media (prefers-reduced-motion:reduce){.bt-panel{animation:none;transition:none}.bt-panel[data-leaving]{transition:none}}

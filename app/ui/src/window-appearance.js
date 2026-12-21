@@ -33,6 +33,9 @@ export function useTheme(prefs, chat, actions, registryVersion) {
 
   useEffect(() => {
     if (typeof document === 'undefined' || !document.head) return undefined
+    const osAgent = globalThis.navigator?.platform || globalThis.navigator?.userAgent || ''
+    if (/\bwin/iu.test(osAgent)) document.body.dataset.btOs = 'windows'
+    else if (/\bmac/iu.test(osAgent)) document.body.dataset.btOs = 'macos'
     const style = document.createElement('style')
     if (style.dataset) style.dataset.dsBot = 'theme'
     else style.setAttribute?.('data-ds-bot', 'theme')

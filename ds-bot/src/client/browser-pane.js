@@ -1212,7 +1212,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth })
     // An overlay panel covers the window whatever its width variable says: nothing settles.
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers)
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers && placement !== 'workbench')
   }
   // Such a switch gives the conversation its new width at once, so it reflows once
   // instead of every frame of the glide. Opening and closing glide it with the panel.
@@ -1253,7 +1253,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     const onDown = (event) => {
       const target = event.target
       if (!(target instanceof Element) || root.current?.contains(target)) return
-      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings')) return
+      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings, .bt-ui-dialog-mask, .bt-scrim, .bt-sapp-pill, .bt-sapp-ask')) return
       actions.closeOverlay?.()
     }
     document.addEventListener('pointerdown', onDown)

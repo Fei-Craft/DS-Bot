@@ -1357,7 +1357,9 @@ function handleIpc() {
   // says it is ready, hands actions back by name and asks to close.
   ipcMain.handle(IPC.sideAppOpen, (event) => {
     assertWindow(event)
-    return sideAppWindow().open()?.generation ?? null
+    const opened = sideAppWindow().open()
+    if (opened) botViews?.setSideWindow(() => sideApp.window())
+    return opened?.generation ?? null
   })
   ipcMain.handle(IPC.sideAppClose, (event) => {
     if (!fromWindow(event) && !fromSideWindow(event)) throw new Error('DS Bot: rejected IPC from an unknown page')
@@ -3095,33 +3097,28 @@ function settleMenuAction(map, payload) {
   if (!entry) return
   map.delete(id)
   clearTimeout(entry.timer)
-  if (payload?.handled === true) return
-  if (entry.target === mainWindow && !entry.target.isDestroyed()) entry.fallback(entry.target)
+  if (payload?.handled === true || entry.target.isDestroyed()) return
+  if (entry.target === mainWindow || sideApp?.window() === entry.target) entry.fallback(entry.target)
 }
 
 function dispatchMenuAction(channel, map, focusedWindow, fallback) {
   const target = focusedWindow ?? BrowserWindow.getFocusedWindow?.()
   if (!target || target.isDestroyed()) return
-  if (target !== mainWindow) { fallback(target); return }
-  if (!mainReady || target.webContents.isDestroyed() || target.webContents.isLoading?.()) {
+  const side = target === sideApp?.window()
+  if (side && !sideApp.isOpen()) return
+  const contents = mainWindow?.webContents
+  if ((!side && target !== mainWindow) || !mainReady || !contents || contents.isDestroyed() || contents.isLoading?.()) {
     fallback(target)
     return
   }
   const id = (menuActionSeq += 1)
-  const fromBrowserView = botViews?.hasFocusedView?.() === true
+  const fromBrowserView = side || botViews?.hasFocusedView?.() === true
   const timer = setTimeout(() => {
-    const entry = map.get(id)
-    if (!entry) return
-    map.delete(id)
-    if (entry.target === mainWindow && !entry.target.isDestroyed()) entry.fallback(entry.target)
+    settleMenuAction(map, { id })
   }, MENU_ACTION_TIMEOUT_MS)
   timer.unref?.()
   map.set(id, { timer, target, fallback })
-  if (!sendToMainFrame(target.webContents, channel, { id, fromBrowserView })) {
-    clearTimeout(timer)
-    map.delete(id)
-    if (target === mainWindow && !target.isDestroyed()) fallback(target)
-  }
+  if (!sendToMainFrame(contents, channel, { id, fromBrowserView })) settleMenuAction(map, { id })
 }
 
 function handleMenuClose(focusedWindow) {
@@ -3226,7 +3223,11 @@ function sideAppWindow() {
     boundsFile: join(app.getPath('userData'), SIDE_APP_BOUNDS_FILE),
     getOrigin: () => origin,
     preloadPath: join(here, 'side-app-preload.cjs'),
-    onBeforeClose: () => { botViews?.recall('side') },
+    onBeforeClose: () => {
+      clearPendingMenuActions(sideApp.window())
+      botViews?.recall('side')
+      botViews?.setSideWindow(null)
+    },
     onClosed: (reason) => {
       for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error('DS Bot: the Side App window closed')) }
       sideAppActions.clear()
@@ -3236,7 +3237,6 @@ function sideAppWindow() {
     onNavigate: (direction, point) => botViews?.navigateActiveView(direction, point, 'side'),
     openExternal: openOutside,
   })
-  botViews?.setSideWindow(() => sideApp.window())
   return sideApp
 }
 

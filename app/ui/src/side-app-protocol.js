@@ -171,17 +171,19 @@ export function createRemoteBrowserShow(bridge, notify) {
  */
 export async function receivePanel(bridge, receive) {
   let generation = null
-  let pending
+  const pending = []
   const off = bridge.onSnapshot((id, message) => {
-    if (generation === null) pending = { id, message }
+    if (generation === null) pending.push({ id, message })
     else if (id === generation) receive(message)
   })
   try {
     const reply = await bridge.ready()
     if (!Number.isSafeInteger(reply?.generation)) throw new Error('Missing Side App window')
     generation = reply.generation
-    if (pending?.id === generation) receive(pending.message)
-    pending = undefined
+    for (const { id, message } of pending) {
+      if (id === generation) receive(message)
+    }
+    pending.length = 0
     return off
   } catch (error) {
     off()

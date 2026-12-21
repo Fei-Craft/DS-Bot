@@ -802,13 +802,6 @@ export function App({ initialTeam } = {}) {
     return row.displayTitle || row.title || ''
   })
   useWindowTitle(conversationTitleOf({ shown, chat, shownAgent, sessionTitle: shownSessionTitle }))
-  useEffect(() => {
-    if (typeof navigator !== 'undefined') {
-      const osAgent = navigator.platform || navigator.userAgent || ''
-      if (/\bwin/iu.test(osAgent)) document.body.dataset.btOs = 'windows'
-      else if (/\bmac/iu.test(osAgent)) document.body.dataset.btOs = 'macos'
-    }
-  }, [])
   useTheme(prefs, chat, actions, registryVersion)
   useMentions(bots, registryVersion)
   const closeOverlays = (error) => {

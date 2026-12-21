@@ -151,20 +151,9 @@ export function SideAppCoordinator({ team, actions }) {
       }).catch(() => { if (!cancelled) setAligned(true) })
     }
     const offReady = bridge.onReady?.((message = {}) => {
-      if (!Number.isSafeInteger(message.generation)) return
-      if (!wantsRef.current) {
-        epoch.current += 1
-        generation.current = null
-        openingRef.current = false
-        setOpen(false)
-        setSideAppWindowOpen(false)
-        bridge.close()
-        return
-      }
-      generation.current = message.generation
-      setOpen(true)
-      setSideAppWindowOpen(true)
-      // The page is listening now; whatever it missed while it loaded goes out at once.
+      // Only state() or the current epoch's open() can establish a generation.
+      // If ready arrives first, the open effect sends the initial snapshot.
+      if (!wantsRef.current || generation.current === null || message.generation !== generation.current) return
       send()
     })
     const offAction = bridge.onAction?.((request = {}) => {

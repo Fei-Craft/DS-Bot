@@ -369,13 +369,20 @@ export function createTeam({ onPluginsChange } = {}) {
   // closed, and a drawer that no longer applies drop their flags.
   const installFrameSync = () => {
     let lastDetails = ui.getSnapshot().details
+    const modeFor = (id) => {
+      const team = roster.getSnapshot()
+      return drawnMode(sideAppModeOf(team.prefs, id === null ? undefined : (team.byId[id] ?? team.roomsById[id])))
+    }
+    let lastMode = modeFor(lastDetails)
     const sync = () => {
       const s = ui.getSnapshot()
       const metrics = currentFrameMetrics()
-      const opened = s.details !== null && lastDetails === null
+      // Choosing the sidebar for the current subject should reveal it just like a fresh open.
+      // Following another conversation alone must leave a folded panel folded.
+      const mode = modeFor(s.details)
+      const opened = s.details !== null && (lastDetails === null || (lastDetails === s.details && mode !== lastMode))
       lastDetails = s.details
-      const team = roster.getSnapshot()
-      const mode = sideAppModeOf(team.prefs, s.details === null ? undefined : (team.byId[s.details] ?? team.roomsById[s.details]))
+      lastMode = mode
       const computed = sideAppFrame({
         viewport: metrics.viewport,
         sidebarWidth: metrics.sidebarWidth,
@@ -386,14 +393,14 @@ export function createTeam({ onPluginsChange } = {}) {
       })
       if (s.details === null) {
         if (s.panelYield) actions.setPanelYield(false)
-      } else if (drawnMode(mode) !== 'sidebar') {
+      } else if (mode !== 'sidebar') {
         // Only the sidebar takes room from the left column.
         if (s.panelYield) actions.setPanelYield(false)
       } else if (!s.panelYield && opened && computed.panel === 'folded') actions.setPanelYield(true)
       else if (s.panelYield && computed.panel === 'shown') actions.setPanelYield(false)
       if (s.leftDrawer === true && computed.left !== 'drawer') actions.setLeftDrawer(false)
     }
-    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync)]
+    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync), roster.subscribe(sync)]
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', sync)
       offs.push(() => window.removeEventListener('resize', sync))

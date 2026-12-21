@@ -5,7 +5,7 @@
 // the bridge in side-app-preload.cjs; nothing here reads or writes panel state.
 import { createSubframeNavigationGuard } from './frame-navigation.mjs'
 import { appCommandHistoryDirection } from './shortcut-match.mjs'
-import { readWindowBounds, resolveRestoredBounds, watchWindowBounds } from './window-bounds.mjs'
+import { deferMaximizeOnShow, readWindowBounds, resolveRestoredBounds, watchWindowBounds } from './window-bounds.mjs'
 
 export const SIDE_APP_BOUNDS_FILE = 'side-app-window-bounds.json'
 export const SIDE_APP_PAGE = 'side-app.html'
@@ -34,6 +34,13 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
   // Every window gets a number, so a late message from one that is gone can be refused.
   let generation = 0
   let hiddenWithMain = false
+  let closing = false
+  const isOpen = () => win !== null && !closing && !win.isDestroyed()
+  const beforeClose = () => {
+    if (closing) return
+    closing = true
+    onBeforeClose?.()
+  }
 
   const pageUrl = () => {
     const origin = getOrigin()
@@ -49,10 +56,11 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
 
   const drop = (reason, destroy = false) => {
     const leaving = win
-    if (destroy) onBeforeClose?.()
+    if (destroy) beforeClose()
     bounds?.dispose()
     bounds = null
     win = null
+    closing = false
     hiddenWithMain = false
     if (destroy) leaving.destroy()
     onClosed?.(reason)
@@ -72,7 +80,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
 
   const open = () => {
     const url = pageUrl()
-    if (url === undefined) return undefined
+    if (url === undefined || closing) return undefined
     if (win !== null && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore()
       if (!win.isVisible()) win.show()
@@ -127,26 +135,26 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     })
     contents.setWindowOpenHandler((details) => {
       const url = typeof details?.url === 'string' ? details.url : ''
-      if (/^https?:\/\//iu.test(url)) openExternal?.(url)
+      if (win === created && isOpen() && /^https?:\/\//iu.test(url)) openExternal?.(url)
       return { action: 'deny' }
     })
     contents.on('render-process-gone', () => {
       if (win === created && !created.isDestroyed()) drop('crash', true)
     })
-    created.once('ready-to-show', () => { if (!created.isDestroyed()) created.show() })
+    created.once('ready-to-show', () => { if (win === created && isOpen() && !hiddenWithMain && !created.isVisible()) created.show() })
     // Without close() having taken win away first, this 'closed' is the user's own:
     // the window's X or the system. The team window closes the panel with it.
-    created.on('close', () => { if (win === created) onBeforeClose?.() })
+    created.on('close', () => { if (win === created) beforeClose() })
     created.once('closed', () => { if (win === created) drop('user-closed') })
     // A window that is away keeps its pages silent: it says so, and says so again when
     // it is back, whether the user or the main window put it away.
-    const away = (value) => { if (win === created && !created.isDestroyed()) onAway?.(value) }
+    const away = (value) => { if (win === created && isOpen()) onAway?.(value) }
     created.on('hide', () => away(true))
     created.on('minimize', () => away(true))
     created.on('show', () => away(false))
     created.on('restore', () => away(false))
     created.on('app-command', (event, command) => {
-      if (win !== created || created.isDestroyed() || !onNavigate) return
+      if (win !== created || !isOpen() || !onNavigate) return
       const direction = appCommandHistoryDirection(command)
       if (!direction) return
       let point = null
@@ -158,6 +166,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
       if (onNavigate(direction, point)) event.preventDefault?.()
     })
     bounds = watchWindowBounds(created, { file: boundsFile, initial })
+    if (saved?.maximized) deferMaximizeOnShow(created)
     created.loadURL(url)
     return { window: created, generation, reused: false }
   }
@@ -167,25 +176,25 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     open,
     /** Sends to the page, with the window's number so a stale page can tell. */
     send(channel, payload) {
-      if (win === null || win.isDestroyed()) return false
+      if (!isOpen()) return false
       win.webContents.send(channel, { generation, payload })
       return true
     },
-    isOpen: () => win !== null && !win.isDestroyed(),
+    isOpen,
     /** The window itself, for the Bot browser views that move into it. */
     window: () => win,
     /** Whether these web contents are the Side App window's own, and no other page's. */
-    owns: contents => win !== null && !win.isDestroyed() && win.webContents === contents,
+    owns: contents => isOpen() && win.webContents === contents,
     generation: () => generation,
     /** The Side App window follows the main window into the tray and back out. */
     follow(mainVisible) {
-      if (win === null || win.isDestroyed()) return
+      if (!isOpen()) return
       if (!mainVisible) { hiddenWithMain = true; win.hide() }
-      else if (hiddenWithMain) { hiddenWithMain = false; win.show() }
+      else if (hiddenWithMain) { hiddenWithMain = false; win.showInactive() }
     },
     /** Closes the window on the team window's behalf; the team window decides what the panel does next. */
     close() {
-      if (win === null || win.isDestroyed()) return
+      if (!isOpen()) return
       bounds?.flush()
       drop('closed', true)
     },

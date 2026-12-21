@@ -39,7 +39,7 @@ DS Bot 聊天始终只保留**唯一一个统一 Side App 容器（`BotPanel`）
 
 ## 5. 布局模式（单一宿主，五种布局）
 
-面板的布局由**团队全局默认**（Settings → Appearance → Side App layout）与**单个 Bot／群聊的覆盖**（其设置页，聊天背景旁）决定，解析顺序为「主体覆盖 → 全局默认 → 侧边栏」。覆盖或全局值为空即跟随上一层；未知值按侧边栏处理。
+面板的布局由**团队全局默认**（Settings → Appearance → Side App layout）与**单个 Bot／群聊的覆盖**（其设置页，聊天背景旁）决定，解析顺序为「主体覆盖 → 全局默认 → 侧边栏」。主体覆盖为空或未知时沿用团队默认值，团队默认值也为空或未知时使用侧边栏。
 
 | 值 | 名称 | 结构 | 宽度与交互 |
 |---|---|---|---|
@@ -47,11 +47,11 @@ DS Bot 聊天始终只保留**唯一一个统一 Side App 容器（`BotPanel`）
 | `drawer` | 抽屉 | 聊天保持原宽，Side App 从右侧滑出覆盖 | 独立宽度（`ds-bot:drawer-width`），左边缘可拖；点击面板外收起 |
 | `workbench` | 工作台 | 左栏｜Side App｜聊天 | 聊天宽 420–640px（`ds-bot:workbench-chat`，默认 440），面板右边缘拖动改聊天宽度 |
 | `fullscreen` | 全屏 | Side App 覆盖整个应用内容区 | 无拖拽；聊天与左栏 `inert`；Esc 关闭、焦点恢复照旧 |
-| `window` | 独立小窗 | Side App 置于独立系统窗口 | 可拖出主窗口与副屏（分阶段交付，见下） |
+| `window` | 独立小窗 | Side App 置于独立系统窗口 | 桌面端可拖至另一块屏幕，Web 端使用侧边栏 |
 
 - **窄屏兜底**：抽屉、工作台在窗口宽度 ≤ 768px 时统一以全屏覆盖展示并禁用拖拽；工作台空间不足时先把左栏收到轨道栏，仍不足再覆盖。降级只是本次运行状态，不回写用户保存的偏好。
 - **工作台与左栏留白**：面板宽度叠加进聊天列的左留白（`chat-room.js` 的 `setWorkbenchLeft`），与左栏写入的左留白合并计算，避免左栏动画覆盖工作台留白。
 - **全屏与聊天**：全屏下把内容交给聊天（Reader 的 Add to chat）时，面板退到侧边栏让聊天露出，已有输入内容保持不变。
-- **独立小窗**（`window`）：桌面应用以独立 `BrowserWindow` 承载轻量入口，最小权限 preload／IPC，主窗口协调面板状态，Browser 原生视图按标签单 owner 迁移；DSH Web 以同源独立弹窗承载，弹窗被拦截时回到侧边栏并给出「在独立窗口打开」。独立小窗尚未交付前，该模式先按侧边栏绘制，设置项可选并给出说明。
+- **独立小窗**（`window`）：桌面应用以独立 `BrowserWindow` 承载轻量入口，最小权限 preload／IPC，主窗口协调面板状态，Browser 原生视图按标签单 owner 迁移；独立窗口打开失败或异常关闭时，面板回到主窗口。DSH Web 保留独立窗口偏好，当前以侧边栏展示，并在设置中提示需要桌面应用。
 
 客户端取值与解析在 `ds-bot/src/client/side-app-mode.js`，布局计算在 `ds-bot/src/client/frame-layout.js` 的 `sideAppFrame`；宿主契约见 `sideAppLayout`（`set-prefs`）与 `set-chat-side-app-layout`（`botId` / `roomId`，`null` 清除覆盖）。
