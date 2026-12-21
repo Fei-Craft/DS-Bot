@@ -13,8 +13,8 @@
 //
 // The total frame is capped at 1 MiB + header slack. One-shot: a finished job
 // can never be overwritten — duplicates, late answers and wrong tokens are
-// archived without effect. Answers go to the default state dir unless
-// --state-dir says otherwise; the delegation output states which one is active.
+// archived without effect. Pass the Bot's state directory with --state-dir
+// or GROKBOT_BRIDGE_STATE_DIR; the delegation output shows the active path.
 //
 // Exit codes: 0 accepted, 2 usage/frame error, 3 token/job mismatch,
 // 4 too large, 5 archived as late/orphan, 6 internal error.
@@ -108,6 +108,12 @@ async function main() {
     process.exit(2)
   }
 
+  const envConfig = loadConfig()
+  if (args.stateDir === null && !envConfig.stateDirConfigured) {
+    process.stderr.write("Set --state-dir or GROKBOT_BRIDGE_STATE_DIR to the Bot's private state directory\n")
+    process.exit(2)
+  }
+
   const { tooLarge, buffer } = await readStdinCapped(FRAME_CAP)
   if (tooLarge) {
     process.stderr.write(`frame exceeds the ${MAX_ANSWER_BYTES} byte answer cap\n`)
@@ -131,7 +137,6 @@ async function main() {
     process.exit(4)
   }
 
-  const envConfig = loadConfig()
   const stateDir = args.stateDir ?? envConfig.stateDir
   const ledger = createLedger({ stateDir, redact: (text) => redact(text, envConfig) })
   await ledger.ensureDirs()

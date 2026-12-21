@@ -157,6 +157,25 @@ test("blank --state-dir values are rejected without writing in the working direc
   }
 });
 
+test("the answer CLI requires an explicit Bot state directory", async (t) => {
+  const home = mkStateDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const { jobId, token } = await freshJob();
+  const input = `${jobId}\n${token}\nanswer`;
+  const homeEnv = { ...env, HOME: home, USERPROFILE: home };
+  const missingEnv = { ...homeEnv };
+  delete missingEnv.GROKBOT_BRIDGE_STATE_DIR;
+  for (const cliEnv of [missingEnv, { ...missingEnv, GROKBOT_BRIDGE_STATE_DIR: "  " }]) {
+    const result = await runCli(process.execPath, [ANSWER_CLI], { cwd: home, env: cliEnv, input });
+    assert.equal(result.code, 2, result.stderr);
+    assert.match(result.stderr, /--state-dir.*GROKBOT_BRIDGE_STATE_DIR/);
+    assert.deepEqual(fs.readdirSync(home), []);
+  }
+  const configured = await runCli(process.execPath, [ANSWER_CLI], { cwd: home, env: homeEnv, input });
+  assert.equal(configured.code, 0, configured.stderr);
+  assert.equal((await callOk(client, "result", { jobId })).content, "answer");
+});
+
 test("late answer after terminal completed: exit 5, archived, state unchanged", async () => {
   const { jobId, token } = await freshJob();
   await runAnswerCli({ jobId, token, body: "on time", stateDir });

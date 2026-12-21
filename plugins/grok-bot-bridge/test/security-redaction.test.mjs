@@ -398,6 +398,37 @@ test("structured URL redaction: reflected path/query fragments and encoded/decod
   }
 });
 
+test("bare URL credential reflections are redacted before submission previews reach the ledger", async (t) => {
+  const dir = mkStateDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const cfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://example.com/hooks/route%2fprivate?sig=token%2fprivate&alt=opaque+value",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-bare-reflection-01",
+    GROKBOT_BRIDGE_STATE_DIR: dir,
+  });
+  const ledger = createLedger({ stateDir: dir, redact: (text) => redact(text, cfg) });
+  await ledger.ensureDirs();
+  const fragments = ["route%2fprivate", "route/private", "token%2fprivate", "token%2Fprivate", "token/private", "opaque+value", "opaque value"];
+  for (const [index, fragment] of fragments.entries()) {
+    const status = index % 2 === 0 ? 400 : 500;
+    const bridge = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async () => new Response(fragment, { status }),
+    });
+    const view = await bridge.callTool("delegate", {
+      requestId: `req-bare-reflection-${index}`,
+      target: "research",
+      prompt: "check the submission preview",
+    });
+    assert.equal(view.status, status === 400 ? "failed" : "unknown");
+    const json = fs.readFileSync(path.join(dir, "jobs", `${view.jobId}.json`), "utf8");
+    assert.ok(!json.includes(fragment), "bare credential must not be persisted");
+    const job = JSON.parse(json);
+    assert.equal(status === 400 ? job.errorDetail : job.submitAmbiguityDetail, "***");
+  }
+});
+
 test("per-job replyToken is redacted from webhook 500/400 error previews persisted to jobs/<jobId>.json", async () => {
   const dir = mkStateDir();
   const cfg = loadConfig({

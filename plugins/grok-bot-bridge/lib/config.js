@@ -333,13 +333,13 @@ export function loadConfig(env = process.env) {
 
 const MIN_URL_FRAGMENT_LEN = 4
 
-function addUrlFragmentVariants(secrets, value) {
-  if (typeof value !== 'string' || value.length < MIN_URL_FRAGMENT_LEN) return
+function addUrlFragmentVariants(secrets, value, minLength = MIN_URL_FRAGMENT_LEN) {
+  if (typeof value !== 'string' || value.length < minLength) return
   secrets.add(value)
   for (const transform of [encodeURI, encodeURIComponent, decodeURI, decodeURIComponent]) {
     try {
       const variant = transform(value)
-      if (typeof variant === 'string' && variant.length >= MIN_URL_FRAGMENT_LEN) {
+      if (variant.length >= minLength) {
         secrets.add(variant)
       }
     } catch { /* ignore malformed percent-encoding */ }
@@ -370,6 +370,9 @@ function addStructuredUrlSecrets(secrets, rawOrUrl) {
   }
   if (pathname && pathname !== '/') {
     addUrlFragmentVariants(secrets, pathname)
+    for (const segment of pathname.split('/')) {
+      addUrlFragmentVariants(secrets, segment)
+    }
     const trimmedPath = pathname.replace(/\/+$/, '')
     if (trimmedPath && trimmedPath !== '/') {
       addUrlFragmentVariants(secrets, trimmedPath)
@@ -381,8 +384,13 @@ function addStructuredUrlSecrets(secrets, rawOrUrl) {
     if (bareQuery.includes('=')) {
       addUrlFragmentVariants(secrets, bareQuery)
     }
+    for (const param of bareQuery.split('&')) {
+      const equals = param.indexOf('=')
+      if (equals !== -1) addUrlFragmentVariants(secrets, param.slice(equals + 1), 1)
+    }
     for (const [k, v] of url.searchParams.entries()) {
       if (v === '') continue
+      addUrlFragmentVariants(secrets, v, 1)
       addUrlFragmentVariants(secrets, `${k}=${v}`)
       addUrlFragmentVariants(secrets, `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     }

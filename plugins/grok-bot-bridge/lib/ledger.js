@@ -842,10 +842,9 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
           const canonicalRev = canonical.revision ?? 0
           canonical.lateAnswers = (canonical.lateAnswers ?? 0) + 1
           pushEvent(canonical, 'late_answer_archived')
-          try {
-            await writeJob(canonical, { lock, expectedRevision: canonicalRev })
-          } catch { /* canonical already progressed */ }
+          await writeJob(canonical, { lock, expectedRevision: canonicalRev })
           if (canonical.lateAnswers <= ARCHIVE_KEEP_PER_JOB) {
+            lock.assertHeld()
             await archiveText(`${jobId}-late-${canonical.lateAnswers}`, body)
           }
         }

@@ -1424,6 +1424,45 @@ test("relative state paths give the answer CLI an absolute path across working d
   }
 });
 
+test("a writer that loses its lock at answer publication cannot archive a late answer", async (t) => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  const jobId = "job_11112222333344445555666677778888";
+  const tokenHash = sha256hex("tok-publication-lock-loss");
+  await ledger.createJob({ jobId, target: "research", prompt: "race", tokenHash, deadlineAt: Date.now() + 60_000 });
+  await ledger.settleSubmission(jobId, { outcome: "accepted", status: 200 });
+
+  const answerFile = path.join(stateDir, "answers", `${jobId}.txt`);
+  const jobFile = path.join(stateDir, "jobs", `${jobId}.json`);
+  const lockDir = path.join(stateDir, "jobs", `${jobId}.lock`);
+  const archiveFile = path.join(stateDir, "archive", `${jobId}-late-1.txt`);
+  const link = fs.promises.link;
+  const race = t.mock.method(fs.promises, "link", async (from, to) => {
+    if (to === answerFile) {
+      const [owner] = fs.readdirSync(lockDir);
+      fs.unlinkSync(path.join(lockDir, owner));
+      fs.writeFileSync(answerFile, "winner");
+      const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+      fs.writeFileSync(jobFile, JSON.stringify({ ...job, status: "completed", revision: job.revision + 1 }));
+      fs.writeFileSync(archiveFile, "existing archive");
+    }
+    return link(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(ledger.submitAnswer({ jobId, providedTokenHash: tokenHash, body: "loser" }), {
+      code: "lock_lost",
+    });
+    assert.equal(fs.readFileSync(archiveFile, "utf8"), "existing archive");
+    assert.equal(fs.readFileSync(answerFile, "utf8"), "winner");
+  } finally {
+    race.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("ledger refuses unsupported publication before use and leaves no partial answer", async (t) => {
   const stateDir = mkStateDir();
   const ledger = createLedger({ stateDir });
