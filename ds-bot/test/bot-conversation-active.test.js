@@ -400,6 +400,133 @@ test('cold-reload ordering: activates once roster hydrates, and preserves settli
   assert.equal(uiConversation.binding(retainedAgain).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
 })
 
+test('cold retain race preserves settling for non-blank sessions, catches cold->loading->open blanks, and rebinds coalesced binding replacements', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const { sessions, addSession, bindings } = makeFakeSessions(ctx)
+  const uiConversation = new UiConversation(ctx, sessions)
+  const disposeChat = registerDummyChatView(uiConversation)
+  t.after(() => disposeChat())
+
+  const roster = createSource({
+    ready: true,
+    bots: [
+      { id: 'bot-cold-history', sessionId: 'bot-cold-history', name: 'ColdHistory' },
+      { id: 'bot-cold-stale', sessionId: 'bot-cold-stale', name: 'ColdStale' },
+      { id: 'bot-coalesced', sessionId: 'bot-coalesced', name: 'Coalesced' },
+    ],
+    rooms: [],
+    byId: {
+      'bot-cold-history': { id: 'bot-cold-history', sessionId: 'bot-cold-history', name: 'ColdHistory' },
+      'bot-cold-stale': { id: 'bot-cold-stale', sessionId: 'bot-cold-stale', name: 'ColdStale' },
+      'bot-coalesced': { id: 'bot-coalesced', sessionId: 'bot-coalesced', name: 'Coalesced' },
+    },
+    roomsById: {},
+    agentOf: {},
+  })
+  const workspaces = { phase: 'ready', items: [] }
+
+  const dispose = installBotConversationActive({ uiConversation, sessions, roster })
+  t.after(() => dispose())
+
+  // 1. Real DSH retain ordering: retainScope notifies sessions.list while session is still
+  // `openState: 'cold'` and `blank: true` before `open()` moves it to `'loading'`.
+  const { binding: coldHist, sessionSource: coldHistSession } = addSession('bot-cold-history', {
+    blank: true,
+    summaryBlank: false,
+    openState: 'cold',
+  })
+  assert.equal(uiConversation.binding(coldHist).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+  coldHistSession.set(prev => ({ ...prev, openState: 'loading', blank: true }))
+  const settlingPosture = dshComposerPosture({
+    sessionId: 'bot-cold-history',
+    session: coldHist.session.getSnapshot(),
+    conversation: uiConversation.binding(coldHist).snapshot.getSnapshot(),
+    summaryBlank: false,
+    workspaces,
+  })
+  assert.equal(settlingPosture.phase, 'settling', 'non-blank history session keeps DSH settling phase')
+  coldHistSession.set(prev => ({ ...prev, openState: 'open', blank: false }))
+  assert.equal(uiConversation.binding(coldHist).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+
+  // 2. Stale-summary blank session observed in `cold` with `blank: false` watches across
+  // `cold -> loading -> open` and activates once settled blank.
+  const { binding: coldStale, sessionSource: coldStaleSession } = addSession('bot-cold-stale', {
+    blank: false,
+    summaryBlank: false,
+    openState: 'cold',
+  })
+  assert.equal(uiConversation.binding(coldStale).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+  coldStaleSession.set(prev => ({ ...prev, openState: 'loading', blank: true }))
+  assert.equal(uiConversation.binding(coldStale).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+  coldStaleSession.set(prev => ({ ...prev, openState: 'open', blank: true }))
+  assert.equal(uiConversation.binding(coldStale).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+  assert.equal(
+    dshComposerPosture({
+      sessionId: 'bot-cold-stale',
+      session: coldStale.session.getSnapshot(),
+      conversation: uiConversation.binding(coldStale).snapshot.getSnapshot(),
+      summaryBlank: false,
+      workspaces,
+    }).inert,
+    false,
+  )
+
+  // 3. Coalesced binding replacement for the same sessionId unsubscribes the old binding
+  // and subscribes the replacement binding without an intervening `undefined` sync tick.
+  let oldListenerCount = 0
+  const oldSessionBase = createSource({
+    sessionId: 'bot-coalesced',
+    blank: false,
+    awaitingFirstTurn: false,
+    running: false,
+    promptAttempted: false,
+    openState: 'loading',
+    removed: false,
+  })
+  const oldSession = {
+    getSnapshot: () => oldSessionBase.getSnapshot(),
+    set: next => oldSessionBase.set(next),
+    subscribe: (fn) => {
+      oldListenerCount += 1
+      const off = oldSessionBase.subscribe(fn)
+      return () => {
+        oldListenerCount -= 1
+        off()
+      }
+    },
+  }
+  const oldBinding = {
+    sessionId: 'bot-coalesced',
+    ctx: ctx.extend(),
+    session: oldSession,
+    eventSource: createSource({ revision: 0, entries: [], hasMore: false, change: { kind: 'replace', entries: [] } }),
+  }
+  bindings.set('bot-coalesced', oldBinding)
+  sessions.list.set(prev => ({
+    ...prev,
+    ids: [...prev.ids, 'bot-coalesced'],
+    byId: {
+      ...prev.byId,
+      'bot-coalesced': { id: 'bot-coalesced', cwd: '/tmp/custom', blank: false, retainedBy: { mainView: 1 } },
+    },
+  }))
+  assert.equal(oldListenerCount, 1, 'old loading binding is subscribed')
+
+  // Replace directly with a new binding for the same sessionId in one list tick (no undefined gap).
+  const { binding: newBinding, sessionSource: newSession } = addSession('bot-coalesced', {
+    blank: false,
+    summaryBlank: false,
+    openState: 'loading',
+  })
+  assert.notEqual(newBinding, oldBinding)
+  assert.equal(oldListenerCount, 0, 'superseded binding subscription was cleaned up')
+
+  // Settling the replacement binding as blank activates the new binding cleanly.
+  newSession.set(prev => ({ ...prev, openState: 'open', blank: true }))
+  assert.equal(uiConversation.binding(newBinding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+})
+
 test('degrades cleanly to a no-op when uiConversation.views is unavailable', () => {
   const dispose = installBotConversationActive({
     uiConversation: {},

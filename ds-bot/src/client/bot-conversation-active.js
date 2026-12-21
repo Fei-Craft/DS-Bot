@@ -50,10 +50,10 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
   })
 
   const stopWatchingSession = (sessionId) => {
-    const off = sessionUnsubs.get(sessionId)
-    if (off !== undefined) {
+    const entry = sessionUnsubs.get(sessionId)
+    if (entry !== undefined) {
       sessionUnsubs.delete(sessionId)
-      off()
+      entry.off()
     }
   }
 
@@ -66,17 +66,22 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
       return
     }
     if (binding === undefined) return
+    const existingWatch = sessionUnsubs.get(sessionId)
+    if (existingWatch !== undefined && existingWatch.binding !== binding) {
+      stopWatchingSession(sessionId)
+    }
     if (activated.has(binding)) {
       stopWatchingSession(sessionId)
       return
     }
     const snap = binding.session?.getSnapshot?.()
     const summaryBlank = row?.blank
-    // Preserve DSH's `settling` phase while a non-blank session replays its history:
-    // activate only when the session is known blank (from list summary or settled open
-    // state), never while an existing-history session is still loading.
+    // Match DSH's `ConversationMainPanel` hero condition 1-to-1 so `settling` is
+    // preserved for non-blank sessions across the full `cold -> loading -> open`
+    // retain sequence: activate immediately when the list summary already proves the
+    // session blank, or once the session has settled `open` as blank.
     const isBlank = summaryBlank === true
-      || (snap?.blank === true && (summaryBlank !== false || snap?.openState !== 'loading'))
+      || (snap?.blank === true && snap?.openState === 'open')
     if (isBlank) {
       stopWatchingSession(sessionId)
       activated.add(binding)
@@ -87,16 +92,21 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
       }
       return
     }
-    // If a team session is still loading with a stale/missing summary, watch until it
-    // settles in case it turns out blank once opened.
-    if (snap?.openState === 'loading' && typeof binding.session?.subscribe === 'function' && !sessionUnsubs.has(sessionId)) {
+    // While a team session is still `cold` (just retained before `open()` runs) or
+    // `loading`, watch its session binding until it settles so a stale-summary blank
+    // session activates as soon as it lands in `open`.
+    const unsettled = snap?.openState === 'cold' || snap?.openState === 'loading'
+    if (unsettled && typeof binding.session?.subscribe === 'function' && !sessionUnsubs.has(sessionId)) {
       const off = binding.session.subscribe(() => {
         if (disposed) return
+        if (sessionUnsubs.get(sessionId)?.binding !== binding) return
         const latest = binding.session?.getSnapshot?.()
-        if (latest?.openState !== 'loading') stopWatchingSession(sessionId)
+        if (latest?.openState !== 'cold' && latest?.openState !== 'loading') {
+          stopWatchingSession(sessionId)
+        }
         sync()
       })
-      sessionUnsubs.set(sessionId, off)
+      sessionUnsubs.set(sessionId, { binding, off })
     }
   }
 

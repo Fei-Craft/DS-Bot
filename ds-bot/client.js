@@ -118313,10 +118313,10 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     isActive: () => true
   });
   const stopWatchingSession = (sessionId) => {
-    const off = sessionUnsubs.get(sessionId);
-    if (off !== void 0) {
+    const entry = sessionUnsubs.get(sessionId);
+    if (entry !== void 0) {
       sessionUnsubs.delete(sessionId);
-      off();
+      entry.off();
     }
   };
   const activateIfBlank = (sessionId, row) => {
@@ -118328,13 +118328,17 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       return;
     }
     if (binding === void 0) return;
+    const existingWatch = sessionUnsubs.get(sessionId);
+    if (existingWatch !== void 0 && existingWatch.binding !== binding) {
+      stopWatchingSession(sessionId);
+    }
     if (activated.has(binding)) {
       stopWatchingSession(sessionId);
       return;
     }
     const snap = binding.session?.getSnapshot?.();
     const summaryBlank = row?.blank;
-    const isBlank = summaryBlank === true || snap?.blank === true && (summaryBlank !== false || snap?.openState !== "loading");
+    const isBlank = summaryBlank === true || snap?.blank === true && snap?.openState === "open";
     if (isBlank) {
       stopWatchingSession(sessionId);
       activated.add(binding);
@@ -118345,14 +118349,18 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       }
       return;
     }
-    if (snap?.openState === "loading" && typeof binding.session?.subscribe === "function" && !sessionUnsubs.has(sessionId)) {
+    const unsettled = snap?.openState === "cold" || snap?.openState === "loading";
+    if (unsettled && typeof binding.session?.subscribe === "function" && !sessionUnsubs.has(sessionId)) {
       const off = binding.session.subscribe(() => {
         if (disposed) return;
+        if (sessionUnsubs.get(sessionId)?.binding !== binding) return;
         const latest = binding.session?.getSnapshot?.();
-        if (latest?.openState !== "loading") stopWatchingSession(sessionId);
+        if (latest?.openState !== "cold" && latest?.openState !== "loading") {
+          stopWatchingSession(sessionId);
+        }
         sync2();
       });
-      sessionUnsubs.set(sessionId, off);
+      sessionUnsubs.set(sessionId, { binding, off });
     }
   };
   const sync2 = () => {
