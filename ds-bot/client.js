@@ -73331,6 +73331,7 @@ function inspectShellRedlinesAll(command, {
         }
         const positionals = [];
         let blockedPush = false;
+        let hasExplicitRepo = false;
         for (let j = 0; j < gitRest.length; j += 1) {
           const tok = gitRest[j];
           if (tok === "--") {
@@ -73342,20 +73343,30 @@ function inspectShellRedlinesAll(command, {
             blockedPush = true;
             break;
           }
-          if (tok === "-o" || tok === "--push-option" || tok === "--repo") {
+          if (tok === "--repo") {
+            hasExplicitRepo = true;
             j += 1;
             continue;
           }
+          if (tok.startsWith("--repo=")) {
+            hasExplicitRepo = true;
+            continue;
+          }
+          if (tok === "-o" || tok === "--push-option") {
+            j += 1;
+            continue;
+          }
+          if (tok.startsWith("--push-option=")) continue;
           if (tok.startsWith("-")) continue;
           positionals.push(tok);
         }
         if (!blockedPush) {
-          const refspecs = positionals.slice(1);
+          const refspecs = hasExplicitRepo ? positionals : positionals.slice(1);
           if (refspecs.length === 0) {
             requests.push({ action: "git_push", targetBranch: defaultProtected });
           } else {
             for (const spec of refspecs) {
-              if (spec.startsWith("+")) {
+              if (spec.startsWith("+") || spec.startsWith(":")) {
                 requests.push({ action: "git_push", targetBranch: defaultProtected });
                 break;
               }
@@ -73433,7 +73444,7 @@ function inspectShellRedlinesAll(command, {
         const effectiveMethod = method || (hasBodyField ? "POST" : "GET");
         if (/\/pulls\/[^/]+\/merge(?:$|[?/#])|\/merges(?:$|[?/#])/i.test(endpoint)) {
           requests.push({ action: "merge_pr", targetBranch: "main", reason: "gh_api_merge" });
-        } else if (effectiveMethod !== "GET" && effectiveMethod !== "HEAD") {
+        } else if (hasBodyField || effectiveMethod !== "GET" && effectiveMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "gh_api_mutation" });
         }
       } else {
@@ -73536,7 +73547,7 @@ function inspectShellRedlinesAll(command, {
       const flushCurlSegment = () => {
         if (writesToCwd) writeTargets.push(currentCwd || ".");
         const effMethod = method || (hasMutationPayload ? "POST" : "GET");
-        if (effMethod !== "GET" && effMethod !== "HEAD") {
+        if (hasMutationPayload || effMethod !== "GET" && effMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "http_mutation" });
         }
         method = null;
@@ -73666,7 +73677,7 @@ function inspectShellRedlinesAll(command, {
       if (!blockedWget) {
         if (!hasExplicitOut && !stdoutOnly && !isSpider) writeTargets.push(currentCwd || ".");
         const effMethod = method || (hasMutationPayload ? "POST" : "GET");
-        if (effMethod !== "GET" && effMethod !== "HEAD") {
+        if (hasMutationPayload || effMethod !== "GET" && effMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "http_mutation" });
         }
       }

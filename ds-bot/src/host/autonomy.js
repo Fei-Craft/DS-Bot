@@ -342,10 +342,12 @@ export function install(rt) {
   function activeStartedTurnsForSession(botId, sessionId, turnNo = null) {
     const q = queueOfBot(botId)
     if (q.length === 0) return []
-    const currentOwn = rt.chatOf?.(botId)
+    // Once started, bind strictly to `item.sessionId === sessionId` so a part rollover
+    // (`rt.chatOf(botId)` moving from part1 -> part2) NEVER cross-binds a stale Part-1
+    // autonomy turn onto a fresh interactive user Turn 1 in Part 2.
     return q.filter(item =>
       item.started === true
-      && (item.sessionId === sessionId || (currentOwn !== undefined && currentOwn === sessionId))
+      && item.sessionId === sessionId
       && (turnNo === null || item.turnId === null || item.turnId === turnNo),
     )
   }
@@ -1922,6 +1924,9 @@ export function install(rt) {
       }
     }
 
+    // Re-verify Bot was not deleted during async source revalidation before inserting a receipt.
+    if (isBotGone(bot.id)) throw notFound('Bot not found')
+
     // Explicit human approval: NEVER blocked by or deducted from `maxUnpromptedPerDay`!
     const signal = {
       id: row.id,
@@ -2431,7 +2436,7 @@ export function install(rt) {
       sessionCwdBySession.set(callerSessionId, reqs[0].targetPath)
     }
     return decision
-  })
+  }, { prepend: true })
 
   // Correlate queued/running autonomy initiatives strictly across BOTH real DSH event order
   // (`turn/start` BEFORE `user/message` -> `turn/end`, including batched followups drained in
@@ -2447,10 +2452,8 @@ export function install(rt) {
       const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : null
       activeTurnBySession.set(sid, turnNo)
       const q = queueOfBot(botId)
-      const currentOwn = rt.chatOf?.(botId)
       for (const item of q) {
-        if (item.started === true && item.turnId === null && (item.sessionId === sid || currentOwn === sid)) {
-          item.sessionId = sid
+        if (item.started === true && item.turnId === null && item.sessionId === sid) {
           item.turnId = turnNo
         }
       }

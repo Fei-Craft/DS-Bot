@@ -234,7 +234,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on workspace/session-archived',
     'effect ds-bot: computer use',
     'effect ds-bot: inbox',
-    'on tools/pre-execute',
+    'on tools/pre-execute (prepend)',
     'on session/event',
     'on agent/inbox/discarded',
     'on agent/error',
