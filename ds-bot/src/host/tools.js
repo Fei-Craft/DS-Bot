@@ -11,6 +11,7 @@ import {
   COLORS,
   EXTRA_COLORS,
   GROUP_ONLY_TOOLS,
+  LAZY_MCP_TOOLS,
   MESSAGE_INLINE_MAX,
   ROLE_MAX,
   ROOM_MODES,
@@ -2310,7 +2311,8 @@ export function install(rt) {
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    const lazyMcp = rt.isLazyMcpEnabled?.(id) === true
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2340,6 +2342,9 @@ export function install(rt) {
     }
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
+    }
+    if (rt.isLazyMcpEnabled?.(id) !== true) {
+      for (const name of LAZY_MCP_TOOLS) hidden.add(name)
     }
     return hidden
   }
@@ -3574,23 +3579,30 @@ export function install(rt) {
     flushPendingToolMasks()
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     const hasConnectorOff = prefixes.some(Boolean)
+    const lazyMcp = rt.isLazyMcpEnabled?.(id) === true
     let setRecord
     let stepRecord
-    if (hasConnectorOff && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+    if ((hasConnectorOff || lazyMcp) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
       const hadOwn = Object.hasOwn(context, 'toolSet')
       const filtered = {
         dispose() {},
         view(viewScope) {
           if (viewScope !== scope) return new Map()
-          const tools = ctx.tools.definitions(scope, toolSet)
-          return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
+          const raw = ctx.tools.definitions(scope, toolSet)
+          const enabled = hasConnectorOff
+            ? raw.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
+            : raw
+          const visible = lazyMcp
+            ? (rt.filterLazyMcpDefinitions?.(id, enabled, context) ?? enabled)
+            : enabled
+          return new Map(visible.map(tool => [tool.name, tool]))
         },
       }
       setRecord = { original: toolSet, filtered, hadOwn }
     }
     const hasStep = toolStep !== null && toolStep !== undefined
       && toolStep.agent === scope && Array.isArray(toolStep.declarations)
-    if (hasStep || (hasConnectorOff && typeof ctx.tools?.getAll === 'function')) {
+    if (hasStep || ((hasConnectorOff || lazyMcp) && typeof ctx.tools?.getAll === 'function')) {
       let declarations
       if (hasStep) {
         declarations = toolStep.declarations
@@ -3604,7 +3616,10 @@ export function install(rt) {
       if (Array.isArray(declarations)) {
         const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
         const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
-        const kept = declarations.filter(tool => !dropName(tool?.name))
+        const afterMask = declarations.filter(tool => !dropName(tool?.name))
+        const kept = lazyMcp
+          ? (rt.filterLazyMcpDefinitions?.(id, afterMask, context) ?? afterMask)
+          : afterMask
         if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
           const keptByName = new Map(kept.map(tool => [tool.name, tool]))
@@ -3705,7 +3720,8 @@ export function install(rt) {
     }
     const filtered = filterAssembled(agent, id, assembled)
     if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
-    return systemPromptPinner.stabilize(agent, id, filtered)
+    const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, context) ?? filtered
+    return systemPromptPinner.stabilize(agent, id, folded)
   })
 
   const plainSchemas = new WeakMap()

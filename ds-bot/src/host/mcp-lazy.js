@@ -1,0 +1,734 @@
+// On-demand MCP tool discovery and execution for Model Bots.
+//
+// Connected MCP servers (Connectors, MCP Plugins, Capabilities, and DSH profile
+// MCP servers) register every `mcp__<server>__<tool>` on `ctx.tools`. Sending
+// dozens or hundreds of full MCP JSON Schemas in every LLM request bloats
+// prompt tokens and busts prefix caches whenever a slow MCP server connects or
+// reconnects.
+//
+// In lazy mode (default for Model Bots when code-mode is off), `mcp__*` tools
+// remain registered and directly executable in `ctx.tools` (preserving all
+// masks, guards, approvals, MCP call logging, and silent compatibility with
+// direct calls), while `system-prompt/assemble` folds their full schemas out
+// of `assembled.tools` into:
+//   - a compact, prefix-pinnable `mcp:__dsbot_catalog__` section listing servers
+//     and tool names;
+//   - two lightweight team tools: `mcp_search` (discover tools and inspect
+//     flattened parameter schemas on demand) and `mcp_call` (invoke any visible
+//     `mcp__*` tool through DSH's native `ToolExecutionPipeline`).
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { LAZY_MCP_TOOLS } from './constants.js'
+import { lookupExecutableTool } from './dsh-tools-compat.js'
+import { plainToolSchema } from './tool-schema.js'
+import { output, projectToolSchemaEntry, toolSchemasOf } from './tools.js'
+
+export const LAZY_MCP_CATALOG_SECTION = 'mcp:__dsbot_catalog__'
+const CATALOG_SECTION_ORDER = 10315
+// Same server/tool split as `mcp-calls.js`: server ends at the first `__`.
+const MCP_TOOL_RE = /^mcp__((?:[A-Za-z0-9-]|_(?!_)){1,32})__(.+)$/
+const DEFAULT_INLINE_PER_SERVER = 12
+const DEFAULT_MAX_SERVERS_INLINE = 24
+const DEFAULT_SEARCH_LIMIT = 15
+const MAX_SEARCH_LIMIT = 50
+const INLINE_SCHEMA_MAX_COUNT = 8
+const INLINE_SCHEMA_MAX_BYTES = 16_000
+const SUMMARY_DESC_MAX_CHARS = 140
+const ARGS_ERROR_RE = /invalid arguments|tool_args_invalid|toolargserror|required property|must be (?:a|an) |additional properties|unknown property/i
+
+const LAZY_MCP_TOOL_SET = new Set(LAZY_MCP_TOOLS)
+
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+export const isMcpToolName = name => typeof name === 'string' && name.startsWith('mcp__')
+
+export function parseMcpToolName(name) {
+  if (!isMcpToolName(name)) return null
+  const match = MCP_TOOL_RE.exec(name)
+  if (match !== null) return { server: match[1], tool: match[2] }
+  const rest = name.slice(5)
+  const sep = rest.indexOf('__')
+  if (sep > 0 && sep + 2 < rest.length) {
+    return { server: rest.slice(0, sep), tool: rest.slice(sep + 2) }
+  }
+  return { server: 'mcp', tool: rest || name }
+}
+
+function oneLine(text, maxChars) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (clean.length <= maxChars) return clean
+  return `${clean.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`
+}
+
+function summarizeParamKeys(parameters) {
+  if (!parameters || typeof parameters !== 'object') return ''
+  const props = parameters.properties
+  if (!props || typeof props !== 'object') return ''
+  const required = new Set(Array.isArray(parameters.required) ? parameters.required : [])
+  const keys = Object.keys(props)
+  if (keys.length === 0) return ''
+  const shown = keys.slice(0, 8).map(key => (required.has(key) ? `${key}*` : key))
+  const suffix = keys.length > 8 ? `, +${keys.length - 8}` : ''
+  return `[${shown.join(', ')}${suffix}]`
+}
+
+function groupToolsByServer(tools) {
+  const groups = new Map()
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (!tool || !isMcpToolName(tool.name)) continue
+    const parsed = parseMcpToolName(tool.name)
+    if (!parsed) continue
+    let list = groups.get(parsed.server)
+    if (list === undefined) {
+      list = []
+      groups.set(parsed.server, list)
+    }
+    list.push({ tool, parsed })
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => cmp(a, b))
+    .map(([server, items]) => [
+      server,
+      items.sort((a, b) => cmp(a.tool.name, b.tool.name)),
+    ])
+}
+
+export function renderLazyMcpCatalog(tools, {
+  maxInlinePerServer = DEFAULT_INLINE_PER_SERVER,
+  maxServersWithInline = DEFAULT_MAX_SERVERS_INLINE,
+} = {}) {
+  const grouped = groupToolsByServer(tools)
+  if (grouped.length === 0) return ''
+
+  const lines = [
+    '# Available MCP tools (on-demand)',
+    'MCP tool schemas are loaded on demand to save context tokens.',
+    'Call `mcp_search` (by `query`, `server`, or `names`) to inspect parameter schemas, and `mcp_call` (with `name` and `arguments`) to invoke any MCP tool.',
+    '',
+  ]
+
+  for (let index = 0; index < grouped.length; index += 1) {
+    const [server, items] = grouped[index]
+    const count = items.length
+    const countLabel = `${count} ${count === 1 ? 'tool' : 'tools'}`
+    if (index >= maxServersWithInline) {
+      lines.push(`- ${server} (${countLabel}; use mcp_search with server="${server}")`)
+      continue
+    }
+    const shown = items.slice(0, maxInlinePerServer).map(entry => entry.tool.name)
+    const remaining = count - shown.length
+    const suffix = remaining > 0 ? `, … (+${remaining} more; use mcp_search with server="${server}")` : ''
+    lines.push(`- ${server} (${countLabel}): ${shown.join(', ')}${suffix}`)
+  }
+
+  return lines.join('\n')
+}
+
+export function formatMcpPackSummary(tools) {
+  const names = (Array.isArray(tools) ? tools : [])
+    .map(tool => (typeof tool === 'string' ? tool : tool?.name))
+    .filter(isMcpToolName)
+    .sort(cmp)
+  if (names.length === 0) return ''
+  const shown = names.slice(0, DEFAULT_INLINE_PER_SERVER)
+  const suffix = names.length > shown.length ? `, … (+${names.length - shown.length} more)` : ''
+  return `MCP tools available on demand via mcp_search / mcp_call (${names.length}): ${shown.join(', ')}${suffix}`
+}
+
+function tokenizeQuery(query) {
+  return String(query ?? '')
+    .toLowerCase()
+    .split(/[\s/_.:-]+/)
+    .map(token => token.trim())
+    .filter(Boolean)
+}
+
+function scoreToolMatch(tool, parsed, tokens) {
+  if (tokens.length === 0) return 1
+  const fullName = tool.name.toLowerCase()
+  const server = parsed.server.toLowerCase()
+  const shortName = parsed.tool.toLowerCase()
+  const desc = String(tool.description ?? '').toLowerCase()
+  const paramKeys = Object.keys(tool.parameters?.properties ?? {}).join(' ').toLowerCase()
+
+  let matchedTokens = 0
+  let score = 0
+  for (const token of tokens) {
+    if (fullName === token || shortName === token) {
+      matchedTokens += 1
+      score += 10
+    } else if (shortName.includes(token)) {
+      matchedTokens += 1
+      score += 6
+    } else if (server.includes(token)) {
+      matchedTokens += 1
+      score += 5
+    } else if (fullName.includes(token)) {
+      matchedTokens += 1
+      score += 4
+    } else if (desc.includes(token)) {
+      matchedTokens += 1
+      score += 2
+    } else if (paramKeys.includes(token)) {
+      matchedTokens += 1
+      score += 1
+    }
+  }
+  return matchedTokens === tokens.length ? score + 100 : matchedTokens > 0 ? score : 0
+}
+
+function formatDetailedTool(tool) {
+  const plain = plainToolSchema(tool.parameters ?? { type: 'object', properties: {} })
+  const desc = oneLine(tool.description, 400)
+  const lines = [`### ${tool.name}`]
+  if (desc) lines.push(desc)
+  lines.push(`Parameters: ${JSON.stringify(plain)}`)
+  return lines.join('\n')
+}
+
+function formatSummaryTool(tool) {
+  const keys = summarizeParamKeys(tool.parameters)
+  const desc = oneLine(tool.description, SUMMARY_DESC_MAX_CHARS)
+  const parts = [`- ${tool.name}`]
+  if (keys) parts.push(keys)
+  if (desc) parts.push(`— ${desc}`)
+  return parts.join(' ')
+}
+
+export function searchMcpTools(tools, { query, server, names, limit } = {}) {
+  const entries = (Array.isArray(tools) ? tools : [])
+    .filter(tool => tool && isMcpToolName(tool.name))
+    .map(tool => ({ tool, parsed: parseMcpToolName(tool.name) }))
+    .filter(entry => entry.parsed !== null)
+    .sort((a, b) => cmp(a.tool.name, b.tool.name))
+
+  if (entries.length === 0) {
+    return 'No MCP tools are currently available for this Bot.'
+  }
+
+  const cap = Number.isInteger(limit) && limit > 0
+    ? Math.min(limit, MAX_SEARCH_LIMIT)
+    : DEFAULT_SEARCH_LIMIT
+
+  // 1. Exact lookup by `names` — always returns full parameter schemas.
+  const requestedNames = Array.isArray(names)
+    ? [...new Set(names.map(item => String(item ?? '').trim()).filter(Boolean))]
+    : []
+  if (requestedNames.length > 0) {
+    const byName = new Map(entries.map(entry => [entry.tool.name, entry]))
+    const found = []
+    const missing = []
+    for (const wanted of requestedNames.slice(0, MAX_SEARCH_LIMIT)) {
+      const exact = byName.get(wanted)
+      if (exact !== undefined) {
+        found.push(exact.tool)
+      } else {
+        missing.push(wanted)
+      }
+    }
+    const blocks = []
+    for (const tool of found) blocks.push(formatDetailedTool(tool))
+    if (missing.length > 0) {
+      const suggestions = []
+      for (const wanted of missing) {
+        const lower = wanted.toLowerCase()
+        const close = entries
+          .filter(entry => entry.tool.name.toLowerCase().includes(lower) || entry.parsed.tool.toLowerCase().includes(lower))
+          .slice(0, 3)
+          .map(entry => entry.tool.name)
+        suggestions.push(close.length > 0 ? `${wanted} (did you mean: ${close.join(', ')}?)` : wanted)
+      }
+      blocks.push(`Not found: ${suggestions.join('; ')}`)
+    }
+    return blocks.join('\n\n')
+  }
+
+  // 2. Optional `server` filter (tolerates omitting the `dsbp-` plugin prefix).
+  const wantedServer = typeof server === 'string' ? server.trim().toLowerCase() : ''
+  let pool = entries
+  if (wantedServer !== '') {
+    let matched = entries.filter(entry => entry.parsed.server.toLowerCase() === wantedServer)
+    if (matched.length === 0 && !wantedServer.startsWith('dsbp-')) {
+      matched = entries.filter(entry => entry.parsed.server.toLowerCase() === `dsbp-${wantedServer}`)
+    }
+    if (matched.length === 0) {
+      const servers = [...new Set(entries.map(entry => entry.parsed.server))].sort(cmp)
+      return `No MCP tools found for server "${server}". Available servers: ${servers.join(', ')}.`
+    }
+    pool = matched
+  }
+
+  // 3. Optional keyword `query` filter & relevance ranking.
+  const queryText = typeof query === 'string' ? query.trim() : ''
+  if (queryText === '' && wantedServer === '') {
+    const grouped = groupToolsByServer(pool.map(entry => entry.tool))
+    const lines = [`Available MCP tools (${pool.length} across ${grouped.length} ${grouped.length === 1 ? 'server' : 'servers'}):`]
+    for (const [srv, items] of grouped) {
+      const shown = items.slice(0, cap).map(entry => entry.tool.name)
+      const remaining = items.length - shown.length
+      const suffix = remaining > 0 ? `, … (+${remaining} more)` : ''
+      lines.push(`- ${srv} (${items.length}): ${shown.join(', ')}${suffix}`)
+    }
+    lines.push('', 'Pass `server`, `query`, or `names` to inspect full parameter schemas.')
+    return lines.join('\n')
+  }
+
+  let matched = pool
+  if (queryText !== '' && queryText !== '*') {
+    const tokens = tokenizeQuery(queryText)
+    if (tokens.length > 0) {
+      const scored = pool
+        .map(entry => ({ entry, score: scoreToolMatch(entry.tool, entry.parsed, tokens) }))
+        .filter(item => item.score > 0)
+      const fullMatches = scored.filter(item => item.score >= 100)
+      const chosen = (fullMatches.length > 0 ? fullMatches : scored)
+        .sort((a, b) => b.score - a.score || cmp(a.entry.tool.name, b.entry.tool.name))
+      matched = chosen.map(item => item.entry)
+    }
+  }
+
+  if (matched.length === 0) {
+    const servers = [...new Set(entries.map(entry => entry.parsed.server))].sort(cmp)
+    return `No MCP tools matched "${queryText}". Available servers: ${servers.join(', ')}.`
+  }
+
+  const page = matched.slice(0, cap)
+  const truncated = matched.length - page.length
+
+  // Inline full parameter schemas when the result set is small so the model can
+  // invoke `mcp_call` immediately on the next step without a second lookup.
+  if (page.length <= INLINE_SCHEMA_MAX_COUNT) {
+    const detailed = page.map(entry => formatDetailedTool(entry.tool))
+    const body = detailed.join('\n\n')
+    if (Buffer.byteLength(body, 'utf8') <= INLINE_SCHEMA_MAX_BYTES) {
+      const header = `Found ${matched.length} MCP ${matched.length === 1 ? 'tool' : 'tools'}${truncated > 0 ? ` (showing ${page.length})` : ''}:`
+      return `${header}\n\n${body}`
+    }
+  }
+
+  const lines = [
+    `Found ${matched.length} MCP ${matched.length === 1 ? 'tool' : 'tools'}${truncated > 0 ? ` (showing first ${page.length})` : ''}:`,
+    ...page.map(entry => formatSummaryTool(entry.tool)),
+    '',
+    'Call `mcp_search` with `names: [...]` to inspect full JSON parameter schemas before calling `mcp_call`.',
+  ]
+  return lines.join('\n')
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function extractResultText(result) {
+  if (Array.isArray(result?.content)) {
+    const texts = result.content
+      .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
+      .map(block => block.text)
+    if (texts.length > 0) return texts.join('\n')
+  }
+  if (typeof result?.error?.message === 'string' && result.error.message.trim() !== '') {
+    return result.error.message
+  }
+  return 'MCP tool call failed.'
+}
+
+function looksLikeArgsError(result, message) {
+  const code = String(result?.error?.info?.code ?? '')
+  const name = String(result?.error?.info?.name ?? '')
+  if (code === 'TOOL_ARGS_INVALID' || name === 'ToolArgsError') return true
+  return ARGS_ERROR_RE.test(String(message ?? ''))
+}
+
+function insertSectionInOrder(sections, section) {
+  const list = Array.isArray(sections) ? sections : []
+  const filtered = list.filter(item => item?.name !== section.name)
+  const targetOrder = typeof section.order === 'number' ? section.order : Infinity
+  const index = filtered.findIndex(item => typeof item?.order === 'number' && item.order > targetOrder)
+  if (index === -1) return [...filtered, section]
+  return [...filtered.slice(0, index), section, ...filtered.slice(index)]
+}
+
+export function install(rt) {
+  const { ctx } = rt
+  // Per-session epoch latch: once a Bot session folds MCP tools in a context
+  // epoch, keep `mcp_search` and `mcp_call` in `assembled.tools` through brief
+  // reconnect windows so the tool header never flickers and busts prefix cache.
+  const latchedEpochs = new Map()
+
+  const currentEpoch = sessionId => rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+
+  const isLatched = (sessionId) => {
+    const latched = latchedEpochs.get(sessionId)
+    if (latched === undefined) return false
+    if (latched !== currentEpoch(sessionId)) {
+      latchedEpochs.delete(sessionId)
+      return false
+    }
+    return true
+  }
+
+  const latchSession = (sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      latchedEpochs.set(sessionId, currentEpoch(sessionId))
+    }
+  }
+
+  const forgetSession = (sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      latchedEpochs.delete(sessionId)
+    }
+  }
+
+  const isLazyEnabledFor = (sessionId) => {
+    if (typeof sessionId !== 'string' || !rt.isBotSession(sessionId)) return false
+    if (rt.isLocalAgentSession?.(sessionId) === true) return false
+    if (rt.contextRuntime?.isLocal?.(sessionId) === true) return false
+    if (rt.config?.mcpToolLoading === 'eager' || rt.state?.prefs?.mcpToolLoading === 'eager') return false
+    const botId = rt.selfOf?.(sessionId)
+    const bot = botId === undefined ? undefined : rt.botOf?.(botId)
+    if (bot?.mcpToolLoading === 'eager') return false
+    if (rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true) return false
+    const codeMode = rt.codeModeFor?.(sessionId)
+    if (codeMode !== undefined && codeMode !== 'off') return false
+    return true
+  }
+
+  const isDeniedMcpForBot = (botId, name) => {
+    if (!botId || typeof name !== 'string') return false
+    const offPrefixes = rt.connectorOffFor?.(botId) ?? []
+    if (offPrefixes.some(prefix => prefix && name.startsWith(prefix))) return true
+    if (rt.isPluginToolBlockedForBot?.(botId, name) === true) return true
+    return false
+  }
+
+  const visibleMcpToolsFor = (agent, sessionId) => {
+    const schemas = toolSchemasOf(ctx, agent)
+    if (!Array.isArray(schemas)) return []
+    const botId = rt.selfOf?.(sessionId)
+    return schemas
+      .filter(tool => tool && isMcpToolName(tool.name) && !isDeniedMcpForBot(botId, tool.name))
+      .sort((a, b) => cmp(a.name, b.name))
+  }
+
+  const resolveExecutableMcpTool = (targetName, exec) => {
+    const live = lookupExecutableTool(ctx.tools, targetName, {
+      agent: exec.agent,
+      toolSet: exec.toolSet,
+      parent: exec.callId,
+    })
+    if (live !== undefined) return live
+    if (typeof ctx.tools?.executable === 'function' && exec.toolSet !== undefined) {
+      // Unconditional MCP registrations that arrived after `tools.resolve()`
+      // (for example, mid-step) still resolve via the agent view.
+      try {
+        const direct = ctx.tools.executable(targetName, exec.agent)
+        if (direct !== undefined) return direct
+      } catch { /* fall through */ }
+    }
+    if (typeof ctx.tools?.executable !== 'function' && typeof ctx.tools?.get === 'function') {
+      try {
+        return ctx.tools.get(targetName, exec.agent)
+      } catch { /* fall through */ }
+    }
+    return undefined
+  }
+
+  let pipeline
+  const getPipeline = () => {
+    if (pipeline !== undefined) return pipeline
+    if (typeof ctx.tools?.checkGuards !== 'function' || typeof ctx.waterfall !== 'function') return null
+    pipeline = new ToolExecutionPipeline(ctx, {
+      get: (toolName, scope, toolSet) => resolveExecutableMcpTool(toolName, { agent: scope, toolSet, callId: 'mcp_call' }),
+      reject: (toolName) => {
+        if (!isMcpToolName(toolName)) {
+          return {
+            code: 'UNKNOWN_TOOL',
+            message: `mcp_call only invokes MCP tools (names starting with "mcp__"). Call "${toolName}" directly instead.`,
+          }
+        }
+        return undefined
+      },
+    })
+    return pipeline
+  }
+
+  const mcpSearchTool = defineTool({
+    name: 'mcp_search',
+    description: 'Search available MCP tools and inspect their parameter schemas on demand. Filter by `server`, keyword `query`, or exact `names` (up to 50). Small result sets include full JSON parameter schemas directly.',
+    parameters: {
+      query: { type: 'string', description: 'Keywords to match against MCP server names, tool names, descriptions, or parameters' },
+      server: { type: 'string', description: 'Exact MCP server name to filter by (for example "github", "linear", or a plugin server name)' },
+      names: { type: 'array', items: { type: 'string' }, description: 'Exact MCP tool names to inspect full JSON parameter schemas for' },
+      limit: { type: 'integer', description: `Maximum tools to return (default ${DEFAULT_SEARCH_LIMIT}, max ${MAX_SEARCH_LIMIT})` },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+      if (!rt.isBotSession(sessionId)) return 'Only Bots on the team can use mcp_search.'
+      const visible = visibleMcpToolsFor(exec.agent, sessionId)
+      return searchMcpTools(visible, args ?? {})
+    },
+  })
+
+  const mcpCallTool = defineTool({
+    name: 'mcp_call',
+    description: 'Invoke an available MCP tool by its exact name (starting with "mcp__") and JSON arguments. Use `mcp_search` first when you are unsure of a tool\'s exact name or parameter schema.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Exact MCP tool name (for example "mcp__github__list_issues")' },
+      arguments: { type: 'object', additionalProperties: true, description: 'JSON object of arguments matching the target MCP tool schema' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => {
+        if (value && Array.isArray(value.content) && value.content.length > 0) return value.content
+        return [{ type: 'text', text: typeof value?.text === 'string' ? value.text : JSON.stringify(value ?? '') }]
+      },
+    },
+    async execute(args, exec) {
+      await rt.load()
+      const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+      if (!rt.isBotSession(sessionId)) throw new Error('Only Bots on the team can use mcp_call.')
+
+      const targetName = typeof args?.name === 'string' ? args.name.trim() : ''
+      if (targetName === '') throw new Error('mcp_call requires a non-empty MCP tool `name`.')
+      if (!isMcpToolName(targetName)) {
+        throw new Error(`mcp_call only invokes MCP tools (names starting with "mcp__"). Call "${targetName}" directly instead.`)
+      }
+      if (args?.arguments !== undefined && !isPlainObject(args.arguments)) {
+        throw new Error('mcp_call `arguments` must be a JSON object.')
+      }
+      const callArgs = args?.arguments ?? {}
+
+      const botId = rt.selfOf?.(sessionId)
+      if (isDeniedMcpForBot(botId, targetName)) {
+        throw new Error(`Tool "${targetName}" is disabled for this Bot.`)
+      }
+
+      const targetDef = resolveExecutableMcpTool(targetName, exec)
+      if (targetDef === undefined) {
+        const visible = visibleMcpToolsFor(exec.agent, sessionId)
+        const parsed = parseMcpToolName(targetName)
+        const close = visible
+          .filter(tool => parsed && (tool.name.includes(parsed.tool) || tool.name.startsWith(`mcp__${parsed.server}__`)))
+          .slice(0, 5)
+          .map(tool => tool.name)
+        const hint = close.length > 0
+          ? ` Similar tools: ${close.join(', ')}.`
+          : visible.length > 0
+            ? ' Call mcp_search to see available MCP tools.'
+            : ' No MCP tools are currently available for this Bot.'
+        throw new Error(`MCP tool "${targetName}" is not available for this Bot.${hint}`)
+      }
+
+      const nestedExec = {
+        callId: `${exec.callId ?? 'call'}:mcp`,
+        parent: exec.callId,
+        rootCallId: exec.rootCallId ?? exec.callId,
+        name: targetName,
+        arguments: callArgs,
+        ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+        ...(exec.toolSet === undefined ? {} : { toolSet: exec.toolSet }),
+        signal: exec.signal,
+      }
+
+      const runner = getPipeline()
+      if (runner !== null) {
+        const prepared = await runner.prepare(nestedExec)
+        let outcome
+        if (prepared.kind === 'dispatch') {
+          const dispatched = await runner.dispatch(prepared.exec)
+          outcome = { ...dispatched, exec: prepared.exec }
+        } else {
+          outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
+        }
+        const result = await runner.complete(outcome.exec, outcome)
+        for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
+        if (result.concludesTurn) exec.concludeTurn?.()
+
+        if (result.isError) {
+          const message = extractResultText(result)
+          if (looksLikeArgsError(result, message) && targetDef.parameters) {
+            const plain = plainToolSchema(targetDef.parameters)
+            throw new Error(`${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(plain)}`)
+          }
+          throw new Error(message)
+        }
+        const content = Array.isArray(result.content) && result.content.length > 0
+          ? result.content
+          : [{ type: 'text', text: '' }]
+        return { content }
+      }
+
+      // Fallback for minimal test doubles without DSH ToolExecutionPipeline.
+      const returned = await targetDef.execute(callArgs, nestedExec)
+      const rendered = typeof targetDef.output?.render === 'function'
+        ? targetDef.output.render(callArgs, returned)
+        : [{ type: 'text', text: typeof returned === 'string' ? returned : JSON.stringify(returned ?? '') }]
+      const content = Array.isArray(rendered) && rendered.length > 0 ? rendered : [{ type: 'text', text: '' }]
+      return { content }
+    },
+  })
+
+  const metaSchemas = [
+    projectToolSchemaEntry(mcpSearchTool),
+    projectToolSchemaEntry(mcpCallTool),
+  ].filter(Boolean)
+
+  rt.teamTools.push(mcpSearchTool, mcpCallTool)
+
+  // Snapshot captured during DSH's synchronous `systemPrompt.variable` pass
+  // (where `context.toolSet` / `context.toolStep` is filtered before DSH's
+  // provider-owned `tools` array is collected) so `foldLazyMcpAssembly` renders
+  // the exact matching `mcp:__dsbot_catalog__` section in the same assembly.
+  const assemblySnapshots = new WeakMap()
+
+  const filterLazyMcpDefinitions = (sessionId, definitions, assembleContext) => {
+    if (!Array.isArray(definitions)) return definitions
+    if (!isLazyEnabledFor(sessionId)) return definitions
+    if (definitions.some(tool => tool?.name === 'run_code')) {
+      return definitions.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
+    }
+
+    const mcpTools = []
+    const nonMcpTools = []
+    for (const tool of definitions) {
+      if (isMcpToolName(tool?.name)) mcpTools.push(tool)
+      else nonMcpTools.push(tool)
+    }
+
+    if (mcpTools.length === 0 && !isLatched(sessionId)) {
+      if (assembleContext && typeof assembleContext === 'object') {
+        assemblySnapshots.set(assembleContext, { active: false, mcpTools: [] })
+      }
+      return nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
+    }
+
+    if (mcpTools.length > 0) latchSession(sessionId)
+    if (assembleContext && typeof assembleContext === 'object') {
+      assemblySnapshots.set(assembleContext, { active: true, mcpTools })
+    }
+    return nonMcpTools
+  }
+
+  const foldLazyMcpAssembly = (agent, sessionId, assembled, assembleContext) => {
+    if (assembled === undefined || assembled === null) return assembled
+    const snapshot = assembleContext && typeof assembleContext === 'object'
+      ? assemblySnapshots.get(assembleContext)
+      : undefined
+    if (snapshot !== undefined) assemblySnapshots.delete(assembleContext)
+
+    if (!isLazyEnabledFor(sessionId)) return assembled
+
+    // Path 1: real DSH `dsh-system-prompt.assemble` already filtered provider-owned
+    // `tools` via `filterLazyMcpDefinitions` during the variable pass; we only need
+    // to install (or omit) the compact `mcp:__dsbot_catalog__` section.
+    if (snapshot !== undefined) {
+      if (!snapshot.active) {
+        const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
+        if (!hasCatalog) return assembled
+        return {
+          ...assembled,
+          sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION),
+        }
+      }
+      if (snapshot.mcpTools.length > 0) {
+        const catalogText = renderLazyMcpCatalog(snapshot.mcpTools)
+        if (catalogText !== '') {
+          return {
+            ...assembled,
+            sections: insertSectionInOrder(assembled.sections, {
+              name: LAZY_MCP_CATALOG_SECTION,
+              order: CATALOG_SECTION_ORDER,
+              interpolate: false,
+              text: catalogText,
+            }),
+          }
+        }
+      } else if (Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
+        return {
+          ...assembled,
+          sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION),
+        }
+      }
+      return assembled
+    }
+
+    // Path 2: direct `system-prompt/assemble` callers (e.g. unit tests invoking
+    // `scopeTeamTools` with a synthetic `assembled.tools` list).
+    if (!Array.isArray(assembled.tools)) return assembled
+    if (assembled.tools.some(tool => tool?.name === 'run_code')) {
+      const hasMeta = assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
+      const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
+      if (!hasMeta && !hasCatalog) return assembled
+      return {
+        ...assembled,
+        ...(hasMeta ? { tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
+        ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
+      }
+    }
+
+    const mcpTools = []
+    const nonMcpTools = []
+    for (const tool of assembled.tools) {
+      if (isMcpToolName(tool?.name)) mcpTools.push(tool)
+      else nonMcpTools.push(tool)
+    }
+
+    if (mcpTools.length === 0 && !isLatched(sessionId)) {
+      const hasMeta = nonMcpTools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
+      const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
+      if (!hasMeta && !hasCatalog) return assembled
+      return {
+        ...assembled,
+        ...(hasMeta ? { tools: nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
+        ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
+      }
+    }
+
+    if (mcpTools.length > 0) latchSession(sessionId)
+
+    const nextTools = [...nonMcpTools]
+    const present = new Set(nextTools.map(tool => tool?.name))
+    for (const schema of metaSchemas) {
+      if (!present.has(schema.name)) nextTools.push(schema)
+    }
+
+    let nextSections = assembled.sections
+    if (mcpTools.length > 0) {
+      const catalogText = renderLazyMcpCatalog(mcpTools)
+      if (catalogText !== '') {
+        nextSections = insertSectionInOrder(assembled.sections, {
+          name: LAZY_MCP_CATALOG_SECTION,
+          order: CATALOG_SECTION_ORDER,
+          interpolate: false,
+          text: catalogText,
+        })
+      }
+    } else if (Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
+      // While latched with transiently zero MCP tools (reconnect window), omit
+      // the catalog section rather than clearing it with empty text so
+      // `systemPromptPinner` preserves the baseline during its grace window.
+      nextSections = assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION)
+    }
+
+    return {
+      ...assembled,
+      tools: nextTools,
+      ...(nextSections !== assembled.sections ? { sections: nextSections } : {}),
+    }
+  }
+
+  ctx.on?.('agent/disposed', ({ agent }) => {
+    forgetSession(agent?.session?.id)
+    forgetSession(agent?.id)
+  })
+  rt.onSessionReleased?.((id) => forgetSession(id))
+  ctx.effect(() => () => { latchedEpochs.clear() }, 'ds-bot: lazy mcp tools')
+
+  Object.assign(rt, {
+    isLazyMcpEnabled: isLazyEnabledFor,
+    filterLazyMcpDefinitions,
+    foldLazyMcpAssembly,
+  })
+}

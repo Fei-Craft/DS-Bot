@@ -596,6 +596,8 @@ export interface HostRuntime {
   fileText: any
   /** @owner src/host/groups.js */
   filterGroupLines: any
+  /** @owner src/host/mcp-lazy.js */
+  filterLazyMcpDefinitions: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
@@ -612,6 +614,8 @@ export interface HostRuntime {
   folderAt: any
   /** @owner src/host/folders.js */
   folderEndpoint: any
+  /** @owner src/host/mcp-lazy.js */
+  foldLazyMcpAssembly: any
   /** @owner src/host/parts.js */
   followEngine: any
   /** @owner src/host/parts.js */
@@ -884,6 +888,8 @@ export interface HostRuntime {
   isHiddenBotWorkTurn: any
   /** @owner src/host/session-pool.js */
   isIdleUnloading: any
+  /** @owner src/host/mcp-lazy.js */
+  isLazyMcpEnabled: any
   /** @owner src/host/local-agents/index.js */
   isLocalAgentAvailable: any
   /** @owner src/host/local-agents/index.js */
