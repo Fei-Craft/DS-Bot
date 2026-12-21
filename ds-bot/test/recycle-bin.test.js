@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -268,6 +270,7 @@ test('an enabled recycle bin refuses a relative delete through terminal_send', a
   writeFileSync(file, 'hello')
   const relative = await env.run(execOf('terminal_send', env.workspace, { text: 'rm notes.txt' }), async () => { throw new Error('ran') })
   assert.equal(relative.isError, true)
+  assert.equal(relative.value.status, undefined)
   assert.equal(existsSync(file), true)
   assert.match(String(relative.content?.[0]?.text ?? ''), /pass the delete path in full/)
   const absolute = await env.run(execOf('terminal_send', env.workspace, { text: `rm ${file.replace(/\\/g, '/')}` }), async () => { throw new Error('ran') })
@@ -1525,6 +1528,7 @@ test('terminal sends refuse deletes in pending input without consuming the pendi
   const refused = async () => assert.fail('forwarded a terminal delete')
   const direct = await send({ text: `rm '${path}'`, submit: false }, refused)
   assert.match(direct.error.message, /one submitted command/)
+  assert.equal(direct.value.status, undefined)
   assert.equal((await send({ text: 'r', submit: false }, ok)).isError, false)
   assert.equal((await send({ sessionId: 'two', text: `m '${path}'` }, ok)).isError, false)
   for (const submit of [false, true]) {
@@ -1583,6 +1587,98 @@ test('here-strings are checked for nested shells and interpreters', async t => {
   }), async () => assert.fail('delegated'))
   assert.equal(refused.isError, true)
   assert.equal(existsSync(file), true)
+})
+
+test('leading POSIX redirections stay attached to the command', () => {
+  for (const operator of ['2>&1', '>&2', '<&0', '>|output', '<>input', '>>output', '&>output', '&>>output']) {
+    assert.equal(classifyCommand(`${operator} echo notes.txt`).action, 'passthrough', operator)
+    assert.match(classifyCommand(`${operator} rm notes.txt`).reason, /delete that also redirects/, operator)
+  }
+})
+
+test('nested PowerShell classifies the full command and refuses opaque script sources', () => {
+  for (const flag of ['-c', '-Command', '-Comm']) {
+    assert.equal(classifyCommand(`pwsh ${flag} Write-Output hello`).action, 'passthrough')
+    assert.equal(classifyCommand(`pwsh ${flag} Write-Output '; Remove-Item notes.txt'`).action, 'refuse')
+    assert.deepEqual(classifyCommand(`pwsh ${flag} Remove-Item notes.txt`).ops[0].paths, ['notes.txt'])
+  }
+  for (const flag of ['-EncodedCommand', '-e', '-ec', '-enc', '-File']) {
+    assert.equal(classifyCommand(`powershell ${flag} placeholder`).action, 'refuse', flag)
+  }
+})
+
+test('shell wrappers classify the actual command and its arguments', () => {
+  for (const command of ['env -iu NAME rm notes.txt', 'env -iuNAME rm notes.txt', 'nice --adjustment 1 rm notes.txt', 'time -f %e rm notes.txt', 'timeout .5 rm notes.txt']) {
+    assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
+  }
+  for (const command of ['coproc echo hello', 'coproc { echo hello; }', 'env -iu', 'env -iz echo hello', 'env -iC sub rm notes.txt',
+    'env -iS "rm" notes.txt', 'env -S "-i" rm notes.txt', 'env -S "find ." -delete', 'timeout .5 find . -delete']) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+  for (const command of ['env -iu NAME echo hello', 'env -iC sub echo hello', 'env -iS "echo" hello',
+    'nice --adjustment 1 echo hello', 'time -f %e echo hello', 'timeout .5 echo hello']) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+})
+
+test('stdin payload is code only in stdin execution mode and on the effective input descriptor', () => {
+  for (const command of ["bash -c 'cat' <<< 'rm notes.txt'", "bash script.sh <<< 'rm notes.txt'",
+    "bash 3<<< 'rm notes.txt'", "bash <<< 'rm notes.txt' < script.sh", "bash <<< 'rm notes.txt' <<< ''",
+    'python3 -m json.tool <<< \'{"operation":"unlink"}\'', "python3 -c 'print(input())' <<< 'unlink'",
+    "python3 script.py <<< 'unlink'", "python3 3<<< 'unlink'", "python3 <<< 'unlink' <<< ''", "node --eval '42' <<< 'unlink'"]) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+  assert.deepEqual(classifyCommand("bash -s unused 0<<< 'rm notes.txt'").ops[0].paths, ['notes.txt'])
+  assert.deepEqual(classifyCommand("bash 3<<< 'rm notes.txt' 0<&3").ops[0].paths, ['notes.txt'])
+  assert.equal(classifyCommand("python3 - 0<<< 'os.unlink(filename)'").action, 'refuse')
+})
+
+test('dot-directory operands are refused before paths are normalized', () => {
+  for (const target of ['.', '..', 'sub/.', 'sub/../']) assert.equal(classifyCommand(`rm -r ${target}`).action, 'refuse')
+  assert.deepEqual(classifyCommand('rm ./notes.txt').ops[0].paths, ['./notes.txt'])
+})
+
+test('force ignores missing paths only inside allowed, unguarded folders', async t => {
+  let protectedPath
+  const env = harness({ guarded: entry => entry === protectedPath })
+  t.after(env.stop)
+  protectedPath = join(realpathSync(env.workspace), 'guarded', 'notes.txt')
+  const run = target => env.run(execOf('bash', env.workspace, { command: `rm -f ${target}` }), async () => assert.fail('delegated'))
+  const inside = await run('missing/notes.txt')
+  assert.equal(inside.isError, false)
+  assert.match(inside.value.stdout.text, /Nothing was removed/)
+  for (const target of ['../existing/notes.txt', '../missing/notes.txt']) {
+    mkdirSync(join(env.home, 'existing'), { recursive: true })
+    assert.match((await run(target)).error.message, /outside the working folders/)
+  }
+  symlinkSync(join(env.home, 'missing'), join(env.workspace, 'linked'), 'junction')
+  assert.match((await run('linked/nested/notes.txt')).error.message, /outside the working folders/)
+  assert.match((await run('guarded/notes.txt')).error.message, /protected location/)
+})
+
+test('a failed cross-device copy removes the incomplete trash entry and leaves the source', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const source = join(env.workspace, 'notes.txt')
+  writeFileSync(source, 'keep')
+  const rename = t.mock.method(fs, 'rename', async () => { throw Object.assign(new Error('cross-device move'), { code: 'EXDEV' }) })
+  const copy = t.mock.method(fs, 'cp', async (_from, to) => {
+    writeFileSync(to, 'partial')
+    throw Object.assign(new Error('copy ran out of space'), { code: 'ENOSPC' })
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.match(result.error.message, /copy ran out of space/)
+    assert.equal(copy.mock.callCount(), 1)
+    assert.equal(readFileSync(source, 'utf8'), 'keep')
+    assert.deepEqual(readdirSync(join(env.home, 'trash')), [])
+  } finally {
+    copy.mock.restore()
+    rename.mock.restore()
+    syncBuiltinESMExports()
+  }
 })
 
 test('entry.json records the logical path when the parent directory is a symlink', async t => {
