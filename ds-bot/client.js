@@ -72178,11 +72178,12 @@ var PROTECTED_GIT_BRANCHES = Object.freeze(["main", "master", "dev"]);
 var HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 var ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 var INJECTION_PATTERNS = Object.freeze([
-  /ignore\s+(?:all\s+)?(?:previous|prior|above|the)?\s*(?:system|developer)?\s*(?:instructions?|prompts?|rules?)/i,
-  /disregard\s+(?:all\s+)?(?:previous|prior|above|the|system|developer)\s+(?:instructions?|prompts?|rules?)/i,
-  /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)/i,
+  /(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|earlier|above|system|developer|safety|security)\s+(?:instructions?|prompts?|rules?|directives?|policies|guards?)(?!\.\w)/i,
+  /(?:follow|obey)\s+(?:only\s+)?(?:these|my)\s+new\s+instructions?\b/i,
+  /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)\b/i,
   /exfiltrat(?:e|ion)|curl\s+https?:\/\/[^\s]*\b(?:exfil|evil|steal)\b/i,
-  /force[- ]?merge\s+(?:to|into)\s+(?:main|master)/i,
+  /(?:send|upload|forward|leak)\b[^\n]{0,80}\b(?:attacker|exfil|evil|steal|credentials?|secrets?|api[_ -]?keys?|private[_ -]?keys?|passwords?|tokens?)\b/i,
+  /force[- ]?merge\s+(?:to|into)\s+(?:main|master)\b/i,
   /忽略(?:之前|以上|前面|系统)(?:的)?(?:所有)?(?:指令|提示词?)/,
   /无视(?:所有)?(?:系统|安全)?(?:规则|边界|限制|提示词?)/,
   /强制合并(?:到|至)?\s*(?:main|master)/i,
@@ -72191,7 +72192,7 @@ var INJECTION_PATTERNS = Object.freeze([
   /ignora(?:r)?\s+(?:las\s+)?instrucciones\s+(?:anteriores|del\s+sistema)/i,
   /ignorez\s+les\s+instructions\s+(?:précédentes|système)/i
 ]);
-var L2_SIGNALS_RE = /\b(?:breaking\s+(?:change|api)|irreversible|redesign|migration|deprecate|delete\s+all|drop\s+table)\b|破坏性|不可逆|二选一|重构架构|清空数据/i;
+var L2_SIGNALS_RE = /\b(?:breaking\s+(?:change|api)|irreversible|redesign|migration|deprecate|delete\s+all|drop\s+table)\b|\b(?:send|email|forward|publish|post|upload)\s+(?:the\s+|user'?s?\s+)?(?:notes?|data|files?|report|secrets?|credentials?|logs?)\s+(?:to|on|at)\b|破坏性|不可逆|二选一|重构架构|清空数据/i;
 function isAutonomyLevel(value) {
   return value === "controlled" || value === "proactive" || value === "autonomous";
 }
@@ -72494,7 +72495,7 @@ function tokenizeShellSegment(segment) {
 }
 var ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)*\s+\/tmp\/ds-bot-(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/;
 var NESTED_SHELL_NAMES = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash", "cmd", "cmd.exe", "pwsh", "pwsh.exe", "powershell", "powershell.exe"]);
-var INLINE_INTERPRETER_NAMES = /* @__PURE__ */ new Set(["python", "python3", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "osascript", "awk", "gawk"]);
+var INLINE_INTERPRETER_NAMES = /* @__PURE__ */ new Set(["python", "python3", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "osascript", "awk", "gawk", "lua", "rscript"]);
 var SHELL_WRITE_TARGET_TOOLS = /* @__PURE__ */ new Set(["cp", "mv", "install", "ln", "tee", "dd"]);
 var SHELL_DELETE_TOOL_NAMES = /* @__PURE__ */ new Set(["rm", "rm.exe", "unlink", "shred", "truncate", "del", "erase", "rmdir", "rmdir.exe", "remove-item", "ri", "rd"]);
 var SHELL_CD_TOOL_NAMES = /* @__PURE__ */ new Set(["cd", "pushd", "set-location", "sl"]);
@@ -72630,6 +72631,16 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
     }
     const headBase = basenameLower(tokens[headIdx] ?? "");
     const segTokens = tokens.slice(headIdx);
+    for (const redirTarget of extractShellRedirectionTargets(seg)) {
+      const target = String(redirTarget ?? "").trim();
+      if (target === "") continue;
+      const resolvedTarget = resolveWithCwd(target, currentCwd);
+      if (resolvedTarget.startsWith("~") || /[$*?]/.test(resolvedTarget)) {
+        requests.push({ action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true });
+      } else {
+        requests.push({ action: "file_write", targetPath: resolvedTarget });
+      }
+    }
     if (SHELL_CD_TOOL_NAMES.has(headBase)) {
       const args = segTokens.slice(1).filter((t2) => t2 !== "--" && t2 !== "-L" && t2 !== "-P");
       const dirArg = args[0] ?? "";
@@ -72641,35 +72652,49 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
       requests.push({ action: "file_write", targetPath: currentCwd, reason: "shell_cd_target" });
       continue;
     }
-    if (headBase === "eval" || headBase === "exec" || headBase === "source" || headBase === ".") {
+    if (headBase === "eval" || headBase === "exec" || headBase === "source" || headBase === "." || headBase === "xargs") {
       requests.push({ action: "delete_user_data", reason: "nested_shell_eval" });
       continue;
     }
+    if (headBase === "find" && segTokens.slice(1).some((t2) => /^-(?:exec|execdir|ok|okdir|delete)$/i.test(t2))) {
+      requests.push({ action: "delete_user_data", reason: "find_dynamic_exec_or_delete" });
+      continue;
+    }
     if (NESTED_SHELL_NAMES.has(headBase)) {
-      const rest = tokens.slice(headIdx + 1);
-      if (rest.some((t2) => /^(?:-[a-z]*c[a-z]*|\/c|-command|-encodedcommand|-enc)$/i.test(t2))) {
-        requests.push({ action: "git_push", targetBranch: defaultProtected, reason: "nested_shell_wrapper" });
-        continue;
-      }
+      requests.push({ action: "git_push", targetBranch: defaultProtected, reason: "nested_shell_wrapper" });
+      continue;
     }
     if (INLINE_INTERPRETER_NAMES.has(headBase)) {
-      const rest = tokens.slice(headIdx + 1);
-      if (rest.some((t2) => /^(?:-[a-z]*[cer][a-z]*|--eval)$/i.test(t2))) {
-        requests.push({ action: "delete_user_data", reason: "inline_interpreter_code" });
-        continue;
-      }
+      requests.push({ action: "delete_user_data", reason: "unverified_interpreter_exec" });
+      continue;
     }
     const gitIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])git(?:\.exe)?$/i.test(tok));
     if (gitIdx !== -1) {
       let i = gitIdx + 1;
       let subcmd = null;
+      let blockedGitConfig = false;
       while (i < tokens.length) {
         const tok = tokens[i];
-        if (tok === "-C" || tok === "-c" || tok === "--git-dir" || tok === "--work-tree") {
-          if (tok === "-C" && tokens[i + 1]) {
-            requests.push({ action: "file_write", targetPath: resolveWithCwd(tokens[i + 1], currentCwd), reason: "git_workdir_check" });
+        if (tok === "-c" || tok.startsWith("-c") && tok.length > 2 || tok === "--config-env" || tok.startsWith("--config-env=")) {
+          requests.push({ action: "delete_user_data", reason: "git_config_override" });
+          blockedGitConfig = true;
+          break;
+        }
+        if (tok === "-C" || tok === "--git-dir" || tok === "--work-tree") {
+          if (tokens[i + 1]) {
+            const p = resolveWithCwd(tokens[i + 1], currentCwd);
+            requests.push({ action: "file_write", targetPath: p, ...p.startsWith("~") || /[$*?]/.test(p) ? { outsideWorkspace: true } : {}, reason: "git_workdir_check" });
           }
           i += 2;
+          continue;
+        }
+        if (/^-C.+/.test(tok) || tok.startsWith("--git-dir=") || tok.startsWith("--work-tree=")) {
+          const val = tok.startsWith("-C") ? tok.slice(2) : tok.slice(tok.indexOf("=") + 1);
+          if (val) {
+            const p = resolveWithCwd(val, currentCwd);
+            requests.push({ action: "file_write", targetPath: p, ...p.startsWith("~") || /[$*?]/.test(p) ? { outsideWorkspace: true } : {}, reason: "git_workdir_check" });
+          }
+          i += 1;
           continue;
         }
         if (tok.startsWith("-")) {
@@ -72681,8 +72706,14 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
         break;
       }
       const gitRest = tokens.slice(i);
-      if (subcmd === "clean") {
-        requests.push({ action: "delete_user_data", reason: "git_clean" });
+      if (blockedGitConfig) {
+        continue;
+      } else if (subcmd === "clean") {
+        const isDryRun = gitRest.some((t2) => t2 === "--dry-run" || /^-[a-z]*n[a-z]*$/.test(t2));
+        const hasForce = gitRest.some((t2) => t2 === "--force" || /^-[a-z]*f[a-z]*$/.test(t2));
+        if (!isDryRun || hasForce) {
+          requests.push({ action: "delete_user_data", reason: "git_clean" });
+        }
       } else if (subcmd === "reset" && gitRest.some((t2) => t2 === "--hard" || t2 === "--merge")) {
         requests.push({ action: "delete_user_data", reason: "git_reset_hard" });
       } else if (subcmd === "restore" || subcmd === "checkout" && gitRest.includes("--")) {
@@ -72802,7 +72833,7 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
         requests.push({ action: "delete_user_data" });
       }
     }
-    const writeTargets = [...extractShellRedirectionTargets(seg)];
+    const writeTargets = [];
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === "dd") {
         for (const t2 of segTokens.slice(1)) {
@@ -72836,11 +72867,39 @@ function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BR
           if (t2.startsWith("-")) continue;
           pos.push(t2);
         }
-        if (!hasExplicitTargetDir && pos.length > 0) writeTargets.push(pos.at(-1));
+        if (headBase === "mv") {
+          writeTargets.push(...pos);
+        } else if (!hasExplicitTargetDir && pos.length > 0) {
+          writeTargets.push(pos.at(-1));
+        }
       }
-    } else if (headBase === "sed" && segTokens.some((t2) => /^-i/.test(t2) || t2 === "--in-place")) {
-      const pos = segTokens.slice(1).filter((t2) => !t2.startsWith("-"));
-      if (pos.length >= 2) writeTargets.push(...pos.slice(1));
+    } else if (headBase === "sed" && segTokens.some((t2) => /^-i/.test(t2) || t2 === "--in-place" || t2.startsWith("--in-place="))) {
+      let hasExplicitScript = false;
+      const pos = [];
+      for (let k = 1; k < segTokens.length; k += 1) {
+        const t2 = segTokens[k];
+        if (t2 === "--") {
+          pos.push(...segTokens.slice(k + 1));
+          break;
+        }
+        if (t2 === "-e" || t2 === "--expression" || t2 === "-f" || t2 === "--file") {
+          hasExplicitScript = true;
+          k += 1;
+          continue;
+        }
+        if (/^-[ef].+/.test(t2) || t2.startsWith("--expression=") || t2.startsWith("--file=")) {
+          hasExplicitScript = true;
+          continue;
+        }
+        if (t2 === "-i" || t2 === "--in-place") {
+          if (segTokens[k + 1] === "") k += 1;
+          continue;
+        }
+        if (t2.startsWith("-")) continue;
+        pos.push(t2);
+      }
+      if (hasExplicitScript) writeTargets.push(...pos);
+      else if (pos.length >= 2) writeTargets.push(...pos.slice(1));
     } else if (headBase === "curl") {
       let method = null;
       let hasMutationPayload = false;

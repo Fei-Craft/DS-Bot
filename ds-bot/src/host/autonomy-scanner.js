@@ -41,7 +41,13 @@ const COMMITMENT_TEXT_RE = /^(?:todo|follow[- ]?up|next\s+step|pending|action)\s
 const SECTION_OPEN_THREADS_RE = /^##\s*(?:Open threads|未完成(?:事项)?|待处理(?:事项)?|遗留事项)(?=\s|$|[:：])/i
 const BULLET_REMAINS_RE = /^[-*•]\s*(?:What remains|待处理|未完成|剩余(?:工作|事项)?)\s*[:：]\s*(.*)$/i
 const NONE_THREAD_RE = /^[-*•]?\s*(?:\(?\s*(?:none|nothing|n\/a)\s*\)?\.?|无|暂无|没有|已全部完成)[。.]?$/i
-const MAX_SCAN_DIR_ENTRIES = 120
+const MAX_SCAN_DIR_ENTRIES = 600
+const MAX_SCAN_DEPTH = 6
+const MAX_SCAN_MS = 250
+const SKIP_WALK_DIRS = new Set([
+  '.git', 'node_modules', '.next', 'dist', 'build', 'out',
+  '.venv', 'venv', '__pycache__', 'target', '.cache', '.turbo',
+])
 const MAX_SIGNAL_SUMMARY = 300
 
 export function sha256Short(value, length = 16) {
@@ -180,24 +186,59 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     }
   }
 
-  // Bounded top-level stat scan catches recent human edits even in non-Git folders.
+  // Bounded recursive stat scan (depth/entry/time capped, skipping dependency/VCS dirs and symlinks)
+  // catches recent human edits even in nested subdirectories of non-Git workspaces (e.g. `docs/report.md`).
   const recentFiles = []
   const statTokens = []
-  try {
-    const entries = readdirSync(root, { withFileTypes: true }).slice(0, MAX_SCAN_DIR_ENTRIES)
-    for (const entry of entries) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue
-      const full = join(root, entry.name)
-      try {
-        const st = lstatSync(full)
-        if (st.isSymbolicLink()) continue
-        statTokens.push(`${entry.name}:${st.size}:${Math.trunc(st.mtimeMs)}`)
-        if (st.isFile() && nowMs - st.mtimeMs >= 0 && nowMs - st.mtimeMs <= recentEditWindowMs) {
-          recentFiles.push(entry.name)
-        }
-      } catch {}
+  let visitedEntries = 0
+  let scanTruncated = false
+  const walkStartedAt = Date.now()
+  const queue = [{ dir: root, relPrefix: '', depth: 0 }]
+
+  while (queue.length > 0) {
+    if (visitedEntries >= MAX_SCAN_DIR_ENTRIES || (Date.now() - walkStartedAt) > MAX_SCAN_MS) {
+      scanTruncated = true
+      break
     }
-  } catch {}
+    const { dir, relPrefix, depth } = queue.shift()
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (visitedEntries >= MAX_SCAN_DIR_ENTRIES || (Date.now() - walkStartedAt) > MAX_SCAN_MS) {
+        scanTruncated = true
+        break
+      }
+      if (SKIP_WALK_DIRS.has(entry.name) || entry.name === '.DS_Store') continue
+      visitedEntries += 1
+      const full = join(dir, entry.name)
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+      let st
+      try {
+        st = lstatSync(full)
+      } catch {
+        continue
+      }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) {
+        if (depth < MAX_SCAN_DEPTH) {
+          queue.push({ dir: full, relPrefix: rel, depth: depth + 1 })
+        } else {
+          scanTruncated = true
+        }
+        continue
+      }
+      if (st.isFile()) {
+        statTokens.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`)
+        if (nowMs - st.mtimeMs >= 0 && nowMs - st.mtimeMs <= recentEditWindowMs) {
+          recentFiles.push(rel)
+        }
+      }
+    }
+  }
 
   const digest = sha256Short({
     root,
@@ -214,6 +255,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     headSha,
     dirtyFiles,
     recentFiles,
+    scanTruncated,
     digest,
   }
 }

@@ -3,8 +3,8 @@
 // adaptive idle heartbeat, reversible preference learning, and stepped non-auto
 // trust recommendations.
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   DEFAULT_AUTONOMY_POLICY,
@@ -277,16 +277,17 @@ export function install(rt) {
   const lastUserActivityByBot = new Map() // botId -> timestampMs
   // FIFO queue of active/queued autonomy turns per Bot (strictly matched by sessionId so
   // unrelated group/task/subagent turns never finalize or strip the L3 firewall of an own-chat turn).
-  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, fingerprint, title, category, tier, approvedByHuman, startedAt }>
+  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, exchangeId, started, turnId, fingerprint, title, category, tier, approvedByHuman, startedAt }>
+  const activeTurnBySession = new Map() // sessionId -> current DSH turn number (set on turn/start, cleared on turn/end)
   const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
   let reconciledStartup = false
 
   // Aligned with DSH's real built-in tool catalog (`privacy.js`) + DS Bot outbound tools.
-  // Arbitrary code-execution tools (`run_code`, `cua_run_code`) are separated from POSIX shell
-  // tools so autonomy turns ALWAYS fail closed on opaque Python/JS/CUA code execution.
-  const CODE_EXEC_TOOL_NAMES = new Set(['run_code', 'cua_run_code'])
+  // Arbitrary code-execution (`run_code`, `cua_run_code`) and raw interactive terminal input
+  // (`terminal_send`) are separated from POSIX shell tools so autonomy turns ALWAYS fail closed.
+  const CODE_EXEC_TOOL_NAMES = new Set(['run_code', 'cua_run_code', 'terminal_send'])
   const SHELL_TOOL_NAMES = new Set([
-    'bash', 'pwsh', 'terminal_open', 'terminal_send', 'vault_shell',
+    'bash', 'pwsh', 'terminal_open', 'vault_shell',
     'shell', 'exec', 'run_command', 'run_shell', 'terminal_run', 'execute_command',
   ])
   const FILE_WRITE_TOOL_NAMES = new Set([
@@ -300,7 +301,23 @@ export function install(rt) {
     'x_post_tweet', 'x_delete_tweet', 'x_send_dm', 'x_repost', 'x_like_post',
     'post_tweet', 'x_post', 'publish_post',
   ])
+  const EXTERNAL_MUTATION_PREFIX_RE = /^(?:mcp__|browser_|computer_|cua_|mail_|im_|x_|slack_|github_|gitlab_|linear_|notion_|jira_|discord_|telegram_|feishu_|wechat_)/i
+  const SAFE_READONLY_TOOL_ACTION_RE = /^(?:get|list|read|search|query|fetch|find|inspect|describe|view|show|status|check|snapshot|screenshot|open_browser|read_browser)(?:_|$)/i
+  const EXTERNAL_MUTATION_VERB_RE = /(?:^|_)(?:send|post|comment|create|update|edit|delete|remove|merge|push|publish|upload|reply|submit|click|type|fill|write|put|patch|approve|close|transfer|pay|buy|charge|press|key|mouse|drag|exec|run)(?:_|$)/i
   const BILLING_TOOL_RE = /(?:billing|payment|checkout|purchase|stripe|charge|buy_)/i
+
+  function isExternalMutatingTool(name) {
+    if (EXTERNAL_SEND_TOOL_NAMES.has(name)) return true
+    if (!EXTERNAL_MUTATION_PREFIX_RE.test(name) && !name.includes('__')) return false
+    const actionPart = name.includes('__') ? name.split('__').at(-1) : name.replace(/^[^_]+_/, '')
+    if (EXTERNAL_MUTATION_VERB_RE.test(actionPart) || EXTERNAL_MUTATION_VERB_RE.test(name)) return true
+    // Fail closed for ANY MCP / connector / CUA tool unless its action segment is strictly read-only.
+    return !SAFE_READONLY_TOOL_ACTION_RE.test(actionPart) && !SAFE_READONLY_TOOL_ACTION_RE.test(name)
+  }
+
+  function isBotGone(botId) {
+    return disposed || rt.botOf(botId) === undefined
+  }
 
   function isDeliveryEnqueuedError(err) {
     return err?.delivered === true || err?.enqueued === true
@@ -310,11 +327,20 @@ export function install(rt) {
     return activeTurnsByBot.get(botId) ?? []
   }
 
-  function activeStartedTurnForSession(botId, sessionId) {
+  function activeStartedTurnsForSession(botId, sessionId, turnNo = null) {
     const q = queueOfBot(botId)
-    if (q.length === 0) return null
+    if (q.length === 0) return []
     const currentOwn = rt.chatOf?.(botId)
-    return q.find(item => item.started === true && (item.sessionId === sessionId || (currentOwn !== undefined && currentOwn === sessionId))) ?? null
+    return q.filter(item =>
+      item.started === true
+      && (item.sessionId === sessionId || (currentOwn !== undefined && currentOwn === sessionId))
+      && (turnNo === null || item.turnId === null || item.turnId === turnNo),
+    )
+  }
+
+  function activeStartedTurnForSession(botId, sessionId) {
+    const activeTurnNo = activeTurnBySession.get(sessionId) ?? null
+    return activeStartedTurnsForSession(botId, sessionId, activeTurnNo)[0] ?? null
   }
 
   function reconcileOrphanedQueueEntries(botId, nowMs) {
@@ -324,11 +350,26 @@ export function install(rt) {
     const busy = Boolean(rt.workView?.()?.[botId])
     const unreadCount = (rt.unreadOf?.(activeSid) ?? []).length
     if (busy || unreadCount > 0) return
-    // If the Bot's own chat is completely idle with no unread messages, clear stale
-    // unstarted/orphaned entries older than 30s (e.g. after an own-chat part switch).
-    const kept = q.filter(item => nowMs - item.startedAt < 30_000)
+    // If the Bot's own chat is completely idle with no unread messages, evict stale
+    // unstarted/orphaned entries older than 30s AND settle their SQLite `running` rows
+    // so they are never stranded permanently in SQLite.
+    const evicted = []
+    const kept = []
+    for (const item of q) {
+      if (nowMs - item.startedAt >= 30_000) evicted.push(item)
+      else kept.push(item)
+    }
+    if (evicted.length === 0) return
     if (kept.length === 0) activeTurnsByBot.delete(botId)
     else activeTurnsByBot.set(botId, kept)
+    if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
+      try {
+        const conn = ensureDb({ write: true })
+        const stmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'turn_orphaned', updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
+        for (const item of evicted) stmt.run(nowMs, item.oppId)
+        rt.inboxChanged?.()
+      } catch {}
+    }
   }
 
   function enqueueActiveTurn(entry) {
@@ -345,12 +386,14 @@ export function install(rt) {
     if (q.length === 0) activeTurnsByBot.delete(botId)
   }
 
-  function extractPatchPaths(patchText) {
+  function extractPatchOperations(patchText) {
     if (typeof patchText !== 'string' || patchText.trim() === '') return []
     const out = []
     for (const line of patchText.split(/\r?\n/)) {
-      const m = /^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/.exec(line)
-      if (m && m[1].trim() !== '') out.push(m[1].trim())
+      const m = /^\*\*\*\s+(Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/.exec(line)
+      if (m && m[2].trim() !== '') {
+        out.push({ op: m[1], targetPath: m[2].trim() })
+      }
     }
     return out
   }
@@ -443,6 +486,7 @@ export function install(rt) {
       bot.id,
     ].filter(s => typeof s === 'string' && s !== ''))]
     let resolvedSid = candidateSids[0] ?? null
+    let hadQueryError = false
     for (const sid of candidateSids) {
       if (typeof rt.queryDeliveryStatus === 'function') {
         try {
@@ -450,7 +494,9 @@ export function install(rt) {
           if (res && res.status && res.status !== 'not_found') {
             return { ...res, sessionId: sid }
           }
-        } catch {}
+        } catch {
+          hadQueryError = true
+        }
       } else {
         // Fallback for minimal runtimes without dsh-adapter: inspect live inbox if present.
         const live = rt.liveAgent?.(sid) ?? rt.agentOf?.(sid)
@@ -461,6 +507,8 @@ export function install(rt) {
         }
       }
     }
+    // Never treat transient queryDeliveryStatus I/O errors as confirmed `not_found`.
+    if (hadQueryError) return { status: 'unknown', sessionId: resolvedSid }
     return { status: 'not_found', sessionId: resolvedSid }
   }
 
@@ -489,6 +537,7 @@ export function install(rt) {
     }
 
     let reconciled = 0
+    let hadUncertainRow = false
     for (const row of staleRows) {
       if (disposed || db !== conn) break
       if (liveOppIds.has(row.id)) continue
@@ -501,6 +550,11 @@ export function install(rt) {
       const current = conn.prepare('SELECT status FROM opportunities WHERE id = ?').get(row.id)
       if (!current || (current.status !== 'running' && current.status !== 'approved_running')) continue
 
+      if (delivery.status === 'unknown') {
+        hadUncertainRow = true
+        continue
+      }
+
       const nowMs = now()
       const approvedByHuman = row.delivery_type === 'human_approved'
       const entryShape = {
@@ -509,7 +563,7 @@ export function install(rt) {
         sessionId: delivery.sessionId ?? row.session_id ?? rt.chatOf?.(row.bot_id) ?? row.bot_id,
         exchangeId: row.exchange_id ?? null,
         started: delivery.status === 'running',
-        turnId: null,
+        turnId: Number.isInteger(delivery.turn) ? delivery.turn : null,
         fingerprint: row.fingerprint,
         title: row.title,
         category: row.category,
@@ -547,6 +601,7 @@ export function install(rt) {
         reconciled += 1
       }
     }
+    if (hadUncertainRow) reconciledStartup = false
     if (reconciled > 0) rt.inboxChanged?.()
     return { reconciled }
   }
@@ -819,22 +874,28 @@ export function install(rt) {
   function extractToolActionRequests(toolName, args) {
     const name = String(toolName ?? '').trim().toLowerCase()
     const payload = args && typeof args === 'object' ? args : {}
-    if (EXTERNAL_SEND_TOOL_NAMES.has(name)) {
-      return [{ action: 'external_send', tool: name }]
-    }
     if (BILLING_TOOL_RE.test(name)) {
       return [{ action: 'spend_money', tool: name }]
     }
+    if (isExternalMutatingTool(name)) {
+      return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
+    }
     if (CODE_EXEC_TOOL_NAMES.has(name)) {
-      // Arbitrary Python/JS/CUA code cannot be statically verified by the POSIX shell analyzer.
+      // Arbitrary Python/JS/CUA code and raw interactive terminal_send REPL input cannot be statically verified.
       return [{ action: 'delete_user_data', tool: name, reason: 'unverified_code_execution' }]
     }
     if (FILE_DELETE_TOOL_NAMES.has(name)) {
       return [{ action: 'delete_user_data', tool: name }]
     }
     if (name === 'apply_patch') {
-      const paths = extractPatchPaths(payload.input ?? payload.patch ?? '')
-      if (paths.length > 0) return paths.map(targetPath => ({ action: 'file_write', targetPath, tool: name }))
+      const ops = extractPatchOperations(payload.input ?? payload.patch ?? '')
+      if (ops.length > 0) {
+        return ops.map(({ op, targetPath }) => (
+          op === 'Delete File'
+            ? { action: 'delete_user_data', targetPath, tool: name, reason: 'apply_patch_delete' }
+            : { action: 'file_write', targetPath, tool: name }
+        ))
+      }
     }
     if (FILE_WRITE_TOOL_NAMES.has(name)) {
       const targetPath = payload.file_path ?? payload.path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
@@ -1017,8 +1078,8 @@ export function install(rt) {
   }
 
   async function scanSingleBotInner(bot, { force = false, externalSignalsOverride = null } = {}) {
-    if (disposed) {
-      return { botId: bot.id, autonomy: effectiveAutonomy(bot, state.prefs), pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    if (isBotGone(bot.id)) {
+      return { botId: bot.id, autonomy: effectiveAutonomy(bot, state.prefs), pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
     const nowMs = now()
     const policy = currentPolicy()
@@ -1057,8 +1118,8 @@ export function install(rt) {
     const recentlyActive = lastUserAt > 0 && (nowMs - lastUserAt) < policy.humanIdleMs
     const workspaceDir = effectiveBotWorkDir(bot)
     const workspace = await inspectWorkspacePresence(workspaceDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
-    if (disposed) {
-      return { botId: bot.id, autonomy, pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    if (isBotGone(bot.id)) {
+      return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
     meta.dirtyFiles = workspace.dirtyFiles
 
@@ -1083,8 +1144,8 @@ export function install(rt) {
       nowMs,
       idleThresholdMs: policy.humanIdleMs,
     })
-    if (disposed) {
-      return { botId: bot.id, autonomy, pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    if (isBotGone(bot.id)) {
+      return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
 
     // Reconcile pending memory & handoff proposals whose source entry was confirmed deleted,
@@ -1127,8 +1188,8 @@ export function install(rt) {
       } catch (err) {
         rt.warn?.('ds-bot: autonomy source failed for bot=%s error=%s', bot.id, err?.message ?? err)
       }
-      if (disposed) {
-        return { botId: bot.id, autonomy, pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+      if (isBotGone(bot.id)) {
+        return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
       }
     }
     const extScan = filterExternalSignals(rawExternal, { botId: bot.id })
@@ -1182,8 +1243,11 @@ export function install(rt) {
       }
     }
 
-    // Re-verify human presence, busy state, and quiet hours after all async awaits before
-    // writing to SQLite or dispatching, so a turn that began mid-scan is never raced.
+    // Re-verify Bot existence, human presence, busy state, and quiet hours after all async awaits
+    // before writing to SQLite or dispatching, so deleted Bots never resurrect and live turns never race.
+    if (isBotGone(bot.id)) {
+      return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+    }
     const postNowMs = now()
     const postActiveSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
     const postBusy = Boolean(rt.workView?.()?.[bot.id])
@@ -1230,11 +1294,11 @@ export function install(rt) {
         continue
       }
 
-      // Skip already active or delivered work for the same fingerprint
+      // Skip already active, delivered, or explicitly Stop-cancelled work for the same fingerprint
       const existing = conn.prepare(`
         SELECT * FROM opportunities WHERE bot_id = ? AND fingerprint = ? ORDER BY updated_at DESC LIMIT 1
       `).get(bot.id, signal.fingerprint)
-      if (existing && ['pending', 'running', 'approved_running', 'delivered'].includes(existing.status)) {
+      if (existing && ['pending', 'running', 'approved_running', 'delivered', 'cancelled'].includes(existing.status)) {
         skipped.push({ fingerprint: signal.fingerprint, reason: `already_${existing.status}` })
         continue
       }
@@ -1246,8 +1310,21 @@ export function install(rt) {
         continue
       }
 
-      // Boundary B3: Dirty workspace non-interference (conservative yield when human has dirty/recent edits)
-      const dirtyPaths = [...new Set([...workspace.dirtyFiles, ...workspace.recentFiles])]
+      // Boundary B3: Dirty workspace non-interference (conservative yield when human has dirty/recent edits,
+      // including live lstat check on explicit targetPaths if a deep workspace walk hit its cap).
+      const liveRecentTargets = []
+      if (workspace.root && Array.isArray(signal.targetPaths) && signal.targetPaths.length > 0) {
+        for (const tp of signal.targetPaths) {
+          if (tp.includes('*')) continue
+          try {
+            const st = lstatSync(resolve(workspace.root, tp))
+            if (st.isFile() && postNowMs - st.mtimeMs >= 0 && postNowMs - st.mtimeMs <= policy.humanIdleMs) {
+              liveRecentTargets.push(tp)
+            }
+          } catch {}
+        }
+      }
+      const dirtyPaths = [...new Set([...workspace.dirtyFiles, ...workspace.recentFiles, ...liveRecentTargets])]
       if (dirtyPaths.length > 0 && (autonomy !== 'controlled' || signal.targetPaths.length > 0)) {
         const overlaps = signal.targetPaths.length === 0
           || signal.targetPaths.some(p => p.includes('*') || dirtyPaths.some(d => d === p || d.endsWith(`/${p}`)))
@@ -1347,7 +1424,7 @@ export function install(rt) {
 
       try {
         const dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId, tier: effectiveTier, approvedByHuman: false, receipt, exchangeId })
-        if (disposed || db !== conn) break
+        if (isBotGone(bot.id) || db !== conn) break
         if (dispatchRes.settled) {
           conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), oppId)
           conn.prepare(`
@@ -1378,7 +1455,7 @@ export function install(rt) {
           break
         }
       } catch (err) {
-        if (disposed || db !== conn) break
+        if (isBotGone(bot.id) || db !== conn) break
         if (isDeliveryEnqueuedError(err)) {
           actions.push({
             id: oppId,
@@ -1474,7 +1551,7 @@ export function install(rt) {
       : []
     const recent = conn
       ? conn.prepare(`
-          SELECT * FROM opportunities WHERE bot_id = ? AND status IN ('delivered', 'dismissed', 'failed', 'stopped') ORDER BY updated_at DESC LIMIT 12
+          SELECT * FROM opportunities WHERE bot_id = ? AND status IN ('delivered', 'dismissed', 'failed', 'stopped', 'cancelled') ORDER BY updated_at DESC LIMIT 12
         `).all(bot.id).map(mapOpportunityRow)
       : []
     const demotions = listDemotions(conn, bot.id)
@@ -1527,13 +1604,15 @@ export function install(rt) {
 
   async function autonomyScan(botId = null, options = {}) {
     await rt.load()
-    const targets = botId
-      ? [rt.botOf(botId)].filter(Boolean)
-      : Object.values(state.bots ?? {})
-    if (botId && targets.length === 0) throw notFound('Bot not found')
+    const targetIds = botId
+      ? (rt.botOf(botId) ? [botId] : [])
+      : Object.keys(state.bots ?? {})
+    if (botId && targetIds.length === 0) throw notFound('Bot not found')
     const results = []
-    for (const bot of targets) {
-      results.push(await scanSingleBot(bot, options))
+    for (const id of targetIds) {
+      const liveBot = rt.botOf(id)
+      if (!liveBot) continue
+      results.push(await scanSingleBot(liveBot, options))
     }
     return botId ? results[0] : { scanned: results.length, results }
   }
@@ -1776,112 +1855,107 @@ export function install(rt) {
       rt.assertTeamWriteLease(rt.teamWriteLease(), 'autonomy-policy')
     }
 
-    // Snapshot previous in-memory `state.prefs` & `state.revision` so ANY failure in SQLite,
-    // `rt.updateBot`, or `rt.save()` rolls back in-memory state cleanly (no divergence from disk).
+    // Execute SQLite / Bot updates first, then snapshot `state.prefs` & `state.revision`
+    // IMMEDIATELY before mutating `state.prefs` so a failed `rt.save()` rolls back `state.prefs`
+    // cleanly without rewinding `state.revision` behind an already-persisted `rt.updateBot()`!
+    const effectivePolicyForActions = nextPolicy ?? currentPolicy()
+
+    // Controllable recovery actions (never silent!)
+    if (patch.resumeQuietHoursOnce === true) {
+      const until = nextQuietHoursWindowEnd(effectivePolicyForActions.quietHours, nowMs)
+      if (until > nowMs) {
+        const conn = ensureDb({ write: true })
+        const scope = botId ? `bot:${botId}` : 'team'
+        conn.prepare(`
+          INSERT INTO runtime_overrides (scope, quiet_override_until, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(scope) DO UPDATE SET quiet_override_until = excluded.quiet_override_until, updated_at = excluded.updated_at
+        `).run(scope, until, nowMs)
+      }
+      if (botId) {
+        const meta = runtimeBotState.get(botId)
+        if (meta?.pausedReason === 'quiet_hours') meta.pausedReason = null
+      }
+    }
+    if (patch.resetBudget === true) {
+      const conn = ensureDb({ write: true })
+      if (botId) {
+        conn.prepare("DELETE FROM budget_events WHERE bot_id = ? AND day_key = ? AND delivery_type = 'unprompted'")
+          .run(botId, dayKeyOf(nowMs))
+      } else {
+        conn.prepare("DELETE FROM budget_events WHERE day_key = ? AND delivery_type = 'unprompted'")
+          .run(dayKeyOf(nowMs))
+      }
+      for (const [id, meta] of runtimeBotState) {
+        if ((!botId || id === botId) && meta?.pausedReason === 'budget_exhausted') meta.pausedReason = null
+      }
+    }
+
+    if (patch.resetOscillation === true) {
+      const conn = ensureDb({ write: true })
+      if (botId) conn.prepare('DELETE FROM oscillation_state WHERE bot_id = ?').run(botId)
+      else conn.prepare('DELETE FROM oscillation_state').run()
+      for (const [id, meta] of runtimeBotState) {
+        if ((!botId || id === botId) && meta?.pausedReason === 'oscillation_locked') meta.pausedReason = null
+      }
+    }
+
+    if (resetCategoryKey) {
+      const conn = ensureDb({ write: true })
+      conn.prepare(`
+        UPDATE category_preferences SET consecutive_dismisses = 0, demoted_to = NULL, updated_at = ?
+        WHERE bot_id = ? AND category = ?
+      `).run(nowMs, botId, resetCategoryKey)
+    }
+
+    if (trustRecToApply) {
+      await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
+    }
+
+    if (dismissTrustId) {
+      const conn = ensureDb({ write: true })
+      conn.prepare(`
+        INSERT INTO trust_dismissed (bot_id, rec_id, dismissed_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(bot_id, rec_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
+      `).run(botId, dismissTrustId, nowMs)
+    }
+
     const hadDefaultAutonomy = Object.hasOwn(state.prefs, 'defaultAutonomy')
     const prevDefaultAutonomy = state.prefs.defaultAutonomy
     const hadAutonomyPolicy = Object.hasOwn(state.prefs, 'autonomyPolicy')
     const prevAutonomyPolicy = hadAutonomyPolicy ? structuredClone(state.prefs.autonomyPolicy) : undefined
     const prevRevision = state.revision
 
-    const restorePrefsSnapshot = () => {
-      if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
-      else delete state.prefs.defaultAutonomy
-      if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
-      else delete state.prefs.autonomyPolicy
-      state.revision = prevRevision
+    let prefsChanged = false
+    if (patch.defaultAutonomy !== undefined) {
+      if (nextDefaultAutonomy === null || nextDefaultAutonomy === 'proactive') delete state.prefs.defaultAutonomy
+      else state.prefs.defaultAutonomy = nextDefaultAutonomy
+      prefsChanged = true
+    }
+    if (nextPolicy !== null) {
+      state.prefs.autonomyPolicy = {
+        enabled: nextPolicy.enabled,
+        maxUnpromptedPerDay: nextPolicy.maxUnpromptedPerDay,
+        cooldownMs: nextPolicy.cooldownMs,
+        humanIdleMs: nextPolicy.humanIdleMs,
+        quietHours: nextPolicy.quietHours,
+      }
+      prefsChanged = true
     }
 
-    // All validations succeeded — execute SQLite / Bot updates first, then commit `state.prefs`
-    // with automatic rollback on failure.
-    try {
-      const effectivePolicyForActions = nextPolicy ?? currentPolicy()
-
-      // Controllable recovery actions (never silent!)
-      if (patch.resumeQuietHoursOnce === true) {
-        const until = nextQuietHoursWindowEnd(effectivePolicyForActions.quietHours, nowMs)
-        if (until > nowMs) {
-          const conn = ensureDb({ write: true })
-          const scope = botId ? `bot:${botId}` : 'team'
-          conn.prepare(`
-            INSERT INTO runtime_overrides (scope, quiet_override_until, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(scope) DO UPDATE SET quiet_override_until = excluded.quiet_override_until, updated_at = excluded.updated_at
-          `).run(scope, until, nowMs)
-        }
-        if (botId) {
-          const meta = runtimeBotState.get(botId)
-          if (meta?.pausedReason === 'quiet_hours') meta.pausedReason = null
-        }
-      }
-      if (patch.resetBudget === true) {
-        const conn = ensureDb({ write: true })
-        if (botId) {
-          conn.prepare("DELETE FROM budget_events WHERE bot_id = ? AND day_key = ? AND delivery_type = 'unprompted'")
-            .run(botId, dayKeyOf(nowMs))
-        } else {
-          conn.prepare("DELETE FROM budget_events WHERE day_key = ? AND delivery_type = 'unprompted'")
-            .run(dayKeyOf(nowMs))
-        }
-        for (const [id, meta] of runtimeBotState) {
-          if ((!botId || id === botId) && meta?.pausedReason === 'budget_exhausted') meta.pausedReason = null
-        }
-      }
-
-      if (patch.resetOscillation === true) {
-        const conn = ensureDb({ write: true })
-        if (botId) conn.prepare('DELETE FROM oscillation_state WHERE bot_id = ?').run(botId)
-        else conn.prepare('DELETE FROM oscillation_state').run()
-        for (const [id, meta] of runtimeBotState) {
-          if ((!botId || id === botId) && meta?.pausedReason === 'oscillation_locked') meta.pausedReason = null
-        }
-      }
-
-      if (resetCategoryKey) {
-        const conn = ensureDb({ write: true })
-        conn.prepare(`
-          UPDATE category_preferences SET consecutive_dismisses = 0, demoted_to = NULL, updated_at = ?
-          WHERE bot_id = ? AND category = ?
-        `).run(nowMs, botId, resetCategoryKey)
-      }
-
-      if (trustRecToApply) {
-        await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
-      }
-
-      if (dismissTrustId) {
-        const conn = ensureDb({ write: true })
-        conn.prepare(`
-          INSERT INTO trust_dismissed (bot_id, rec_id, dismissed_at)
-          VALUES (?, ?, ?)
-          ON CONFLICT(bot_id, rec_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
-        `).run(botId, dismissTrustId, nowMs)
-      }
-
-      let prefsChanged = false
-      if (patch.defaultAutonomy !== undefined) {
-        if (nextDefaultAutonomy === null || nextDefaultAutonomy === 'proactive') delete state.prefs.defaultAutonomy
-        else state.prefs.defaultAutonomy = nextDefaultAutonomy
-        prefsChanged = true
-      }
-      if (nextPolicy !== null) {
-        state.prefs.autonomyPolicy = {
-          enabled: nextPolicy.enabled,
-          maxUnpromptedPerDay: nextPolicy.maxUnpromptedPerDay,
-          cooldownMs: nextPolicy.cooldownMs,
-          humanIdleMs: nextPolicy.humanIdleMs,
-          quietHours: nextPolicy.quietHours,
-        }
-        prefsChanged = true
-      }
-
-      if (prefsChanged) {
-        state.revision += 1
+    if (prefsChanged) {
+      state.revision += 1
+      try {
         await rt.save()
+      } catch (err) {
+        if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
+        else delete state.prefs.defaultAutonomy
+        if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
+        else delete state.prefs.autonomyPolicy
+        state.revision = prevRevision
+        throw err
       }
-    } catch (err) {
-      restorePrefsSnapshot()
-      throw err
     }
     heartbeatStepIndex = 0
     rt.inboxChanged?.()
@@ -2012,18 +2086,33 @@ export function install(rt) {
     return decision
   })
 
-  // Correlate queued/running autonomy initiatives strictly by `exchangeId` -> `turn/start` -> `turn/end`
-  // (and real DSH nested `event.data.reason.kind`), so pre-existing user turns and unrelated
-  // group/task/subagent sessions never falsely finalize or strip L3 from an autonomy turn.
+  // Correlate queued/running autonomy initiatives strictly across BOTH real DSH event order
+  // (`turn/start` BEFORE `user/message` -> `turn/end`, including batched followups drained in
+  // one turn) AND synthetic test order (`user/message` -> `turn/start` -> `turn/end`), so
+  // pre-existing user turns and subsequent interactive user turns NEVER mix with autonomy turns.
   ctx.on?.('session/event', (session, event) => {
     const sid = session?.id
     if (!sid || !event?.type) return
     const botId = rt.selfOf?.(sid)
     if (!botId) return
-    const q = queueOfBot(botId)
-    if (q.length === 0) return
+
+    if (event.type === 'turn/start') {
+      const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : null
+      activeTurnBySession.set(sid, turnNo)
+      const q = queueOfBot(botId)
+      const currentOwn = rt.chatOf?.(botId)
+      for (const item of q) {
+        if (item.started === true && item.turnId === null && (item.sessionId === sid || currentOwn === sid)) {
+          item.sessionId = sid
+          item.turnId = turnNo
+        }
+      }
+      return
+    }
 
     if (event.type === 'user/message') {
+      const q = queueOfBot(botId)
+      if (q.length === 0) return
       const src = event.data?.source
       const exId = src?.exchangeId
       const isAutonomyRole = src?.role === 'autonomy' || src?.role === 'autonomy-approved'
@@ -2035,46 +2124,49 @@ export function install(rt) {
       if (match) {
         match.started = true
         match.sessionId = sid
+        const liveTurn = activeTurnBySession.get(sid)
+        if (liveTurn !== undefined && liveTurn !== null) match.turnId = liveTurn
       }
       return
     }
 
-    if (event.type === 'turn/start') {
-      const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : null
-      const pendingTurn = q.find(item => item.started === true && item.turnId === null && (item.sessionId === sid || rt.chatOf?.(botId) === sid))
-      if (pendingTurn) {
-        pendingTurn.sessionId = sid
-        pendingTurn.turnId = turnNo
-      }
-      return
-    }
-
-    const active = activeStartedTurnForSession(botId, sid)
-    if (!active) return
     if (event.type === 'turn/end') {
-      const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : null
-      if (active.turnId !== null && turnNo !== null && active.turnId !== turnNo) return
+      const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : (activeTurnBySession.get(sid) ?? null)
+      activeTurnBySession.delete(sid)
+      const ending = activeStartedTurnsForSession(botId, sid, turnNo)
+      if (ending.length === 0) return
       const nested = event.data?.reason
       const reasonKind = nested?.kind ?? event.reason
       const isError = reasonKind === 'error' || Boolean(nested?.error) || Boolean(nested?.failure)
       const isAborted = reasonKind === 'aborted' || reasonKind === 'cancelled' || event.aborted === true
-      if (isError) {
-        const errText = nested?.error?.message ?? nested?.error ?? nested?.failure?.message ?? nested?.failure ?? event.error ?? 'turn_error'
-        finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
-      } else if (isAborted) {
-        finalizeActiveTurn(botId, active, { status: 'stopped' })
-      } else {
-        finalizeActiveTurn(botId, active, { status: 'delivered' })
+      for (const active of [...ending]) {
+        if (isError) {
+          const errText = nested?.error?.message ?? nested?.error ?? nested?.failure?.message ?? nested?.failure ?? event.error ?? 'turn_error'
+          finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
+        } else if (isAborted) {
+          finalizeActiveTurn(botId, active, { status: 'stopped' })
+        } else {
+          finalizeActiveTurn(botId, active, { status: 'delivered' })
+        }
       }
     } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {
-      finalizeActiveTurn(botId, active, { status: 'stopped' })
+      const turnNo = activeTurnBySession.get(sid) ?? null
+      activeTurnBySession.delete(sid)
+      for (const active of [...activeStartedTurnsForSession(botId, sid, turnNo)]) {
+        finalizeActiveTurn(botId, active, { status: 'stopped' })
+      }
     } else if (event.type === 'turn/error') {
-      finalizeActiveTurn(botId, active, { status: 'failed', error: event.data?.error ?? event.error ?? event.message ?? 'turn_error' })
+      const turnNo = activeTurnBySession.get(sid) ?? null
+      activeTurnBySession.delete(sid)
+      for (const active of [...activeStartedTurnsForSession(botId, sid, turnNo)]) {
+        finalizeActiveTurn(botId, active, { status: 'failed', error: event.data?.error ?? event.error ?? event.message ?? 'turn_error' })
+      }
     }
   })
 
   // Handle Stop / explicit inbox discards (ignoring part-switch moves) so queued autonomy
-  // follow-ups behind a stopped turn are settled cleanly and never strand future scans.
+  // follow-ups behind a stopped turn are settled as terminal `cancelled` (never resurfacing
+  // automatically on the next idle scan, while unrelated commitments continue normally).
   ctx.on?.('agent/inbox/discarded', ({ agent, message }) => {
     if (!agent?.id || !message) return
     if (rt.isMovingInboxMessage?.(message.id)) return
@@ -2086,7 +2178,7 @@ export function install(rt) {
     if (typeof exId !== 'string' || exId === '') return
     const matched = q.find(item => item.exchangeId === exId)
     if (!matched) return
-    finalizeActiveTurn(botId, matched, { status: 'stopped', error: 'inbox_discarded' })
+    finalizeActiveTurn(botId, matched, { status: 'cancelled', error: 'inbox_discarded' })
   })
 
   ctx.on?.('agent/error', (payload, legacyErr) => {
@@ -2096,9 +2188,12 @@ export function install(rt) {
     if (!sid) return
     const botId = rt.selfOf?.(sid)
     if (!botId) return
-    const active = activeStartedTurnForSession(botId, sid)
-    if (!active) return
-    finalizeActiveTurn(botId, active, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
+    const turnNo = activeTurnBySession.get(sid) ?? null
+    const activeList = activeStartedTurnsForSession(botId, sid, turnNo)
+    if (activeList.length === 0) return
+    for (const active of [...activeList]) {
+      finalizeActiveTurn(botId, active, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
+    }
   })
 
   ctx.effect(() => {
@@ -2113,6 +2208,7 @@ export function install(rt) {
       disposed = true
       unhookLoad?.()
       activeTurnsByBot.clear()
+      activeTurnBySession.clear()
       if (heartbeatTimer !== null) {
         clearTimeout(heartbeatTimer)
         heartbeatTimer = null
