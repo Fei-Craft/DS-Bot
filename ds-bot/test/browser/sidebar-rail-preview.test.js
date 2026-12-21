@@ -185,6 +185,9 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     const box = await card.boundingBox()
     assert.ok(box.x >= rail.x + rail.width && box.x + box.width <= 245)
     assert.ok(box.y >= 0 && box.y + box.height <= 640)
+    // A streaming reply can scroll independently of the fixed rail.
+    await page.locator('#root').dispatchEvent('scroll')
+    assert.equal(await card.isVisible(), true)
     await page.locator('.bt-list').dispatchEvent('scroll')
     await card.waitFor({ state: 'hidden' })
 

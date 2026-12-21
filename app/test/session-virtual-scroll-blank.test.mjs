@@ -987,28 +987,30 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.equal(after.found, true, `anchored row must stay mounted after widening viewport: ${JSON.stringify({ before, after })}`)
       assert.ok(Math.abs(after.relTop - before.relTop) <= 4 && Math.abs(after.scrollTop - before.scrollTop) <= 4,
         `reading position must stay steady when column width is unchanged: ${JSON.stringify({ before, after })}`)
-      // Verify the Overlays chunk-load fallback renders fixed inside viewport rather than clipped below .dsb-frame.
-      const overlayFallback = await page.evaluate(() => {
-        const frame = document.querySelector('.dsb-frame')
-        if (!frame) return null
-        const el = document.createElement('div')
-        el.className = 'dsb-card-error dsb-card-error-compact'
-        el.setAttribute('data-boundary', 'overlays')
-        el.setAttribute('role', 'alert')
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        btn.textContent = 'Retry'
-        el.appendChild(btn)
-        frame.appendChild(el)
-        const cs = getComputedStyle(el)
-        const r = btn.getBoundingClientRect()
-        const out = { position: cs.position, top: r.top, bottom: r.bottom, left: r.left, right: r.right, vw: window.innerWidth, vh: window.innerHeight }
-        el.remove()
-        return out
-      })
-      assert.ok(overlayFallback && overlayFallback.position === 'fixed', JSON.stringify(overlayFallback))
-      assert.ok(overlayFallback.top >= 0 && overlayFallback.bottom <= overlayFallback.vh && overlayFallback.left >= 0 && overlayFallback.right <= overlayFallback.vw,
-        `overlay recovery Retry button must sit inside viewport: ${JSON.stringify(overlayFallback)}`)
+      // A normal grid item would land in a clipped second row below the chat.
+      for (const boundary of ['overlays', 'sidebar-rail-preview']) {
+        const fallback = await page.evaluate(name => {
+          const frame = document.querySelector('.dsb-frame')
+          if (!frame) return null
+          const el = document.createElement('div')
+          el.className = 'dsb-card-error dsb-card-error-compact'
+          el.setAttribute('data-boundary', name)
+          el.setAttribute('role', 'alert')
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.textContent = 'Retry'
+          el.appendChild(btn)
+          frame.appendChild(el)
+          const cs = getComputedStyle(el)
+          const r = btn.getBoundingClientRect()
+          const out = { position: cs.position, top: r.top, bottom: r.bottom, left: r.left, right: r.right, vw: window.innerWidth, vh: window.innerHeight }
+          el.remove()
+          return out
+        }, boundary)
+        assert.ok(fallback && fallback.position === 'fixed', JSON.stringify(fallback))
+        assert.ok(fallback.top >= 0 && fallback.bottom <= fallback.vh && fallback.left >= 0 && fallback.right <= fallback.vw,
+          `${boundary} recovery Retry button must sit inside viewport: ${JSON.stringify(fallback)}`)
+      }
       await page.setViewportSize({ width: 1000, height: 800 })
     })
 

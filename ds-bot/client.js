@@ -31293,7 +31293,9 @@ function SidebarRailPreview({ columnRef }) {
     document.addEventListener("keydown", cancelPending, capture);
     document.addEventListener("pointerdown", close, capture);
     document.addEventListener("click", close, capture);
-    window.addEventListener("scroll", close, { ...capture, passive: true });
+    window.addEventListener("scroll", ({ target }) => {
+      if (target === window || target === column.ownerDocument || anchor && target.contains(anchor)) close();
+    }, { ...capture, passive: true });
     window.addEventListener("resize", close, { signal });
     window.addEventListener("blur", close, { signal });
     window.visualViewport?.addEventListener("scroll", close, { signal });
