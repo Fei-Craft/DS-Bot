@@ -797,24 +797,39 @@ export function createTeam({ onPluginsChange } = {}) {
         if (!sessionId || typeof listener !== 'function') return () => {}
         let currentAttempt = null
         let accumulated = ''
+        let sawStart = false
+        let skippedAttempt = null
         return chat.on((event, data) => {
           if (!data || data.sessionId !== sessionId) return
           if (event === 'stream') {
             if (data.phase === 'start') {
               currentAttempt = data.attemptId ?? null
               accumulated = ''
+              sawStart = true
+              skippedAttempt = null
               listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
               return
             }
             if (data.phase === 'end') {
+              if (!sawStart || (skippedAttempt !== null && data.attemptId === skippedAttempt)) {
+                skippedAttempt = null
+                return
+              }
               if (data.attemptId === undefined || data.attemptId === currentAttempt) {
                 currentAttempt = null
                 accumulated = ''
+                sawStart = false
               }
               listener('stream', { sessionId, attemptId: data.attemptId, phase: 'end' })
               return
             }
             if (typeof data.text === 'string' && data.text !== '') {
+              // If Live subscribed mid-stream (after phase:'start'), skip this in-flight
+              // attempt's partial deltas so Live speaks the complete settled message once.
+              if (!sawStart) {
+                skippedAttempt = data.attemptId ?? skippedAttempt ?? '__mid__'
+                return
+              }
               if (data.attemptId !== undefined && data.attemptId !== currentAttempt) {
                 currentAttempt = data.attemptId
                 accumulated = ''
@@ -828,6 +843,8 @@ export function createTeam({ onPluginsChange } = {}) {
             if (data.item?.kind === 'bot') {
               currentAttempt = null
               accumulated = ''
+              sawStart = false
+              skippedAttempt = null
             }
             listener('message', data)
           }

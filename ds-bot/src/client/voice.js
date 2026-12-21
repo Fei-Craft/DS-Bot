@@ -111,7 +111,8 @@ export function LiveVoicePod({
   const [phase, setPhase] = useState('connecting')
   const [caption, setCaption] = useState({ role: '', text: '' })
   const [note, setNote] = useState('')
-  const [attachWorkspace, setAttachWorkspace] = useState(true)
+  // Privacy-first: workspace file/browser/selection context is opt-in per Live session.
+  const [attachWorkspace, setAttachWorkspace] = useState(false)
   const [setupCatalog, setSetupCatalog] = useState(null)
   const [realtimeProviders, setRealtimeProviders] = useState({ openai: false, gemini: false })
   const waveRef = useRef(null)

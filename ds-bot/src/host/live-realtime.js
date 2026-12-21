@@ -358,7 +358,9 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
           }
         }
 
-        // Gemini Live ephemeral auth token (v1alpha/auth_tokens)
+        // Gemini Live ephemeral auth token (v1alpha/auth_tokens).
+        // Note: `@google/genai`'s `createAuthTokenConfigToMldev` hoists `uses`/`expireTime`
+        // to top-level REST JSON fields and deletes `body.config` before POSTing.
         const model = typeof body?.model === 'string' && body.model.trim() !== '' ? body.model.trim() : DEFAULT_GEMINI_MODEL
         const expireTime = new Date(Date.now() + 10 * 60_000).toISOString()
         const response = await fetchImpl(`${GEMINI_ORIGIN}/v1alpha/auth_tokens`, {

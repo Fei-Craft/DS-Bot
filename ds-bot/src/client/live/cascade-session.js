@@ -425,14 +425,31 @@ export function createCascadeLiveSession({
         && (streamedCoverSeq === null || (msgSeq !== null && msgSeq === streamedCoverSeq))
         && cleanBlock.startsWith(streamedCoverText)
       ) {
-        // Partial stream ended early before full settled text arrived: speak only the unspoken suffix.
-        const suffix = cleanBlock.slice(streamedCoverText.length).trim()
+        // Partial stream ended early before full settled text arrived: speak only the unspoken
+        // suffix on a clean boundary; if cut mid-word (e.g. "suc" / "ceeded."), back up to the
+        // start of the interrupted sentence so TTS never speaks a broken word fragment.
+        const rawSuffix = cleanBlock.slice(streamedCoverText.length)
+        const midWordSplit = /[A-Za-z0-9_]$/.test(streamedCoverText) && /^[A-Za-z0-9_]/.test(rawSuffix)
+        let tailToSpeak = rawSuffix.trim()
+        if (midWordSplit) {
+          const cutIdx = Math.max(
+            streamedCoverText.lastIndexOf('. '),
+            streamedCoverText.lastIndexOf('! '),
+            streamedCoverText.lastIndexOf('? '),
+            streamedCoverText.lastIndexOf('。'),
+            streamedCoverText.lastIndexOf('！'),
+            streamedCoverText.lastIndexOf('？'),
+            streamedCoverText.lastIndexOf('\n'),
+          )
+          const sentenceStart = cutIdx >= 0 ? cutIdx + 1 : 0
+          tailToSpeak = cleanBlock.slice(sentenceStart).trim()
+        }
         streamedCoverText = cleanBlock
         if (msgSeq !== null) streamedCoverSeq = msgSeq
         else streamedCoverText = ''
-        if (suffix) {
+        if (tailToSpeak) {
           splitter.reset()
-          remaining = splitter.flush(suffix)
+          remaining = splitter.flush(tailToSpeak)
           splitter.reset()
         }
       } else if (cleanBlock) {
@@ -612,8 +629,11 @@ export function createCascadeLiveSession({
     browserRec = rec
     try {
       rec.start()
+      if (muted || suspendedByReadAloud) {
+        try { rec.stop() } catch {}
+      }
       bindStream()
-      emitPhase('listening')
+      emitPhase(muted ? 'muted' : 'listening')
     } catch {
       browserRec = null
       emitPhase('unsupported')
@@ -657,8 +677,9 @@ export function createCascadeLiveSession({
         const opened = await openLiveAudioCapture({ preRollMs: 300 })
         if (!active || ownStart !== startGen) { opened.close(); return }
         capture = opened
+        if (muted || suspendedByReadAloud) capture.setMuted(true)
         bindStream()
-        emitPhase('listening')
+        emitPhase(muted ? 'muted' : 'listening')
         startCaptureLoop()
         return
       } catch (error) {
@@ -694,14 +715,17 @@ export function createCascadeLiveSession({
         speechQueue.stop()
         speechQueue = null
       }
-      if (sawRunning && !recordingUtterance && !queueBusy && (phase === 'thinking' || phase === 'speaking')) {
+      if (sawRunning && !recordingUtterance && !queueBusy) {
         sawRunning = false
         streamInFlight = false
         activeReplyTurn = false
         replySilenced = false
         awaitingNewAttempt = false
         silencedAttemptId = null
-        emitPhase(muted ? 'muted' : 'listening')
+        silencedCoverText = ''
+        if (phase === 'thinking' || phase === 'speaking') {
+          emitPhase(muted ? 'muted' : 'listening')
+        }
         flushAnnouncement()
       }
       sawRunning = false

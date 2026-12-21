@@ -82832,7 +82832,7 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
 var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
@@ -82913,7 +82913,7 @@ var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, i
   (0, import_react67.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react67.createElement)("code", null, codeHead)),
   (0, import_react67.createElement)(FoldCodeCopy, { code, actions })
 );
-var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
 var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, mentionTime, mentionRefs, textInteractionSource }) {
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
@@ -116896,13 +116896,28 @@ function createCascadeLiveSession({
         else streamedCoverText = "";
         remaining = [];
       } else if (cleanBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && cleanBlock.startsWith(streamedCoverText)) {
-        const suffix = cleanBlock.slice(streamedCoverText.length).trim();
+        const rawSuffix = cleanBlock.slice(streamedCoverText.length);
+        const midWordSplit = /[A-Za-z0-9_]$/.test(streamedCoverText) && /^[A-Za-z0-9_]/.test(rawSuffix);
+        let tailToSpeak = rawSuffix.trim();
+        if (midWordSplit) {
+          const cutIdx = Math.max(
+            streamedCoverText.lastIndexOf(". "),
+            streamedCoverText.lastIndexOf("! "),
+            streamedCoverText.lastIndexOf("? "),
+            streamedCoverText.lastIndexOf("。"),
+            streamedCoverText.lastIndexOf("！"),
+            streamedCoverText.lastIndexOf("？"),
+            streamedCoverText.lastIndexOf("\n")
+          );
+          const sentenceStart = cutIdx >= 0 ? cutIdx + 1 : 0;
+          tailToSpeak = cleanBlock.slice(sentenceStart).trim();
+        }
         streamedCoverText = cleanBlock;
         if (msgSeq !== null) streamedCoverSeq = msgSeq;
         else streamedCoverText = "";
-        if (suffix) {
+        if (tailToSpeak) {
           splitter.reset();
-          remaining = splitter.flush(suffix);
+          remaining = splitter.flush(tailToSpeak);
           splitter.reset();
         }
       } else if (cleanBlock) {
@@ -117074,8 +117089,14 @@ function createCascadeLiveSession({
     browserRec = rec;
     try {
       rec.start();
+      if (muted || suspendedByReadAloud) {
+        try {
+          rec.stop();
+        } catch {
+        }
+      }
       bindStream();
-      emitPhase("listening");
+      emitPhase(muted ? "muted" : "listening");
     } catch {
       browserRec = null;
       emitPhase("unsupported");
@@ -117120,8 +117141,9 @@ function createCascadeLiveSession({
           return;
         }
         capture = opened;
+        if (muted || suspendedByReadAloud) capture.setMuted(true);
         bindStream();
-        emitPhase("listening");
+        emitPhase(muted ? "muted" : "listening");
         startCaptureLoop();
         return;
       } catch (error) {
@@ -117154,14 +117176,17 @@ function createCascadeLiveSession({
         speechQueue.stop();
         speechQueue = null;
       }
-      if (sawRunning && !recordingUtterance && !queueBusy && (phase === "thinking" || phase === "speaking")) {
+      if (sawRunning && !recordingUtterance && !queueBusy) {
         sawRunning = false;
         streamInFlight = false;
         activeReplyTurn = false;
         replySilenced = false;
         awaitingNewAttempt = false;
         silencedAttemptId = null;
-        emitPhase(muted ? "muted" : "listening");
+        silencedCoverText = "";
+        if (phase === "thinking" || phase === "speaking") {
+          emitPhase(muted ? "muted" : "listening");
+        }
         flushAnnouncement();
       }
       sawRunning = false;
@@ -117439,13 +117464,14 @@ function createRealtimeLiveSession({
       return;
     }
     capture = opened;
+    if (muted || suspendedByReadAloud) capture.setMuted(true);
     startLevelMeter();
     let sessionInfo = null;
     const peer = new RTCPeerConnection();
     pc = peer;
     const audioEl = new Audio();
     audioEl.autoplay = true;
-    audioEl.muted = muted;
+    audioEl.muted = muted || suspendedByReadAloud;
     remoteAudio = audioEl;
     peer.ontrack = (event) => {
       if (remoteAudio === audioEl) audioEl.srcObject = event.streams[0];
@@ -117485,11 +117511,11 @@ function createRealtimeLiveSession({
         return;
       }
       if (msg.type === "input_audio_buffer.speech_started") {
-        if (!muted) emitPhase("hearing");
+        if (!muted && !suspendedByReadAloud) emitPhase("hearing");
       } else if (msg.type === "conversation.item.input_audio_transcription.completed" && msg.transcript) {
         onCaption?.({ role: "user", text: String(msg.transcript).trim() });
       } else if (msg.type === "response.audio_transcript.delta" && msg.delta) {
-        if (!muted) emitPhase("speaking");
+        if (!muted && !suspendedByReadAloud) emitPhase("speaking");
       } else if (msg.type === "response.audio_transcript.done" && msg.transcript) {
         onCaption?.({ role: "bot", text: String(msg.transcript).trim() });
       } else if (msg.type === "response.done") {
@@ -117568,6 +117594,7 @@ function createRealtimeLiveSession({
       return;
     }
     capture = opened;
+    if (muted || suspendedByReadAloud) capture.setMuted(true);
     startLevelMeter();
     const url = `${tokenInfo.wsUrl || GEMINI_LIVE_WS}?access_token=${encodeURIComponent(tokenInfo.token)}`;
     const socket = new WebSocket(url);
@@ -117861,7 +117888,7 @@ function LiveVoicePod({
   const [phase, setPhase] = (0, import_react123.useState)("connecting");
   const [caption, setCaption] = (0, import_react123.useState)({ role: "", text: "" });
   const [note, setNote] = (0, import_react123.useState)("");
-  const [attachWorkspace, setAttachWorkspace] = (0, import_react123.useState)(true);
+  const [attachWorkspace, setAttachWorkspace] = (0, import_react123.useState)(false);
   const [setupCatalog, setSetupCatalog] = (0, import_react123.useState)(null);
   const [realtimeProviders, setRealtimeProviders] = (0, import_react123.useState)({ openai: false, gemini: false });
   const waveRef = (0, import_react123.useRef)(null);

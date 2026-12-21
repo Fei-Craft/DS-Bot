@@ -204,6 +204,7 @@ export function createRealtimeLiveSession({
     const opened = await openLiveAudioCapture({ preRollMs: 0 })
     if (!active || ownStart !== startGen) { opened.close(); return }
     capture = opened
+    if (muted || suspendedByReadAloud) capture.setMuted(true)
     startLevelMeter()
 
     let sessionInfo = null
@@ -211,7 +212,7 @@ export function createRealtimeLiveSession({
     pc = peer
     const audioEl = new Audio()
     audioEl.autoplay = true
-    audioEl.muted = muted
+    audioEl.muted = muted || suspendedByReadAloud
     remoteAudio = audioEl
     peer.ontrack = (event) => {
       if (remoteAudio === audioEl) audioEl.srcObject = event.streams[0]
@@ -248,11 +249,11 @@ export function createRealtimeLiveSession({
       let msg
       try { msg = JSON.parse(event.data) } catch { return }
       if (msg.type === 'input_audio_buffer.speech_started') {
-        if (!muted) emitPhase('hearing')
+        if (!muted && !suspendedByReadAloud) emitPhase('hearing')
       } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && msg.transcript) {
         onCaption?.({ role: 'user', text: String(msg.transcript).trim() })
       } else if (msg.type === 'response.audio_transcript.delta' && msg.delta) {
-        if (!muted) emitPhase('speaking')
+        if (!muted && !suspendedByReadAloud) emitPhase('speaking')
       } else if (msg.type === 'response.audio_transcript.done' && msg.transcript) {
         onCaption?.({ role: 'bot', text: String(msg.transcript).trim() })
       } else if (msg.type === 'response.done') {
@@ -338,6 +339,7 @@ export function createRealtimeLiveSession({
     })
     if (!active || ownStart !== startGen) { opened.close(); return }
     capture = opened
+    if (muted || suspendedByReadAloud) capture.setMuted(true)
     startLevelMeter()
 
     const url = `${tokenInfo.wsUrl || GEMINI_LIVE_WS}?access_token=${encodeURIComponent(tokenInfo.token)}`
