@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { createApiAuth } from '../src/host/api/auth.js'
@@ -20,6 +22,19 @@ function auditLines(home) {
   } catch {
     return []
   }
+}
+
+function pauseNextTokenReload(auth) {
+  const started = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const reload = auth.reloadTokensAsync
+  auth.reloadTokensAsync = async () => {
+    auth.reloadTokensAsync = reload
+    started.resolve()
+    await resume.promise
+    return reload()
+  }
+  return { started: started.promise, resume: resume.resolve }
 }
 
 test('audit records are serialized in order across concurrent flushes', async t => {
@@ -163,7 +178,13 @@ test('upload mime sniffing and byte integrity survive the async write path', asy
 test('resolving an attachment whose staged file vanished reports invalid-attachment', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-async-resolve-'))
   const rt = { home, ctx: {}, state: {}, botOf: id => ({ id, name: id }) }
-  const runs = { startBotRun: async () => ({ run: { runId: 'r' }, replayed: false }) }
+  const runs = {
+    async startBotRun({ attachments }) {
+      assert.equal(attachments.length, 1)
+      await attachments[0].load()
+      assert.fail('The missing file should be rejected on load')
+    },
+  }
   const routes = createApiRoutes(rt, { auth: {}, runs, sseClients: new Set() })
   t.after(() => { routes.dispose(); rmSync(home, { recursive: true, force: true }) })
   const req = Readable.from([Buffer.from('vanishing')])
@@ -289,36 +310,32 @@ test('flushAudit chained right after a post-clear recordAudit waits for the writ
 })
 
 test('dispose awaits in-flight upload writes so no orphan temp file is left mid-write', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-api-async-dispose-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
-  const routes = createApiRoutes({ home, ctx: {}, state: {} }, { auth: {}, runs: {}, sseClients: new Set() })
-  const chunk = Buffer.alloc(UPLOAD_BODY_LIMIT - 4096, 9)
-  const req = Readable.from([chunk])
-  req.method = 'POST'
-  req.headers = { 'content-type': 'application/octet-stream' }
-  let body = ''
-  const res = {
-    writeHead(status) { this.status = status },
-    write(value) { body += value },
-    end(value) { if (typeof value === 'string') body += value },
-  }
-  let uploadSettled = false
-  const uploadP = routes.handleV1(req, res, new URL('http://localhost/v1/uploads'), { keyId: 'k', hasScope: () => true }, {})
-    .then(() => { uploadSettled = true }, () => { uploadSettled = true })
-  // Wait until the staging write has actually started: the temp file appears on
-  // disk as soon as writeFile opens it, while 8 MiB of copy keeps the op busy.
+  const { home, routes, upload } = uploadHarness(t)
   const dir = join(home, 'api-uploads')
-  const staged = () => { try { return readdirSync(dir).length } catch { return 0 } }
-  for (let i = 0; i < 200 && staged() === 0; i += 1) {
-    await new Promise(resolve => setImmediate(resolve))
+  const started = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const writeFile = fsPromises.writeFile
+  async function* pausedChunks(bytes) {
+    yield bytes.subarray(0, 1)
+    started.resolve()
+    await resume.promise
+    yield bytes.subarray(1)
   }
-  assert.ok(staged() > 0, 'the staging write actually started before dispose runs')
-  const disposeP = routes.dispose()
-  assert.equal(uploadSettled, false, 'upload write is still in flight when dispose starts')
-  await disposeP
-  assert.equal(uploadSettled, true, 'dispose only resolves after the in-flight upload op settled')
-  await uploadP
+  // Keep the real staging file open between two writes until dispose has started.
+  const write = t.mock.method(fsPromises, 'writeFile', (path, bytes, options) =>
+    writeFile(path, dirname(path) === dir ? pausedChunks(bytes) : bytes, options))
+  syncBuiltinESMExports()
+  t.after(() => { write.mock.restore(); syncBuiltinESMExports() })
+
+  let uploadSettled = false
+  const uploading = upload('k', Buffer.from('ab')).finally(() => { uploadSettled = true })
+  await Promise.race([started.promise, uploading.then(() => assert.fail('upload finished before the write paused'))])
+  const disposing = routes.dispose()
+  resume.resolve()
+  await disposing
+  assert.ok(uploadSettled, 'dispose waits for the in-flight upload to settle')
   assert.deepEqual(readdirSync(dir), [], 'no orphan temp upload file remains on disk')
+  await assert.rejects(uploading, { code: 'api/shutting-down' })
 })
 
 test('queued usage and audit writes abort before touching disk if host becomes read-only', async t => {
@@ -380,17 +397,9 @@ test('revoking token or restricting target during async resolveAttachments block
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const bots = { b1: { id: 'b1', name: 'Chief', private: false } }
   const rooms = { r1: { id: 'r1', name: 'Ops', members: ['b1'] } }
-  let saveGate = null
   const rt = {
     home,
-    ctx: {
-      get: (name) => name === 'attachments' ? {
-        saveFile: async ({ name: fileName }) => {
-          if (saveGate) await saveGate
-          return { id: 'saved', name: fileName }
-        },
-      } : undefined,
-    },
+    ctx: {},
     state: { bots, rooms },
     botOf: id => bots[id],
     roomOf: id => rooms[id],
@@ -420,16 +429,15 @@ test('revoking token or restricting target during async resolveAttachments block
     return JSON.parse(body).uploadId
   }
 
-  // Case 1: Token revoked while resolveAttachments is awaiting disk/attachment store.
+  // Case 1: Token revoked while resolveAttachments is awaiting the token reload after reading upload bytes.
   const tok1 = auth.createToken({ name: 'RevokeMidResolve', scopes: ['read', 'message'], targetScope: 'all_public' })
   const p1 = (await auth.authenticate({ headers: { host: 'localhost', authorization: `Bearer ${tok1.token}` }, socket: { remoteAddress: 'local' } })).token
   const upload1 = await stageUpload(p1)
-  const gate1 = Promise.withResolvers()
-  saveGate = gate1.promise
+  const gate1 = pauseNextTokenReload(auth)
   const send1 = routes.service.sendToBot(p1, 'b1', { text: 'hello', attachments: [{ uploadId: upload1 }] })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await gate1.started
   auth.revokeToken(tok1.meta.keyId)
-  gate1.resolve()
+  gate1.resume()
   await assert.rejects(() => send1, error => error.status === 401 && error.code === 'api/unauthorized')
   assert.equal(botDispatches, 0, 'revoked token must not start bot run after attachment resolution')
 
@@ -437,12 +445,11 @@ test('revoking token or restricting target during async resolveAttachments block
   const tok2 = auth.createToken({ name: 'RestrictGroup', scopes: ['read', 'message'], targetScope: 'selected', roomIds: ['r1'] })
   const p2 = (await auth.authenticate({ headers: { host: 'localhost', authorization: `Bearer ${tok2.token}` }, socket: { remoteAddress: 'local' } })).token
   const upload2 = await stageUpload(p2)
-  const gate2 = Promise.withResolvers()
-  saveGate = gate2.promise
+  const gate2 = pauseNextTokenReload(auth)
   const send2 = routes.service.sendToGroup(p2, 'r1', { text: 'hello group', attachments: [{ uploadId: upload2 }] })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await gate2.started
   auth.updateToken(tok2.meta.keyId, { roomIds: [] })
-  gate2.resolve()
+  gate2.resume()
   await assert.rejects(() => send2, error => error.status === 403 && error.code === 'api/token-changed')
   assert.equal(groupDispatches, 0, 'restricted token must not start group run after attachment resolution')
 
@@ -450,12 +457,11 @@ test('revoking token or restricting target during async resolveAttachments block
   const tok3 = auth.createToken({ name: 'FlipPrivate', scopes: ['read', 'message'], targetScope: 'all_public' })
   const p3 = (await auth.authenticate({ headers: { host: 'localhost', authorization: `Bearer ${tok3.token}` }, socket: { remoteAddress: 'local' } })).token
   const upload3 = await stageUpload(p3)
-  const gate3 = Promise.withResolvers()
-  saveGate = gate3.promise
+  const gate3 = pauseNextTokenReload(auth)
   const send3 = routes.service.sendToBot(p3, 'b1', { text: 'hello private', attachments: [{ uploadId: upload3 }] })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await gate3.started
   bots.b1.private = true
-  gate3.resolve()
+  gate3.resume()
   await assert.rejects(() => send3, error => error.status === 404 && error.code === 'bot/not-found')
   assert.equal(botDispatches, 0, 'newly-private bot must not start run after attachment resolution')
 })
@@ -464,18 +470,10 @@ test('cross-process api-tokens.json revocation/scope shrink is enforced during r
   const home = mkdtempSync(join(tmpdir(), 'dsb-api-xproc-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const bots = { b1: { id: 'b1', name: 'Chief', private: false } }
-  let saveGate = null
   let downloadGate = null
   const rt = {
     home,
-    ctx: {
-      get: (name) => name === 'attachments' ? {
-        saveFile: async ({ name: fileName }) => {
-          if (saveGate) await saveGate
-          return { id: 'saved', name: fileName }
-        },
-      } : undefined,
-    },
+    ctx: {},
     state: { bots, rooms: {} },
     botOf: id => bots[id],
     roomOf: () => undefined,
@@ -511,12 +509,11 @@ test('cross-process api-tokens.json revocation/scope shrink is enforced during r
   await routes.handleV1(stageReq, stageRes, new URL('http://localhost/v1/uploads'), p1, {})
   const { uploadId } = JSON.parse(stageBody)
 
-  const gate1 = Promise.withResolvers()
-  saveGate = gate1.promise
+  const gate1 = pauseNextTokenReload(auth)
   const sendP = routes.service.sendToBot(p1, 'b1', { text: 'hi', attachments: [{ uploadId }] })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await gate1.started
   editTokensOnDisk(list => { list.find(e => e.keyId === tok1.meta.keyId).revoked = true })
-  gate1.resolve()
+  gate1.resume()
   await assert.rejects(() => sendP, error => error.status === 401 && error.code === 'api/unauthorized')
   assert.equal(dispatches, 0, 'cross-process revoke blocks dispatch after resolveAttachments')
 

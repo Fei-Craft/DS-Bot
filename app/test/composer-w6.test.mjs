@@ -475,10 +475,11 @@ test('W6 PR C: running Enter defaults to queue, setting flips to steer, Cmd/Ctrl
     actions,
     classicCatalog: { skills: [{ name: 'review', description: 'Code review' }] },
   })
-  assert.ok(dmCmds.some(c => c.code === '/side'), 'Bot DM slash menu should expose /side')
+  const sideCmd = dmCmds.find(c => c.code === '/side')
+  assert.ok(sideCmd, 'Bot DM slash menu should expose /side')
+  assert.equal(sideCmd.kind, 'insert', 'Bot DM /side menu item inserts /side prefix so user can type a side question')
+  assert.equal(sideCmd.insertText, '/side ')
   assert.ok(dmCmds.some(c => c.code === '/review' && c.kind === 'insert'), 'Bot slash menu should include skills')
-  dmCmds.find(c => c.code === '/side').run()
-  assert.deepEqual(ran[0], ['side', 'b1'])
 
   const dmFiles = buildComposerMenuItems({
     mode: 'mention',
@@ -813,7 +814,7 @@ test('W6 PR C: FailedSendBar never stores stale uploading snapshots and Restore 
     canOpenFiles: () => false,
     canOpenTerminal: () => false,
   }
-  let rejectSend
+  let rejectSend = null
   const roster = makeRoster()
   const addFilesRef = { current: null }
   const inst = mount(Composer, {
@@ -842,43 +843,70 @@ test('W6 PR C: FailedSendBar never stores stale uploading snapshots and Restore 
   assert.equal(imgAttempts, 1)
   assert.equal(fileAttempts, 1)
 
-  // Click Send while both are still uploading; then user starts typing the next message so failure goes to FailedSendBar.
-  const sendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  // Clicking Send while uploading is blocked and surfaces an inline notice instead of dispatching onSend.
+  let sendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  assert.equal(sendBtn.props.disabled, true, 'Send button must stay disabled while attachments are uploading')
+  sendBtn.props.onClick()
+  tree = inst.render()
+  assert.equal(rejectSend, null, 'onSend must not run while attachments are uploading')
+  assert.ok(JSON.stringify(all(tree, n => n.type === 'p' && n.props?.className === 'dsb-composer-error')[0]).includes('Still uploading'))
+
+  // If an upload fails, Send stays blocked with an error notice until retried or removed.
+  failPendingUpload()
+  resolveReadyUpload()
+  await tick()
+  await tick()
+  tree = inst.render()
+  sendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  assert.equal(sendBtn.props.disabled, true, 'Send button must stay disabled when an attachment failed to upload')
+  sendBtn.props.onClick()
+  tree = inst.render()
+  assert.equal(rejectSend, null, 'onSend must not run when an attachment failed')
+  assert.ok(JSON.stringify(all(tree, n => n.type === 'p' && n.props?.className === 'dsb-composer-error')[0]).includes('Remove or retry failed attachments'))
+
+  // Retry the failed image, settle it, then click Send and type a next draft before onSend fails.
+  const retryBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-retry')[0]
+  assert.ok(retryBtn, 'failed image shows retry button')
+  retryBtn.props.onClick()
+  await tick()
+  tree = inst.render()
+  assert.equal(imgAttempts, 2)
+  resolveRestoredUpload()
+  await tick()
+  await tick()
+  tree = inst.render()
+  sendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  assert.equal(sendBtn.props.disabled, false, 'Send button enables once all attachments are ready')
   sendBtn.props.onClick()
   tree = inst.render()
   const ta = all(tree, n => n.type === 'textarea')[0]
   ta.props.onChange({ target: { value: 'next draft', selectionStart: 10 } })
   tree = inst.render()
 
-  // Settle docFile as ready while imgFile is still uploading, then reject onSend.
-  resolveReadyUpload()
-  await tick()
-  await tick()
   rejectSend(new Error('Send failed'))
   await tick()
   await tick()
   tree = inst.render()
-  // Even if the superseded first upload rejects later, FailedSendBar must already have normalized it.
-  failPendingUpload()
-  await tick()
 
-  // FailedSendBar snapshot must have settled ready status for docFile and error (never 'uploading') for imgFile.
+  // FailedSendBar snapshot must never store stale uploading status and preserves settled ready attachments.
   const savedEntries = pendingFailedByChat.get('b1') ?? []
   assert.equal(savedEntries.length, 1)
   const [savedImg, savedDoc] = savedEntries[0].items
-  assert.equal(savedImg.status, 'error', 'FailedSendBar must never store stale uploading status')
-  assert.equal(savedImg.stagedId, null)
+  assert.equal(savedImg.status, 'ready')
+  assert.equal(savedImg.stagedId, 'img-restored-2')
   assert.equal(savedDoc.status, 'ready', 'FailedSendBar must preserve already-settled ready attachment')
   assert.equal(savedDoc.stagedId, 'file-ready-1')
 
   // Clicking "Restore to input" re-triggers upload ONLY for the unstaged image, not the already-staged file.
+  savedImg.status = 'error'
+  savedImg.stagedId = null
   const restoreBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Restore failed message to input')[0]
   assert.ok(restoreBtn, 'FailedSendBar should render Restore button')
   restoreBtn.props.onClick()
   tree = inst.render()
   await tick()
   tree = inst.render()
-  assert.equal(imgAttempts, 2, 'restoreFailedSend must re-trigger upload for unstaged attachment')
+  assert.equal(imgAttempts, 3, 'restoreFailedSend must re-trigger upload for unstaged attachment')
   assert.equal(fileAttempts, 1, 'restoreFailedSend must NOT re-upload an already-ready staged attachment')
   const restoredThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
   assert.equal(restoredThumb.props['data-status'], 'uploading')
@@ -889,4 +917,172 @@ test('W6 PR C: FailedSendBar never stores stale uploading snapshots and Restore 
   tree = inst.render()
   assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb')[0].props['data-status'], 'ready')
   clearFailedSends()
+})
+
+test('attachment upload auto-retries transient transport/unsolicited-abort errors, survives chatKey hydration, and never strands uploading state', async () => {
+  clearFailedSends()
+  const prevSetTimeout = sandbox.setTimeout
+  const prevClearTimeout = sandbox.clearTimeout
+  sandbox.setTimeout = setTimeout
+  sandbox.clearTimeout = clearTimeout
+  let uploadCalls = 0
+  const transientIdemKeys = []
+  let resolveHydratedUpload
+  const rosterRef = { current: { ready: false, prefs: {}, bots: [], byId: {}, rooms: [], roomsById: {} } }
+  const addFilesRef = { current: null }
+  let rejectFirstSend = null
+
+  const actions = {
+    uploadAttachment: async (file, opts) => {
+      uploadCalls += 1
+      if (file.name === 'transient.PNG') {
+        transientIdemKeys.push(opts?.idempotencyKey)
+        if (uploadCalls === 1) {
+          throw Object.assign(new Error('Upload failed'), { code: 'bot/network', transport: true })
+        }
+        return { id: 'img-auto-retried' }
+      }
+      if (file.name === 'unsolicited-abort.png') {
+        const err = new Error('Upload aborted')
+        err.name = 'AbortError'
+        throw err
+      }
+      if (file.name === 'hydrate.png') {
+        return new Promise((resolve) => { resolveHydratedUpload = () => resolve({ id: 'img-hydrated-ok' }) })
+      }
+      return { id: `staged-${uploadCalls}` }
+    },
+    noteSent: () => () => {},
+    canReferenceChat: () => false,
+    speech: () => null,
+    canOpenFiles: () => false,
+    canOpenTerminal: () => false,
+  }
+
+  const inst = mount(Composer, {
+    sessionId: 'sess-b1',
+    placeholder: 'Message Chief',
+    disabled: false,
+    running: false,
+    onSend: () => new Promise((_resolve, reject) => { rejectFirstSend = reject }),
+    addFilesRef,
+    actions,
+    useUi: s => s({}),
+    useRoster: s => s(rosterRef.current),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+    useSessionQueues: s => s({}),
+  })
+  try {
+    inst.render()
+
+    // 1. Extension-only image (empty file.type, uppercase .PNG) is recognized as an image,
+    //    and a transient transport failure auto-retries once silently to reach `ready`.
+    const transientImg = { name: 'transient.PNG', type: '', size: 32, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer }
+    addFilesRef.current([transientImg])
+    inst.render()
+    await new Promise(resolve => setTimeout(resolve, 320))
+    await tick()
+    let tree = inst.render()
+    assert.equal(uploadCalls, 2, 'transient transport upload failure must auto-retry once')
+    assert.equal(transientIdemKeys.length, 2)
+    assert.ok(typeof transientIdemKeys[0] === 'string' && transientIdemKeys[0] !== '')
+    assert.equal(transientIdemKeys[1], transientIdemKeys[0], 'auto-retry must reuse the same idempotencyKey')
+    const thumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.ok(thumb, 'extension-inferred .PNG file must render as image thumbnail')
+    assert.equal(thumb.props['data-status'], 'ready')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.disabled, false)
+
+    // Remove first image before testing unsolicited AbortError.
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0].props.onClick()
+    inst.render()
+
+    // 2. Unsolicited AbortError (not caused by user cancel/switch) retries once and then transitions
+    //    to `error` (never stranded permanently in `uploading`).
+    const abortImg = { name: 'unsolicited-abort.png', type: 'image/png', size: 24, arrayBuffer: async () => new Uint8Array([5, 6]).buffer }
+    addFilesRef.current([abortImg])
+    inst.render()
+    await new Promise(resolve => setTimeout(resolve, 320))
+    await tick()
+    tree = inst.render()
+    const abortThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(abortThumb.props['data-status'], 'error', 'unsolicited AbortError must settle into retryable error, never stay uploading forever')
+
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0].props.onClick()
+    inst.render()
+
+    // 3. Roster hydration changing chatKey from sessionId ('sess-b1') to chatId ('b1') mid-upload
+    //    must still patch the in-flight attachment to `ready` instead of stranding it in `uploading`.
+    const hydrateImg = { name: 'hydrate.png', type: 'image/png', size: 24, arrayBuffer: async () => new Uint8Array([7, 8]).buffer }
+    addFilesRef.current([hydrateImg])
+    inst.render()
+    await tick()
+    const bot = { id: 'b1', sessionId: 'sess-b1', name: 'Chief', color: 'blue', parts: [] }
+    rosterRef.current = { ready: true, prefs: {}, bots: [bot], byId: { b1: bot, 'sess-b1': bot }, rooms: [], roomsById: {} }
+    inst.render()
+    resolveHydratedUpload()
+    await tick()
+    await tick()
+    tree = inst.render()
+    const hydratedThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(hydratedThumb.props['data-status'], 'ready', 'attachment must settle to ready after chatKey hydrates from sessionId to chatId')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.disabled, false)
+
+    // 4. Non-transport send failure into an empty composer preserves already-staged attachments
+    //    without re-uploading them, AND automatically re-triggers upload for unstaged items.
+    let restoreUploadCalls = 0
+    actions.uploadAttachment = async () => {
+      restoreUploadCalls += 1
+      return { id: `img-reupload-${restoreUploadCalls}` }
+    }
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(typeof rejectFirstSend, 'function')
+    rejectFirstSend(Object.assign(new Error('Refused'), { code: 'bot/refused' }))
+    await tick()
+    await tick()
+    tree = inst.render()
+    const restoredAfterFail = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(restoredAfterFail.props['data-status'], 'ready', 'already-staged attachment stays ready on restoreFailed')
+    assert.equal(restoreUploadCalls, 0, 'restoreFailed must not re-upload already-staged attachment')
+
+    // 5. When an unstaged attachment is restored via restoreFailed (e.g. eager upload was skipped
+    //    because uploadAttachment wasn't available initially, then becomes available before retry),
+    //    restoreFailed automatically re-triggers upload and settles it to `ready`.
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0].props.onClick()
+    inst.render()
+    const prevUploadAttachment = actions.uploadAttachment
+    const prevStageImage = actions.stageImage
+    const prevFetch = sandbox.fetch
+    actions.uploadAttachment = undefined
+    actions.stageImage = undefined
+    sandbox.fetch = undefined
+    const unstagedImg = { name: 'unstaged-restore.png', type: 'image/png', size: 20, arrayBuffer: async () => new Uint8Array([9, 10]).buffer }
+    addFilesRef.current([unstagedImg])
+    tree = inst.render()
+    // Without staging transport, item stays status='ready' with stagedId=null so Send can dispatch.
+    actions.uploadAttachment = async () => {
+      restoreUploadCalls += 1
+      return { id: `img-restored-unstaged-${restoreUploadCalls}` }
+    }
+    actions.stageImage = prevStageImage
+    sandbox.fetch = prevFetch
+    rejectFirstSend = null
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(typeof rejectFirstSend, 'function')
+    rejectFirstSend(Object.assign(new Error('Refused'), { code: 'bot/refused' }))
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(restoreUploadCalls, 1, 'restoreFailed must automatically re-trigger upload for unstaged attachment')
+    const reuploadedThumb = all(tree, n => n.props?.className === 'dsb-attach-thumb')[0]
+    assert.equal(reuploadedThumb.props['data-status'], 'ready', 'unstaged item restored via restoreFailed settles to ready')
+    actions.uploadAttachment = prevUploadAttachment
+  } finally {
+    sandbox.setTimeout = prevSetTimeout
+    sandbox.clearTimeout = prevClearTimeout
+    inst.unmount?.()
+    clearFailedSends()
+  }
 })
