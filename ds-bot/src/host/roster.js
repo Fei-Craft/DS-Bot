@@ -564,6 +564,7 @@ export function install(rt) {
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
   const deletingRooms = new Set()
   const botDeleteHooks = []
+  const botAfterDeleteHooks = []
   const botUpdateHooks = []
   const roomDeleteHooks = []
   const notifyBotUpdate = async (bot, prev) => {
@@ -2334,6 +2335,7 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
+        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2377,15 +2379,18 @@ export function install(rt) {
     agentPresetCatalog,
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
-    onBotDelete: (hook) => {
+    onBotDelete: (hook, { after = false } = {}) => {
+      if (typeof hook !== 'function') return () => {}
+      const list = after ? botAfterDeleteHooks : botDeleteHooks
       const entry = { hook }
-      botDeleteHooks.unshift(entry)
+      if (after) list.push(entry)
+      else list.unshift(entry)
       let active = true
       return () => {
         if (!active) return
         active = false
-        const idx = botDeleteHooks.indexOf(entry)
-        if (idx >= 0) botDeleteHooks.splice(idx, 1)
+        const idx = list.indexOf(entry)
+        if (idx >= 0) list.splice(idx, 1)
       }
     },
     onBotUpdate: (hook) => {
