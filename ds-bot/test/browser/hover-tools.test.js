@@ -227,6 +227,40 @@ test('message hover tools follow the pointer across their geometry without steal
       assert.equal(sample.row.width, sample.flow.width, 'touch retains the full configured bubble width')
       assert.equal(sample.crossing, true)
     }
+
+    // Flat layout & narrow viewport (<=640px): when a HoverTip inside .bt-tools is open
+    // (data-tip-open) while the pointer has moved outside .bt-msg onto the portaled tooltip,
+    // .bt-msg must keep z-index:2 so the next message's .bt-bubble does not cover the toolbar.
+    for (const [mode, layout, width] of [['flat', 'flat', 1100], ['narrow', 'bubble', 600]]) {
+      const checkTab = await browser.newPage({ viewport: { width, height: 1000 } })
+      try {
+        await checkTab.setContent(page(layout, { width: '1' }))
+        await moveAway(checkTab)
+        const state = await checkTab.evaluate(() => {
+          const prev = document.querySelector('#previous')
+          const btn = document.querySelector('#previous-reply')
+          const wrap = document.createElement('span')
+          wrap.className = 'bt-tip-wrap'
+          wrap.setAttribute('data-tip-open', '')
+          btn.parentNode.insertBefore(wrap, btn)
+          wrap.appendChild(btn)
+          const rect = btn.getBoundingClientRect()
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          return {
+            hovered: prev.matches(':hover'),
+            zIndex: getComputedStyle(prev).zIndex,
+            toolsVisible: getComputedStyle(prev.querySelector('.bt-tools')).visibility,
+            hitId: hit?.id || hit?.className || hit?.tagName,
+          }
+        })
+        assert.equal(state.hovered, false, `${mode}: pointer is away from #previous`)
+        assert.equal(state.zIndex, '2', `${mode}: .bt-msg stays elevated at z-index:2 while HoverTip is open`)
+        assert.equal(state.toolsVisible, 'visible', `${mode}: .bt-tools remains visible while HoverTip is open`)
+        assert.equal(state.hitId, 'previous-reply', `${mode}: toolbar button remains clickable above the next message`)
+      } finally {
+        await checkTab.close()
+      }
+    }
   } finally {
     await browser.close()
   }
