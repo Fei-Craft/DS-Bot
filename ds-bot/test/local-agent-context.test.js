@@ -39,7 +39,7 @@ test('Devin CLI 3000.12.43, as recorded: context, prompt usage, commands, and it
   session.acpSessionId = id
   const { queue } = drained(session)
   for (const message of messages) if (message.method !== undefined) engine.onNotice(message.method, message.params)
-  const contexts = queue.filter(event => event.type === 'context')
+  const contexts = queue.filter(event => event.type === 'context').map(({ acpModel, ...context }) => context)
   // One per answer: the copy marked as a subagent's is not the session's.
   assert.deepEqual(contexts, [{ type: 'context', used: 14493, size: 262000 }, { type: 'context', used: 14542, size: 262000 }, { type: 'context', used: 14833, size: 262000 }])
   assert.deepEqual(queue.filter(event => event.type === 'compaction').map(event => event.status), ['started', 'completed'])
@@ -146,6 +146,14 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   const usageUpdate = used => engines[0].onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'usage_update', used, size: 1_048_576 },
   })
+  usageUpdate(510_000)
+  engines[0].onNotice('session/update', {
+    sessionId,
+    update: { sessionUpdate: 'config_option_update', configOptions: [{ category: 'model', currentValue: 'other' }] },
+  })
+  usageUpdate(30_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [])
   const memory = { kind: OWN_MEMORY_SOURCE, text: 'old memory' }
   const handoff = { kind: 'handoff', text: 'keep me' }
   live.pendingContext = [memory, handoff]
@@ -732,7 +740,7 @@ test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, con
 
   for (const message of fixture.messages) engine.onNotice(message.method, message.params)
   assert.ok(engine.commands.get(id).includes('compact'))
-  assert.deepEqual(queue.filter(event => event.type === 'context'), [
+  assert.deepEqual(queue.filter(event => event.type === 'context').map(({ acpModel, ...context }) => context), [
     { type: 'context', used: 0, size: 1048576 },
     { type: 'context', used: 12701, size: 1048576 },
     { type: 'context', used: 12984, size: 1048576 },

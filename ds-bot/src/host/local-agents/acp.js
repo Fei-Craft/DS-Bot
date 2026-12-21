@@ -901,7 +901,7 @@ export class AcpEngine {
     // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
     if (method === '_cognition.ai/compaction') {
       if (session.running) session.promptTurn?.onProgress?.()
-      session.push({ type: 'compaction', status: compactionStatus(params?.status) })
+      session.push({ type: 'compaction', status: compactionStatus(params?.status), acpModel: modelSnapshotOf(session) })
       return
     }
     if (method !== 'session/update') return
@@ -1018,7 +1018,7 @@ export class AcpEngine {
         // subagent's context is not the session's.
         if (update._meta?.['cognition.ai/subagent_context'] !== undefined) break
         if (typeof update.used === 'number') {
-          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}) })
+          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}), acpModel: modelSnapshotOf(session) })
           // Count internal LLM steps during an active prompt turn (ignoring session/load
           // replays, zero-token placeholders, and back-to-back duplicate snapshots).
           const turn = session.promptTurn
@@ -1096,7 +1096,7 @@ export class AcpEngine {
         }
         break
       }
-      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status) }); break
+      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status), acpModel: modelSnapshotOf(session) }); break
       default: break
     }
   }
@@ -3457,6 +3457,7 @@ const currentModelOf = (options) => {
   const id = scalarValueOf(value).trim()
   return id === '' ? undefined : id
 }
+const modelSnapshotOf = session => ({ selected: currentModelOf(session.configOptions), generation: session.modelChangeGeneration })
 const isCompleteConfigSnapshot = options => Array.isArray(options)
   && configOptionsOf(options, 'model') !== undefined
   && configOptionsOf(options, 'mode') !== undefined

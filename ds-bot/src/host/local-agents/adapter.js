@@ -254,11 +254,11 @@ const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value :
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
-function acpUsageBaseline(live, size) {
+function acpUsageBaseline(live, size, acpModel) {
   const session = live.engineSession
   if (live.spec.kind !== 'acp' || session === undefined || session.dead === true || live.openingSession !== undefined) return
   const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
-  return { session, model: live.model, generation: session.modelChangeGeneration, selected, size }
+  return { session, model: live.model, size, ...(acpModel ?? { generation: session.modelChangeGeneration, selected }) }
 }
 
 function sameAcpUsageBaseline(sample, baseline) {
@@ -267,8 +267,8 @@ function sameAcpUsageBaseline(sample, baseline) {
     && sample.selected === baseline.selected && sample.size === baseline.size
 }
 
-function trackAcpUsage(live, used, size) {
-  const baseline = acpUsageBaseline(live, size)
+function trackAcpUsage(live, used, size, acpModel) {
+  const baseline = acpUsageBaseline(live, size, acpModel)
   const previous = live.acpUsage
   const comparable = sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
   if (!comparable) live.acpUsage = undefined
@@ -1321,7 +1321,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
-      const inferred = trackAcpUsage(live, used, size)
+      const inferred = trackAcpUsage(live, used, size, event.acpModel)
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1355,7 +1355,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       return
     }
     if (during === undefined && sample?.inferredPeak !== undefined
-      && sameAcpUsageBaseline(sample, acpUsageBaseline(live, live.context?.size))) return
+      && sameAcpUsageBaseline(sample, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
   }
