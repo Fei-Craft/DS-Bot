@@ -664,6 +664,22 @@ export class LocalAgentAdapter extends LlmAdapter {
     return probes
   }
 
+  async selectableModelsInWorkspace(route, cwd, { refresh = false } = {}) {
+    const epoch = this.modelEpochOf(route)
+    let inspected
+    const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
+    const available = this.modelEpochOf(route) === epoch && !this.disposed && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
+      ? models.filter(model => model.id !== 'default')
+      : []
+    if (refresh && available.length === 0) {
+      throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
+    }
+    return [
+      { id: 'default', name: 'CLI default' },
+      ...available.map(model => model.reasoning === undefined && inspected?.has(model.id) ? { ...model, reasoning: { efforts: [] } } : model),
+    ]
+  }
+
   modelsInWorkspace(route, model, cwd, { discoverDefault = false } = {}) {
     if (!this.specOf(route)?.modelScopedThoughtLevels) return undefined
     if (model === 'default' && !discoverDefault) return Promise.resolve([{ id: 'default' }])
@@ -702,6 +718,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const engine = this.engine(route)
     const token = { route, engine, epoch }
     const cwd = workspace ?? this.deps.probeCwd()
+    const catalogProbe = target === undefined && publishWorkspaceModels === undefined
     this.activeProbes.add(token)
     try {
       const publishModels = models => this.recordDiscoveredModels(route, models, { epoch })
@@ -713,7 +730,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         && !this.hasRouteGate(route)
         && !this.closingRoutes.has(route)
       let succeeded = false
-      if (target === undefined && valid) {
+      if (catalogProbe && valid) {
         const real = (models ?? []).filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id !== '' && model.id !== 'default')
         if (real.length > 0) {
           succeeded = true
@@ -727,7 +744,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (succeeded) await this.syncDiscoveredModels(route, epoch, workspace)
       return models
     } catch {
-      if (target === undefined && this.modelEpochOf(route) === epoch && !this.disposed
+      if (catalogProbe && this.modelEpochOf(route) === epoch && !this.disposed
         && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
         && (this.modelCache.get(route)?.length ?? 0) > 0) {
         this.markModelFailure(route)

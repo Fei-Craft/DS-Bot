@@ -1126,8 +1126,11 @@ export function install(rt) {
         // replace the Bot's own prompt, so the picker shows it as unusable.
         case 'presets':
           return ok(await rt.agentPresetCatalog())
-        case 'efforts':
-          return ok(await rt.reasoningOf(String(body.ref ?? '')) ?? { efforts: [] })
+        case 'efforts': {
+          if (body.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
+          const cwd = body.workDir === undefined ? undefined : await rt.cleanWorkDir(body.workDir)
+          return ok(await rt.reasoningOf(String(body.ref ?? ''), body.workDir === undefined ? undefined : { cwd, discoverDefault: true }) ?? { efforts: [] })
+        }
         // A Turn's exact thinking time, from the timed stream in its events; `ms`
         // omitted when the stream carries no reasoning records.
         case 'thinking': {

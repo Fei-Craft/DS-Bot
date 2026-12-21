@@ -40926,11 +40926,13 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // A forced refresh keeps its error so the menu can report it; a normal read stays quiet.
     agentModels: (route, options = {}) => {
       const refresh = options?.refresh === true;
-      const request2 = after(call2("local-agent-models", { route, ...refresh ? { refresh: true } : {} }));
+      const workDir = options?.workDir;
+      const response = call2("local-agent-models", { route, ...refresh ? { refresh: true } : {}, ...workDir !== void 0 ? { workDir } : {} });
+      const request2 = workDir === void 0 ? after(response) : response;
       return refresh ? request2 : request2.catch(() => {
       });
     },
-    efforts: (ref) => call2("efforts", { ref }),
+    efforts: (ref, workDir) => call2("efforts", { ref, ...workDir !== void 0 ? { workDir } : {} }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call2("providers"),
     chatgpt: () => call2("chatgpt"),
@@ -70747,7 +70749,7 @@ function clearEffortCache() {
   effortCache.clear();
   effortGlobalVersion += 1;
 }
-function useEfforts(served, ref, actions, version2 = 0) {
+function useEfforts(served, ref, actions, version2 = 0, workDir) {
   const [fetched, setFetched] = (0, import_react45.useState)(void 0);
   (0, import_react45.useEffect)(() => {
     if (ref === void 0 || served?.reasoning !== void 0 || actions?.efforts === void 0) {
@@ -70756,11 +70758,11 @@ function useEfforts(served, ref, actions, version2 = 0) {
     }
     let live2 = true;
     const stamp = effortStampOf(ref);
-    if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref));
-    else void Promise.resolve(actions.efforts(ref)).then((value) => {
+    if (workDir === void 0 && effortCache.has(ref)) setFetched(lruGet(effortCache, ref));
+    else void Promise.resolve(workDir === void 0 ? actions.efforts(ref) : actions.efforts(ref, workDir)).then((value) => {
       if (effortStampOf(ref) !== stamp) return;
       const reasoning = value?.efforts ? value : null;
-      lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE);
+      if (workDir === void 0) lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE);
       if (live2) setFetched(reasoning);
     }).catch(() => {
       if (live2 && effortStampOf(ref) === stamp) setFetched(null);
@@ -70768,7 +70770,7 @@ function useEfforts(served, ref, actions, version2 = 0) {
     return () => {
       live2 = false;
     };
-  }, [ref, served?.reasoning !== void 0, actions, version2]);
+  }, [ref, served?.reasoning !== void 0, actions, version2, workDir]);
   return served?.reasoning ?? fetched;
 }
 var EFFORT_RANK = new Map(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"].map((id, rank) => [id, rank]));
@@ -70971,6 +70973,7 @@ function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = (0, import_react45.useState)({});
   const [readErrors, setReadErrors] = (0, import_react45.useState)({});
   const [revisions, setRevisions] = (0, import_react45.useState)({});
+  const [workspaceModels, setWorkspaceModels] = (0, import_react45.useState)(void 0);
   const tokensRef = (0, import_react45.useRef)({});
   const refreshingRef = (0, import_react45.useRef)(/* @__PURE__ */ new Set());
   const read = (route, options = {}) => {
@@ -70980,7 +70983,7 @@ function useAgentModels(actions) {
     if (refresh) refreshingRef.current.add(route);
     const token = (tokensRef.current[route] ?? 0) + 1;
     tokensRef.current[route] = token;
-    invalidateRouteEfforts(route);
+    if (options.workDir === void 0) invalidateRouteEfforts(route);
     setReadingRoutes((previous) => ({ ...previous, [route]: token }));
     setReadErrors((previous) => {
       if (!(route in previous)) return previous;
@@ -70990,16 +70993,17 @@ function useAgentModels(actions) {
     });
     let request2;
     try {
-      request2 = actions.agentModels(route, refresh ? { refresh: true } : {});
+      request2 = actions.agentModels(route, options);
     } catch (error) {
       request2 = Promise.reject(error);
     }
     return Promise.resolve(request2).then(
       (value) => {
         if (tokensRef.current[route] !== token) return value;
+        if (options.workDir !== void 0 && Array.isArray(value)) setWorkspaceModels({ route, workDir: options.workDir, models: value });
         if (refresh) {
           refreshingRef.current.delete(route);
-          invalidateRouteEfforts(route);
+          if (options.workDir === void 0) invalidateRouteEfforts(route);
           setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
         }
         setReadingRoutes((previous) => {
@@ -71026,27 +71030,36 @@ function useAgentModels(actions) {
   };
   const reading = Object.keys(readingRoutes).length > 0;
   const clearErrors = () => setReadErrors((previous) => Object.keys(previous).length === 0 ? previous : {});
-  return [reading, read, readingRoutes, readErrors, revisions, clearErrors];
+  return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels];
 }
-function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
-  const [reading, readModels, readingRoutes, readErrors, revisions, clearReadErrors] = useAgentModels(actions);
+function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
+  const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
+  const readModels = (route, options) => readAgentModels(route, workDir === void 0 ? options : { ...options, workDir });
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
-  const shown = modelOf({ ...bot, model: current2 }, roster);
   const currentEngine = botEngineOf(bot);
   const local = isLocalRoute(current2);
-  const served = servedOf(roster, current2);
+  const currentRoute = local ? routeOf(current2) : "";
+  const scoped2 = workDir !== void 0 && local;
+  const scopedResult = scoped2 && workspaceModels?.route === currentRoute && workspaceModels.workDir === workDir ? workspaceModels.models : void 0;
+  const scopedModels = scoped2 ? (scopedResult ?? [{ id: "default", name: "CLI default" }]).map((model) => ({
+    ...model,
+    ref: `${currentRoute}/${model.id}`,
+    provider: currentRoute,
+    providerName: roster.models?.find((entry) => entry.provider === currentRoute)?.providerName ?? "OpenCode"
+  })) : void 0;
+  const served = scoped2 ? scopedModels.find((model) => model.ref === current2) : servedOf(roster, current2);
+  const shown = modelOf({ ...bot, model: current2 }, scoped2 ? { models: [...scopedModels, ...roster.models ?? []] } : roster);
   const [opening, setOpening] = (0, import_react45.useState)(0);
   const [query, setQuery] = (0, import_react45.useState)("");
   const [tab, setTab] = (0, import_react45.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
-  const currentRoute = local ? routeOf(current2) : "";
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
-  const reasoning = useEfforts(served, withEfforts ? current2 : void 0, actions, effortVersion);
+  const reasoning = useEfforts(served, withEfforts && (!scoped2 || scopedResult !== void 0 && served !== void 0) ? current2 : void 0, actions, effortVersion, workDir);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
   const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;
-  const models2 = allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current2);
+  const models2 = scopedModels ?? (allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current2));
   const activeTab = allowEngineSwitch ? tab : local ? "local" : "model";
   const manageLocal = actions?.openSettings ? () => actions.openSettings("local-agents") : void 0;
   return {
@@ -71233,7 +71246,7 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
   }
   const singleRoute = !allowEngineSwitch && local ? routeOf(current2) || currentEngine || "" : "";
   const reading = singleRoute !== "" && readingRoutes?.[singleRoute] !== void 0;
-  const cached = hasLocalModels(roster.models, singleRoute);
+  const cached = hasLocalModels(models2, singleRoute);
   const error = singleRoute !== "" ? readErrors?.[singleRoute] : void 0;
   return (0, import_react45.createElement)(
     "div",
@@ -71262,9 +71275,9 @@ var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react45.createElement)(InlineModelMenu, props) : (0, import_react45.createElement)(PopupModelMenu, props);
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
-  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
+  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, workDir });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
   (0, import_react45.useEffect)(() => {
@@ -91823,6 +91836,7 @@ var import_react84 = require("react");
 init_i18n();
 init_mentions();
 var pick = (list) => list[Math.floor(Math.random() * list.length)];
+var workspaceScoped = (route) => (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
 var randomLook = (avoid = {}) => {
   const shapes = DEFAULT_SHAPES.filter((shape) => shape !== avoid.shape);
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
@@ -91898,12 +91912,13 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       setAgentModel(next);
       setAgentEffort(void 0);
     }
-    readModels(agent.route);
+    if (!workspaceScoped(agent.route)) readModels(agent.route);
   };
   const defaultInfo = defaultPreset(presets, dsBotDefault);
   const createPresetError = Boolean(presetError) || agentPreset === null && defaultInfo.error;
   const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const chosenRoute = local && chosen !== "" ? routeOf(chosen) : "";
+  const scoped2 = workspaceScoped(chosenRoute);
   const readingChosen = chosenRoute !== "" ? readingRoutes?.[chosenRoute] !== void 0 : reading;
   const cachedChosen = hasLocalModels(roster.models, chosenRoute);
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
@@ -92010,6 +92025,11 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           actions,
           run: runFolder,
           onCommit: ({ workDir: nextDir = "", extraDirs: nextExtras = [] }) => {
+            const agentRoute = routeOf(agentModel);
+            if (workspaceScoped(agentRoute) && nextDir !== workDir) {
+              setAgentModel(`${agentRoute}/default`);
+              setAgentEffort(void 0);
+            }
             setWorkDir(nextDir);
             setExtraDirs(nextExtras);
           }
@@ -92030,7 +92050,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "div",
         { className: "bt-field" },
         (0, import_react84.createElement)("span", { className: "bt-field-label" }, t("Model"), local && readingChosen && !cachedChosen ? (0, import_react84.createElement)(ReadingModels) : null),
-        (0, import_react84.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
+        (0, import_react84.createElement)(ModelMenu, { key: scoped2 ? JSON.stringify([chosenRoute, workDir]) : void 0, workDir: scoped2 ? workDir : void 0, bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
           if (local) {
             if (ref !== agentModel) {
               setAgentModel(ref);

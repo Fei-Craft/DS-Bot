@@ -12,11 +12,12 @@ import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, hasLocalModels, useLocalAgents } from './agent-cards.js'
-import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
+import { agentAvatar, modelsFor, routeOf, splitProfileRoute } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
+const workspaceScoped = route => (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
 const randomLook = (avoid = {}) => {
   const shapes = DEFAULT_SHAPES.filter(shape => shape !== avoid.shape)
   const colors = DEFAULT_COLORS.filter(color => color !== avoid.color)
@@ -90,7 +91,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       setAgentModel(next)
       setAgentEffort(undefined)
     }
-    readModels(agent.route)
+    if (!workspaceScoped(agent.route)) readModels(agent.route)
   }
   const defaultInfo = defaultPreset(presets, dsBotDefault)
   const createPresetError = Boolean(presetError) || (agentPreset === null && defaultInfo.error)
@@ -102,6 +103,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         ? defaultInfo.description
         : null
   const chosenRoute = local && chosen !== '' ? routeOf(chosen) : ''
+  const scoped = workspaceScoped(chosenRoute)
   const readingChosen = chosenRoute !== ''
     ? readingRoutes?.[chosenRoute] !== undefined
     : reading
@@ -155,7 +157,15 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           portalRef,
           actions,
           run: runFolder,
-          onCommit: ({ workDir: nextDir = '', extraDirs: nextExtras = [] }) => { setWorkDir(nextDir); setExtraDirs(nextExtras) },
+          onCommit: ({ workDir: nextDir = '', extraDirs: nextExtras = [] }) => {
+            const agentRoute = routeOf(agentModel)
+            if (workspaceScoped(agentRoute) && nextDir !== workDir) {
+              setAgentModel(`${agentRoute}/default`)
+              setAgentEffort(undefined)
+            }
+            setWorkDir(nextDir)
+            setExtraDirs(nextExtras)
+          },
         }))),
     h('div', { className: 'bt-create-section' },
       h(RunModeSwitch, { mode, setMode }),
@@ -164,7 +174,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
       !local || chosen !== '' ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Model'), local && readingChosen && !cachedChosen ? h(ReadingModels) : null),
-        h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
+        h(ModelMenu, { key: scoped ? JSON.stringify([chosenRoute, workDir]) : undefined, workDir: scoped ? workDir : undefined, bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
           : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,

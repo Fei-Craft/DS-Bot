@@ -393,10 +393,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // A forced refresh keeps its error so the menu can report it; a normal read stays quiet.
     agentModels: (route, options = {}) => {
       const refresh = options?.refresh === true
-      const request = after(call('local-agent-models', { route, ...(refresh ? { refresh: true } : {}) }))
+      const workDir = options?.workDir
+      const response = call('local-agent-models', { route, ...(refresh ? { refresh: true } : {}), ...(workDir !== undefined ? { workDir } : {}) })
+      const request = workDir === undefined ? after(response) : response
       return refresh ? request : request.catch(() => {})
     },
-    efforts: ref => call('efforts', { ref }),
+    efforts: (ref, workDir) => call('efforts', { ref, ...(workDir !== undefined ? { workDir } : {}) }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call('providers'),
     chatgpt: () => call('chatgpt'),

@@ -189,6 +189,10 @@ test('actions.agentModels sends refresh only when true, swallows normal failures
   // Non-boolean refresh values do not turn into forced requests.
   await actions.agentModels('local-codex-cli', { refresh: 'yes' })
   assert.deepEqual(plain(calls.at(-1)), ['local-agent-models', { route: 'local-codex-cli' }])
+  await actions.agentModels('local-opencode', { workDir: '', refresh: true })
+  assert.deepEqual(plain(calls.at(-1)), ['local-agent-models', { route: 'local-opencode', refresh: true, workDir: '' }])
+  await actions.efforts('local-opencode/model', '/other')
+  assert.deepEqual(plain(calls.at(-1)), ['efforts', { ref: 'local-opencode/model', workDir: '/other' }])
 
   fail = true
   assert.equal(await actions.agentModels('local-codex-cli'), undefined, 'background read stays quiet')
@@ -618,6 +622,43 @@ test('PopupModelMenu exposes the same single-route refresh in its search row', a
   assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props['aria-expanded'], true)
   pending[1].resolve([])
   await settle()
+  view.unmount()
+})
+
+test('the scoped popup displays saved refs but only offers the target folder’s choices', async () => {
+  const route = 'local-opencode'
+  const saved = { ref: `${route}/saved`, id: 'saved', name: 'Saved model', provider: route }
+  const pending = []
+  const actions = {
+    agentModels: (route, options) => {
+      const next = deferred()
+      pending.push({ route, options, ...next })
+      return next.promise
+    },
+  }
+  const element = ModelMenu({
+    bot: { id: 'new-bot', name: 'New Bot', model: saved.ref },
+    roster: { models: [saved] }, actions, workDir: '', wide: true,
+  })
+  const view = mount(element.type, element.props)
+  const trigger = nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0]
+  assert.equal(trigger.props['aria-label'], 'Model: Saved model')
+  trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 420, width: 220, top: 200, bottom: 234 }) }
+  trigger.props.onClick()
+  assert.deepEqual(plain(pending[0].options), { workDir: '' })
+  const choices = () => nodes(view.tree, node => typeof node.type === 'function' && node.type.name === 'ModelRows').flatMap(node => Array.from(node.props.roster.models, model => model.ref))
+  assert.deepEqual(choices(), [`${route}/default`])
+  pending[0].resolve([{ id: 'default' }, { id: 'team-only', name: 'Team' }])
+  await settle()
+  assert.deepEqual(choices(), [`${route}/default`, `${route}/team-only`])
+
+  view.rerender({ ...element.props, workDir: '/other' })
+  assert.deepEqual(choices(), [`${route}/default`])
+  refreshButtonOf(refreshElements(view.tree)[0]).props.onClick({ preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(plain(pending[1].options), { refresh: true, workDir: '/other' })
+  pending[1].resolve([{ id: 'default' }, { id: 'saved', name: 'Saved model' }])
+  await settle()
+  assert.deepEqual(choices(), [`${route}/default`, saved.ref])
   view.unmount()
 })
 

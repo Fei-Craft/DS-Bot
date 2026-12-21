@@ -234,6 +234,26 @@ test('a thinking level picked for a DS Bot model reaches the creation payload', 
   assert.equal(created[0].model, MODELS[0].ref)
 })
 
+test('the OpenCode picker follows the working folder and clears a selection from the old folder', () => {
+  const route = 'local-opencode@work'
+  render({ models: MODELS })
+  button('Local agent').props.onClick()
+  cliListProps.onPick({ route })
+  assert.equal(modelMenuProps.workDir, '')
+  const teamKey = modelMenuProps.key
+  modelMenuProps.onPick(`${route}/team-only`)
+  modelMenuProps.onPickEffort('high')
+  folderMenuProps.onCommit({ workDir: '/other', extraDirs: ['/extra'] })
+  assert.equal(modelMenuProps.workDir, '/other')
+  assert.notEqual(modelMenuProps.key, teamKey)
+  assert.equal(modelMenuProps.bot.model, `${route}/default`)
+  assert.equal(modelMenuProps.bot.effort, undefined)
+
+  modelMenuProps.onPick(`${route}/other-only`)
+  folderMenuProps.onCommit({ workDir: '/other', extraDirs: ['/extra-2'] })
+  assert.equal(modelMenuProps.bot.model, `${route}/other-only`)
+})
+
 test('re-picking the current model keeps the selected thinking level on both modes', async () => {
   const created = []
   render({ models: MODELS })

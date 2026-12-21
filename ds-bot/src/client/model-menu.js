@@ -68,7 +68,7 @@ function clearEffortCache() {
   effortCache.clear()
   effortGlobalVersion += 1
 }
-function useEfforts(served, ref, actions, version = 0) {
+function useEfforts(served, ref, actions, version = 0, workDir) {
   const [fetched, setFetched] = useState(undefined)
   useEffect(() => {
     if (ref === undefined || served?.reasoning !== undefined || actions?.efforts === undefined) {
@@ -77,17 +77,17 @@ function useEfforts(served, ref, actions, version = 0) {
     }
     let live = true
     const stamp = effortStampOf(ref)
-    if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
-    else void Promise.resolve(actions.efforts(ref)).then((value) => {
+    if (workDir === undefined && effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
+    else void Promise.resolve(workDir === undefined ? actions.efforts(ref) : actions.efforts(ref, workDir)).then((value) => {
       if (effortStampOf(ref) !== stamp) return
       const reasoning = value?.efforts ? value : null
-      lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
+      if (workDir === undefined) lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
       if (live) setFetched(reasoning)
     }).catch(() => {
       if (live && effortStampOf(ref) === stamp) setFetched(null)
     })
     return () => { live = false }
-  }, [ref, served?.reasoning !== undefined, actions, version])
+  }, [ref, served?.reasoning !== undefined, actions, version, workDir])
   return served?.reasoning ?? fetched
 }
 
@@ -309,6 +309,7 @@ export function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = useState({})
   const [readErrors, setReadErrors] = useState({})
   const [revisions, setRevisions] = useState({})
+  const [workspaceModels, setWorkspaceModels] = useState(undefined)
   const tokensRef = useRef({})
   const refreshingRef = useRef(new Set())
   const read = (route, options = {}) => {
@@ -318,7 +319,7 @@ export function useAgentModels(actions) {
     if (refresh) refreshingRef.current.add(route)
     const token = (tokensRef.current[route] ?? 0) + 1
     tokensRef.current[route] = token
-    invalidateRouteEfforts(route)
+    if (options.workDir === undefined) invalidateRouteEfforts(route)
     setReadingRoutes(previous => ({ ...previous, [route]: token }))
     setReadErrors((previous) => {
       if (!(route in previous)) return previous
@@ -328,18 +329,19 @@ export function useAgentModels(actions) {
     })
     let request
     try {
-      request = actions.agentModels(route, refresh ? { refresh: true } : {})
+      request = actions.agentModels(route, options)
     } catch (error) {
       request = Promise.reject(error)
     }
     return Promise.resolve(request).then(
       (value) => {
         if (tokensRef.current[route] !== token) return value
+        if (options.workDir !== undefined && Array.isArray(value)) setWorkspaceModels({ route, workDir: options.workDir, models: value })
         if (refresh) {
           refreshingRef.current.delete(route)
           // Models moved on while the request was out: drop effort data gathered during
           // the probe and let a mounted menu ask again with the new generation.
-          invalidateRouteEfforts(route)
+          if (options.workDir === undefined) invalidateRouteEfforts(route)
           setRevisions(previous => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }))
         }
         setReadingRoutes((previous) => {
@@ -366,34 +368,41 @@ export function useAgentModels(actions) {
   }
   const reading = Object.keys(readingRoutes).length > 0
   const clearErrors = () => setReadErrors(previous => (Object.keys(previous).length === 0 ? previous : {}))
-  return [reading, read, readingRoutes, readErrors, revisions, clearErrors]
+  return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels]
 }
 
 export { engineSwitchPatch }
 
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
-  const [reading, readModels, readingRoutes, readErrors, revisions, clearReadErrors] = useAgentModels(actions)
+function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
+  const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
+  const readModels = (route, options) => readAgentModels(route, workDir === undefined ? options : { ...options, workDir })
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
-  const shown = modelOf({ ...bot, model: current }, roster)
   const currentEngine = botEngineOf(bot)
   const local = isLocalRoute(current)
-  const served = servedOf(roster, current)
+  const currentRoute = local ? routeOf(current) : ''
+  const scoped = workDir !== undefined && local
+  const scopedResult = scoped && workspaceModels?.route === currentRoute && workspaceModels.workDir === workDir ? workspaceModels.models : undefined
+  const scopedModels = scoped ? (scopedResult ?? [{ id: 'default', name: 'CLI default' }]).map(model => ({
+    ...model, ref: `${currentRoute}/${model.id}`, provider: currentRoute,
+    providerName: roster.models?.find(entry => entry.provider === currentRoute)?.providerName ?? 'OpenCode',
+  })) : undefined
+  const served = scoped ? scopedModels.find(model => model.ref === current) : servedOf(roster, current)
+  const shown = modelOf({ ...bot, model: current }, scoped ? { models: [...scopedModels, ...(roster.models ?? [])] } : roster)
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
-  const currentRoute = local ? routeOf(current) : ''
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
-  const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, effortVersion)
+  const reasoning = useEfforts(served, withEfforts && (!scoped || scopedResult !== undefined && served !== undefined) ? current : undefined, actions, effortVersion, workDir)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort
   const effortLabel = currentEffort === undefined
     ? (reasoning?.efforts?.length > 0 ? t('Default') : undefined)
     : reasoning.efforts.find(effort => effort.id === currentEffort)?.name ?? currentEffort
-  const models = allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current)
+  const models = scopedModels ?? (allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current))
   const activeTab = allowEngineSwitch ? tab : (local ? 'local' : 'model')
   const manageLocal = actions?.openSettings ? () => actions.openSettings('local-agents') : undefined
   return {
@@ -539,7 +548,7 @@ const modelScroll = (picker, pick, unsetLabel, close) => {
   }
   const singleRoute = !allowEngineSwitch && local ? (routeOf(current) || currentEngine || '') : ''
   const reading = singleRoute !== '' && readingRoutes?.[singleRoute] !== undefined
-  const cached = hasLocalModels(roster.models, singleRoute)
+  const cached = hasLocalModels(models, singleRoute)
   const error = singleRoute !== '' ? readErrors?.[singleRoute] : undefined
   return h('div', { className: 'bt-model-scroll' },
     unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
@@ -568,9 +577,9 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, workDir })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
   useEffect(() => {

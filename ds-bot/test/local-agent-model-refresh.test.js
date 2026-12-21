@@ -391,6 +391,43 @@ test('local-agent-models validates refresh strictly and reports manual failures'
   await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
 })
 
+test('local-agent-models returns only choices from the requested OpenCode folder without replacing the route catalog', async (t) => {
+  await refreshSearchDirs()
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  const route = 'local-opencode'
+  ENGINES[route] = { ...saved[route], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+  const seen = []
+  const rt = {
+    ctx, state: { bots: { writer: { model: `${route}/other-folder` } }, localAgents: { custom: [], sessions: {} } },
+    save: async () => {}, cleanWorkDir: async input => input ? '/work/other' : undefined, teamFolder: () => '/work/team',
+  }
+  t.mock.method(AcpEngine.prototype, 'listModels', async ({ cwd, refresh, publishWorkspaceModels }) => {
+    if (!publishWorkspaceModels) return []
+    seen.push([cwd, refresh])
+    const id = cwd === '/work/team' ? 'current' : 'other-folder'
+    publishWorkspaceModels(new Map([[id, []]]))
+    return [{ id }]
+  })
+  installLocalAgents(rt, { probeSignIn: async () => true, probeVersion: async () => ({ ok: true, version: '1.0.0' }) })
+  await until(() => rt.isLocalAgentAvailable(route), 'route registration')
+  const choices = body => rt.localAgentsEndpoint('local-agent-models', { route, ...body })
+  await assert.rejects(choices({ workDir: false }), /workDir must be a string/)
+  assert.deepEqual(await choices({ workDir: '' }), [{ id: 'default', name: 'CLI default' }, { id: 'current', reasoning: { efforts: [] } }])
+  assert.deepEqual((await choices({ workDir: '/alias', refresh: true })).map(model => model.id), ['default', 'other-folder'])
+  assert.deepEqual(seen, [['/work/team', false], ['/work/other', true]])
+  assert.deepEqual((await choices({})).map(model => model.id), ['default', 'other-folder'])
+})
+
 test('an unavailable local route reports forced-refresh failures without changing passive reads', async (t) => {
   const { adapter, calls } = makeAdapter(t)
   const removed = 'local-acp-removed-agent'
