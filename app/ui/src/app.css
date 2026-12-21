@@ -1500,6 +1500,7 @@ body[data-bt-effects=off] .bt-ui-dialog-mask[data-leaving]>.dsb-signin-dialog{an
 .dsb-signin-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 
 body[data-bt-effects=off] :is(.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin,.dsb-retry-row[data-active] .dsb-retry-dot){animation:none}
+body[data-bt-effects=reduced] .dsb-retry-row[data-active] .dsb-retry-dot{animation:none}
 body[data-bt-effects=off] :is(.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-asst-time,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn),body[data-bt-effects=off] .dsb-preset-card::after{transition:none}
 
 .dsb-mobile-menu,.dsb-drawer-scrim{display:none}

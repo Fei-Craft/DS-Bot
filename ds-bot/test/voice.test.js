@@ -134,7 +134,7 @@ test('watchReply waits for the reply, speaks it once, then stops', () => {
   off()
 })
 
-function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
+function mountMicLevel({ osReduced = false, effects = 'full', getUserMedia } = {}) {
   let reduced = osReduced
   const mediaListeners = new Set()
   const observers = new Set()
@@ -143,6 +143,7 @@ function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
   let cancelled = []
   let getUserMediaCalls = 0
   let trackStopped = 0
+  let audioCreated = 0
   let audioClosed = 0
   const levelWrites = []
   const mql = {
@@ -161,6 +162,7 @@ function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
       useEffect: (fn) => { cleanup = fn() },
     },
   }
+  const makeStream = () => ({ getTracks: () => [{ stop: () => { trackStopped += 1 } }] })
   runInNewContext(bundle.outputFiles[0].text, {
     module: localModule,
     exports: localModule.exports,
@@ -174,13 +176,14 @@ function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
     },
     navigator: {
       mediaDevices: {
-        getUserMedia: async () => {
+        getUserMedia: () => {
           getUserMediaCalls += 1
-          return { getTracks: () => [{ stop: () => { trackStopped += 1 } }] }
+          return getUserMedia ? getUserMedia(getUserMediaCalls, makeStream) : Promise.resolve(makeStream())
         },
       },
     },
     AudioContext: class {
+      constructor() { audioCreated += 1 }
       createAnalyser() {
         return {
           fftSize: 0,
@@ -198,7 +201,7 @@ function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
   const targetRef = { current: { style: { setProperty: (prop, val) => { if (prop === '--bt-level') levelWrites.push(val) } } } }
   localModule.exports.useMicLevel(true, targetRef)
   return {
-    get stats() { return { getUserMediaCalls, trackStopped, audioClosed, rafCount: rafQueue.length, cancelled, levelWrites } },
+    get stats() { return { getUserMediaCalls, trackStopped, audioCreated, audioClosed, rafCount: rafQueue.length, cancelled, levelWrites } },
     setOsReduced(next) {
       reduced = next
       for (const fn of [...mediaListeners]) fn({ matches: next })
@@ -272,5 +275,76 @@ test('useMicLevel reacts to runtime data-bt-effects off/full transitions without
   assert.equal(m.stats.trackStopped, 1)
   assert.equal(m.stats.audioClosed, 1)
   assert.equal(m.stats.levelWrites.at(-1), '0')
+  m.unmount()
+})
+
+test('useMicLevel guards concurrent getUserMedia toggles against stream/AudioContext leaks and stale rejections', async () => {
+  const pending = []
+  const m = mountMicLevel({
+    osReduced: false,
+    effects: 'full',
+    getUserMedia: (_call, makeStream) => new Promise((resolve, reject) => {
+      pending.push({ resolve: () => resolve(makeStream()), reject })
+    }),
+  })
+  assert.equal(m.stats.getUserMediaCalls, 1)
+
+  // Toggle reduced motion ON then OFF while request #1 is still pending, spawning request #2.
+  m.setOsReduced(true)
+  m.setOsReduced(false)
+  assert.equal(m.stats.getUserMediaCalls, 2)
+
+  // Stale request #1 resolves late: its track must be stopped immediately without creating an AudioContext or overwriting #2.
+  pending[0].resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(m.stats.trackStopped, 1)
+  assert.equal(m.stats.audioCreated, 0)
+  assert.equal(m.stats.rafCount, 0)
+
+  // Active request #2 resolves: adopts stream and starts rAF normally.
+  pending[1].resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(m.stats.audioCreated, 1)
+  assert.equal(m.stats.rafCount, 1)
+  assert.notEqual(m.stats.levelWrites.at(-1), '0')
+
+  // Switching data-bt-effects from full to reduced (still !reducedMotion()) does not reset --bt-level or respawn getUserMedia.
+  const writesBefore = m.stats.levelWrites.length
+  m.setEffects('reduced')
+  assert.equal(m.stats.getUserMediaCalls, 2)
+  assert.equal(m.stats.levelWrites.length, writesBefore)
+
+  m.unmount()
+  assert.equal(m.stats.trackStopped, 2)
+  assert.equal(m.stats.audioClosed, 1)
+})
+
+test('useMicLevel ignores stale getUserMedia rejection after a newer request starts', async () => {
+  const pending = []
+  const m = mountMicLevel({
+    osReduced: false,
+    effects: 'full',
+    getUserMedia: (_call, makeStream) => new Promise((resolve, reject) => {
+      pending.push({ resolve: () => resolve(makeStream()), reject })
+    }),
+  })
+  m.setOsReduced(true)
+  m.setOsReduced(false)
+  assert.equal(m.stats.getUserMediaCalls, 2)
+
+  // Stale request #1 rejects: must not clear `running` or disrupt request #2.
+  pending[0].reject(new Error('denied'))
+  await Promise.resolve()
+  await Promise.resolve()
+
+  // Active request #2 resolves and runs normally.
+  pending[1].resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(m.stats.audioCreated, 1)
+  assert.equal(m.stats.rafCount, 1)
+  assert.notEqual(m.stats.levelWrites.at(-1), '0')
   m.unmount()
 })

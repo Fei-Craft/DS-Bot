@@ -209,6 +209,8 @@ export function HoverTip({
   const tipId = useId()
   const wrap = useRef(null)
   const tipRef = useRef(null)
+  const openReasonRef = useRef(null)
+  const pointerOverTip = useRef(false)
   const [suppressed, setSuppressed] = useState(false)
   const [warmOpen, setWarmOpen] = useState(false)
   const [place, setPlace] = useState(null)
@@ -227,20 +229,30 @@ export function HoverTip({
     openDelay,
     closeDelay: HOVER_TIMING.GROUP_GAP_MS,
     disabled: !active,
-    onOpen: (_reason, meta) => {
+    onOpen: (reason, meta) => {
+      openReasonRef.current = reason
       setSuppressed(false)
       setWarmOpen(Boolean(meta?.warm))
       const next = measure()
       if (next) setPlace(next)
     },
     onClose: (reason) => {
+      openReasonRef.current = null
+      pointerOverTip.current = false
       setSuppressed(reason === 'yield')
       setPlace(null)
     },
     onYield: () => {
+      openReasonRef.current = null
+      pointerOverTip.current = false
       setSuppressed(true)
     },
   })
+
+  const scheduleHoverClose = () => {
+    if (openReasonRef.current === 'focus') return
+    hover.scheduleClose()
+  }
 
   // Refine horizontal clamping after the tooltip mounts with its real width, and on viewport moves.
   useLayoutEffect(() => {
@@ -256,11 +268,50 @@ export function HoverTip({
   useEffect(() => {
     if (place === null || typeof window === 'undefined') return undefined
     const hide = () => hover.closeNow('dismiss', { cool: false })
+    const inRect = (x, y, rect) => Boolean(rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)
+    const inTipOrBridge = (x, y) => {
+      const pRect = tipRef.current?.getBoundingClientRect?.()
+      if (!pRect) return false
+      if (inRect(x, y, pRect)) return true
+      const tRect = wrap.current?.getBoundingClientRect?.()
+      if (!tRect) return false
+      const left = Math.min(pRect.left, tRect.left)
+      const right = Math.max(pRect.right, tRect.right)
+      if (x < left || x > right) return false
+      if (place.side === 'top') return pRect.bottom <= tRect.top && y >= pRect.bottom && y <= tRect.top
+      return tRect.bottom <= pRect.top && y >= tRect.bottom && y <= pRect.top
+    }
+    const onMove = (event) => {
+      const x = event?.clientX
+      const y = event?.clientY
+      if (typeof x !== 'number' || typeof y !== 'number') return
+      if (inTipOrBridge(x, y)) {
+        pointerOverTip.current = true
+        hover.cancelClose()
+        return
+      }
+      if (pointerOverTip.current) {
+        pointerOverTip.current = false
+        const tRect = wrap.current?.getBoundingClientRect?.()
+        if (!inRect(x, y, tRect) && openReasonRef.current !== 'focus') hover.scheduleClose()
+      }
+    }
+    const onViewportLeave = () => {
+      if (!pointerOverTip.current) return
+      pointerOverTip.current = false
+      if (openReasonRef.current !== 'focus') hover.scheduleClose()
+    }
     window.addEventListener('scroll', hide, true)
     window.addEventListener('pointerdown', hide, true)
+    window.addEventListener('pointermove', onMove, { passive: true })
+    window.addEventListener('blur', onViewportLeave)
+    document.documentElement?.addEventListener?.('mouseleave', onViewportLeave)
     return () => {
       window.removeEventListener('scroll', hide, true)
       window.removeEventListener('pointerdown', hide, true)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('blur', onViewportLeave)
+      document.documentElement?.removeEventListener?.('mouseleave', onViewportLeave)
     }
   }, [place, hover])
 
@@ -284,23 +335,30 @@ export function HoverTip({
       'data-side': shownPlace.side,
       'data-warm': warmOpen ? '' : undefined,
       'data-leaving': leaving ? '' : undefined,
-      onMouseEnter: () => hover.cancelClose(),
-      onMouseLeave: () => hover.scheduleClose(),
       style: {
         left: shownPlace.left,
         ...(shownPlace.top !== undefined ? { top: shownPlace.top } : { bottom: shownPlace.bottom }),
       },
-    }, h('span', { className: 'bt-hover-tip-label' }, label)), document.body)
+    }, label), document.body)
     : null
 
   return h('span', {
     ref: wrap,
     className: className ? `bt-tip-wrap ${className}` : 'bt-tip-wrap',
-    onMouseEnter: () => hover.scheduleOpen(false),
-    onMouseLeave: () => hover.scheduleClose(),
+    'data-tip-open': open ? '' : undefined,
+    onMouseEnter: () => {
+      pointerOverTip.current = false
+      hover.scheduleOpen(false)
+    },
+    onMouseLeave: () => {
+      if (!pointerOverTip.current) scheduleHoverClose()
+    },
     onMouseDown: () => hover.closeNow('press', { cool: false }),
     onFocus: (event) => {
-      if (event?.target?.matches?.(':focus-visible')) hover.openNow('focus')
+      if (event?.target?.matches?.(':focus-visible')) {
+        if (hover.isOpen()) openReasonRef.current = 'focus'
+        else hover.openNow('focus')
+      }
     },
     onBlur: () => hover.closeNow('blur', { cool: false }),
   }, describedChild, portal)

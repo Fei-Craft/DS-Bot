@@ -1222,7 +1222,7 @@ html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:
 /* A below-message toolbar bridges only its 2px gap. The bridge stays under the
    toolbar in its stacking context, clear of the message text and reactions. */
 .bt-tools::after{position:absolute;inset:-2px 0 auto;height:2px;z-index:-1}
-.bt-msg:hover>.bt-msg-line>.bt-tools,.bt-msg:focus-within>.bt-msg-line>.bt-tools,.bt-tools[data-open]{opacity:1;visibility:visible}
+.bt-msg:hover>.bt-msg-line>.bt-tools,.bt-msg:focus-within>.bt-msg-line>.bt-tools,.bt-tools[data-open],.bt-tools:has(.bt-tip-wrap[data-tip-open]){opacity:1;visibility:visible}
 /* The flat layout: a Bot's text has no bubble and takes its own share of the column
    (the whole of it unless set). The toolbar hangs below the message's bottom right,
    clear of its last line. */
@@ -1732,15 +1732,10 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-menu:has(>.bt-menu-scroll){padding:0;overflow:hidden}
 .bt-menu-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:6px;display:flex;flex-direction:column;gap:2px;box-sizing:border-box}
 .bt-tip-wrap{display:inline-flex;align-items:center}
-.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:auto;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
-.bt-hover-tip-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* Hover bridge over the exact 6px gap (+1px subpixel overlap) between a trigger and its HoverTip. */
-.bt-hover-tip::before{content:"";position:absolute;left:0;right:0;bottom:-7px;height:7px}
+.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
 .bt-hover-tip[data-side=bottom]{transform-origin:top center;animation-name:bt-tip-in-down,bt-veil-in}
-.bt-hover-tip[data-side=bottom]::before{bottom:auto;top:-7px}
 .bt-hover-tip[data-warm]{animation:none}
-.bt-hover-tip[data-leaving]{pointer-events:none;animation:bt-tip-out .09s ease-out forwards}
-.bt-hover-tip[data-leaving]::before{display:none}
+.bt-hover-tip[data-leaving]{animation:bt-tip-out .09s ease-out forwards}
 @keyframes bt-tip-in{from{opacity:0;translate:0 3px;scale:.95}}
 @keyframes bt-tip-in-down{from{opacity:0;translate:0 -3px;scale:.95}}
 @keyframes bt-tip-out{to{opacity:0;scale:.96}}

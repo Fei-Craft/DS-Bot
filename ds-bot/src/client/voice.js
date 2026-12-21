@@ -76,6 +76,7 @@ export function useMicLevel(enabled, targetRef) {
     let frame = 0
     let stopped = false
     let running = false
+    let requestSeq = 0
     let lastLevel = ''
     const write = (value) => {
       const next = String(value)
@@ -84,6 +85,7 @@ export function useMicLevel(enabled, targetRef) {
       targetRef.current?.style.setProperty('--bt-level', next)
     }
     const stopMeter = () => {
+      requestSeq += 1
       running = false
       cancelAnimationFrame(frame)
       frame = 0
@@ -94,14 +96,18 @@ export function useMicLevel(enabled, targetRef) {
       write(0)
     }
     const startMeter = () => {
-      if (stopped || running || reducedMotion()) { write(0); return }
+      if (stopped || reducedMotion()) { write(0); return }
+      if (running) return
       running = true
+      const seq = ++requestSeq
       navigator.mediaDevices.getUserMedia({ audio: true }).then((media) => {
-        if (stopped || !running || reducedMotion()) {
+        if (stopped || seq !== requestSeq || !running || reducedMotion()) {
           media.getTracks().forEach(track => track.stop())
-          if (running) stopMeter()
+          if (seq === requestSeq && running) stopMeter()
           return
         }
+        stream?.getTracks().forEach(track => track.stop())
+        void audio?.close().catch(() => {})
         stream = media
         try {
           audio = new AudioContext()
@@ -111,7 +117,10 @@ export function useMicLevel(enabled, targetRef) {
           const data = new Uint8Array(analyser.frequencyBinCount)
           let smooth = 0
           const tick = () => {
-            if (stopped || !running || reducedMotion()) { stopMeter(); return }
+            if (stopped || seq !== requestSeq || !running || reducedMotion()) {
+              if (seq === requestSeq) stopMeter()
+              return
+            }
             analyser.getByteTimeDomainData(data)
             let sum = 0
             for (const value of data) sum += ((value - 128) / 128) ** 2
@@ -121,9 +130,11 @@ export function useMicLevel(enabled, targetRef) {
           }
           tick()
         } catch {
-          stopMeter()
+          if (seq === requestSeq) stopMeter()
         }
-      }).catch(() => { running = false })
+      }).catch(() => {
+        if (seq === requestSeq) running = false
+      })
     }
     const onMotionChange = () => {
       if (reducedMotion()) stopMeter()

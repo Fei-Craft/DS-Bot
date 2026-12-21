@@ -232,6 +232,7 @@ test('targeted reduced-motion rules cover settings spinner and active retry dots
   assert.match(settingsShellSrc, /@media \(prefers-reduced-motion:reduce\)\{\.bt-spin\{animation-duration:2s;animation-timing-function:steps\(8\)\}\}/)
   assert.match(appCss, /@media \(prefers-reduced-motion:reduce\)\{[^\n]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot\{animation:none\}\}/)
   assert.match(appCss, /body\[data-bt-effects=off\] :is\([^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot\)\{animation:none\}/)
+  assert.match(appCss, /body\[data-bt-effects=reduced\] \.dsb-retry-row\[data-active\] \.dsb-retry-dot\{animation:none\}/)
 })
 
 test('Traditional Chinese phrase mapping translates 界面动效 and its tier labels', () => {
