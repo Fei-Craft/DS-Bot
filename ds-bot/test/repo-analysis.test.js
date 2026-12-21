@@ -419,6 +419,93 @@ test('views that open a cold repository share one build', { skip }, async (t) =>
   assert.equal(internals.builds() - before, 1)
 })
 
+test('discovery follows in-scope directory aliases and keeps distinct case-sensitive repos', { skip }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-discovery-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const hidden = join(root, '.hidden', 'nested')
+  mkdirSync(hidden, { recursive: true })
+  git(hidden, ['init', '-q', '-b', 'main'])
+  symlinkSync(hidden, join(root, 'alias'), 'junction')
+  const upper = join(root, 'Project')
+  const lower = join(root, 'project')
+  mkdirSync(upper)
+  git(upper, ['init', '-q', '-b', 'main'])
+  let caseSensitive = true
+  try {
+    mkdirSync(lower)
+    git(lower, ['init', '-q', '-b', 'main'])
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error
+    caseSensitive = false
+  }
+  const { call } = start(t, root)
+  const { repos } = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  assert.deepEqual(repos.map(repo => repo.name).sort(), caseSensitive ? ['Project', 'nested', 'project'] : ['Project', 'nested'])
+  assert.equal(new Set(repos.map(repo => repo.tag)).size, repos.length)
+})
+
+test('loose object discovery respects file permissions', {
+  skip: skip || (typeof process.getuid !== 'function' && 'requires POSIX file modes'),
+}, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-loose-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  git(root, ['init', '-q', '-b', 'main'])
+  commit(root, ADA, 'initial', { 'file.txt': 'example\n' })
+  const id = git(root, ['rev-parse', 'HEAD']).toString().trim()
+  const object = join(root, '.git', 'objects', id.slice(0, 2), id.slice(2))
+  const { call } = start(t, root)
+  const list = () => value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  assert.equal((await list()).repos.length, 1)
+  chmodSync(object, 0o666)
+  assert.deepEqual((await list()).repos, [])
+  chmodSync(object, 0o444)
+  assert.equal((await list()).repos.length, 1)
+})
+
+test('shallow history changes invalidate reports without moving HEAD', { skip }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-shallow-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const source = join(root, 'source')
+  const clone = join(root, 'clone')
+  mkdirSync(source)
+  git(source, ['init', '-q', '-b', 'main'])
+  for (let i = 0; i < 3; i++) commit(source, ADA, `change ${i}`, { 'file.txt': String(i) })
+  git(root, ['clone', '-q', '--no-local', '--depth=1', source, clone])
+  const { call } = start(t, clone)
+  const { repos } = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  const [{ tag, head }] = repos
+  const report = () => value(call, 'repo-analysis-report', { sessionId: 's1', tag })
+  assert.equal((await report()).vitals.commits, 1)
+  git(clone, ['fetch', '-q', '--deepen=1'])
+  assert.equal((await report()).vitals.commits, 2)
+  git(clone, ['fetch', '-q', '--unshallow'])
+  const full = await report()
+  assert.equal(full.head, head)
+  assert.equal(full.vitals.commits, 3)
+})
+
+test('search paths round-trip into file detail with quotes, backslashes and control characters', {
+  skip: skip || (process.platform === 'win32' && 'requires POSIX filenames'),
+}, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-paths-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  git(root, ['init', '-q', '-b', 'main'])
+  git(root, ['config', 'log.showRoot', 'false'])
+  git(root, ['config', 'i18n.logOutputEncoding', 'ISO-8859-1'])
+  const path = 'src/odd"\\\t\npath.js'
+  commit(root, { ...ADA, name: 'Amélie' }, 'Résumé', { [path]: 'export {}\n' })
+  const { call } = start(t, root)
+  const { repos } = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  const [{ tag }] = repos
+  const found = await value(call, 'repo-analysis-search', { sessionId: 's1', tag, q: 'odd' })
+  assert.deepEqual(found.files.map(file => file.path), [path])
+  const file = await value(call, 'repo-analysis-file', { sessionId: 's1', tag, path: found.files[0].path })
+  assert.equal(file.exists, true)
+  assert.equal(file.total, 1)
+  const person = await value(call, 'repo-analysis-person', { sessionId: 's1', tag, name: 'Amélie' })
+  assert.equal(person.commits, 1)
+})
+
 test('internal .git symlinks pointing outside the authorized root are rejected', { skip }, async (t) => {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-symwork-')))
   const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-symext-')))

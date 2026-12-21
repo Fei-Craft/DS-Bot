@@ -207,7 +207,34 @@ function depsFrom(path, text) {
       }
       return { deps: out, meta: {} };
     }
-    if (name === 'pyproject.toml' || name === 'Pipfile' || name === 'setup.cfg') {
+    if (name === 'setup.cfg') {
+      let options = false;
+      let indent = -1;
+      const add = (requirement) => {
+        const pkg = requirement.match(/^([A-Za-z0-9_.-]+)/)?.[1];
+        if (pkg) out.push(pkg.toLowerCase());
+      };
+      for (const raw of text.split('\n')) {
+        const line = raw.trim();
+        if (line === '' || /^[#;]/.test(line)) continue;
+        const section = line.match(/^\[([^\]]+)\]/);
+        if (section) {
+          options = section[1] === 'options';
+          indent = -1;
+        } else if (options) {
+          const lineIndent = raw.search(/\S/);
+          if (indent >= 0 && lineIndent > indent) {
+            add(line);
+            continue;
+          }
+          const option = line.match(/^install_requires\s*[:=]\s*(.*)$/i);
+          indent = option ? lineIndent : -1;
+          if (option) add(option[1]);
+        }
+      }
+      return { deps: out, meta: {} };
+    }
+    if (name === 'pyproject.toml' || name === 'Pipfile') {
       const lines = text.split('\n');
       let sec = '';
       let inArr = false;
@@ -221,8 +248,15 @@ function depsFrom(path, text) {
         }
         if (/^(dependencies|requires|install_requires)\s*=\s*\[/.test(l) || /^[a-z-]+\s*=\s*\[/.test(l) && /optional-dependencies|dependency-groups/.test(sec)) inArr = true;
         if (inArr) {
-          for (const m of l.matchAll(/["']([A-Za-z0-9_.\-[\]]+)/g)) out.push(m[1].replace(/\[.*$/, '').toLowerCase());
-          if (l.includes(']') && !/^\[/.test(l)) inArr = false;
+          for (const token of l.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|\]|#.*/g)) {
+            if (token[0] === ']') {
+              inArr = false;
+              break;
+            }
+            if (token[0].startsWith('#')) break;
+            const pkg = (token[1] ?? token[2]).match(/^([A-Za-z0-9_.-]+)/)?.[1];
+            if (pkg) out.push(pkg.toLowerCase());
+          }
           continue;
         }
         if (/(poetry\.(dev-)?dependencies|^packages$|^dev-packages$|poetry\.group\.[^.]+\.dependencies)/.test(sec)) {

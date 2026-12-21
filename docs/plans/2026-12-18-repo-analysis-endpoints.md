@@ -105,13 +105,16 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
 |---|---|
 | Commits read by one model | 200 000 (`rev-list --count` first; the streaming pass aborts past it) |
 | Paths in one model | 100 000 (the streaming pass aborts past it) |
-| Git output | 32 MiB by default, 64 MiB for `ls-tree`, 8 MiB for the fix-commit list |
+| File changes in one model | 500,000 (the streaming pass aborts past it) |
+| Git output | 32 MiB by default, 64 MiB for streaming history and `ls-tree`, 8 MiB for the fix-commit list |
+| Loose objects checked during discovery | 65,536 per object directory, including each alternate |
 | Git timeout | 20 s for refs, 60 s for counts, 120 s for `ls-tree`, the fix-commit list and blob reads, 180 s for the history pass |
 | Blob text read for descriptions and manifests | 512 KiB per blob, 16 MiB per read (planned from the `cat-file --batch-check` sizes), 400 blobs per view |
 | Repositories listed | 20, scanning at most 200 subdirectories per root |
 | Search | query 200 characters, at most 50 results |
 
-A repository over a cap is refused with `bot/too-large` and a message that names the cap;
+A repository exceeding the loose-object inspection cap is omitted from discovery.
+A repository over a model cap is refused with `bot/too-large` and a message that names the cap;
 it is never read without bound. Git output past a cap answers `bot/too-large`, a git timeout
 answers `bot/timeout`, and a cancelled request answers `bot/aborted`: inside the analysis a
 git failure keeps its own code, and the route boundary maps it to the `bot/` code
@@ -123,14 +126,14 @@ from the sizes git reports, and an object whose bytes are not all there ends the
 ### Cache
 
 The built model is kept in memory, keyed by repository root: at most 4 models, each valid
-while `HEAD` is unchanged and for 10 minutes. The six read views share it, so only the
+while `HEAD`, Git directory, and shallow boundary are unchanged, for up to 10 minutes. The six read views share it, so only the
 first call pays for the history pass.
 
 Every command of a build reads the one commit resolved at its start: `buildModel` pins that
 hash and passes it to `rev-list`, to both `log` calls and to `ls-tree`, so a repository that
 is being committed to cannot tear one model across two commits. The cache entry is written
 with the head the model was built from and the time it finished. Views that open a cold
-repository at the same head share one build; a caller that is cancelled leaves at once, and
+repository at the same head and shallow boundary share one build; a caller that is cancelled leaves at once, and
 the build is stopped only when nobody is left waiting for it. When the last waiter leaves,
 the build is stopped and unbound in the same tick, so a request that arrives while its git
 processes are still closing starts a fresh build instead of joining a flight whose signal is

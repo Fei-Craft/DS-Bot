@@ -33,7 +33,12 @@ export function clampTs(sec, now = Math.floor(Date.now() / 1000)) {
 
 export function minusMonths(sec, months) {
   const d = new Date(sec * 1000);
+  const day = d.getDate();
+  d.setDate(1);
   d.setMonth(d.getMonth() - months);
+  const last = new Date(d);
+  last.setMonth(d.getMonth() + 1, 0);
+  d.setDate(Math.min(day, last.getDate()));
   return Math.floor(d.getTime() / 1000);
 }
 export const ym = (sec) => {

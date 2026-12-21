@@ -33,10 +33,6 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
   if (Number.isFinite(commitCount) && commitCount > MAX_COMMITS) {
     throw tooLarge(`This repository has ${commitCount} commits; the analysis reads at most ${MAX_COMMITS}.`);
   }
-  // The streaming pass below is bounded too: past either cap it stops the read at once.
-  const pass = new AbortController();
-  const onOuterAbort = () => pass.abort();
-  signal?.addEventListener('abort', onOuterAbort, { once: true });
   let overflow = false;
   let branch = '';
   try {
@@ -52,6 +48,8 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
   const pathIdx = new Map();
   const commits = [];
   let cur = null;
+  let field = 'status';
+  let status = '';
   let rest = '';
   let totalFileEntries = 0;
   let streamBytes = 0;
@@ -81,25 +79,35 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
       pass.abort();
     }
   };
-  const handleLine = (line) => {
+  const handleField = (raw) => {
     if (overflow) return;
-    if (line.charCodeAt(0) === 0x1e) {
+    if (field === 'header') {
       if (commits.length >= MAX_COMMITS) {
         triggerOverflow();
         return;
       }
-      const f = line.slice(1).split(SEP);
+      const f = raw.split(SEP);
       cur = { sha: f[0], a: internAuthor(f[1] || '(unknown)', (f[2] || '').toLowerCase()), ad: f[3], at: Number(f[4]), ct: Number(f[5]), merge: (f[6] || '').trim().includes(' '), subj: f.slice(7).join(SEP), files: [] };
       commits.push(cur);
       if (commits.length % 2000 === 0) onProgress?.(commits.length);
+      field = 'status';
       return;
     }
-    if (!cur || !line) return;
-    const tab = line.indexOf('\t');
-    if (tab < 0) return;
-    const status = line[0];
-    let p = line.slice(tab + 1);
-    if (status === 'R' || status === 'C') p = p.split('\t').pop() || p;
+    if (field === 'status') {
+      if (raw === '') field = 'header';
+      else {
+        status = raw.trim()[0];
+        field = status === 'R' || status === 'C' ? 'old-path' : 'path';
+      }
+      return;
+    }
+    if (field === 'old-path') {
+      field = 'path';
+      return;
+    }
+    field = 'status';
+    const p = raw;
+    if (!cur || !p || !status) return;
     if (totalFileEntries >= maxEntries || (!pathIdx.has(p) && paths.length >= MAX_PATHS)) {
       triggerOverflow();
       return;
@@ -107,9 +115,14 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
     totalFileEntries++;
     cur.files.push(internPath(p), status.charCodeAt(0));
   };
+  // The streaming pass below is bounded too: past either cap it stops the read at once.
+  const pass = new AbortController();
+  const onOuterAbort = () => pass.abort();
+  if (signal?.aborted) pass.abort();
+  signal?.addEventListener('abort', onOuterAbort, { once: true });
   try {
     await run(
-      [...repoArgs, '-c', 'core.quotePath=false', 'log', '--no-show-signature', '--no-color', '--no-use-mailmap', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%an${SEP}%ae${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', head],
+      [...repoArgs, 'log', '--no-show-signature', '--no-color', '--no-use-mailmap', '--root', '--encoding=UTF-8', '-M100%', '--date=format:%Y-%m-%d', `--format=tformat:%x00%H${SEP}%an${SEP}%ae${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', '-z', head],
       {
         signal: pass.signal,
         timeout: 180_000,
@@ -122,9 +135,9 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
             return;
           }
           const text = rest + (typeof chunk === 'string' ? chunk : decoder.write(chunk));
-          const lines = text.split('\n');
-          rest = lines.pop() || '';
-          for (const l of lines) handleLine(l);
+          const fields = text.split('\0');
+          rest = fields.pop() || '';
+          for (const part of fields) handleField(part);
         },
       },
     );
@@ -138,7 +151,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
   if (overflow) throw tooLargeError();
   const tail = rest + decoder.end();
   if (tail) {
-    for (const l of tail.split('\n')) if (l) handleLine(l);
+    handleField(tail);
   }
   if (overflow) throw tooLargeError();
   if (!commits.length) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
@@ -153,8 +166,8 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, g
 
   // Tree at HEAD (for "still exists" and tech stack).
   const tree = [];
-  const treeOut = await run([...repoArgs, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--full-tree', head], { signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
-  for (const line of treeOut.split('\n')) {
+  const treeOut = await run([...repoArgs, 'ls-tree', '-r', '-z', '--full-tree', head], { signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  for (const line of treeOut.split('\0')) {
     const tab = line.indexOf('\t');
     if (tab < 0) continue;
     const [mode, type, oid] = line.slice(0, tab).split(' ');
@@ -501,6 +514,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
     monthCounts.set(key, (monthCounts.get(key) || 0) + 1);
   }
   const allMonths = [];
+  if (!anchorFallback) maxBucketYm = Math.max(maxBucketYm, ym(anchor));
   if (Number.isFinite(minBucketYm) && Number.isFinite(maxBucketYm)) {
     const startYm = Math.max(minBucketYm, maxBucketYm - MAX_MONTH_BUCKETS + 1);
     for (let n = startYm; n <= maxBucketYm; n++) {

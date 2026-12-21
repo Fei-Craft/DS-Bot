@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, getEventListeners } from 'node:events'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { after, test } from 'node:test'
 import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, fileDetail, personDetail } from '../src/host/repo-analysis/analyze.js'
-import { MAX_MONTH_BUCKETS, buildDescs, mapView, maxTs, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
+import { MAX_MONTH_BUCKETS, buildDescs, mapView, maxTs, minusMonths, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
 import { createFlights } from '../src/host/repo-analysis/flights.js'
-import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
+import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, resolveGitExecutable, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
 import { isSingleMemberPrivateGroup, parseGitConfigIncludes } from '../src/host/repo-analysis.js'
 
@@ -67,6 +67,27 @@ test('every git call carries the hardening options', () => {
     '-c', 'core.excludesFile=',
   ])
   assert.deepEqual(argv.slice(19), ['-C', '/repo', 'log', '--name-status', 'HEAD'])
+})
+
+test('Git probe and runner use the resolved executable and do not override cwd', { skip }, async () => {
+  const executable = resolveGitExecutable()
+  assert.ok(executable && isAbsolute(executable))
+  const calls = []
+  const spawn = (cmd, args, options) => {
+    calls.push({ cmd, options })
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    queueMicrotask(() => child.emit('close', 0))
+    return child
+  }
+  assert.equal(await probeGit({ spawn }), true)
+  await createGitRunner({ spawn }).git(['rev-parse', 'HEAD'])
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every(({ cmd, options }) => cmd === executable && options.cwd === undefined))
+  assert.equal(await probeGit({ spawn, findGit: () => undefined }), false)
+  await assert.rejects(createGitRunner({ spawn, findGit: () => undefined }).git(['rev-parse', 'HEAD']), { code: 'git_missing' })
+  assert.equal(calls.length, 2)
 })
 
 test('the child environment drops every spelling of a scrubbed or fixed name', () => {
@@ -279,6 +300,22 @@ test('a packageManager field adds to the count its lock file started', () => {
   assert.deepEqual(buildTechStack(bunTree, bunBlobs, [{ path: 'package.json', oid: bunOid }]).packageManagers, [{ name: 'Bun', n: 2 }])
 })
 
+test('Python manifests keep extras and parse the setuptools options block', () => {
+  const manifests = [
+    { path: 'pyproject.toml', oid: 'a'.repeat(40) },
+    { path: 'setup.cfg', oid: 'b'.repeat(40) },
+  ]
+  const blobs = new Map([
+    [manifests[0].oid, '[project]\ndependencies = [\n  "widget[standard]", # first item\n  \'another-widget>=2\',\n]\n'],
+    [manifests[1].oid, '[options]\ninstall_requires = inline-widget\n  cfg-widget[extra]>=1\n  later-widget\npackages = find:\n  ignored-package\n[other]\ninstall_requires = ignored-option\n'],
+  ])
+  const tech = buildTechStack(manifests, blobs, manifests)
+  assert.deepEqual(tech.otherDeps.map(dep => dep.name).sort(), [
+    'another-widget', 'cfg-widget', 'inline-widget', 'later-widget', 'widget',
+  ])
+  assert.deepEqual(buildTechStack([], new Map(), []).otherDeps, [])
+})
+
 test('git() uses ignore stdin without input and handles stdin EPIPE without crashing', async () => {
   const stdios = []
   const spawnImpl = (_cmd, _args, options) => {
@@ -423,13 +460,40 @@ test('buildReport and personDetail handle out-of-order author dates without empt
     { m: '2025-03', n: 1 },
     { m: '2025-04', n: 0 },
     { m: '2025-05', n: 1 },
+    { m: '2025-06', n: 0 },
   ])
+  const inactive = buildReport(model, { now: new Date(2025, 8, 15).getTime() / 1000 })
+  assert.deepEqual(inactive.momentum.months.slice(-4), [
+    { m: '2025-06', n: 0 }, { m: '2025-07', n: 0 }, { m: '2025-08', n: 0 }, { m: '2025-09', n: 0 },
+  ])
+  assert.equal(inactive.momentum.trend, 'declining')
+  assert.equal(inactive.momentum.partialMonth, '2025-09')
   assert.equal(report.contributors[0].first, '2025-01-15')
   assert.equal(report.contributors[0].last, '2025-05-20')
 
   const person = personDetail(model, 'Ada')
   assert.equal(person.first, '2025-01-15')
   assert.equal(person.last, '2025-05-20')
+})
+
+test('month-end cutoffs round down only when the target month is shorter', () => {
+  const at = (year, month, day) => new Date(year, month - 1, day, 12).getTime() / 1000
+  assert.equal(minusMonths(at(2025, 5, 31), 3), at(2025, 2, 28))
+  assert.equal(minusMonths(at(2024, 5, 31), 3), at(2024, 2, 29))
+  assert.equal(minusMonths(at(2025, 1, 15), 2), at(2024, 11, 15))
+})
+
+test('buildModel does not retain an abort listener when ref listing rejects', async () => {
+  const { signal } = new AbortController()
+  const error = new Error('ref listing failed')
+  const run = async (args) => {
+    if (args.includes('rev-list')) return '1\n'
+    if (args.includes('symbolic-ref')) return 'main\n'
+    if (args.includes('for-each-ref')) throw error
+    assert.fail('unexpected git command')
+  }
+  await assert.rejects(buildModel('/virtual-repo', { run, signal, head: 'a'.repeat(40) }), error)
+  assert.deepEqual(getEventListeners(signal, 'abort'), [])
 })
 
 test('buildModel decodes multi-byte UTF-8 characters split across streaming stdout chunks', async () => {
@@ -439,11 +503,11 @@ test('buildModel decodes multi-byte UTF-8 characters split across streaming stdo
   const subject = '修复中文编码边界'
   const cjkPath = 'src/目录/中文模块.js'
   const emojiPath = 'src/🚀.js'
-  // Intentionally omit trailing newline on the last line to also test decoder.end() flushing.
+  // Intentionally omit the last NUL to also test decoder.end() flushing.
   const payload = Buffer.from(
-    `\x1e${head}${sep}${authorName}${sep}wei@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}${subject}\n`
-    + `A\t${cjkPath}\n`
-    + `A\t${emojiPath}`,
+    `\0${head}${sep}${authorName}${sep}wei@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}${subject}\0`
+    + `\nA\0${cjkPath}\0`
+    + `R100\0old.js\0${emojiPath}`,
     'utf8',
   )
   // Cut directly inside multi-byte UTF-8 sequences: byte 1 of '张', byte 2 of '编', byte 1 of '目', byte 2 of '🚀'.
@@ -470,7 +534,7 @@ test('buildModel decodes multi-byte UTF-8 characters split across streaming stdo
       return ''
     }
     if (cmd === 'log') return ''
-    if (cmd === 'ls-tree') return `100644 blob ${'b'.repeat(40)}\t${cjkPath}\n100644 blob ${'c'.repeat(40)}\t${emojiPath}\n`
+    if (cmd === 'ls-tree') return `100644 blob ${'b'.repeat(40)}\t${cjkPath}\0` + `100644 blob ${'c'.repeat(40)}\t${emojiPath}\0`
     throw new Error(`unexpected git args: ${args.join(' ')}`)
   }
 
@@ -491,10 +555,10 @@ test('buildModel aborts with bot/too-large when maxFileEntries or streamLimit is
   const lines = []
   for (let i = 0; i < 20; i++) {
     const sha = String(i).padStart(40, '0')
-    lines.push(`\x1e${sha}${sep}Ada${sep}ada@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}commit ${i}`)
-    for (let j = 0; j < 5; j++) lines.push(`M\tsrc/file-${j}.js`)
+    lines.push('', `${sha}${sep}Ada${sep}ada@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}commit ${i}`)
+    for (let j = 0; j < 5; j++) lines.push(j === 0 ? '\nM' : 'M', `src/file-${j}.js`)
   }
-  const logBuf = Buffer.from(`${lines.join('\n')}\n`, 'utf8')
+  const logBuf = Buffer.from(`${lines.join('\0')}\0`, 'utf8')
 
   let sawStreamLimit
   let abortedOnEntries = false
@@ -694,11 +758,11 @@ test('buildModel accepts 64-hex SHA-256 Git object IDs', async (t) => {
     if (cmd === 'symbolic-ref') return 'main\n'
     if (cmd === 'for-each-ref') return 'refs/heads/main\n'
     if (cmd === 'log' && opts.onStdout) {
-      opts.onStdout(Buffer.from(`\x1e${head}${sep}Ada${sep}ada@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}sha256 init\nA\tindex.js\n`, 'utf8'))
+      opts.onStdout(Buffer.from(`\0${head}${sep}Ada${sep}ada@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}sha256 init\0\nA\0index.js\0`, 'utf8'))
       return ''
     }
     if (cmd === 'log') return ''
-    if (cmd === 'ls-tree') return `100644 blob ${blobOid}\tindex.js\n`
+    if (cmd === 'ls-tree') return `100644 blob ${blobOid}\tindex.js\0`
     throw new Error(`unexpected git args: ${args.join(' ')}`)
   }
   const model = await buildModel('/virtual-sha256', { run })

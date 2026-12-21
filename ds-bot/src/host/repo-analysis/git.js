@@ -2,7 +2,33 @@
 // Every call is an argument array, never a shell; only read-only subcommands run, and
 // nothing here reaches the network, writes to a repository, or prints repository content.
 import { spawn } from 'node:child_process';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { isInjectedGitConfigEnvKey } from '../git-config-env.js';
+
+export function resolveGitExecutable() {
+  const windows = process.platform === 'win32';
+  const path = Object.entries(process.env).find(([name]) => windows ? name.toUpperCase() === 'PATH' : name === 'PATH')?.[1];
+  let cwd;
+  try {
+    cwd = realpathSync(process.cwd());
+  } catch {
+    return undefined;
+  }
+  const key = value => windows ? value.toLowerCase() : value;
+  for (const entry of (path ?? '').split(delimiter)) {
+    const directory = windows ? entry.replace(/^"(.*)"$/, '$1') : entry;
+    if (!isAbsolute(directory)) continue;
+    try {
+      if (key(realpathSync(directory)) === key(cwd)) continue;
+      const executable = realpathSync(join(directory, windows ? 'git.exe' : 'git'));
+      if (key(dirname(executable)) === key(cwd) || !statSync(executable).isFile()) continue;
+      accessSync(executable, windows ? constants.F_OK : constants.X_OK);
+      return executable;
+    } catch {}
+  }
+  return undefined;
+}
 
 export class GitError extends Error {
   constructor(code, message) {
@@ -177,16 +203,21 @@ export function hostError(error) {
  * Whether this computer has a git the analysis can run. Never touches a repository.
  * A cancelled request takes the probe with it: an already cancelled one never starts it, and
  * a probe that is still running is killed and answers `aborted`.
- * @param {{ signal?: AbortSignal, spawn?: typeof spawn }} [options]
+ * @param {{ signal?: AbortSignal, spawn?: typeof spawn, findGit?: typeof resolveGitExecutable }} [options]
  * @returns {Promise<boolean>}
  */
-export function probeGit({ signal, spawn: spawnImpl = spawn } = {}) {
+export function probeGit({ signal, spawn: spawnImpl = spawn, findGit = resolveGitExecutable } = {}) {
   return new Promise((resolvePromise, reject) => {
     if (signal?.aborted) {
       reject(abortedError());
       return;
     }
-    const child = spawnImpl('git', ['--version'], { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
+    const executable = findGit();
+    if (executable === undefined) {
+      resolvePromise(false);
+      return;
+    }
+    const child = spawnImpl(executable, ['--version'], { env: childEnv(), stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
     let settled = false;
     const finish = (settle) => {
       if (settled) return;
@@ -209,16 +240,16 @@ export function probeGit({ signal, spawn: spawnImpl = spawn } = {}) {
 /**
  * One runner per runtime: it owns the git processes it starts and kills them, with their
  * process groups, when the runtime disposes it.
- * @param {{ spawn?: typeof spawn }} [options]
+ * @param {{ spawn?: typeof spawn, findGit?: typeof resolveGitExecutable }} [options]
  */
-export function createGitRunner({ spawn: spawnImpl = spawn } = {}) {
+export function createGitRunner({ spawn: spawnImpl = spawn, findGit = resolveGitExecutable } = {}) {
   /** @type {Set<import('node:child_process').ChildProcess>} */
   const children = new Set();
 
   /**
    * Run git with an argument array (never a shell).
    * @param {string[]} args
-   * @param {{ cwd?: string, env?: Record<string,string>, timeout?: number, signal?: AbortSignal, input?: string, onStderr?: (chunk: string) => void, onStdout?: (chunk: Buffer) => void, maxBuffer?: number, streamLimit?: number }} [opts]
+   * @param {{ env?: Record<string,string>, timeout?: number, signal?: AbortSignal, input?: string, onStderr?: (chunk: string) => void, onStdout?: (chunk: Buffer) => void, maxBuffer?: number, streamLimit?: number }} [opts]
    * @returns {Promise<string>} stdout (empty when onStdout streams it)
    */
   function git(args, opts = {}) {
@@ -233,7 +264,12 @@ export function createGitRunner({ spawn: spawnImpl = spawn } = {}) {
         return;
       }
       const hasInput = opts.input != null;
-      const child = spawnImpl('git', gitArgv(args), { cwd: opts.cwd, env: childEnv(opts.env), stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      const executable = findGit();
+      if (executable === undefined) {
+        reject(new GitError('git_missing', 'git is not installed on this computer'));
+        return;
+      }
+      const child = spawnImpl(executable, gitArgv(args), { env: childEnv(opts.env), stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
       // Ignore stdin stream errors (EPIPE/ECONNRESET) when git exits early, fails to spawn,
       // or is killed before draining opts.input; process error/close settles the promise.
       child.stdin?.on?.('error', () => {});
