@@ -2,7 +2,7 @@
 // at `/api/ui-plugins/manifest` (local `<DSH_HOME>/ui-plugins/` folders, enabled profile
 // bundles declaring `dsBot.ui`, and third-party DSH Web `dsh.client` plugins).
 import { useCallback, useSyncExternalStore } from 'react'
-import { pluginRuntime as defaultRuntime } from './plugin-runtime.js'
+import { pluginRuntime as defaultRuntime, prepareExternalServices } from './plugin-runtime.js'
 
 const MANIFEST_URL = '/api/ui-plugins/manifest'
 const CONSENT_URL = '/api/ui-plugins/consent'
@@ -167,6 +167,10 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
       state.error = ''
 
       const incoming = Array.isArray(payload?.plugins) ? payload.plugins : []
+      if (incoming.length > 0) {
+        await prepareExternalServices(runtime)
+        if (myGen !== resetGeneration) return metaSnapshot
+      }
       if (targetId !== null) {
         // Targeted retry: only touch the specified plugin so healthy external plugins stay mounted.
         const match = incoming.find(desc => desc && desc.id === targetId)

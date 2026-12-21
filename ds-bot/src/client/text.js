@@ -386,31 +386,19 @@ export function isHiddenTurn(roster, sessionId, turn) {
 
 export const toolName = root => root.name || root.call?.name
 
-// The root and its sub-calls in dispatch order, each call once.
-export function callTree(root) {
-  if (!root || typeof root !== 'object') return []
-  const calls = []
-  const seen = new Set()
-  const visit = (call) => {
-    if (!call || typeof call !== 'object') return
-    const id = call.callId ?? call
-    if (seen.has(id)) return
-    seen.add(id)
-    calls.push(call)
-    for (const child of Array.isArray(call.subCalls) ? call.subCalls : []) visit(child)
-  }
-  visit(root)
-  return calls
-}
-
 export function toolArgs(root) {
-  if (typeof root.args?.text === 'function') {
-    return { text: key => root.args.text(key) ?? undefined, value: key => (typeof root.args.value === 'function' ? root.args.value(key) : undefined) }
+  const args = root?.args
+  if (typeof args?.text === 'function') {
+    return {
+      text: k => args.text(k) ?? undefined,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => { const v = args.value?.(k); return v !== undefined ? v : args.text(k) ?? undefined },
+    }
   }
   let parsed
   const object = () => {
     if (parsed === undefined) {
-      try { parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? '') } catch { parsed = null }
+      try { parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? '') } catch { parsed = null }
       if (typeof parsed !== 'object' || Array.isArray(parsed)) parsed = null
     }
     return parsed
