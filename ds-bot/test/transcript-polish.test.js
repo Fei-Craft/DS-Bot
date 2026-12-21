@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { EventGroup, compactChatRows, compactGroupReplies, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EventGroup, GroupReplies, RelayEvent, compactChatRows, compactGroupReplies, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
       "export { CONVERSATION_CSS } from './src/client/styles.js'",
@@ -77,6 +77,8 @@ runInNewContext(outputFiles[0].text, {
 
 const {
   EventGroup,
+  GroupReplies,
+  RelayEvent,
   compactChatRows,
   compactGroupReplies,
   summarizeEventGroup,
@@ -415,4 +417,68 @@ test('top DynamicIsland fade mask, tightened wide-screen measure, softened New d
   assert.match(CONVERSATION_CSS, /\.bt-new-sep>span\{[^}]*border-radius:999px/)
   assert.match(CONVERSATION_CSS, /\.bt-new-sep::before\{background:linear-gradient\(to right,transparent 0%/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group-toggle\{[^}]*border-radius:999px/)
+})
+
+test('GroupReplies tracks latest unresolved failure per botId in open rounds and settles superseded or historical failures', () => {
+  const b1 = { id: 'b1', name: 'Coder', color: 'blue', model: 'deepseek-official/deepseek-chat' }
+  const b2 = { id: 'b2', name: 'Reviewer', color: 'green', model: 'deepseek-official/deepseek-chat' }
+  const room = { id: 'room-1', name: 'Release Squad', members: ['b1', 'b2'], memberSessions: { b1: 'r1-b1', b2: 'r1-b2' } }
+  const groupRoster = {
+    byId: { b1, b2 },
+    bots: [b1, b2],
+    rooms: [room],
+    roomsById: { 'room-1': room },
+    models: [{ ref: 'deepseek-official/deepseek-chat', provider: 'deepseek-official', providerName: 'DeepSeek' }],
+  }
+  const actions = {
+    resume: async () => {},
+    dismissBlocked: async () => {},
+    showDetails: () => {},
+    roomProgress: async () => [],
+    groupRows: async () => ({ rows: [], open: true, active: false }),
+  }
+  const parts = {
+    GroupMessage: ({ bot, texts }) => react.createElement('div', { className: 'test-msg' }, `${bot.name}:${texts.join('')}`),
+    EarlierUser: () => null,
+    Shimmer: ({ children }) => react.createElement('span', null, children),
+    workPhrase: () => '',
+  }
+
+  // Case 1: b1 fails, then b1 answers (resolved); b2 fails twice with different errors (only latest is live).
+  const content = [{
+    type: 'text',
+    text: JSON.stringify({
+      replies: [
+        { kind: 'failed', botId: 'b1', code: 'TIMEOUT', text: 'first timeout', time: 1 },
+        { botId: 'b1', text: 'Recovered answer', time: 2 },
+        { kind: 'failed', botId: 'b2', code: 'TIMEOUT', text: 'older failure', time: 3 },
+        { kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', status: 429, text: 'latest failure', time: 4 },
+      ],
+    }),
+  }]
+  stateSlots.clear(); scope = ''; cursor = 0
+  const tree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c1',
+    done: true,
+    content,
+    roster: groupRoster,
+    actions,
+    parts,
+  }))
+  const relayNodes = walk(tree, n => n.type === RelayEvent)
+  const failedRelays = relayNodes.filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(failedRelays.length, 3)
+  assert.equal(failedRelays[0].props.liveFailure, false, 'b1 failure superseded by later reply must settle')
+  assert.equal(failedRelays[1].props.liveFailure, false, 'older b2 failure superseded by newer failure must settle')
+  assert.equal(failedRelays[2].props.liveFailure, true, 'latest unresolved b2 failure must be live')
+  assert.equal(failedRelays[2].props.room, room)
+  assert.equal(failedRelays[2].props.roster, groupRoster)
+  assert.equal(failedRelays[2].props.actions, actions)
+
+  // Live failure renders Retry + Dismiss buttons, while earlier failures render settled rows with no Retry.
+  const liveCards = walk(tree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-group-fail'))
+  const settledRows = walk(tree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-fail-row'))
+  assert.equal(liveCards.length, 1)
+  assert.equal(settledRows.length, 2)
 })

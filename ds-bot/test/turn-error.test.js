@@ -1113,3 +1113,211 @@ test('removing a running local agent profile reads in Chinese on the desktop car
     off()
   }
 })
+
+function groupCell({
+  code = 'RATE_LIMIT',
+  status,
+  requestId,
+  text = '',
+  time = 100,
+  repeatCount,
+  blocked,
+  model = models[0].ref,
+  liveFailure = true,
+  signIn = true,
+  account,
+  readOnly = false,
+  members = ['coder', 'reviewer'],
+} = {}) {
+  slots.clear()
+  effects.length = 0
+  const calls = []
+  const bot = { id: 'coder', name: 'Coder', model, sessionId: 'coder-part', blocked }
+  const room = { id: 'room-1', name: 'Release Squad', members, memberSessions: { coder: 'room-1-coder' } }
+  const roster = {
+    ready: true,
+    readOnly,
+    byId: { coder: bot, 'coder-part': bot },
+    bots: [bot],
+    rooms: [room],
+    roomsById: { 'room-1': room },
+    models,
+    defaultModel: null,
+    exchangeTurns: {},
+  }
+  const ops = account ? { hooks: { account: { subscribe: () => () => {}, getSnapshot: () => ({ view: account }) } } } : {}
+  const actions = {
+    resume: async (id, target) => {
+      calls.push(['resume', id, target ? { ...target } : undefined])
+      if (actions.pendingResume) return actions.pendingResume
+      if (actions.failResume) throw new Error(actions.failResume)
+    },
+    dismissBlocked: async (id, at) => {
+      calls.push(['dismissBlocked', id, at])
+      if (actions.failDismiss) throw new Error(actions.failDismiss)
+      bot.blocked = undefined
+    },
+    groupNewPart: async (roomId, options) => {
+      calls.push(['groupNewPart', roomId, options ? { ...options, ...(Array.isArray(options.botIds) ? { botIds: [...options.botIds] } : {}) } : undefined])
+      if (actions.failNewPart) throw new Error(actions.failNewPart)
+    },
+    updateBot: async (id, patch) => { calls.push(['updateBot', id, { ...patch }]) },
+    signIn: () => calls.push(['signIn']),
+    canSignIn: () => signIn,
+    signInEntry: () => (signIn ? { inject: () => ops } : null),
+    showDetails: id => calls.push(['showDetails', id]),
+    setProviderKey: (provider, value) => calls.push(['key', provider, value]),
+    openModels: () => calls.push(['openModels']),
+    openHarnessOnboarding: id => calls.push(['onboarding', id]),
+  }
+  const reply = {
+    kind: 'failed',
+    botId: bot.id,
+    code,
+    ...(status !== undefined ? { status } : {}),
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(repeatCount !== undefined ? { repeatCount } : {}),
+    text,
+    time,
+  }
+  const props = { reply, bot, room, sessionId: room.id, roster, actions, liveFailure }
+  const render = () => {
+    scope = ''
+    cursor = 0
+    const tree = expand(GroupFailureEvent(props))
+    for (const effect of effects.splice(0)) effect()
+    return tree
+  }
+  const actionButtons = tree => walk(tree, node => (node.type === 'button' || node.type === 'a')
+    && !String(node.props.className ?? '').includes('bt-fail-copy')
+    && !String(node.props.className ?? '').includes('bt-fail-tech-toggle')
+    && !String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+    .map(node => ({ node, label: textOf(node), primary: String(node.props.className).includes('bt-send') }))
+  return { render, actionButtons, calls, actions, bot, room, roster, props }
+}
+
+test('live GroupFailureEvent retries with roomId and memberSessionId, prevents duplicate clicks, and expands Details with Copy', async () => {
+  copied.length = 0
+  const side = groupCell({ code: 'RATE_LIMIT', status: 429, requestId: 'req_9a4f2c', text: 'Too many requests' })
+  let finishResume
+  side.actions.pendingResume = new Promise((resolve) => { finishResume = resolve })
+  const tree = side.render()
+  const btns = side.actionButtons(tree)
+  assert.deepEqual(btns.map(b => b.label), ['Retry', 'Dismiss'])
+  assert.equal(btns[0].primary, true)
+
+  // Clicking Retry invokes actions.resume and disables the button with Retrying… while in flight.
+  btns[0].node.props.onClick()
+  const busyTree = side.render()
+  const busyRetry = side.actionButtons(busyTree)[0]
+  assert.equal(busyRetry.label, 'Retrying…')
+  assert.equal(busyRetry.node.props.disabled, true)
+  busyRetry.node.props.onClick()
+  assert.deepEqual(side.calls, [['resume', 'coder', { sessionId: 'room-1-coder', roomId: 'room-1' }]])
+  finishResume()
+  await tick()
+
+  // Collapsible Details expands facts and Copy writes English report text to clipboard.
+  const [detailsBtn] = walk(busyTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-tech-toggle'))
+  assert.ok(detailsBtn)
+  assert.equal(detailsBtn.props['aria-expanded'], false)
+  detailsBtn.props.onClick()
+  const expanded = side.render()
+  const facts = walk(expanded, node => node.type === 'dd').map(textOf)
+  assert.deepEqual(facts, ['RATE_LIMIT', '429', 'req_9a4f2c', 'Too many requests'])
+  const [copyBtn] = walk(expanded, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-copy'))
+  assert.ok(copyBtn)
+  copyBtn.props.onClick()
+  await tick()
+  assert.equal(copied.at(-1), 'Code: RATE_LIMIT\nHTTP status: 429\nRequest ID: req_9a4f2c\nMessage: Too many requests')
+})
+
+test('live GroupFailureEvent renders Continue for paused codes and surfaces resume errors', async () => {
+  const side = groupCell({
+    code: 'TURN_PAUSED_LOOP',
+    blocked: { code: 'TURN_PAUSED_LOOP', roomId: 'room-1', sessionId: 'room-1-coder', at: 55 },
+  })
+  side.actions.failResume = 'Host unavailable'
+  const tree = side.render()
+  const btns = side.actionButtons(tree)
+  assert.deepEqual(btns.map(b => b.label), ['Continue', 'Dismiss'])
+  btns[0].node.props.onClick()
+  await tick()
+  const afterErr = side.render()
+  assert.equal(textOf(walk(afterErr, node => node.props?.className === 'bt-fail-error')[0]), 'Host unavailable')
+  assert.equal(side.actionButtons(afterErr)[0].label, 'Continue')
+})
+
+test('live GroupFailureEvent opens inline ModelKeyCard for MISSING_CREDENTIAL and opens Bot details for Pick another model', () => {
+  const side = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 77 },
+    signIn: false,
+  })
+  const tree = side.render()
+  const btns = side.actionButtons(tree)
+  assert.deepEqual(btns.map(b => b.label), ['Enter API key', 'Pick another model', 'Dismiss'])
+  assert.equal(btns[0].primary, true)
+
+  // Clicking Enter API key expands ModelKeyCard inline.
+  btns[0].node.props.onClick()
+  const withKeyCard = side.render()
+  assert.ok(walk(withKeyCard, node => node.type?.name === 'ModelKeyCard').length === 1)
+
+  // Clicking Pick another model opens the failing Bot's details panel (by bot.id, not room.id).
+  const modelBtn = side.actionButtons(withKeyCard).find(b => b.label === 'Pick another model')
+  modelBtn.node.props.onClick()
+  assert.deepEqual(side.calls, [['showDetails', 'coder']])
+
+  // Once credentials are saved and blocked clears, Retry becomes available as the primary action.
+  side.bot.blocked = undefined
+  const unblocked = side.render()
+  assert.equal(side.actionButtons(unblocked)[0].label, 'Retry')
+  assert.equal(side.actionButtons(unblocked)[0].primary, true)
+})
+
+test('live GroupFailureEvent routes Start a new/clean part to groupNewPart and Open model settings to openModels', async () => {
+  const ctxSide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED' })
+  const ctxBtns = ctxSide.actionButtons(ctxSide.render())
+  assert.deepEqual(ctxBtns.map(b => b.label), ['Start a new part', 'Pick another model', 'Retry', 'Dismiss'])
+  ctxBtns[0].node.props.onClick()
+  await tick()
+  assert.deepEqual(ctxSide.calls, [['groupNewPart', 'room-1', { botIds: ['coder'] }]])
+
+  const cfgSide = groupCell({ code: 'INVALID_CONFIG' })
+  const cfgBtns = cfgSide.actionButtons(cfgSide.render())
+  assert.deepEqual(cfgBtns.map(b => b.label), ['Pick another model', 'Open model settings', 'Retry', 'Dismiss'])
+  cfgBtns[1].node.props.onClick()
+  assert.deepEqual(cfgSide.calls, [['openModels']])
+})
+
+test('clicking Dismiss calls dismissBlocked and settles GroupFailureEvent into read-only mode with Details and Copy intact', async () => {
+  const side = groupCell({
+    code: 'AUTH',
+    status: 401,
+    requestId: 'req_auth_1',
+    blocked: { code: 'AUTH', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 12345 },
+    signIn: false,
+  })
+  const tree = side.render()
+  const dismissBtn = side.actionButtons(tree).find(b => b.label === 'Dismiss')
+  assert.ok(dismissBtn)
+  dismissBtn.node.props.onClick()
+  await tick()
+  assert.deepEqual(side.calls, [['dismissBlocked', 'coder', 12345]])
+  assert.equal(side.bot.blocked, undefined)
+
+  // Card has settled to compact DeepViewRow with no action buttons, keeping Details + Copy.
+  const settledTree = side.render()
+  assert.equal(side.actionButtons(settledTree).length, 0)
+  const [toggleBtn] = walk(settledTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+  assert.ok(toggleBtn)
+  toggleBtn.props.onClick()
+  const expanded = side.render()
+  assert.ok(walk(expanded, node => node.type === 'dd').map(textOf).includes('req_auth_1'))
+  assert.ok(walk(expanded, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-copy')).length === 1)
+
+  // Historical / non-live failure renders settled read-only mode directly.
+  const historical = groupCell({ code: 'RATE_LIMIT', status: 429, liveFailure: false })
+  assert.equal(historical.actionButtons(historical.render()).length, 0)
+})
