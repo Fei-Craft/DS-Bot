@@ -2770,6 +2770,7 @@ export const FR = {
   "Official registry": "Registre officiel",
   "Preview local plugin": "Aperçu du plugin local",
   "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
+  "Updating a changed plugin clears its existing grants.": "La mise à jour d’un plugin modifié révoque ses autorisations existantes.",
   "Confirm installation": "Confirmer l’installation",
   "Managed plugins": "Plugins gérés",
   "Not authorized": "Non autorisé",

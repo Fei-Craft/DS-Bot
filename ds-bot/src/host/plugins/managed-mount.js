@@ -1,6 +1,7 @@
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { mountManagedSkill } from './managed-skill.js'
 import { createManagedMcpAdapter } from './managed-mcp.js'
+import { SENSITIVE_ENV_PATTERN } from './env.js'
 
 const unavailable = () => new Error('Managed capability unavailable for this session')
 
@@ -94,22 +95,31 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
       grant: grantFor(live, component, botId, request.operation) ?? null,
       current: { ...request, subject, generation: live?.generation, revision: live?.fingerprint, enabled, terminated } }
   }
-  async function approve({ operation }, _payload, abort) {
-    const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort,
+  async function approve({ operation }, payload, abort, callId) {
+    const redact = value => rt.redactSecrets?.(value) ?? value
+    const redactArguments = value => {
+      if (Array.isArray(value)) return value.map(redactArguments)
+      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+        [redact(key), SENSITIVE_ENV_PATTERN.test(key) || /^authorization$/i.test(key) ? '[secret]' : redactArguments(child)]))
+      return typeof value === 'string' ? redact(value) : value
+    }
+    const detail = payload === undefined ? undefined : JSON.stringify(redactArguments(payload), null, 2)
+    if (detail?.length > 8000) return false
+    const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort, callId,
       reason: 'Allow ' + item.name + ' / ' + operation + ' for ' + botId + '?' },
-    { kind: 'plugin', action: operation, target: request.target })
+    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) })
     return !abort.aborted && result === 'allowed-once'
   }
   function register(name, description, parameters, run) {
     signal.throwIfAborted()
-    const remove = agent.ctx.tools.register({ name: 'mcp__' + item.name + '__' + name,
+    const remove = agent.ctx.tools.register({ name,
       description: description ?? name, parameters,
       output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute(args, exec) {
         signal.throwIfAborted()
         if (exec?.agent !== agent) throw unavailable()
         exec.signal?.throwIfAborted()
-        const result = await run(args, exec.signal)
+        const result = await run(args, exec.signal, exec.callId)
         signal.throwIfAborted()
         exec.signal?.throwIfAborted()
         return result
@@ -120,10 +130,15 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
     if (skill) {
       const cwd = await rt.ctx.get?.('workingDirectory')?.ensure?.(agent, signal) ?? agent.session.cwd
       if (!cwd) throw unavailable()
+      const resourceTool = 'managed_skill__' + item.name.replaceAll('-', '_') + '__read_resource'
       handle = await mountManagedSkill({ store, ctx: agent.ctx, cwd, request, facts, signal,
-        restricted: true, scriptExecutionAllowed: scripts })
+        restricted: true, scriptExecutionAllowed: scripts, resourceTool })
+      register(resourceTool, 'Read a bundled resource for the ' + item.name + ' skill.',
+        { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
+        async ({ path }) => ({ text: (await handle.readResource(path)).toString('utf8') }))
       return
     }
+    const registerMcp = (name, ...args) => register('mcp__' + item.name + '__' + name, ...args)
     binding = bindingFor(request)
     const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load, onFatal,
       credential: ({ id }) => rt.canUseSecret(id, botId) ? rt.secretValue(id) : undefined })
@@ -132,16 +147,16 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
     const tools = (await handle.listTools()).filter(tool =>
       allowed('tools/call:' + tool.name) && /^[a-zA-Z0-9_-]+$/.test(tool.name))
     for (const tool of tools) {
-      register(tool.name, tool.description, tool.inputSchema, (args, active) => handle.call(tool.name, args, active))
+      registerMcp(tool.name, tool.description, tool.inputSchema, (args, active, callId) => handle.call(tool.name, args, active, callId))
     }
     const resources = record.grants.filter(g => g.subject.kind === 'bot' && g.subject.id === botId &&
       g.component === component && g.operation.startsWith('resources/read:')).map(g => g.operation.slice(15))
     if (allowed('resources/list') && !tools.some(t => t.name === 'list_resources')) {
-      register('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, (args, active) => handle.listResources(args.cursor, active))
+      registerMcp('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, (args, active, callId) => handle.listResources(args.cursor, active, callId))
     }
     if (resources.length && !tools.some(t => t.name === 'read_resource')) {
-      register('read_resource', 'Read an approved resource', { type: 'object', required: ['uri'],
-        properties: { uri: { type: 'string', enum: resources } } }, (args, active) => handle.read(args.uri, active))
+      registerMcp('read_resource', 'Read an approved resource', { type: 'object', required: ['uri'],
+        properties: { uri: { type: 'string', enum: resources } } }, (args, active, callId) => handle.read(args.uri, active, callId))
     }
   }
   const ready = mount()

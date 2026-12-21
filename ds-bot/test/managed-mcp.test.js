@@ -160,6 +160,17 @@ test('describe rejects connector bindings before granting a managed HTTP server'
     { ...input.binding, kind: 'connector' }), /Managed MCP unavailable/)
 })
 
+test('an ambient environment name does not conflict with a stdio secret binding', async t => {
+  const previous = process.env.my_token
+  process.env.my_token = 'ambient'
+  t.after(() => {
+    if (previous === undefined) delete process.env.my_token
+    else process.env.my_token = previous
+  })
+  await fixture(t, { type: 'stdio', command: 'node' })
+  await assert.rejects(fixture(t, { type: 'stdio', command: 'node', env: { my_token: '' } }), /Unsafe MCP environment|Conflicting MCP binding/)
+})
+
 test('stdio uses the desktop Node wrapper only in a known run-as-Node host', async t => {
   const script = `const reply = ${reply.toString()};
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {

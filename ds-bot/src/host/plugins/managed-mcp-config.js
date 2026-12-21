@@ -22,7 +22,8 @@ function checkField(transport, field) {
 export function assertBindingField(config, field) {
   checkField(config.transport, field)
   const fields = config.transport === 'stdio' ? config.env : config.headers
-  if (Object.keys(fields).some(key => key.toLowerCase() === field.toLowerCase() && (key !== field || fields[key] !== ''))) {
+  const keys = config.transport === 'stdio' ? config.declared : Object.keys(fields)
+  if (keys.some(key => key.toLowerCase() === field.toLowerCase() && (key !== field || fields[key] !== ''))) {
     throw new Error('Conflicting MCP binding')
   }
 }

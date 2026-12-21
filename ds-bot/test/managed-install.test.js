@@ -70,6 +70,18 @@ test('preview mismatch, replaced directory and empty package cannot publish a re
   assert.deepEqual(await store.list(), [])
 })
 
+test('cross-type component IDs reserve distinct names before commit', async t => {
+  const { candidate, store } = await fixture(t)
+  const { path } = await candidate('a', ['notes'])
+  const skill = join(path, 'skills', 'notes')
+  await mkdir(skill, { recursive: true })
+  await writeFile(join(skill, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const result = await store.install(await preview(path))
+  assert.equal(result.components.length, 2)
+  assert.equal(new Set(result.components.map(c => c.shortName)).size, 2)
+  assert.deepEqual(result.components.map(c => Boolean(c.conflict)).sort(), [false, true])
+})
+
 test('symlinked ancestors work for preview and recovery but linked roots and descendants are rejected', async t => {
   const { home, root, open, candidate } = await fixture(t)
   await mkdir(join(home, 'real'))

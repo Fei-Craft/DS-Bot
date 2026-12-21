@@ -2804,6 +2804,7 @@ export const KO = {
   "Official registry": "공식 레지스트리",
   "Preview local plugin": "로컬 플러그인 미리보기",
   "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
+  "Updating a changed plugin clears its existing grants.": "변경된 플러그인을 업데이트하면 기존 권한이 취소됩니다.",
   "Confirm installation": "설치 확인",
   "Managed plugins": "관리형 플러그인",
   "Not authorized": "권한 미부여",

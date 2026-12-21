@@ -2804,6 +2804,7 @@ export const DE = {
   "Official registry": "Offizielles Register",
   "Preview local plugin": "Lokales Plugin anzeigen",
   "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
+  "Updating a changed plugin clears its existing grants.": "Beim Aktualisieren eines geänderten Plugins werden seine bisherigen Berechtigungen aufgehoben.",
   "Confirm installation": "Installation bestätigen",
   "Managed plugins": "Verwaltete Plugins",
   "Not authorized": "Nicht autorisiert",

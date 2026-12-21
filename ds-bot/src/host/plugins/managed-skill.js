@@ -40,7 +40,7 @@ async function readFileChecked(path, signal) {
   }
 }
 
-export async function mountManagedSkill({ store, ctx, cwd, request, facts, signal, restricted = false, scriptExecutionAllowed = false }) {
+export async function mountManagedSkill({ store, ctx, cwd, request, facts, signal, restricted = false, scriptExecutionAllowed = false, resourceTool }) {
   const scope = scopeOf(ctx)
   if (!scope || request?.subject?.kind !== 'bot' || request.operation !== 'skill.read' || request.target !== request.component) unavailable()
   const skills = ctx.skills
@@ -100,7 +100,8 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   }
   const { description, invocation } = parseSkill(component.id, await load('SKILL.md'))
   const provider = 'managed-' + randomUUID()
-  const resourceBase = Object.freeze({ kind: 'opaque', description: provider })
+  const resourceBase = Object.freeze({ kind: 'opaque',
+    description: resourceTool ? `Call ${resourceTool} with the relative resource path.` : provider })
   const summary = { name, description, invocation, source: 'runtime', provider, resourceBase }
   async function read() {
     const { content } = parseSkill(component.id, await load('SKILL.md'))

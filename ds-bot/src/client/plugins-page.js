@@ -560,7 +560,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
       : null)
 }
 
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
+function LocalPluginPreview({ result, onBack, onInstall, updating, busy, Section, Row }) {
   const { preview, error } = result
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
@@ -585,13 +585,13 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
     onInstall && preview.components.length > 0 && h(DeepViewActions, {
-      key: 'install', start: t('Installation grants no permissions and runs no code.'),
-      actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : t('Confirm installation') }],
+      key: 'install', start: updating ? t('Updating a changed plugin clears its existing grants.') : t('Installation grants no permissions and runs no code.'),
+      actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : updating ? t('Update') : t('Confirm installation') }],
     }),
   ])
 }
 
-function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update }) {
+function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update, onUpdate }) {
   const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
   const granted = pkg.components.some(component => component.grants?.length)
   const status = granted ? t('Access granted') : t('Not authorized')
@@ -602,8 +602,9 @@ function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update }) {
       component.key && bots.map(bot => h(ManagedAccess, {
         key: bot.id, bot, component, source, actions, busy, update, readOnly, disabled: Boolean(component.reason || component.conflict),
       })))),
-    !readOnly && granted && actions.pluginsDisableManaged && h(DeepViewActions, { actions: [
-      { label: t('Disable package'), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) },
+    !readOnly && h(DeepViewActions, { actions: [
+      onUpdate && { label: t('Update'), disabled: busy, onClick: onUpdate },
+      granted && actions.pluginsDisableManaged && { label: t('Disable package'), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) },
     ] }))
 }
 
@@ -658,7 +659,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
     ] }))
 }
 
-function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section, Row }) {
+function AddCustomSection({ actions, view, busy, readOnly, managedSource, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [name, setName] = useState('')
@@ -692,13 +693,14 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     }
   }
   if (result) return h(LocalPluginPreview, {
-    result, busy, Section, Row,
+    result, busy, Section, Row, updating: Boolean(managedSource || result.update),
     onBack: () => setResult(null),
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
       if (disabled) return
       const { sourceCandidate, fingerprint } = result.preview
       try {
-        await onInstallManaged({ path: sourceCandidate, fingerprint })
+        const update = managedSource ? { ...managedSource, confirmMigration: true } : result.update
+        await onInstallManaged({ path: sourceCandidate, fingerprint, ...update })
       } catch (error) {
         setResult(current => current === result ? showError(error) : current)
       }
@@ -778,6 +780,10 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   }
 
   const customSources = view?.sources ?? []
+
+  if (managedSource) return h(Subview, { title: t('Update'), onBack },
+    h(Section, { title: t('Preview local plugin') }, h(Row, { label: t('Folder'), hint: t('Preview only. Nothing will be installed or run.') },
+      h(FolderMenu, { actions: pickerActions, disabled, team: true, pickerLabel: t('Choose a folder…'), onPick: previewFolder }))))
 
   return h(Subview, { title: t('Custom plugin'), onBack },
     localError ? h('div', { className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
@@ -1228,15 +1234,16 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }
 
   // Subview: Add custom plugin & registries
-  if (subview === 'add') {
+  if (subview === 'add' || subview?.managedSource) {
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(AddCustomSection, {
-        key: 'add-custom', actions,
+        key: subview?.managedSource?.sourceId ?? 'add-custom', actions,
         view,
         busy: busyId !== null,
         readOnly,
-        onBack: () => setSubview(null),
+        managedSource: subview?.managedSource,
+        onBack: () => setSubview(subview?.managedSource ? 'installed' : null),
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: body => runInstall(body, 'custom'),
         onInstallManaged: async body => {
@@ -1263,6 +1270,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           view.managed.map(pkg => h(ManagedPackage, {
             key: JSON.stringify([pkg.sourceId, pkg.generation]), pkg, bots, Row, actions, readOnly,
             busy: busyId !== null,
+            onUpdate: actions.pluginsInstallManaged && actions.pluginsPreview ? () => setSubview({
+              managedSource: { sourceId: pkg.sourceId, expectedGeneration: pkg.generation },
+            }) : null,
             update: promise => exec('managed', promise.then(result => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {}),
           }))) : null,
         installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },

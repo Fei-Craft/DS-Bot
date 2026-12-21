@@ -88,7 +88,9 @@ function validateRecords(records) {
 }
 
 function checkGeneration(record, expected) {
-  if (!record || record.generation !== expected) throw new Error('Stale plugin generation')
+  if (!record || record.generation !== expected) {
+    throw Object.assign(new Error('Stale plugin generation'), { code: 'ESTALE' })
+  }
 }
 
 export function createManagedInstallStore({ root, assertWritable, occupied = async () => [] }) {
@@ -139,11 +141,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const sourcePath = await realPluginDirectory(preview.sourceCandidate)
     if (contains(preview.sourceCandidate, root) || contains(root, preview.sourceCandidate)) throw new Error('Unsafe managed plugin source')
     if (contains(sourcePath, root) || contains(root, sourcePath)) throw new Error('Unsafe managed plugin source')
-    let samePath
-    for (const item of records) {
-      const priorPath = await realpath(item.sourcePath).catch(() => item.sourcePath)
-      if (!relative(priorPath, sourcePath)) { samePath = item; break }
-    }
+    const samePath = await findSource(records, sourcePath)
     const prior = sourceId === undefined ? samePath : records.find(item => item.sourceId === sourceId)
     if (sourceId !== undefined && !prior) throw new Error('Unknown plugin source')
     if (prior && prior.packageId !== preview.name) throw new Error('Plugin package identity changed')
@@ -240,8 +238,16 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     return records
   }
 
+  async function findSource(records, sourcePath) {
+    for (const item of records) {
+      const priorPath = await realpath(item.sourcePath).catch(() => item.sourcePath)
+      if (!relative(priorPath, sourcePath)) return item
+    }
+  }
+
   return {
     list,
+    sourceFor: async path => findSource(await list(), await realPluginDirectory(path)),
     install: (input, signal) => serialize(root, () => install(input, signal)),
     setGrants: (input, signal) => serialize(root, () => setGrants(input, signal)),
     resolveComponent: (key, signal) => serialize(root, () => resolveComponent(key, signal)),

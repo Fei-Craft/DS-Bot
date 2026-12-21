@@ -2645,6 +2645,7 @@ var init_zh = __esm({
       "Official registry": "官方收录仓库",
       "Preview local plugin": "预览本地插件",
       "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
+      "Updating a changed plugin clears its existing grants.": "更新已变更的插件会清除其现有授权。",
       "Confirm installation": "确认安装",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
@@ -7133,6 +7134,7 @@ var init_ja = __esm({
       "Official registry": "公式レジストリ",
       "Preview local plugin": "ローカルプラグインをプレビュー",
       "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
+      "Updating a changed plugin clears its existing grants.": "変更されたプラグインを更新すると、既存の権限が取り消されます。",
       "Confirm installation": "インストールを確定",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
@@ -11892,6 +11894,7 @@ var init_ko = __esm({
       "Official registry": "공식 레지스트리",
       "Preview local plugin": "로컬 플러그인 미리보기",
       "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
+      "Updating a changed plugin clears its existing grants.": "변경된 플러그인을 업데이트하면 기존 권한이 취소됩니다.",
       "Confirm installation": "설치 확인",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
@@ -16652,6 +16655,7 @@ var init_es = __esm({
       "Official registry": "Registro oficial",
       "Preview local plugin": "Vista previa del plugin local",
       "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
+      "Updating a changed plugin clears its existing grants.": "Al actualizar un complemento modificado, se revocan sus permisos existentes.",
       "Confirm installation": "Confirmar instalación",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
@@ -21368,6 +21372,7 @@ var init_fr = __esm({
       "Official registry": "Registre officiel",
       "Preview local plugin": "Aperçu du plugin local",
       "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
+      "Updating a changed plugin clears its existing grants.": "La mise à jour d’un plugin modifié révoque ses autorisations existantes.",
       "Confirm installation": "Confirmer l’installation",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
@@ -26127,6 +26132,7 @@ var init_de = __esm({
       "Official registry": "Offizielles Register",
       "Preview local plugin": "Lokales Plugin anzeigen",
       "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
+      "Updating a changed plugin clears its existing grants.": "Beim Aktualisieren eines geänderten Plugins werden seine bisherigen Berechtigungen aufgehoben.",
       "Confirm installation": "Installation bestätigen",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
@@ -97499,7 +97505,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
     ) : null
   );
 }
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, onInstall, updating, busy, Section: Section2, Row: Row4 }) {
   const { preview, error } = result;
   const field = (label, value) => (0, import_react94.createElement)(Row4, { label }, (0, import_react94.createElement)("code", { className: "bt-plg-code" }, value));
   return (0, import_react94.createElement)(
@@ -97537,13 +97543,13 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
       ),
       onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
         key: "install",
-        start: t("Installation grants no permissions and runs no code."),
-        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : t("Confirm installation") }]
+        start: updating ? t("Updating a changed plugin clears its existing grants.") : t("Installation grants no permissions and runs no code."),
+        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : updating ? t("Update") : t("Confirm installation") }]
       })
     ]
   );
 }
-function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update }) {
+function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update, onUpdate }) {
   const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation };
   const granted = pkg.components.some((component) => component.grants?.length);
   const status = granted ? t("Access granted") : t("Not authorized");
@@ -97567,8 +97573,9 @@ function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update 
         disabled: Boolean(component.reason || component.conflict)
       }))
     )),
-    !readOnly && granted && actions.pluginsDisableManaged && (0, import_react94.createElement)(DeepViewActions, { actions: [
-      { label: t("Disable package"), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) }
+    !readOnly && (0, import_react94.createElement)(DeepViewActions, { actions: [
+      onUpdate && { label: t("Update"), disabled: busy, onClick: onUpdate },
+      granted && actions.pluginsDisableManaged && { label: t("Disable package"), disabled: busy, onClick: () => update(actions.pluginsDisableManaged(source)) }
     ] })
   );
 }
@@ -97644,7 +97651,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
     ] })
   );
 }
-function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
+function AddCustomSection({ actions, view, busy, readOnly, managedSource, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react94.useState)("dsh");
   const [showAdvanced, setShowAdvanced] = (0, import_react94.useState)(false);
   const [name, setName] = (0, import_react94.useState)("");
@@ -97683,12 +97690,14 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     busy,
     Section: Section2,
     Row: Row4,
+    updating: Boolean(managedSource || result.update),
     onBack: () => setResult(null),
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
       if (disabled) return;
       const { sourceCandidate, fingerprint } = result.preview;
       try {
-        await onInstallManaged({ path: sourceCandidate, fingerprint });
+        const update = managedSource ? { ...managedSource, confirmMigration: true } : result.update;
+        await onInstallManaged({ path: sourceCandidate, fingerprint, ...update });
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
       }
@@ -97766,6 +97775,15 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     }
   };
   const customSources = view?.sources ?? [];
+  if (managedSource) return (0, import_react94.createElement)(
+    Subview3,
+    { title: t("Update"), onBack },
+    (0, import_react94.createElement)(Section2, { title: t("Preview local plugin") }, (0, import_react94.createElement)(
+      Row4,
+      { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+      (0, import_react94.createElement)(FolderMenu, { actions: pickerActions, disabled, team: true, pickerLabel: t("Choose a folder…"), onPick: previewFolder })
+    ))
+  );
   return (0, import_react94.createElement)(
     Subview3,
     { title: t("Custom plugin"), onBack },
@@ -98306,18 +98324,19 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       })
     );
   }
-  if (subview === "add") {
+  if (subview === "add" || subview?.managedSource) {
     return (0, import_react94.createElement)(
       "div",
       { className: "bt-plugins-page" },
       banners,
       (0, import_react94.createElement)(AddCustomSection, {
-        key: "add-custom",
+        key: subview?.managedSource?.sourceId ?? "add-custom",
         actions,
         view,
         busy: busyId !== null,
         readOnly,
-        onBack: () => setSubview(null),
+        managedSource: subview?.managedSource,
+        onBack: () => setSubview(subview?.managedSource ? "installed" : null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body) => runInstall(body, "custom"),
         onInstallManaged: async (body) => {
@@ -98355,6 +98374,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             actions,
             readOnly,
             busy: busyId !== null,
+            onUpdate: actions.pluginsInstallManaged && actions.pluginsPreview ? () => setSubview({
+              managedSource: { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
+            }) : null,
             update: (promise) => exec("managed", promise.then((result) => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {
             })
           }))

@@ -171,7 +171,7 @@ test('managed installation confirms the preview, discards stale previews and sho
   const installs = []
   let fingerprint = 'before'
   const managed = [{
-    sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
+    sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after', generation: 1,
     components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: 'notes belongs to other-toolkit' }],
   }]
   const { draw, calls } = mountPluginsPage({ actions: {
@@ -208,6 +208,13 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
   assert.deepEqual(calls, [])
   assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*notes belongs to other-toolkit/)
+  fingerprint = 'updated'
+  button('Update').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  assert.match(textOf(draw()), /clears its existing grants/)
+  await button('Update').props.onClick()
+  assert.deepEqual(installs.at(-1), { path: '/canonical', fingerprint: 'updated', sourceId: 'local-tools',
+    expectedGeneration: 1, confirmMigration: true })
 
   const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })
   reopened.draw()

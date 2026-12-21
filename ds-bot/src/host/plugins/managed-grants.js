@@ -44,6 +44,18 @@ export function createManagedGrants(rt, managedStore, kills) {
       if (before === epoch) {
         records = next
         initialized = true
+        for (const [sourceId, denial] of pending) {
+          if (!denial.retry) continue
+          const record = next.find(item => item.sourceId === sourceId)
+          if (record?.fingerprint === denial.revision &&
+            record.grants.some(grant => denial.blocks(grant.component, grant.subject.id))) {
+            if (record.generation !== denial.retry.expectedGeneration) clearTimeout(denial.timer)
+            continue
+          }
+          clearTimeout(denial.timer)
+          pending.delete(sourceId)
+          void notify(sourceId).catch(() => {})
+        }
       }
       return records
     } catch (error) {
@@ -150,7 +162,8 @@ export function createManagedGrants(rt, managedStore, kills) {
       // Keep blocking while waiting for a new lease. Only one caller can claim
       // the failed write, and it must still match the original disk generation.
       denial.retry = input
-      if (!stopped && pending.get(sourceId) === denial && error.code !== 'ELOCKLOST') {
+      if (error.code === 'ESTALE') await refresh().catch(() => {})
+      else if (!stopped && pending.get(sourceId) === denial && error.code !== 'ELOCKLOST') {
         denial.timer = setTimeout(() => {
           if (stopped || pending.get(sourceId) !== denial || denial.retry !== input) return
           denial.retry = undefined
@@ -194,7 +207,7 @@ export function createManagedGrants(rt, managedStore, kills) {
     }
     const record = records.find(r => r.sourceId === sourceId)
     const failed = pending.get(sourceId)
-    const retryable = failed?.retry && failed.retry.expectedGeneration === expectedGeneration &&
+    const retryable = failed?.retry &&
       failed.revision === record?.fingerprint && (disable || (revoke && !failed.disable && failed.blocks(component, botId)))
     if (stopped || !record || record.generation !== expectedGeneration || (failed && !retryable)) {
       refuse('Stale or pending managed plugin change')
@@ -211,7 +224,7 @@ export function createManagedGrants(rt, managedStore, kills) {
         clearTimeout(failed.timer)
         const input = failed.retry
         failed.retry = undefined
-        if (failed.disable === disable) return commit(input, lease, failed)
+        if (failed.disable === disable && input.expectedGeneration === expectedGeneration) return commit(input, lease, failed)
       }
       // A package disable may widen a failed single-Bot denial, never narrow it.
       const denial = { disable, revision: record.fingerprint, blocks: (key, id) => disable || (key === component && id === botId) }

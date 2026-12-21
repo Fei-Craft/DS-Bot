@@ -4935,11 +4935,21 @@ function oversizedConsentMessage(hashError) {
         await rt.load()
         ensureWritable()
         const store = managedStore(rt.teamWriteLease())
-        await store.install({ path: body.path, fingerprint: body.fingerprint }, signal)
-        return { managed: await managedView() }
+        const { path, fingerprint, sourceId, expectedGeneration, confirmMigration } = body
+        if (sourceId === undefined
+          ? expectedGeneration !== undefined || confirmMigration !== undefined
+          : typeof sourceId !== 'string' || !sourceId || !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1 ||
+            (confirmMigration !== undefined && typeof confirmMigration !== 'boolean')) throw new Error('Invalid managed plugin update')
+        const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration }, signal)
+        const managed = await managedView()
+        if (sourceId !== undefined && installed.generation !== expectedGeneration) await grants.notify(sourceId)
+        return { managed }
       }
-      case 'preview':
-        return { preview: await previewPluginDirectory(body.path, signal) }
+      case 'preview': {
+        const preview = await previewPluginDirectory(body.path, signal)
+        const previous = await managedStore().sourceFor(preview.sourceCandidate).catch(() => undefined)
+        return { preview, ...(previous && { update: { sourceId: previous.sourceId, expectedGeneration: previous.generation } }) }
+      }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })

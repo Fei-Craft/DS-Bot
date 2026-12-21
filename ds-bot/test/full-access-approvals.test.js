@@ -283,6 +283,8 @@ test('real DSH ApprovalService + PermissionPresetService: Full access layered ap
   const mandatoryCases = [
     { req: { agent: fullAgent, toolName: 'message_bot', privacy: true, reason: 'Share private info' }, ev: { kind: 'privacy' }, expectPrivacy: true },
     { req: { agent: fullAgent, toolName: 'plugin_manager', reason: 'Install bundle' }, ev: { kind: 'plugin', persistent: true }, expectPrivacy: false },
+    { req: { agent: fullAgent, toolName: 'plugin_manager', callId: 'managed-call', reason: 'Call tool' },
+      ev: { kind: 'plugin', managedArguments: '{"path":"report.md"}' }, expectPrivacy: false },
     { req: { agent: fullAgent, toolName: 'custom_plugin_op', reason: 'Plugin op' }, ev: { kind: 'plugin-manager' }, expectPrivacy: false },
     { req: { agent: fullAgent, toolName: 'browser_click', reason: 'Post on site' }, ev: { kind: 'browser', action: { kind: 'post' } }, expectPrivacy: false },
     { req: { agent: fullAgent, toolName: 'schedule_script', reason: 'Create script' }, ev: { kind: 'script-schedule' }, expectPrivacy: false },
@@ -302,6 +304,10 @@ test('real DSH ApprovalService + PermissionPresetService: Full access layered ap
     assert.equal(allowed.result, 'allowed-once', `local card allow should resolve for ${item.req.toolName}`)
     assert.ok(allowed.card, `local card must open for ${item.req.toolName}`)
     assert.equal(allowed.card.answerable, true)
+    if (item.ev.managedArguments) {
+      assert.equal(allowed.card.detail.code, item.ev.managedArguments)
+      assert.equal(allowed.card.callId, item.req.callId)
+    }
     assert.equal(allowed.isPrivacy, item.expectPrivacy)
     assert.equal(allowed.pendingSnapshot.some(p => p.id === allowed.card.id), true)
     assert.equal(rt.approvalsView().length, 0)

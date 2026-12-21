@@ -118,17 +118,17 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       active.throwIfAborted()
       return config
     }
-    async function authorize(operation, payload, active = controller.signal) {
+    async function authorize(operation, payload, active = controller.signal, callId) {
       await check(operation, active)
-      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), active) !== true) throw denied()
+      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), active, callId) !== true) throw denied()
       return check(operation, active)
     }
-    async function run(operation, payload, execute, callSignal) {
+    async function run(operation, payload, execute, callSignal, callId) {
       const active = callSignal ? AbortSignal.any([controller.signal, callSignal]) : controller.signal
       try {
         const snapshot = structuredClone(payload)
         if (operation === 'tools/list') await check(operation, active)
-        else await authorize(operation, snapshot, active)
+        else await authorize(operation, snapshot, active, callId)
         const result = await execute(snapshot, { signal: active })
         await check(operation, active)
         let leaked = false
@@ -210,10 +210,10 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         listTools: () => run('tools/list', {}, () => Array.from(registry.tools.values(), tool => ({
           name: tool.name.slice('mcp__managed__'.length), description: tool.description, inputSchema: structuredClone(tool.parameters),
         }))),
-        listResources: (cursor, active) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, active),
-        call: (name, args, active) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
-          registry.tools.get('mcp__managed__' + name).execute(body, exec), active) : Promise.reject(denied()),
-        read: (uri, active) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, active) : Promise.reject(denied()),
+        listResources: (cursor, active, callId) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, active, callId),
+        call: (name, args, active, callId) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
+          registry.tools.get('mcp__managed__' + name).execute(body, exec), active, callId) : Promise.reject(denied()),
+        read: (uri, active, callId) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, active, callId) : Promise.reject(denied()),
       }
     } catch {
       await release()

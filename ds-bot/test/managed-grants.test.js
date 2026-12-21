@@ -122,6 +122,33 @@ test('failed persistence keeps the Bot blocked until the original denial is retr
   assert.deepEqual(managed.records()[0].grants, [])
 })
 
+test('a stale denial stays active until retried against the current generation or satisfied on disk', async t => {
+  const item = { key: 'key', type: 'skill' }
+  const grant = { component: 'key', subject: { kind: 'bot', id: 'reader' } }
+  let disk = { sourceId: 'source', generation: 1, fingerprint: 'rev', components: [item], grants: [grant] }
+  const store = { list: async () => [disk], async setGrants({ expectedGeneration, grants }) {
+    if (disk.generation !== expectedGeneration) throw Object.assign(new Error('Stale plugin generation'), { code: 'ESTALE' })
+    return disk = { ...disk, generation: disk.generation + 1, grants }
+  } }
+  const rt = { ctx: { effect: setup => t.after(setup()) }, readOnly() {}, botOf: id => ({ id }),
+    teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  const { endpoint, managed } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  await managed.refresh()
+  const body = { sourceId: 'source', component: item.key, botId: 'reader' }
+  disk = { ...disk, generation: 2 }
+  await assert.rejects(endpoint('revoke-managed', { ...body, expectedGeneration: 1 }))
+  assert.equal(managed.pending('source'), true)
+  assert.equal(managed.enabled(disk, item.key, 'reader'), false)
+  await endpoint('revoke-managed', { ...body, expectedGeneration: 2 })
+  assert.equal(managed.pending('source'), false)
+  assert.deepEqual(disk.grants, [])
+  disk = { ...disk, generation: 4, grants: [grant] }
+  await managed.refresh()
+  disk = { ...disk, generation: 5, grants: [] }
+  await assert.rejects(endpoint('revoke-managed', { ...body, expectedGeneration: 4 }))
+  assert.equal(managed.pending('source'), false)
+})
+
 for (const action of ['revoke-managed', 'disable-managed']) {
   test('createRuntime retries ' + action + ' after ELOCKLOST with a fresh lease', async t => {
     const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-retry-'))

@@ -2589,6 +2589,7 @@ export const ZH = {
   "Official registry": "官方收录仓库",
   "Preview local plugin": "预览本地插件",
   "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
+  "Updating a changed plugin clears its existing grants.": "更新已变更的插件会清除其现有授权。",
   "Confirm installation": "确认安装",
   "Managed plugins": "受管插件",
   "Not authorized": "未授权",

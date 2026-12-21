@@ -2770,6 +2770,7 @@ export const JA = {
   "Official registry": "公式レジストリ",
   "Preview local plugin": "ローカルプラグインをプレビュー",
   "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
+  "Updating a changed plugin clears its existing grants.": "変更されたプラグインを更新すると、既存の権限が取り消されます。",
   "Confirm installation": "インストールを確定",
   "Managed plugins": "管理対象のプラグイン",
   "Not authorized": "未承認",

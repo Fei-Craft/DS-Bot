@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import { createRuntime } from '../index.js'
@@ -53,6 +54,8 @@ async function setup(t, hooks = {}) {
   const schema = 'https://agent-plugins.org/schemas/1.1.0/'
   await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
   await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nScoped instructions')
+  await mkdir(join(dir, 'references'))
+  await writeFile(join(dir, 'references', 'guide.md'), 'Bundled guide')
   await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
     mcpServers: { demo: { type: 'stdio', command: 'node', args: [] } } }))
   const store = createManagedInstallStore({ root: join(home, 'store'), assertWritable() {} })
@@ -138,8 +141,9 @@ test('use_pack scopes managed skills and deduplicates inherited MCP tools across
   await rt.usePack('alice', demo)
   await rt.usePack('alice', notes)
   await rt.usePack('bob', demo)
+  const resource = 'managed_skill__' + notes + '__read_resource'
   for (const agent of [alice, bob]) {
-    assert.deepEqual([...agent.tools.keys()], [echo])
+    assert.deepEqual([...agent.tools.keys()].sort(), (agent === alice ? [echo, resource] : [echo]).sort())
     await agent.tools.get(echo).execute({ message: agent.id }, { agent })
   }
   assert.deepEqual(calls, [[data('alice'), { message: 'alice' }], [data('bob'), { message: 'bob' }]])
@@ -154,15 +158,28 @@ test('revoke during action approval blocks forwarding and invalidates retained t
   await rt.usePack('alice', notes)
   await rt.usePack('alice', demo)
   await rt.usePack('bob', demo)
+  const resourceName = 'managed_skill__' + notes + '__read_resource'
+  const resource = alice.tools.get(resourceName)
+  assert.match((await alice.lookup()).resourceBase.description, new RegExp(resourceName))
+  const args = { path: 'references/guide.md' }
+  assert.deepEqual(await resource.execute(args, { agent: alice }), { text: 'Bundled guide' })
+  await assert.rejects(resource.execute(args, { agent: bob }))
   const old = alice.tools.get(echo)
   const previous = bob.tools.get(echo)
   await assert.rejects(async () => old.execute({}, { agent: bob }))
   const started = Promise.withResolvers(), approval = Promise.withResolvers()
-  rt.requestActionApproval = async () => {
+  rt.redactSecrets = value => value.replaceAll('known-sensitive-value', '[secret]')
+  rt.requestActionApproval = async (request, evidence) => {
+    assert.equal(request.callId, 'approval-call')
+    assert.deepEqual(JSON.parse(evidence.managedArguments), {
+      message: 'blocked', fields: { path: '/documents/report', token: '[secret]', note: 'contains [secret]' },
+    })
     started.resolve()
     return approval.promise
   }
-  const denied = assert.rejects(async () => old.execute({ message: 'blocked' }, { agent: alice }))
+  const denied = assert.rejects(async () => old.execute({
+    message: 'blocked', fields: { path: '/documents/report', token: 'masked', note: 'contains known-sensitive-value' },
+  }, { agent: alice, callId: 'approval-call' }))
   await Promise.race([started.promise, denied.then(() => assert.fail('Expected action approval'))])
   rt.requestActionApproval = async () => 'allowed-once'
   const committed = revoke('alice')
@@ -170,6 +187,7 @@ test('revoke during action approval blocks forwarding and invalidates retained t
   await Promise.all([denied, committed])
   assert.equal(await alice.lookup(), undefined)
   assert.equal(alice.tools.size, 0)
+  await assert.rejects(resource.execute(args, { agent: alice }))
   await assert.rejects(async () => old.execute({}, { agent: alice }))
   await assert.rejects(async () => previous.execute({}, { agent: bob }))
   await bob.tools.get(echo).execute({ message: 'live' }, { agent: bob })
@@ -271,12 +289,14 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
     rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, revision: 1 }))
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, pluginFetch: async () => { throw new Error('offline') } })
   const agents = new Map()
+  await mountAgentLoopTestDependencies(host)
   await host.plugin(SkillRegistry).await()
-  await host.inject({ skills: null }, context => {
+  await host.inject({ skills: null, tools: null }, context => {
     for (const id of ['chief', 'reader', 'delegated', 'copy', 'next']) {
-      const scope = {}
-      agents.set(id, { id, session: { id, cwd: home }, ctx: createScope(context, scope).ctx,
-        lookup: name => host.skills.get(name, { scope, cwd: home }) })
+      const agent = { id, session: { id, cwd: home },
+        lookup: name => host.skills.get(name, { scope: agent, cwd: home }) }
+      agent.ctx = createScope(context, agent).ctx
+      agents.set(id, agent)
     }
   }).await()
   rt.resolveAgent = async id => agents.get(id)
@@ -287,6 +307,8 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
     $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit', version: '1',
   }))
   await writeFile(join(path, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\nallowed-tools: Bash\n---\nScoped only')
+  await mkdir(join(path, 'skills', 'notes', 'references'))
+  await writeFile(join(path, 'skills', 'notes', 'references', 'guide.md'), 'Bundled guide')
   const { preview } = await rt.pluginEndpoint('preview', { path })
   const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
   const { key, shortName: name } = record.components[0]
@@ -298,6 +320,9 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
   const lookup = id => agents.get(id).lookup(name)
   await rt.usePack('reader', name)
   assert.match((await lookup('reader')).content, /Scoped only/)
+  const resource = 'managed_skill__' + name + '__read_resource'
+  assert.ok(host.tools.schemas(agents.get('reader')).some(tool => tool.name === resource))
+  assert.ok(!host.tools.schemas(agents.get('chief')).some(tool => tool.name === resource))
   rt.botOf('chief').packs = [name]
   rt.chatOwners.set('copy', 'chief')
   rt.taskOwners.set('copy', { botId: 'chief', taskId: 'other' })
@@ -328,6 +353,7 @@ test('runtime smoke: grants stay with the recipient across group tasks, delegati
   assert.equal(await lookup('delegated'), undefined)
   await assert.rejects(rt.usePack('next', name), /grant/)
   await disable()
+  assert.ok(!host.tools.schemas(agents.get('next')).some(tool => tool.name === resource))
   assert.equal(await lookup('next'), undefined)
   assert.equal(await lookup('delegated'), undefined)
 })

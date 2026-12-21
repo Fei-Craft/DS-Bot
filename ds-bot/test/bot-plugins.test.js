@@ -108,12 +108,14 @@ test('managed install is local, lease-bound and separate from native consent and
   rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
   const before = structuredClone(rt.state.capabilities)
   const { preview } = (await call('plugins-preview', { path })).value
-  const payload = { path, fingerprint: preview.fingerprint, sourceId: 'forged', grants: ['all'] }
+  const payload = { path, fingerprint: preview.fingerprint, grants: ['all'] }
   const endpoint = 'plugins-install-managed'
-  assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
+  const forged = { ...payload, sourceId: 'forged', expectedGeneration: 1 }
+  assert.equal((await rt.channelCall(endpoint, forged, undefined, true)).error.code, 'bot/refused')
   const lease = t.mock.method(rt, 'teamWriteLease', () => undefined)
   assert.equal((await call(endpoint, payload)).ok, false)
   lease.mock.restore()
+  assert.equal((await call(endpoint, forged)).ok, false)
   assert.deepEqual((await call('plugins-list', {})).value.managed, [])
   const { ChildProcess } = await import('node:child_process')
   const forbidden = () => { throw new Error('Unexpected execution during install') }
@@ -133,6 +135,14 @@ test('managed install is local, lease-bound and separate from native consent and
   assert.deepEqual((await call('plugins-list', {})).value.managed, [record])
   assert.deepEqual(rt.state.capabilities, before)
   assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample', version: '2' }))
+  const next = (await call('plugins-preview', { path })).value
+  assert.deepEqual(next.update, { sourceId: record.sourceId, expectedGeneration: record.generation })
+  const replacement = { path, fingerprint: next.preview.fingerprint, ...next.update }
+  const updated = await call(endpoint, replacement)
+  assert.equal(updated.ok, true, updated.error?.message)
+  assert.equal(updated.value.managed[0].generation, record.generation + 1)
+  assert.equal((await call(endpoint, replacement)).ok, false)
   const index = join(home, 'managed-plugins', 'index.json')
   writeFileSync(index, '{broken')
   const listed = await call('plugins-list', {})
