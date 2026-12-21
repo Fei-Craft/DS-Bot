@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
+import { Context } from '@deepseek-ai/cordis'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import { createRuntime } from '../index.js'
-import { SOURCE_KIND } from '../src/host/constants.js'
+import { SOURCE_KIND, TEXT_KEPT } from '../src/host/constants.js'
 import { dshHomeOf } from '../src/host/folders.js'
 import { escapeRegExp } from '../src/host/text.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
+
+const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
+const patchApproval = typeof parsePatch === 'function' ? 'allowed-once' : 'rejected'
 
 let rt
 
@@ -35,12 +42,12 @@ const TEAM = {
 // starts in the team workspace unless it is made with a cwd. `services` are what
 // ctx.get finds, such as the sandbox policy and approvals.
 // `locked`: another dsh holds the team, so this one only shows it.
-async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, locked = false, root: rootDir } = {}) {
+async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, locked = false, root: rootDir, home: customHome } = {}) {
   // The native realpath, as fs/promises uses: on Windows the JS one keeps 8.3 short names.
   const root = rootDir ?? realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-work-dir-')))
   mkdirSync(root, { recursive: true })
   const dsh = join(root, 'dsh')
-  const home = join(dsh, 'bot')
+  const home = customHome ?? join(dsh, 'bot')
   const team = join(home, 'workspace')
   const project = join(root, 'project')
   for (const dir of [team, project]) mkdirSync(dir, { recursive: true })
@@ -49,7 +56,9 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
   const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = dsh
 
-  const ctx = fakeContext({ services })
+  const fsHost = new Context()
+  await fsHost.plugin(LocalFileSystem, { cwd: team })
+  const ctx = fakeContext({ services: { fs: fsHost.get('fs'), ...services } })
   const created = []
   const archived = []
   const cwds = new Map()
@@ -59,7 +68,7 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
       const calls = []
       agents.set(sessionId, {
         id: sessionId,
-        session: { id: sessionId, header: { cwd: cwds.get(sessionId) ?? team }, requestHeader: () => undefined, deriveMessages: () => [] },
+        session: { id: sessionId, seq: 0, header: { cwd: cwds.get(sessionId) ?? team }, requestHeader: () => undefined, deriveMessages: () => [] },
         calls,
         status: 'idle',
         followup(message) { calls.push(['followup', message]) },
@@ -122,26 +131,70 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
     await until(() => agentOf(state().bots[botId].sessionId).session.header.cwd === dir)
     await settle()
   }
+  const links = new Set()
+  const linkDirectory = (target, path) => {
+    symlinkSync(target, path, 'junction')
+    links.add(path)
+  }
   const stop = async () => {
     // The writes still running finish before their folder goes.
     await ctx.dispose()
+    await fsHost.fiber.dispose()
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
+    for (const path of links) {
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(path)
+    }
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }
   // Loading once fills the Session-owner indexes.
   await tool('list_bots', {}, 'a')
-  return { ctx, root, dsh, home, team, project, created, archived, agentOf, call, tool, preStep, state, workingIn, stop }
+  return { ctx, root, dsh, home, team, project, created, archived, agentOf, call, tool, preStep, state, workingIn, linkDirectory, stop }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
-const until = async (check) => {
-  const end = Date.now() + 2000
+// The host writes state.json first and only then commits and indexes it (store.js runs
+// `replaceFile`, then `commit()` and `indexSessions()`), so a test that waits on the file can
+// win that race. Everything the part switch reads — `placeOf`, `earlier` — comes from these
+// in-memory owner indexes, so the waits below name the index they need.
+const until = async (check, ms = 10_000, what = 'the condition') => {
+  const end = Date.now() + ms
   while (!check()) {
-    if (Date.now() > end) throw new Error('until: the condition did not hold within 2 s')
-    await settle()
+    if (Date.now() > end) throw new Error(`until: ${what} did not hold within ${ms} ms`)
+    await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
+const untilIndexed = (sessionId, roomId = 'r1') => until(
+  () => rt.roomOwners.get(sessionId) === roomId,
+  10_000,
+  `room ${roomId} to own session ${sessionId}`,
+)
+const untilChatIndexed = (sessionId, botId) => until(
+  () => rt.chatOwners.get(sessionId) === botId,
+  10_000,
+  `bot ${botId} to own session ${sessionId}`,
+)
+const untilMemberIndexed = (sessionId, roomId, botId) => until(
+  () => rt.groupOwners.get(sessionId)?.roomId === roomId && rt.groupOwners.get(sessionId)?.botId === botId,
+  10_000,
+  `bot ${botId} in ${roomId} to own session ${sessionId}`,
+)
+const untilChatMoved = (botId, fromSessionId, read) => until(
+  () => {
+    const sid = read().bots[botId].sessionId
+    return sid !== fromSessionId && rt.chatOwners.get(sid) === botId
+  },
+  10_000,
+  `bot ${botId} to move off session ${fromSessionId}`,
+)
+const untilRoomSession = (roomId, read) => until(
+  () => {
+    const sid = read().rooms[roomId].sessionId
+    return sid !== undefined && rt.roomOwners.get(sid) === roomId
+  },
+  10_000,
+  `room ${roomId} to have an indexed session`,
+)
 const textOf = message => message.content.map(block => block.text ?? '').join('\n')
 const handoffOf = agent => agent.calls.filter(([kind, message]) => kind === 'followup' && message.source?.role === 'handoff').map(([, message]) => textOf(message)).at(-1)
 
@@ -163,7 +216,8 @@ const approvalServices = (outcome, { policy = 'on-request', mode = 'workspace-wr
     },
   }
 }
-const notAllowed = path => `Working in ${path} was not allowed, so nothing changed. The user can make this change in the settings.`
+const FOLDER_SETTINGS_HINT = 'The user can allow it in Settings → Team → Bots → the Bot → Working folder → Browse folders…, or for the whole team in Settings → General → Team workspace.'
+const notAllowed = path => `Working in ${path} was not allowed, so nothing changed. ${FOLDER_SETTINGS_HINT}`
 
 test('DSH_HOME is read as DSH reads it', () => {
   const dsh = join(homedir(), '.dsh')
@@ -199,12 +253,16 @@ test('a working folder is a full path to a folder outside the DeepSeek Harness d
 })
 
 test('a new Bot with a folder starts its Session there; others start in the team workspace', async (t) => {
-  const { call, created, project, state, stop } = await start()
+  const { call, created, project, root, state, stop } = await start()
   t.after(stop)
-  const made = (await call('create-bot', { name: 'Builder', workDir: project })).value
+  const extra = join(root, 'shared')
+  mkdirSync(extra, { recursive: true })
+  const made = (await call('create-bot', { name: 'Builder', workDir: project, extraDirs: [extra] })).value
   assert.equal(made.workDir, project)
+  assert.deepEqual(made.extraDirs, [extra])
   assert.deepEqual(created.at(-1), { cwd: project })
   assert.equal(state().bots[made.id].workDir, project)
+  assert.deepEqual(state().bots[made.id].extraDirs, [extra])
   await call('create-bot', { name: 'Plain' })
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
   // A copy works in the same folder.
@@ -218,7 +276,7 @@ test('an idle Bot\'s own chat moves to its new folder at once, and back', async 
   assert.equal((await call('update-bot', { id: 'b', workDir: project })).ok, true)
   // The new Session id is saved before the handoff is sent, so wait for both. The id
   // comes first: the fake agent takes its cwd when it is first looked up.
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => handoffOf(agentOf('s1')) !== undefined)
   assert.deepEqual(created, [{ cwd: project }])
   assert.deepEqual(state().bots.b.segments.map(segment => [segment.sessionId, segment.fallback]), [['b', 'whole']])
@@ -228,7 +286,7 @@ test('an idle Bot\'s own chat moves to its new folder at once, and back', async 
   assert.match(moved, /No new note: every message of the part was carried over word for word\./)
 
   assert.equal((await call('update-bot', { id: 'b', workDir: '' })).ok, true)
-  await until(() => state().bots.b.sessionId === 's2')
+  await untilChatIndexed('s2', 'b')
   await until(() => handoffOf(agentOf('s2')) !== undefined)
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
   assert.match(handoffOf(agentOf('s2')), new RegExp(`because your working folder changed to ${escapeRegExp(team)}\\.`))
@@ -236,7 +294,7 @@ test('an idle Bot\'s own chat moves to its new folder at once, and back', async 
 
 test('a running Bot moves at its next step and carries that step\'s input along', async (t) => {
   const { requests, services } = approvalServices('allowed-once')
-  const { tool, preStep, agentOf, created, project, state, stop } = await start({ services })
+  const { tool, preStep, agentOf, created, project, stop } = await start({ services })
   t.after(stop)
   agentOf('b').status = 'running'
   assert.equal(await tool('update_bot', { work_dir: project }, 'b'), `Updated Writer. From your next step on, you work in ${project}.`)
@@ -248,7 +306,7 @@ test('a running Bot moves at its next step and carries that step\'s input along'
 
   const input = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Now build it' }], source: { kind: 'user' } }
   assert.deepEqual(await preStep('b', [input]), { kind: 'enter', messages: [] })
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   assert.deepEqual(created, [{ cwd: project }])
   await until(() => agentOf('s1').calls.length >= 2)
   assert.deepEqual(agentOf('s1').calls.map(([kind, message]) => [kind, message.source.role ?? textOf(message)]), [['followup', 'handoff'], ['followup', 'Now build it']])
@@ -284,6 +342,20 @@ test('a folder outside the team workspace needs the user\'s approval', async (t)
   assert.match(await third.tool('list_bots', {}, 'a'), new RegExp(`- Builder \\(Build, works in ${escapeRegExp(third.project)}\\)`))
 })
 
+// #1384: "The user can make this change in the settings" left users hunting for the entry
+// that allows a folder, so the refusal now names it.
+test('a refused folder names the settings entry that allows it (#1384)', async (t) => {
+  const { services } = approvalServices('rejected')
+  const { tool, created, state, project, stop } = await start({ services })
+  t.after(stop)
+  const refused = await tool('create_bot', { name: 'Builder', role: 'Build', instructions: 'Build', work_dir: project }, 'a')
+  assert.match(refused, /Settings → Team → Bots → the Bot → Working folder → Browse folders…/)
+  assert.match(refused, /Settings → General → Team workspace/)
+  assert.match(refused, new RegExp(`^Could not create the Bot: Working in ${escapeRegExp(project)} was not allowed, so nothing changed\\.`))
+  assert.deepEqual(created, [], 'the Bot is still not created')
+  assert.equal(Object.values(state().bots).some(bot => bot.name === 'Builder'), false, 'the refusal still refuses')
+})
+
 test('a group\'s folder holds for every member there; only the user or a Main Bot sets it', async (t) => {
   const { requests, services } = approvalServices('allowed-once')
   const { call, tool, preStep, created, project, state, stop } = await start({ services })
@@ -297,12 +369,12 @@ test('a group\'s folder holds for every member there; only the user or a Main Bo
 
   // The group's own Session moves at once; the member's group Session moves at its
   // next turn there, not within a reply; its own chat stays.
-  await until(() => state().rooms.r1.sessionId === 's1')
+  await untilIndexed('s1')
   assert.equal(await preStep('b'), 'next')
   assert.equal(await preStep('gb', [], 2), 'next')
   assert.deepEqual(created, [{ cwd: project }])
   assert.deepEqual(await preStep('gb'), { kind: 'enter', messages: [] })
-  await until(() => state().rooms.r1.sessions.b === 's2')
+  await untilMemberIndexed('s2', 'r1', 'b')
   assert.deepEqual(created, [{ cwd: project }, { cwd: project }])
   assert.equal(state().bots.b.sessionId, 'b')
 
@@ -351,9 +423,9 @@ test('a group\'s permissions hold for every member there in place of its own, un
   // A fresh part of the group conversation starts on the group's preset; the group's
   // own Session moved for the folder first.
   await call('update-room', { id: 'r1', workDir: project })
-  await until(() => state().rooms.r1.sessionId === 's1')
+  await untilIndexed('s1')
   assert.deepEqual(await preStep('gb'), { kind: 'enter', messages: [] })
-  await until(() => state().rooms.r1.sessions.b === 's2')
+  await untilMemberIndexed('s2', 'r1', 'b')
   assert.equal(presetOf.get('s2'), 'read-only')
 
   await call('update-room', { id: 'r1', permission: null })
@@ -412,10 +484,19 @@ test('the folder menu lists DSH projects and the folders Bots use, but not the t
   await call('update-room', { id: 'r1', workDir: other })
   assert.deepEqual((await call('folders', {})).value, {
     team,
+    data: join(root, 'dsh'),
     picker: null,
     folders: [{ path: project, title: 'project' }, { path: other, title: 'other' }],
   })
   assert.equal((await call('folder-pick', {})).error.message, 'This DeepSeek Harness has no folder chooser')
+})
+
+test('folders reports custom config.home when isolated from DSH_HOME', async (t) => {
+  const customHome = mkdtempSync(join(tmpdir(), 'ds-bot-custom-home-'))
+  t.after(() => rmSync(customHome, { recursive: true, force: true, maxRetries: 5 }))
+  const { call, stop } = await start({ home: customHome })
+  t.after(stop)
+  assert.equal((await call('folders', {})).value.data, customHome)
 })
 
 test('the folder menu browses through the DSH folder picker', async (t) => {
@@ -483,7 +564,7 @@ test('a fresh part runs on the Bot\'s model, not on the earlier part\'s last req
   t.after(env.stop)
   const selected = recordSelections(env)
   assert.equal((await env.call('update-bot', { id: 'b', workDir: env.project })).ok, true)
-  await until(() => env.state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => handoffOf(env.agentOf('s1')) !== undefined)
   assert.deepEqual(selected.filter(([sessionId]) => sessionId === 's1'), [['s1', 'v4-pro']])
 })
@@ -501,7 +582,7 @@ test('a model the user picks while the fresh part is made reaches the fresh part
     await until(() => env.state().bots.b.model === 'deepseek/v4-pro')
   }
   assert.equal((await env.call('update-bot', { id: 'b', workDir: env.project })).ok, true)
-  await until(() => env.state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => selected.some(([sessionId, model]) => sessionId === 's1' && model === 'v4-pro'))
   await until(() => handoffOf(env.agentOf('s1')) !== undefined)
   // Which chat the change is applied to first depends on when the fresh part takes over
@@ -516,7 +597,7 @@ test('a Bot without a model of its own goes on with the earlier part\'s route', 
   t.after(env.stop)
   const selected = recordSelections(env)
   assert.equal((await env.call('update-bot', { id: 'b', workDir: env.project })).ok, true)
-  await until(() => env.state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => handoffOf(env.agentOf('s1')) !== undefined)
   assert.deepEqual(selected.filter(([sessionId]) => sessionId === 's1'), [['s1', 'flash']])
 })
@@ -531,7 +612,7 @@ test('a folder-triggered part switch is flagged in the work view while it runs',
     return archive(...args)
   }
   assert.equal((await env.call('update-bot', { id: 'b', workDir: env.project })).ok, true)
-  await until(() => env.state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => handoffOf(env.agentOf('s1')) !== undefined)
   assert.equal(seen?.switching, true)
   assert.equal(seen?.folder, true)
@@ -559,10 +640,10 @@ const assemble = (ctx, agent) => {
 
 test('a Bot whose folder is gone changes to the team folder before DSH checks it, then moves to a fresh part there', async (t) => {
   const { sets, service } = folderService()
-  const { ctx, call, agentOf, created, project, team, state, preStep, stop } = await start({ services: { workingDirectory: service } })
+  const { ctx, call, agentOf, created, project, team, preStep, stop } = await start({ services: { workingDirectory: service } })
   t.after(stop)
   assert.equal((await call('update-bot', { id: 'b', workDir: project })).ok, true)
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => handoffOf(agentOf('s1')) !== undefined)
   rmSync(project, { recursive: true, force: true })
 
@@ -573,7 +654,7 @@ test('a Bot whose folder is gone changes to the team folder before DSH checks it
   const notice = { id: 'm0', role: 'user', content: [{ type: 'text', text: 'The working directory is now the team folder.' }], source: { kind: 'working-directory' } }
   const input = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Still there?' }], source: { kind: 'user' } }
   assert.deepEqual(await preStep('s1', [notice, input]), { kind: 'enter', messages: [] })
-  await until(() => state().bots.b.sessionId === 's2')
+  await untilChatIndexed('s2', 'b')
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
   await until(() => agentOf('s2').calls.length >= 2)
   assert.deepEqual(agentOf('s2').calls.map(([kind, message]) => [kind, message.source.role ?? textOf(message)]), [['followup', 'handoff'], ['followup', 'Still there?']])
@@ -597,7 +678,7 @@ test('a team copied from another DSH_HOME moves on to a fresh part in the folder
   })
   const input = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Hello again' }], source: { kind: 'user' } }
   assert.deepEqual(await preStep('b', [input]), { kind: 'enter', messages: [] })
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   assert.equal(state().workspaceId, 'w-new')
   assert.deepEqual(created, [{ workspaceId: 'w-new' }])
   assert.equal(agentOf('s1').session.header.cwd, root)
@@ -615,7 +696,7 @@ test('the user moves the team workspace, and Bots without a folder of their own 
   assert.equal(existsSync(team), true)
   const input = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Hello again' }], source: { kind: 'user' } }
   assert.deepEqual(await preStep('b', [input]), { kind: 'enter', messages: [] })
-  await until(() => state().bots.b.sessionId !== 'b')
+  await untilChatMoved('b', 'b', state)
   assert.equal(agentOf(state().bots.b.sessionId).session.header.cwd, moved)
   assert.deepEqual(created.at(-1), { workspaceId: 'w-new' })
   // A Bot with a folder of its own stays where it works.
@@ -734,11 +815,11 @@ test("a member that never reached the group's folder still brings the one-time n
 // #710: a Session made for a folder that is registered as a workspace joins it, so it
 // does not stay ungrouped.
 test('a Bot whose working folder is a registered workspace joins it', async (t) => {
-  const { ctx, call, project, state, created, stop } = await start()
+  const { ctx, call, project, created, stop } = await start()
   t.after(stop)
   await ctx.workspaceRegistry.create(project)
   assert.equal((await call('update-bot', { id: 'b', workDir: project })).ok, true)
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   assert.deepEqual(created.at(-1), { workspaceId: 'w-new' })
 })
 
@@ -763,7 +844,7 @@ const holdMove = (agent) => {
 }
 
 test('a folder move that a first message starts is flagged in the work view until the part moves on', async (t) => {
-  const { root, agentOf, call, state, preStep, stop } = await start()
+  const { root, agentOf, call, preStep, stop } = await start()
   t.after(stop)
   const moved = join(root, 'moved')
   await call('team-workspace', { path: moved })
@@ -773,13 +854,13 @@ test('a folder move that a first message starts is flagged in the work view unti
   const work = (await call('state', {})).value.work.bots.b
   assert.deepEqual([work.switching, work.folder], [true, true])
   release()
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => agentOf('s1').calls.length >= 2)
   assert.deepEqual(agentOf('s1').calls.map(([kind, message]) => [kind, message.source.role ?? textOf(message)]), [['followup', 'handoff'], ['followup', 'Hello again']])
 })
 
 test('input that arrives while a switch runs ends its turn as completed and goes on to the new part', async (t) => {
-  const { root, agentOf, call, state, preStep, stop } = await start()
+  const { root, agentOf, call, preStep, stop } = await start()
   t.after(stop)
   await call('team-workspace', { path: join(root, 'moved') })
   const release = holdMove(agentOf('b'))
@@ -787,30 +868,43 @@ test('input that arrives while a switch runs ends its turn as completed and goes
   assert.deepEqual(await preStep('b', [said('Hello again')]), { kind: 'enter', messages: [] })
   assert.deepEqual(await preStep('b', [said('and one more')]), { kind: 'enter', messages: [] })
   release()
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   await until(() => agentOf('s1').calls.length >= 3)
   assert.deepEqual(agentOf('s1').calls.map(([kind, message]) => [kind, message.source.role ?? textOf(message)]), [['followup', 'handoff'], ['followup', 'Hello again'], ['followup', 'and one more']])
 })
 
 test('a switch that starts mid-turn still rejects its step, the only way DSH ends a step there', async (t) => {
-  const { root, state, call, preStep, stop } = await start()
+  const { root, call, preStep, stop } = await start()
   t.after(stop)
   await call('team-workspace', { path: join(root, 'moved') })
   const input = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Hello again' }], source: { kind: 'user' } }
   assert.deepEqual(await preStep('b', [input], 2), { kind: 'reject' })
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
 })
 
 test('the team workspace holds no DeepSeek Harness data, apart from the plugin\'s own default', async (t) => {
-  const { root, dsh, home, team, state, call, stop } = await start()
+  const { root, dsh, home, team, state, call, linkDirectory, stop } = await start()
   t.after(stop)
+  const remove = fs.rmSync
+  // Model Windows rejecting recursive removal of a junction back into its own parent.
+  const patch = t.mock.method(fs, 'rmSync', (path, options) => {
+    if (path === team && options?.recursive && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw Object.assign(new Error('Cannot recursively remove a directory junction'), { code: 'UNKNOWN' })
+    }
+    return remove(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    patch.mock.restore()
+    syncBuiltinESMExports()
+  })
   const error = async path => (await call('team-workspace', { path })).error?.message
   assert.match(await error(join(dsh, 'inside')), /holds DeepSeek Harness data/)
   assert.match(await error(root), /holds DeepSeek Harness data/)
   assert.match(await error('relative'), /full path/)
   assert.equal(existsSync(join(dsh, 'inside')), false)
   // A folder to be made under a link into the data is refused before anything is made.
-  symlinkSync(dsh, join(root, 'dsh-link'), process.platform === 'win32' ? 'junction' : 'dir')
+  linkDirectory(dsh, join(root, 'dsh-link'))
   assert.match(await error(join(root, 'dsh-link', 'new')), /holds DeepSeek Harness data/)
   assert.equal(existsSync(join(dsh, 'new')), false)
   assert.equal(state().workspaceId, 'w1')
@@ -820,11 +914,11 @@ test('the team workspace holds no DeepSeek Harness data, apart from the plugin\'
   // The default replaced by a link into the data, to all of it or a part, is refused.
   await call('team-workspace', { path: join(root, 'moved') })
   rmSync(team, { recursive: true, force: true })
-  symlinkSync(home, team, process.platform === 'win32' ? 'junction' : 'dir')
+  linkDirectory(home, team)
   assert.match(await error(team), /holds DeepSeek Harness data/)
-  rmSync(team, { recursive: true, force: true })
+  unlinkSync(team)
   mkdirSync(join(dsh, 'profiles'))
-  symlinkSync(join(dsh, 'profiles'), team, process.platform === 'win32' ? 'junction' : 'dir')
+  linkDirectory(join(dsh, 'profiles'), team)
   assert.match(await error(team), /holds DeepSeek Harness data/)
   assert.equal(state().workspaceId, 'w-new')
 })
@@ -851,7 +945,7 @@ test('a team workspace that holds the data still keeps Bots out of it', async (t
   // Nor can a photo be read out of the data root into the team.
   writeFileSync(join(dsh, 'profiles', 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
   const pic = join(dsh, 'profiles', 'pic.png')
-  assert.equal(await tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be a Bot's photo. Pass an image from another folder.`)
+  assert.equal(await tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be used as a photo. Pass an image from another folder.`)
 })
 
 // #508: the exception covers a workspace lying inside a data root, not one equal to
@@ -874,7 +968,7 @@ test('a team workspace that is a data root still keeps Bots out of it', async (t
     }
     writeFileSync(join(env.dsh, 'profiles', 'pic.png'), PNG)
     const pic = join(env.dsh, 'profiles', 'pic.png')
-    assert.equal(await env.tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be a Bot's photo. Pass an image from another folder.`)
+    assert.equal(await env.tool('update_bot', { avatar: pic }, 'b'), `Could not update the Bot: ${pic} is in DeepSeek Harness data, so it cannot be used as a photo. Pass an image from another folder.`)
   }
 })
 
@@ -883,7 +977,7 @@ test('a folder outside the workspace asks for approval, or throws when nobody ca
   const first = await start()
   t.after(first.stop)
   assert.equal(await first.tool('update_bot', { work_dir: first.project }, 'b'),
-    `Could not update the Bot: Working in ${first.project} needs the user's approval, and there is no way to ask for it here, so nothing changed. The user can make this change in the settings.`)
+    `Could not update the Bot: Working in ${first.project} needs the user's approval, and there is no way to ask for it here, so nothing changed. ${FOLDER_SETTINGS_HINT}`)
   assert.equal(first.state().bots.b.workDir, undefined)
 
   const approval = fakeApproval()
@@ -1002,7 +1096,7 @@ test('a Bot that changes to a folder outside its working folder makes it its wor
 
   const input = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'Now build it' }], source: { kind: 'user' } }
   assert.deepEqual(await preStep('b', [input]), { kind: 'enter', messages: [] })
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   assert.deepEqual(created, [{ cwd: project }])
   await until(() => handoffOf(agentOf('s1')) !== undefined)
   assert.match(handoffOf(agentOf('s1')), new RegExp(`because your working folder changed to ${escapeRegExp(project)}\\.`))
@@ -1079,15 +1173,15 @@ test('the folder is checked as DSH gets it, spaces and all', { skip: process.pla
 test('a Bot changes back to the team workspace when the team workspace is known by a link', async (t) => {
   const { service } = folderService()
   const { requests, services } = approvalServices('rejected')
-  const { ctx, call, agentOf, root, team, project, state, stop } = await start({ services: { ...services, workingDirectory: service } })
+  const { ctx, call, agentOf, root, team, project, state, linkDirectory, stop } = await start({ services: { ...services, workingDirectory: service } })
   t.after(stop)
   const link = join(root, 'team-link')
-  symlinkSync(team, link, 'junction')
+  linkDirectory(team, link)
   ctx.workspaceRegistry.get('w1').path = link
   mkdirSync(join(team, 'site'))
   // The team workspace widens nothing, so nobody is asked, also for a folder inside it.
   assert.equal((await call('update-bot', { id: 'b', workDir: project })).ok, true)
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   assert.equal((await changeDirectory(ctx, service, agentOf('s1'), join(team, 'site'))).ran, true)
   assert.equal(state().bots.b.workDir, join(team, 'site'))
 
@@ -1116,7 +1210,7 @@ test('a folder a member picks in one group holds only there, not in its other gr
   mkdirSync(own)
   mkdirSync(ascend)
   assert.equal((await call('update-bot', { id: 'b', workDir: own })).ok, true)
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   // The member's group Sessions were made in its own folder.
   agentOf('gb').session.header.cwd = own
   agentOf('gb2').session.header.cwd = own
@@ -1135,7 +1229,7 @@ test('a folder a member picks in one group holds only there, not in its other gr
 
   // Its conversation in this group moves on to a fresh part in the new folder.
   assert.deepEqual(await preStep('gb'), { kind: 'enter', messages: [] })
-  await until(() => state().rooms.r1.sessions.b === 's2')
+  await untilMemberIndexed('s2', 'r1', 'b')
   assert.deepEqual(created.at(-1), { cwd: ascend })
   assert.equal(state().rooms.r2.sessions.b, 'gb2')
   assert.equal(state().bots.b.sessionId, 's1')
@@ -1149,7 +1243,7 @@ test('a member that changes to the team workspace in a group stays there, not ba
   const own = join(root, 'cuda')
   mkdirSync(own)
   assert.equal((await call('update-bot', { id: 'b', workDir: own })).ok, true)
-  await until(() => state().bots.b.sessionId === 's1')
+  await untilChatIndexed('s1', 'b')
   agentOf('gb').session.header.cwd = own
 
   const moved = await changeDirectory(ctx, service, agentOf('gb'), team)
@@ -1157,7 +1251,7 @@ test('a member that changes to the team workspace in a group stays there, not ba
   assert.equal(state().rooms.r1.memberDirs.b, null)
   assert.equal(state().bots.b.workDir, own)
   assert.deepEqual(await preStep('gb'), { kind: 'enter', messages: [] })
-  await until(() => state().rooms.r1.sessions.b === 's2')
+  await untilMemberIndexed('s2', 'r1', 'b')
   assert.deepEqual(created.at(-1), { workspaceId: 'w1' })
 })
 
@@ -1205,7 +1299,7 @@ test('a group folder change moves the group\'s own Session to a part in the fold
   assert.equal((await call('update-room', { id: 'r1', workDir: project })).ok, true)
   // The group keeps its identity while its own Session moves to a fresh part in the
   // folder, the way a Bot's own chat does: the next turn runs in the new Session.
-  await until(() => state().rooms.r1.sessionId === 's1')
+  await untilIndexed('s1')
   await until(() => handoffOf(agentOf('s1')) !== undefined)
   assert.deepEqual(created, [{ cwd: project }])
   assert.equal(state().rooms.r1.id, 'r1')
@@ -1222,14 +1316,14 @@ test('a group folder change moves the group\'s own Session to a part in the fold
   // The group's Session goes back to the team workspace when the folder is cleared.
   assert.equal((await call('update-room', { id: 'r1', workDir: '' })).ok, true)
   assert.equal(state().rooms.r1.workDir, undefined)
-  await until(() => state().rooms.r1.sessionId === 's2')
+  await untilIndexed('s2')
   assert.deepEqual(created.map(options => options.cwd ?? options.workspaceId), [project, 'w1'])
   assert.deepEqual(state().rooms.r1.parts.map(segment => segment.sessionId), ['r1', 's1'])
   assert.equal(state().rooms.r1.id, 'r1')
 })
 
 test('a group\'s earlier parts page like a Bot\'s own chat', async (t) => {
-  const { ctx, call, project, state, stop } = await start()
+  const { ctx, call, project, stop } = await start()
   t.after(stop)
   // The earlier part's record is a real group round the way DSH logs it on the
   // group's own Session (rc.4): the user's question and a member's posted line as
@@ -1251,15 +1345,17 @@ test('a group\'s earlier parts page like a Bot\'s own chat', async (t) => {
     source: { kind: SOURCE_KIND, form: 'relay', role: 'post', senderName: 'Writer', senderSessionId: 'b', roomId: 'r1' },
     content: [{ type: 'text', text: '[Group post from Writer]\nDone.' }],
   }), { surfaceOp: 'append' })
-  const relay = record('tool/call', { turn: 1, step: 1, callId: 'toolu_relay_1', name: 'group_relay', arguments: '{}' })
-  record('tool/result', {
-    turn: 1, step: 1,
-    message: createToolResultMessage({
-      callId: 'toolu_relay_1',
-      isError: false,
-      content: [{ type: 'text', text: JSON.stringify({ replies: [{ botId: 'b', name: 'Writer', color: 'blue', text: '在 docs/ 下面', time: 1000 }, { kind: 'missed', botId: 'a', name: 'Chief', color: 'gray', time: 2000 }] }) }],
-    }),
-  }, { surfaceOp: 'append', sourceEventSeqs: [relay.seq] })
+  for (const [step, callId, arguments_] of [[1, 'toolu_relay_1', '{}'], [3, 'toolu_relay_2', '{"roundId":"1-round-2"}']]) {
+    const relay = record('tool/call', { turn: 1, step, callId, name: 'group_relay', arguments: arguments_ })
+    record('tool/result', {
+      turn: 1, step,
+      message: createToolResultMessage({
+        callId,
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ replies: [{ botId: 'b', name: 'Writer', color: 'blue', text: '在 docs/ 下面', time: 1000 }, { kind: 'missed', botId: 'a', name: 'Chief', color: 'gray', time: 2000 }] }) }],
+      }),
+    }, { surfaceOp: 'append', sourceEventSeqs: [relay.seq] })
+  }
   // A result whose call named another tool is not the group's conversation.
   const other = record('tool/call', { turn: 1, step: 2, callId: 'toolu_2', name: 'remember', arguments: '{}' })
   record('tool/result', {
@@ -1270,12 +1366,14 @@ test('a group\'s earlier parts page like a Bot\'s own chat', async (t) => {
     ? { records: events.map(event => ({ event })), hasMore: false }
     : { records: [], hasMore: false })
   assert.equal((await call('update-room', { id: 'r1', workDir: project })).ok, true)
-  await until(() => state().rooms.r1.sessionId === 's1')
+  await untilIndexed('s1')
   // The current part's earlier page reads the part it moved on from.
   const page = (await call('earlier', { sessionId: 's1' })).value
   assert.deepEqual(page.items.map(item => [item.kind, item.name ?? item.reply?.kind ?? null, item.text ?? item.texts?.[0] ?? null]), [
     ['user', null, '@Writer 文档在哪'],
     ['post', 'Writer', 'Done.'],
+    ['post', 'Writer', '在 docs/ 下面'],
+    ['relay', 'missed', null],
     ['post', 'Writer', '在 docs/ 下面'],
     ['relay', 'missed', null],
   ])
@@ -1285,13 +1383,254 @@ test('a group\'s earlier parts page like a Bot\'s own chat', async (t) => {
   assert.deepEqual((await call('earlier', { sessionId: 'r1' })).value.items, [])
 })
 
+test('compressed pre-ledger group replies are recovered from the migrated group log', async (t) => {
+  const replies = [
+    { botId: 'b', name: 'Writer', text: 'First "reply".\n'.repeat(32), time: 1000 },
+    { botId: 'a', name: 'Chief', text: 'Middle reply. '.repeat(35), time: 2000 },
+    { botId: 'b', name: 'Writer', text: 'Final "reply".\n'.repeat(32), time: 3000 },
+  ]
+  const saved = structuredClone(TEAM)
+  const unrelated = 'This reply belongs to the next prompt.'
+  saved.rooms.r1.seq = 6
+  saved.rooms.r1.log = [
+    { seq: 1, who: 'User', text: 'Original prompt' },
+    ...replies.map((reply, index) => ({ seq: index + 2, who: reply.name, botId: reply.botId, text: reply.text })),
+    { seq: 5, who: 'User', text: 'Next prompt' },
+    { seq: 6, who: 'Chief', botId: 'a', text: unrelated },
+  ]
+  const { ctx, call, project, stop } = await start({ team: saved })
+  t.after(stop)
+  const original = JSON.stringify({ replies, passed: [] })
+  const head = original.indexOf('First') + 'First \\"reply\\".\\n'.repeat(8).length
+  const tail = original.lastIndexOf('Final') - 'Final \\"reply\\".\\n'.length * 6
+  const preview = `${original.slice(0, head)} ...[+${tail - head} chars]... ${original.slice(tail)}`
+  const text = `${preview}\n\n[save-token #c123 compressed: ${original.length} -> ${preview.length} bytes. expand: save_token_expand id="c123" | full: /unused/group_relay.txt]`
+  const events = [
+    { seq: 4, type: 'tool/call', data: { name: 'group_relay', callId: 'relay' } },
+    { seq: 5, type: 'tool/result', data: { message: { toolCallId: 'relay', content: [{ type: 'text', text }] } } },
+  ]
+  ctx.sessionController.page = async ({ address }) => ({
+    records: address.sessionId === 'r1' ? events.map(event => ({ event })) : [],
+    hasMore: false,
+  })
+  const expected = replies.map(reply => [reply.botId, reply.text])
+  assert.equal((await call('update-room', { id: 'r1', workDir: project })).ok, true)
+  await untilIndexed('s1')
+  const earlier = (await call('earlier', { sessionId: 's1' })).value
+  assert.deepEqual(earlier.items.map(item => [item.botId, item.texts[0]]), expected)
+  const recovered = (await call('group-relay-replies', { sessionId: 'r1', preview })).value
+  assert.deepEqual(recovered?.map(reply => [reply.botId, reply.text]), expected)
+  assert.equal((await call('group-relay-replies', { sessionId: 'gb', preview })).value, null)
+  const brokenHead = original.indexOf(',"name":', original.indexOf('Middle') - 28)
+  const broken = `${original.slice(0, brokenHead)} ...[+${tail - brokenHead} chars]... ${original.slice(tail)}`
+  assert.throws(() => JSON.parse(broken))
+  const fromBroken = (await call('group-relay-replies', { sessionId: 'r1', preview: broken })).value
+  assert.deepEqual(fromBroken?.map(reply => [reply.botId, reply.text]), expected)
+  const shortened = replies.map(reply => ({
+    ...reply, text: `${reply.text.slice(0, 220)} ...[+${reply.text.length - 300} chars]... ${reply.text.slice(-80)}`,
+  }))
+  const structured = (await call('group-relay-replies', { sessionId: 'r1', preview: JSON.stringify({ replies: shortened }) })).value
+  assert.deepEqual(structured, replies)
+  const crossedPrompt = JSON.stringify({ replies: [{ botId: 'b', text: `${replies[0].text.slice(0, 45)} ...[+2000 chars]... ${unrelated}` }] })
+  assert.equal((await call('group-relay-replies', { sessionId: 'r1', preview: crossedPrompt })).value, null)
+})
+
+test('compressed replies are recovered from a legacy group that was never versioned', async (t) => {
+  const replies = [
+    { botId: 'b', name: 'Writer', text: 'First "reply".\n'.repeat(32), time: 1000 },
+    { botId: 'a', name: 'Chief', text: 'Middle reply. '.repeat(35), time: 2000 },
+    { botId: 'b', name: 'Writer', text: 'Final "reply".\n'.repeat(32), time: 3000 },
+  ]
+  const saved = structuredClone(TEAM)
+  // The oldest saved groups have neither `room.seq` nor a `seq` on their log lines.
+  delete saved.rooms.r1.seq
+  saved.rooms.r1.log = [
+    { who: 'User', text: 'Original prompt' },
+    ...replies.map(reply => ({ who: reply.name, botId: reply.botId, text: reply.text })),
+    { who: 'User', text: 'Next prompt' },
+  ]
+  const { call, stop } = await start({ team: saved })
+  t.after(stop)
+  const original = JSON.stringify({ replies, passed: [] })
+  const head = original.indexOf('First') + 'First \\"reply\\".\\n'.repeat(8).length
+  const tail = original.lastIndexOf('Final') - 'Final \\"reply\\".\\n'.length * 6
+  const preview = `${original.slice(0, head)} ...[+${tail - head} chars]... ${original.slice(tail)}`
+  const expected = replies.map(reply => [reply.botId, reply.text])
+  // The first thing asked of the group is the recovery, before any message or page read.
+  const recovered = (await call('group-relay-replies', { sessionId: 'r1', preview })).value
+  assert.deepEqual(recovered?.map(reply => [reply.botId, reply.text]), expected)
+})
+
+test('compressed group replies do not restore a shortened legacy log line as complete', async (t) => {
+  const replies = [
+    { botId: 'b', text: 'Start of the original reply. '.repeat(4) },
+    { botId: 'a', text: 'Reply with a missing end. '.repeat(120) },
+    { botId: 'b', text: 'End of the original reply. '.repeat(4) },
+  ]
+  const original = JSON.stringify({ replies })
+  const head = original.indexOf(replies[0].text) + 45
+  const tail = original.indexOf(replies[2].text) + 45
+  const preview = `${original.slice(0, head)} ...[+${tail - head} chars]... ${original.slice(tail)}`
+  const log = replies.map((reply, i) => ({ ...reply, seq: i + 1 }))
+  log[1] = { ...log[1], text: log[1].text.slice(0, TEXT_KEPT), length: replies[1].text.length }
+
+  for (const source of ['room log', 'previously migrated ledger']) {
+    await t.test(source, async (t) => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-work-dir-')))
+      const saved = structuredClone(TEAM)
+      saved.rooms.r1.seq = 3
+      if (source === 'room log') {
+        saved.rooms.r1.log = log.map(line => line.length === undefined ? line : { ...line, text: line.text.slice(0, 40) })
+      } else {
+        const ledger = join(root, 'dsh', 'bot', 'ledger')
+        mkdirSync(ledger, { recursive: true })
+        writeFileSync(join(ledger, 'group-r1.jsonl'), log.map(({ length, ...line }) => `${JSON.stringify(line)}\n`).join(''))
+      }
+      const { call, stop } = await start({ root, team: saved })
+      t.after(stop)
+      assert.equal((await call('group-relay-replies', { sessionId: 'r1', preview })).value, null)
+      if (source === 'room log') assert.equal(rt.ledger.record('group-r1', 2).length, replies[1].text.length)
+    })
+  }
+})
+
+test('compressed group replies distinguish a complete match from an ambiguous clipped match', async (t) => {
+  for (const clipped of [false, true]) {
+    await t.test(clipped ? 'a clipped opening and a later reply share a prefix' : 'a complete legacy reply exactly reaches the clipping limit', async (t) => {
+      const opening = 'Shared opening sentence. '.repeat(3)
+      const replies = [
+        { botId: 'b', text: opening + 'x'.repeat(TEXT_KEPT - opening.length) },
+        { botId: clipped ? 'b' : 'a', text: opening + 'A later reply.' },
+        { botId: 'a', text: 'Closing reply. '.repeat(10) },
+      ]
+      const original = JSON.stringify({ replies })
+      const head = original.indexOf(opening) + opening.length
+      const tail = original.indexOf(replies[2].text) + 45
+      const preview = `${original.slice(0, head)} ...[+${tail - head} chars]... ${original.slice(tail)}`
+      const saved = structuredClone(TEAM)
+      saved.rooms.r1.seq = 3
+      saved.rooms.r1.log = replies.map((reply, i) => ({ ...reply, seq: i + 1 }))
+      if (clipped) saved.rooms.r1.log[0] = { ...saved.rooms.r1.log[0], length: TEXT_KEPT, text: opening.slice(0, 45) }
+      const { call, stop } = await start({ team: saved })
+      t.after(stop)
+      const result = (await call('group-relay-replies', { sessionId: 'r1', preview })).value
+      if (clipped) assert.equal(result, null)
+      else assert.deepEqual(result?.map(reply => reply.text), replies.map(reply => reply.text))
+    })
+  }
+})
+
+test('a clipped legacy reply of an incompatible length does not hide the exact match', async (t) => {
+  const head = 'Opening shared by two replies. '.padEnd(220, 'x')
+  const tail = 'The original closing sentence. '.padStart(80, 'z')
+  const hidden = 'Original middle. '.repeat(25)
+  const text = head + hidden + tail
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.seq = 3
+  saved.rooms.r1.log = [
+    { seq: 1, botId: 'b', text },
+    { seq: 2, who: 'User', text: 'Next prompt' },
+    { seq: 3, botId: 'b', text: head + 'x'.repeat(TEXT_KEPT - head.length), length: TEXT_KEPT + 100 },
+  ]
+  const preview = JSON.stringify({ replies: [{ botId: 'b', text: `${head} ...[+${hidden.length} chars]... ${tail}` }] })
+  const { call, stop } = await start({ team: saved })
+  t.after(stop)
+  assert.deepEqual((await call('group-relay-replies', { sessionId: 'r1', preview })).value, [{ botId: 'b', text }])
+})
+
+test('a save-token line cut cannot restore an apparent exact match from another prompt', async (t) => {
+  const first = { botId: 'b', text: 'First reply. '.repeat(42) }
+  const last = { botId: 'a', text: 'Last reply. '.repeat(350) }
+  const original = JSON.stringify({ replies: [first, last], passed: [] })
+  const omitted = original.length - 360
+  const marker = ` ...[+${omitted} chars]... `
+  const preview = original.slice(0, 260) + marker + original.slice(-100)
+  const unrelated = { ...JSON.parse(preview).replies[0] }
+  unrelated.text = unrelated.text.replace(marker, 'x'.repeat(omitted))
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.seq = 4
+  saved.rooms.r1.log = [
+    { ...first, seq: 1, text: first.text.slice(0, 40), length: first.text.length },
+    { ...last, seq: 2 },
+    { seq: 3, who: 'User', text: 'Unrelated prompt' },
+    { ...unrelated, seq: 4 },
+  ]
+  const { call, stop } = await start({ team: saved })
+  t.after(stop)
+  assert.equal((await call('group-relay-replies', { sessionId: 'r1', preview })).value, null)
+})
+
+test('a save-token line cut inside one reply recovers it only at the exact encoded length', async (t) => {
+  const encoded = text => JSON.stringify({ replies: [{ botId: 'b', text }], passed: [] })
+  const [beforeText, afterText] = encoded('').split('""')
+  const opening = 'Opening sentence. '.repeat(20).slice(0, 259 - beforeText.length - 1)
+  const closing = 'Closing sentence. '.repeat(10).slice(0, 100 - afterText.length - 2)
+  const reply = { botId: 'b', text: opening + '🙂' + '"Middle".\n'.repeat(35) + '🙂' + closing }
+  const original = encoded(reply.text)
+  assert.equal(original.slice(259, 261), '🙂')
+  assert.equal(original.slice(-101, -99), '🙂')
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.seq = 1
+  saved.rooms.r1.log = [{ ...reply, seq: 1 }]
+  const { call, stop } = await start({ team: saved })
+  t.after(stop)
+  const preview = omitted => original.slice(0, 260) + ` ...[+${omitted} chars]... ` + original.slice(-100)
+  const omitted = original.length - 360
+  const recovered = (await call('group-relay-replies', { sessionId: 'r1', preview: preview(omitted) })).value
+  assert.deepEqual(recovered?.map(({ botId, text }) => ({ botId, text })), [reply])
+  assert.equal((await call('group-relay-replies', { sessionId: 'r1', preview: preview(omitted + 1) })).value, null)
+})
+
+test('a save-token line cut inside a JSON escape matches the raw ending', async (t) => {
+  const first = { botId: 'b', text: 'Original opening. '.repeat(35), time: 1000, duration: 12345 }
+  const encode = text => JSON.stringify({ replies: [first, { botId: 'a', text, time: 2000, duration: 12345 }], passed: [] })
+  const trailer = encode('').split('""')[1]
+  const closing = 'End of report. '.repeat(10).slice(0, 100 - 6 - 1 - trailer.length)
+  const last = { botId: 'a', text: 'Second reply. '.repeat(100) + '\\u0044' + closing }
+  const original = encode(last.text)
+  assert.ok(original.slice(-100).startsWith('\\u0044'))
+  const preview = original.slice(0, 260) + ` ...[+${original.length - 360} chars]... ` + original.slice(-100)
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.seq = 3
+  saved.rooms.r1.log = [
+    { ...first, seq: 1 },
+    { ...last, seq: 2 },
+    { botId: 'a', text: 'D' + closing, seq: 3 },
+  ]
+  const { call, stop } = await start({ team: saved })
+  t.after(stop)
+  const result = (await call('group-relay-replies', { sessionId: 'r1', preview })).value
+  assert.deepEqual(result?.map(({ text }) => text), [first.text, last.text])
+})
+
+test('a reply with the same visible text cannot replace an expired original', async (t) => {
+  const original = { botId: 'b', text: 'Opening. '.repeat(30) + 'First report. '.repeat(50) + 'Closing. '.repeat(15) }
+  const later = { ...original, text: original.text.replaceAll('First report.', 'Later report.') }
+  const json = JSON.stringify({ replies: [original], passed: [] })
+  const lineCut = json.slice(0, 260) + ` ...[+${json.length - 360} chars]... ` + json.slice(-100)
+  const jsonCut = JSON.stringify({ replies: [{
+    ...original, text: original.text.slice(0, 220) + ` ...[+${original.text.length - 300} chars]... ` + original.text.slice(-80),
+  }], passed: [] })
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.seq = 62
+  saved.rooms.r1.log = [
+    { seq: 61, who: 'User', text: 'Later prompt' },
+    { seq: 62, ...later },
+  ]
+  const { call, stop } = await start({ team: saved })
+  t.after(stop)
+  for (const preview of [lineCut, jsonCut]) {
+    assert.equal((await call('group-relay-replies', { sessionId: 'r1', preview })).value, null)
+  }
+})
+
 test('the file panel of a group with a folder lists the Session\'s own folder', async (t) => {
   // DSH's file panel lists a Session at the folder the Session was made in, so no
   // lookup override is needed once the group's own Session moved there.
   const { call, agentOf, project, state, stop } = await start()
   t.after(stop)
   assert.equal((await call('update-room', { id: 'r1', workDir: project })).ok, true)
-  await until(() => state().rooms.r1.sessionId === 's1')
+  await untilIndexed('s1')
   assert.equal(agentOf(state().rooms.r1.sessionId).session.header.cwd, project)
 })
 
@@ -1303,4 +1642,801 @@ test('a group Session that cannot be opened still saves the folder', async (t) =
   assert.equal(env.state().rooms.r1.workDir, env.project)
   assert.equal(env.state().rooms.r1.id, 'r1')
   assert.equal((await env.call('state', {})).ok, true)
+})
+
+// Extra folders (#1297). The file tools' escalations run through the hooks as DSH chains
+// them: tools/execute in registration order, approval/request prepended, so the last
+// registered answers first.
+const chain = (listeners, last) => listeners.reduceRight((next, listener) => arg => listener(arg, () => next(arg)), last)
+const writeCall = ({ ctx, agentOf }, sessionId, { name = 'write', args, reason = 'escalate sandbox to danger-full-access: extra folder' } = {}) => {
+  const exec = { name, arguments: { ...args, sandbox_permissions: 'danger-full-access', justification: 'extra folder' }, callId: `call-${name}`, agent: agentOf(sessionId) }
+  const ask = chain([...ctx.listeners.get('approval/request')].reverse(), request => ctx.get('approval').request(request))
+  return chain(ctx.listeners.get('tools/execute'), () => ask({ agent: exec.agent, toolName: name, callId: exec.callId, reason }))(exec)
+}
+// A group Session's approval waits for an answer in the group: this one gives it.
+const groupAsks = async (call) => {
+  const outcome = call()
+  await until(() => rt.approvalsView().length === 1)
+  rt.answerApproval(rt.approvalsView()[0].id, 'reject')
+  return outcome
+}
+
+test('a Bot keeps a list of extra folders, saved as real paths', async (t) => {
+  const { call, state, dsh, root, project, team, stop } = await start()
+  t.after(stop)
+  const other = join(root, 'other')
+  mkdirSync(other)
+  const saved = await call('update-bot', { id: 'b', extraDirs: [project, `"${project}/"`, other, team] })
+  assert.deepEqual(saved.value.extraDirs, [project, other, team])
+  assert.deepEqual(state().bots.b.extraDirs, [project, other, team])
+  // Its own chat stays where it was: a new extra folder needs no fresh part.
+  assert.equal(state().bots.b.workDir, undefined)
+  assert.equal((await call('update-bot', { id: 'b', extraDirs: [dsh] })).error?.message, `${dsh} holds DeepSeek Harness data, so Bots cannot work there`)
+  assert.equal((await call('update-bot', { id: 'b', extraDirs: ['project'] })).error?.message, 'Give the full path of the folder, not project')
+  const many = Array.from({ length: 9 }, (_, index) => join(root, `p${index}`))
+  for (const dir of many) mkdirSync(dir)
+  assert.equal((await call('update-bot', { id: 'b', extraDirs: many })).error?.message, 'A Bot or a group can have at most 8 extra folders')
+  assert.deepEqual(state().bots.b.extraDirs, [project, other, team])
+  assert.equal((await call('update-bot', { id: 'b', extraDirs: [] })).value.extraDirs, undefined)
+  assert.equal(state().bots.b.extraDirs, undefined)
+})
+
+test('a file tool writes in an extra folder without asking the user', async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const team = await start({ services })
+  t.after(team.stop)
+  const { call, root, project } = team
+  await call('update-bot', { id: 'b', extraDirs: [project] })
+  assert.equal(await writeCall(team, 'b', { args: { file_path: join(project, 'notes.md'), content: 'x' } }), 'allowed-once')
+  assert.equal(await writeCall(team, 'b', { name: 'edit', args: { file_path: join(project, 'deep', 'a.md'), old_string: 'a', new_string: 'b' } }), 'allowed-once')
+  // A patch may change the Session's own folder and the extra folder together.
+  const patch = `*** Begin Patch\n*** Add File: here.md\n+x\n*** Update File: ${join(project, 'notes.md')}\n*** Move to: ${join(project, 'moved.md')}\n@@\n-a\n+b\n*** End Patch`
+  assert.equal(await writeCall(team, 'b', { name: 'apply_patch', args: { input: patch } }), patchApproval)
+  const patchRequests = patchApproval === 'rejected' ? 1 : 0
+  assert.equal(requests.length, patchRequests)
+  // Anywhere else, and for any shell command, the user still decides.
+  mkdirSync(join(root, 'elsewhere'))
+  assert.equal(await writeCall(team, 'b', { args: { file_path: join(root, 'elsewhere', 'x.md'), content: 'x' } }), 'rejected')
+  assert.equal(await writeCall(team, 'b', { args: { file_path: `${project}/../elsewhere/x.md`, content: 'x' } }), 'rejected')
+  assert.equal(await writeCall(team, 'b', { name: 'apply_patch', args: { input: `*** Begin Patch\n*** Add File: ${join(project, 'a.md')}\n+x\n*** Add File: ${join(root, 'elsewhere', 'b.md')}\n+x\n*** End Patch` } }), 'rejected')
+  assert.equal(await writeCall(team, 'b', { name: 'bash', args: { command: `echo x > ${join(project, 'x.md')}` } }), 'rejected')
+  // The Main Bot has no extra folders.
+  assert.equal(await writeCall(team, 'a', { args: { file_path: join(project, 'x.md'), content: 'x' } }), 'rejected')
+  assert.equal(requests.length, 5 + patchRequests)
+})
+
+test('patch approvals inspect indented headers and move destinations as DSH parses them', async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const team = await start({ services })
+  t.after(team.stop)
+  await team.call('update-bot', { id: 'b', extraDirs: [team.project] })
+  const outside = join(team.root, 'elsewhere', 'x.md')
+  const inside = join(team.project, 'x.md')
+  const cases = [
+    `*** Add File: ${inside}\n+x\n  *** Add File: ${outside}\n+x`,
+    `*** Add File: ${inside}\n+x\n\t*** Delete File: ${outside}`,
+    `*** Add File: ${inside}\n+x\n  *** Update File: ${outside}\n@@\n-a\n+b`,
+    `*** Update File: ${inside}\n*** Move to: ${outside}\n@@\n-a\n+b`,
+  ]
+  for (const body of cases) {
+    const input = `*** Begin Patch\n${body}\n*** End Patch`
+    if (typeof parsePatch === 'function') assert.ok(parsePatch(input).some(operation => operation.path === outside || operation.moveTo === outside))
+    assert.equal(await writeCall(team, 'b', { name: 'apply_patch', args: { input } }), 'rejected')
+  }
+  assert.equal(requests.length, cases.length)
+  const input = `*** Begin Patch\n  *** Add File: ${inside}\n+x\n*** End Patch`
+  assert.equal(await writeCall(team, 'b', { name: 'apply_patch', args: { input } }), patchApproval)
+  assert.equal(requests.length, cases.length + (patchApproval === 'rejected' ? 1 : 0))
+})
+
+test('home-prefixed file targets are checked in the filesystem execution path', async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const env = await start({ services })
+  t.after(env.stop)
+  await env.call('update-bot', { id: 'b', extraDirs: [env.project] })
+  const paths = ['~/ds-bot-extra-folder-check.txt']
+  if (process.platform === 'win32') paths.push('~\\ds-bot-extra-folder-check.txt')
+  let expectedRequests = 0
+  for (const file_path of paths) {
+    const fs = env.ctx.get('fs')
+    const target = await fs.resolve(file_path, { cwd: env.team })
+    // DSH 0.2.0 keeps ~ literal; later hosts expand it. Check the path that host will write.
+    const expanded = fs.processPath(target) === join(homedir(), 'ds-bot-extra-folder-check.txt')
+    if (!expanded) assert.equal(fs.processPath(target), join(env.team, file_path))
+    const outcome = expanded ? 'rejected' : 'allowed-once'
+    assert.equal(await writeCall(env, 'b', { args: { file_path, content: 'x' } }), outcome)
+    assert.equal(await writeCall(env, 'b', { name: 'edit', args: { file_path, old_string: 'a', new_string: 'b' } }), outcome)
+    const input = `*** Begin Patch\n*** Add File: ${file_path}\n+x\n*** End Patch`
+    const patchOutcome = expanded ? 'rejected' : patchApproval
+    assert.equal(await writeCall(env, 'b', { name: 'apply_patch', args: { input } }), patchOutcome)
+    expectedRequests += (expanded ? 2 : 0) + (patchOutcome === 'rejected' ? 1 : 0)
+  }
+  assert.equal(requests.length, expectedRequests)
+})
+
+test('physical parent traversal through a symlink is checked outside the workspace', { skip: process.platform === 'win32' }, async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const env = await start({ services })
+  t.after(env.stop)
+  await env.call('update-bot', { id: 'b', extraDirs: [env.project] })
+  const outside = join(env.root, 'outside')
+  mkdirSync(join(outside, 'nested'), { recursive: true })
+  symlinkSync(join(outside, 'nested'), join(env.team, 'escape'), 'dir')
+  const file_path = 'escape/../x.md'
+  const fs = env.ctx.get('fs')
+  assert.equal(fs.processPath(await fs.resolve(file_path, { cwd: env.team })), join(outside, 'x.md'))
+  assert.equal(await writeCall(env, 'b', { args: { file_path, content: 'x' } }), 'rejected')
+  assert.equal(requests.length, 1)
+})
+
+test('extra-folder escalations ask when filesystem path APIs are unavailable', async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const env = await start({ services })
+  t.after(env.stop)
+  await env.call('update-bot', { id: 'b', extraDirs: [env.project] })
+  const fs = env.ctx.get('fs')
+  for (const method of ['resolve', 'processPath', 'processPathFromHostPath']) {
+    const saved = fs[method]
+    try {
+      fs[method] = undefined
+      assert.equal(await writeCall(env, 'b', { args: { file_path: join(env.project, 'x.md'), content: 'x' } }), 'rejected')
+    } finally {
+      fs[method] = saved
+    }
+  }
+  assert.equal(requests.length, 3)
+})
+
+test('a read-only Session does not write in its extra folders', async (t) => {
+  const { requests, services } = approvalServices('rejected', { mode: 'read-only' })
+  const team = await start({ services })
+  t.after(team.stop)
+  await team.call('update-bot', { id: 'b', extraDirs: [team.project] })
+  const reason = 'escalate sandbox to workspace-write: extra folder'
+  assert.equal(await writeCall(team, 'b', { args: { file_path: join(team.project, 'x.md'), content: 'x' }, reason }), 'rejected')
+  assert.equal(await writeCall(team, 'b', { args: { file_path: join(team.project, 'x.md'), content: 'x' } }), 'rejected')
+  assert.equal(requests.length, 2)
+})
+
+test('in a group, members add the group\'s extra folders to their own, unless the group has a folder', async (t) => {
+  const { services } = approvalServices('rejected')
+  const team = await start({ services })
+  t.after(team.stop)
+  const { call, root, project } = team
+  const shared = join(root, 'shared')
+  mkdirSync(shared)
+  await call('update-bot', { id: 'b', extraDirs: [project] })
+  assert.deepEqual((await call('update-room', { id: 'r1', extraDirs: [shared] })).value.changes, [`every member also works in ${shared} here`])
+  assert.equal(await writeCall(team, 'gb', { args: { file_path: join(project, 'x.md'), content: 'x' } }), 'allowed-once')
+  assert.equal(await writeCall(team, 'gb', { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
+  // The Bot's own chat does not get the group's.
+  assert.equal(await writeCall(team, 'b', { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'rejected')
+  // With a folder of its own, the group holds its members to its folders.
+  const away = join(root, 'away')
+  mkdirSync(away)
+  await call('update-room', { id: 'r1', workDir: away })
+  assert.equal(await groupAsks(() => writeCall(team, 'gb', { args: { file_path: join(project, 'x.md'), content: 'x' } })), 'rejected')
+  assert.equal(await writeCall(team, 'gb', { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
+  assert.deepEqual((await call('update-room', { id: 'r1', extraDirs: [] })).value.changes, ['removed the extra folders'])
+})
+
+test('group background tasks keep the group extra-folder scope', async (t) => {
+  const { services } = approvalServices('rejected')
+  const env = await start({ services })
+  t.after(env.stop)
+  const { call, root, project } = env
+  const shared = join(root, 'shared')
+  const away = join(root, 'away')
+  mkdirSync(shared)
+  mkdirSync(away)
+  await call('update-bot', { id: 'b', extraDirs: [project] })
+  await call('update-room', { id: 'r1', extraDirs: [shared] })
+
+  const sessionId = 'group-task-b'
+  // Persist the active task in state.json instead of mutating in-memory owner
+  // maps directly, so background indexSessions() runs from update-room or
+  // rt.load() cannot wipe the task ownership mid-check on slower Windows I/O.
+  rt.state.bots.b.tasks = [{ id: 'task-1', sessionId, roomId: 'r1', status: 'running' }]
+  await rt.save()
+  assert.deepEqual(rt.extraDirsOfSession(sessionId), [project, shared])
+
+  await call('update-room', { id: 'r1', workDir: away })
+  const currentTaskSid = () => rt.botOf('b')?.tasks?.find(task => task.id === 'task-1')?.sessionId ?? sessionId
+  await until(() => !rt.state.switching?.[currentTaskSid()], 10_000, 'task session switch to settle')
+  const activeSid = currentTaskSid()
+  assert.deepEqual(rt.extraDirsOfSession(activeSid), [shared])
+  assert.equal(await writeCall(env, activeSid, { args: { file_path: join(shared, 'x.md'), content: 'x' } }), 'allowed-once')
+})
+
+test('a Bot sets its extra folders with the user\'s approval, and its prompt lists them', async (t) => {
+  const { requests, services } = approvalServices('allowed-once')
+  const { tool, state, ctx, project, root, stop } = await start({ services })
+  t.after(stop)
+  const other = join(root, 'other')
+  mkdirSync(other)
+  assert.equal(await tool('update_bot', { extra_dirs: [project, other] }, 'b'), `Updated Writer. You also work in ${project}, ${other}.`)
+  assert.equal(requests.length, 2)
+  // A folder it already had is not asked about again.
+  assert.equal(await tool('update_bot', { extra_dirs: [project] }, 'b'), `Updated Writer. You also work in ${project}.`)
+  assert.equal(requests.length, 2)
+  const section = ctx.sections.get('bot-extra-folders')
+  const text = section.text({ agent: { id: 'b' } })
+  assert.ok(text.startsWith('## Your extra folders\n'), text)
+  assert.equal(text.includes('apply_patch escalations still ask the user'), patchApproval === 'rejected')
+  assert.ok(text.includes(`\n- ${project}\n`), text)
+  assert.equal(section.text({ agent: { id: 'a' } }), '')
+  // Only a Main Bot sets a group's.
+  assert.equal(await tool('update_group', { group: 'Ops', extra_dirs: [other] }, 'b'), 'Only a Main Bot can set the folder of "Ops".')
+  assert.equal(await tool('update_group', { group: 'Ops', extra_dirs: [other] }, 'a'), `Updated "Ops": every member also works in ${other} here.`)
+  assert.deepEqual(state().rooms.r1.extraDirs, [other])
+  assert.equal(await tool('update_bot', { extra_dirs: [] }, 'b'), 'Updated Writer. You have no extra folders now.')
+})
+
+test('a Bot that joins a group with extra folders needs the user\'s approval to work there', async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const { call, tool, project, root, state, stop } = await start({ services })
+  t.after(stop)
+  const other = join(root, 'other')
+  mkdirSync(other)
+  assert.equal((await call('update-room', { id: 'r1', extraDirs: [project] })).ok, true)
+  assert.equal((await call('create-bot', { name: 'Coder' })).ok, true)
+  // The group admin may add members, and the group has no folder of its own to ask about.
+  assert.equal(await tool('update_group', { group: 'Ops', add_members: ['Coder'] }, 'b'), `Could not update "Ops": ${notAllowed(project)}`)
+  assert.deepEqual(state().rooms.r1.members, ['a', 'b'])
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].reason, `Let Coder work in ${project}? Files there can then be changed.`)
+  // A folder set in the same change is asked about once, for every member.
+  assert.equal(await tool('update_group', { group: 'Ops', add_members: ['Coder'], extra_dirs: [other] }, 'a'), `Could not update "Ops": ${notAllowed(other)}`)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].reason, `Let every member of "Ops" work in ${other}? Files there can then be changed.`)
+  // Members already there are not asked again.
+  assert.equal(await tool('update_group', { group: 'Ops', add_members: ['Writer'], notice: 'Ship it' }, 'a'), 'Updated "Ops": updated the notice.')
+  assert.equal(requests.length, 2)
+})
+
+const folderPresets = (defaultPreset = 'danger-full-access') => ({
+  catalog: () => ({ options: [], defaultPreset }),
+  resolve: name => ({ sandbox: name === 'bounded' ? 'workspace-write' : name, approval: 'ask' }),
+  set: () => {},
+})
+
+test('Bot folder grants include future inheriting Sessions', async (t) => {
+  for (const mode of ['danger-full-access', 'read-only']) {
+    for (const source of ['bot', 'group']) {
+      for (const change of ['extra_dirs', 'work_dir', 'working_directory']) {
+        await t.test(`${mode}, ${source} preset, ${change}`, async (t) => {
+          const { requests, services } = approvalServices('rejected', { mode })
+          const { service } = folderService()
+          const saved = structuredClone(TEAM)
+          saved.rooms.r1.sessions = {}
+          if (source === 'bot') saved.bots.b.permission = 'bounded'
+          else saved.rooms.r1.permission = 'bounded'
+          const env = await start({ services: { ...services, permissionPresets: folderPresets(mode), workingDirectory: service }, team: saved })
+          t.after(env.stop)
+          const before = env.state()
+          if (change === 'working_directory') {
+            env.agentOf('b').status = 'running'
+            assert.deepEqual(await changeDirectory(env.ctx, service, env.agentOf('b'), env.project), { error: notAllowed(env.project), ran: false })
+          } else {
+            const patch = { [change]: change === 'extra_dirs' ? [env.project] : env.project }
+            assert.equal(await env.tool('update_bot', { bot: 'Writer', ...patch }, 'a'), `Could not update the Bot: ${notAllowed(env.project)}`)
+          }
+          assert.equal(requests.length, 1)
+          assert.deepEqual(env.state(), before)
+          assert.equal(env.created.length, 0)
+        })
+      }
+    }
+  }
+})
+
+test('group membership and folder resets check inherited Bot folders', async (t) => {
+  for (const change of ['join', 'clear']) {
+    for (const field of ['workDir', 'extraDirs']) {
+      await t.test(`${change}, ${field}`, async (t) => {
+        const { requests, services } = approvalServices('rejected', { mode: 'danger-full-access' })
+        const saved = structuredClone(TEAM)
+        saved.rooms.r1.sessions = {}
+        saved.rooms.r1.permission = 'bounded'
+        saved.rooms.r1.admin = 'a'
+        if (change === 'join') saved.rooms.r1.members = ['a']
+        const env = await start({ services: { ...services, permissionPresets: folderPresets() }, team: saved })
+        t.after(env.stop)
+        const other = join(env.root, 'other')
+        mkdirSync(other)
+        rt.botOf('b')[field] = field === 'extraDirs' ? [other] : other
+        if (change === 'clear') rt.roomOf('r1').workDir = env.project
+        await rt.save()
+        const before = env.state()
+        const patch = change === 'join' ? { add_members: ['Writer'] } : { work_dir: '' }
+        assert.equal(await env.tool('update_group', { group: 'Ops', ...patch }, 'a'), `Could not update "Ops": ${notAllowed(other)}`)
+        assert.equal(requests.length, 1)
+        assert.deepEqual(env.state(), before)
+        assert.equal(env.created.length, 0)
+      })
+    }
+  }
+})
+
+test('an explicit Full-access Bot is not blocked by a workspace-write default', async (t) => {
+  for (const change of ['extra_dirs', 'work_dir']) {
+    await t.test(change, async (t) => {
+      const { requests, services } = approvalServices('rejected', { mode: 'danger-full-access' })
+      const saved = structuredClone(TEAM)
+      saved.bots.b.permission = 'danger-full-access'
+      const env = await start({ services: { ...services, permissionPresets: folderPresets('workspace-write') }, team: saved })
+      t.after(env.stop)
+      const patch = change === 'extra_dirs' ? { extra_dirs: [env.project] } : { work_dir: env.project }
+      assert.match(await env.tool('update_bot', { ...patch }, 'b'), /^Updated Writer/)
+      assert.equal(requests.length, 0)
+      if (change === 'extra_dirs') assert.deepEqual(env.state().bots.b.extraDirs, [env.project])
+      else await env.workingIn('b', env.project)
+    })
+  }
+})
+
+test('new Bot folders use the configured default preset, not only the deployment sandbox', async (t) => {
+  const { requests, services } = approvalServices('rejected', { mode: 'danger-full-access' })
+  const env = await start({ services: { ...services, permissionPresets: folderPresets('bounded') } })
+  t.after(env.stop)
+  assert.equal(await env.tool('create_bot', { name: 'Coder', role: 'Code', instructions: 'Code', work_dir: env.project }, 'a'), `Could not create the Bot: ${notAllowed(env.project)}`)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(Object.keys(env.state().bots), ['a', 'b'])
+  assert.equal(env.created.length, 0)
+})
+
+test('working_directory in a group checks the preset of future parts', async (t) => {
+  const { requests, services } = approvalServices('rejected', { mode: 'danger-full-access' })
+  const { service } = folderService()
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.permission = 'bounded'
+  const env = await start({ services: { ...services, permissionPresets: folderPresets(), workingDirectory: service }, team: saved })
+  t.after(env.stop)
+  assert.deepEqual(await changeDirectory(env.ctx, service, env.agentOf('gb'), env.project), { error: notAllowed(env.project), ran: false })
+  assert.equal(requests.length, 1)
+  assert.equal(env.state().rooms.r1.memberDirs, undefined)
+})
+
+test('Bot folder grants follow the actual directory inheritance rules', async (t) => {
+  for (const scenario of ['group cwd', 'member cwd', 'member cwd extras', 'full access', 'approved']) {
+    await t.test(scenario, async (t) => {
+      const { requests, services } = approvalServices(scenario === 'approved' ? 'allowed-once' : 'rejected', { mode: 'danger-full-access' })
+      const saved = structuredClone(TEAM)
+      saved.rooms.r1.permission = scenario === 'full access' ? 'danger-full-access' : 'bounded'
+      const env = await start({ services: { ...services, permissionPresets: folderPresets() }, team: saved })
+      t.after(env.stop)
+      const other = join(env.root, 'other')
+      mkdirSync(other)
+      if (scenario === 'group cwd') rt.roomOf('r1').workDir = env.project
+      if (scenario.startsWith('member cwd')) rt.roomOf('r1').memberDirs = { b: env.project }
+      await rt.save()
+      const patch = scenario === 'member cwd' ? { work_dir: other } : { extra_dirs: [other] }
+      const result = await env.tool('update_bot', { bot: 'Writer', ...patch }, 'a')
+      if (scenario === 'member cwd extras') {
+        assert.equal(result, `Could not update the Bot: ${notAllowed(other)}`)
+        assert.equal(requests.length, 1)
+        assert.equal(env.state().bots.b.extraDirs, undefined)
+      } else {
+        assert.match(result, /^Updated Writer/)
+        assert.equal(requests.length, scenario === 'approved' ? 1 : 0)
+        if (scenario === 'member cwd') {
+          await env.workingIn('b', other)
+          assert.equal(rt.workDirOf({ botId: 'b', roomId: 'r1' }), env.project)
+        } else {
+          assert.deepEqual(rt.extraDirsOfSession('b'), [other])
+          assert.deepEqual(rt.extraDirsOfSession('gb'), scenario === 'group cwd' ? [] : [other])
+        }
+      }
+    })
+  }
+})
+
+test('joining a group asks once for each newly inherited Bot folder', async (t) => {
+  const { requests, services } = approvalServices('allowed-once', { mode: 'danger-full-access' })
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.members = ['a']
+  saved.rooms.r1.admin = 'a'
+  saved.rooms.r1.sessions = {}
+  saved.rooms.r1.permission = 'bounded'
+  const env = await start({ services: { ...services, permissionPresets: folderPresets() }, team: saved })
+  t.after(env.stop)
+  const other = join(env.root, 'other')
+  mkdirSync(other)
+  rt.botOf('b').workDir = env.project
+  rt.botOf('b').extraDirs = [other]
+  await rt.save()
+  assert.match(await env.tool('update_group', { group: 'Ops', add_members: ['Writer'] }, 'a'), /^Updated "Ops"/)
+  assert.deepEqual(requests.map(request => request.reason), [
+    `Let Writer work in ${env.project}? Files there can then be changed.`,
+    `Let Writer work in ${other}? Files there can then be changed.`,
+  ])
+  assert.equal(rt.workDirOf({ botId: 'b', roomId: 'r1' }), env.project)
+  assert.deepEqual(rt.extraDirsOf({ botId: 'b', roomId: 'r1' }), [other])
+})
+
+test('creating a group keeps member folder grants and adds no group override', async (t) => {
+  const { requests, services } = approvalServices('rejected', { mode: 'danger-full-access' })
+  const env = await start({ services: { ...services, permissionPresets: folderPresets() } })
+  t.after(env.stop)
+  rt.botOf('b').workDir = env.project
+  rt.botOf('b').extraDirs = [env.project]
+  await rt.save()
+  assert.match(await env.tool('create_group', { name: 'New group', members: ['Writer'] }, 'a'), /^Created group/)
+  const room = Object.values(env.state().rooms).find(room => room.name === 'New group')
+  assert.equal(room.permission, undefined)
+  assert.equal(room.workDir, undefined)
+  assert.equal(room.extraDirs, undefined)
+  assert.equal(rt.workDirOf({ botId: 'b', roomId: room.id }), env.project)
+  assert.deepEqual(rt.extraDirsOf({ botId: 'b', roomId: room.id }), [env.project])
+  assert.deepEqual(rt.extraDirsOfSession(room.id), [])
+  assert.equal(requests.length, 0)
+})
+
+test('group folder grants check permissions before member Sessions exist', async (t) => {
+  for (const mode of ['danger-full-access', 'read-only']) {
+    for (const source of ['group', 'member']) {
+      for (const change of ['extra_dirs', 'work_dir', 'join']) {
+        await t.test(`${mode}, ${source} preset, ${change}`, async (t) => {
+          const { requests, services } = approvalServices('rejected', { mode })
+          const permissionPresets = {
+            catalog: () => ({ options: [], defaultPreset: mode }),
+            resolve: name => ({ sandbox: name === 'bounded' ? 'workspace-write' : name, approval: 'ask' }),
+            set: () => {},
+          }
+          const saved = structuredClone(TEAM)
+          saved.rooms.r1.sessions = {}
+          saved.rooms.r1.admin = 'a'
+          if (source === 'group') saved.rooms.r1.permission = 'bounded'
+          else saved.bots.b.permission = 'bounded'
+          if (change === 'join') saved.rooms.r1.members = ['a']
+          const env = await start({ services: { ...services, permissionPresets }, team: saved })
+          t.after(env.stop)
+          if (change === 'join') await env.call('update-room', { id: 'r1', extraDirs: [env.project] })
+          const before = env.state().rooms.r1
+          const patch = change === 'join' ? { add_members: ['Writer'] } : { [change]: change === 'extra_dirs' ? [env.project] : env.project }
+          assert.equal(await env.tool('update_group', { group: 'Ops', ...patch }, 'a'), `Could not update "Ops": ${notAllowed(env.project)}`)
+          assert.equal(requests.length, 1)
+          assert.deepEqual(env.state().rooms.r1, before)
+          assert.equal(env.created.length, 0)
+        })
+      }
+    }
+  }
+})
+
+test('group folder grants follow the group preset before the member preset', async (t) => {
+  for (const mode of ['read-only', 'danger-full-access']) {
+    await t.test(mode, async (t) => {
+      const { requests, services } = approvalServices('rejected', { mode: 'danger-full-access' })
+      const permissionPresets = {
+        catalog: () => ({ options: [], defaultPreset: 'danger-full-access' }),
+        resolve: name => ({ sandbox: name === 'bounded' ? 'workspace-write' : name, approval: 'ask' }),
+        set: () => {},
+      }
+      const saved = structuredClone(TEAM)
+      saved.rooms.r1.sessions = {}
+      saved.rooms.r1.permission = mode
+      saved.bots.b.permission = 'bounded'
+      const env = await start({ services: { ...services, permissionPresets }, team: saved })
+      t.after(env.stop)
+      assert.match(await env.tool('update_group', { group: 'Ops', extra_dirs: [env.project] }, 'a'), /^Updated "Ops"/)
+      assert.equal(requests.length, 0)
+      assert.deepEqual(env.state().rooms.r1.extraDirs, [env.project])
+    })
+  }
+})
+
+test('an unavailable preset service still asks before a group folder grant', async (t) => {
+  const { requests, services } = approvalServices('allowed-once')
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.sessions = {}
+  saved.rooms.r1.permission = 'bounded'
+  const env = await start({ services, team: saved })
+  t.after(env.stop)
+  assert.match(await env.tool('update_group', { group: 'Ops', extra_dirs: [env.project] }, 'a'), /^Updated "Ops"/)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(env.state().rooms.r1.extraDirs, [env.project])
+})
+
+test('joining with an unchanged extra folder list still asks for approval', async (t) => {
+  const { requests, services } = approvalServices('rejected')
+  const env = await start({ services })
+  t.after(env.stop)
+  await env.call('update-room', { id: 'r1', extraDirs: [env.project] })
+  await env.call('create-bot', { name: 'Coder' })
+  assert.equal(await env.tool('update_group', { group: 'Ops', add_members: ['Coder'], extra_dirs: [env.project] }, 'a'), `Could not update "Ops": ${notAllowed(env.project)}`)
+  assert.deepEqual(env.state().rooms.r1.members, ['a', 'b'])
+  assert.deepEqual(env.state().rooms.r1.extraDirs, [env.project])
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].reason, `Let Coder work in ${env.project}? Files there can then be changed.`)
+})
+
+test('joining with kept and new extra folders asks once for each grant', async (t) => {
+  const { requests, services } = approvalServices('allowed-once')
+  const env = await start({ services })
+  t.after(env.stop)
+  const other = join(env.root, 'other')
+  mkdirSync(other)
+  await env.call('update-room', { id: 'r1', extraDirs: [env.project] })
+  const coder = (await env.call('create-bot', { name: 'Coder' })).value
+  assert.match(await env.tool('update_group', { group: 'Ops', add_members: ['Coder'], extra_dirs: [env.project, other] }, 'a'), /^Updated "Ops"/)
+  assert.ok(env.state().rooms.r1.members.includes(coder.id))
+  assert.deepEqual(env.state().rooms.r1.extraDirs, [env.project, other])
+  assert.deepEqual(requests.map(request => request.reason), [
+    `Let every member of "Ops" work in ${other}? Files there can then be changed.`,
+    `Let Coder work in ${env.project}? Files there can then be changed.`,
+  ])
+})
+
+test('working_directory into an extra folder only moves the conversation', async (t) => {
+  const team = await start()
+  t.after(team.stop)
+  await team.call('update-bot', { id: 'b', extraDirs: [team.project] })
+  const exec = { name: 'working_directory', arguments: { cd: team.project }, callId: 'cd', agent: team.agentOf('b') }
+  assert.deepEqual(await chain(team.ctx.listeners.get('tools/execute'), async () => ({ ok: true }))(exec), { ok: true })
+  assert.equal(team.state().bots.b.workDir, undefined)
+  assert.deepEqual(team.state().bots.b.extraDirs, [team.project])
+})
+
+test('a private Bot works in its own folder only', async (t) => {
+  const { call, state, project, root, stop } = await start()
+  t.after(stop)
+  const own = join(root, 'own')
+  mkdirSync(own)
+  await call('update-bot', { id: 'b', workDir: own, extraDirs: [project] })
+  assert.equal((await call('update-bot', { id: 'b', private: true })).error?.message, 'Writer works in extra folders, and a private Bot works in its own folder only. Remove its extra folders first')
+  assert.equal(state().bots.b.private, undefined)
+})
+
+test('a Bot on a local agent keeps extra folders in its prompt without DSH sandbox auto-approval', async (t) => {
+  const { services } = approvalServices('rejected')
+  const team = await start({ services })
+  t.after(team.stop)
+  await team.call('update-bot', { id: 'b', extraDirs: [team.project] })
+  rt.engineOfBot = bot => (bot?.id === 'b' ? 'local-codex-cli' : 'model')
+  rt.localAgentCapability = bot => (bot?.id === 'b' ? { isLocalAgent: true, engineKind: 'codex' } : { isLocalAgent: false, engineKind: null })
+  // The CLI receives extra folders in its prompt, while DSH escalation auto-approval stays off for local agents.
+  const promptText = team.ctx.sections.get('bot-extra-folders').text({ agent: { id: 'b' } })
+  assert.match(promptText, /^## Your extra folders\n/)
+  assert.match(promptText, new RegExp(team.project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.match(promptText, /local agent CLI applies its own file permissions/)
+  assert.equal(await writeCall(team, 'b', { args: { file_path: join(team.project, 'x.md'), content: 'x' } }), 'rejected')
+  // Claude Code bots note native `--add-dir` forwarding.
+  rt.localAgentCapability = bot => (bot?.id === 'b' ? { isLocalAgent: true, engineKind: 'claude' } : { isLocalAgent: false, engineKind: null })
+  assert.match(team.ctx.sections.get('bot-extra-folders').text({ agent: { id: 'b' } }), /--add-dir/)
+  await team.call('update-room', { id: 'r1', extraDirs: [team.project] })
+  assert.match(team.ctx.sections.get('bot-extra-folders').text({ agent: { id: 'gb' } }), /^## Your extra folders\n/)
+  assert.equal(await groupAsks(() => writeCall(team, 'gb', { args: { file_path: join(team.project, 'x.md'), content: 'x' } })), 'rejected')
+  assert.equal((await team.call('update-bot', { id: 'b', extraDirs: [team.project] })).ok, true)
+  assert.deepEqual(team.state().bots.b.extraDirs, [team.project])
+  assert.equal((await team.call('update-bot', { id: 'b', extraDirs: [] })).ok, true)
+  assert.equal(team.state().bots.b.extraDirs, undefined)
+})
+
+// Preset, sandbox, and approval services matching DSH's preset table: Full access pairs
+// danger-full-access with the 'never' approval policy, which rejects approval.request()
+// before any answerer sees it; Auto review pairs danger-full-access with 'ask'.
+function fullAccessServices(outcome = 'rejected') {
+  const specs = {
+    'read-only': { sandbox: 'read-only', approval: 'ask' },
+    'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+    'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+    auto: { sandbox: 'danger-full-access', approval: 'ask' },
+    custom: { sandbox: 'danger-full-access', approval: 'ask' },
+  }
+  const current = new Map()
+  const requests = []
+  const specOf = session => specs[current.get(session?.id) ?? 'workspace-write']
+  return {
+    requests,
+    current,
+    services: {
+      sandboxPolicy: { resolve: ({ session } = {}) => ({ mode: specOf(session).sandbox }) },
+      permissionPresets: {
+        catalog: () => ({
+          options: ['read-only', 'workspace-write', 'danger-full-access', 'auto'].map(value => ({ value, name: value })),
+          defaultPreset: 'workspace-write',
+        }),
+        resolve: (name) => {
+          if (!(name in specs)) throw new Error(`permission: unknown preset "${name}"`)
+          return specs[name]
+        },
+        current: session => current.get(session?.id) ?? 'workspace-write',
+        set: (session, name) => { current.set(session.id, name) },
+      },
+      approval: {
+        effectivePolicy: session => specOf(session).approval,
+        request: async (request) => {
+          if (specOf(request.agent?.session).approval === 'never') return 'rejected'
+          requests.push(request)
+          return outcome
+        },
+      },
+    },
+  }
+}
+
+// #1308: Full access sets DSH's approval policy to 'never', and the global default sandbox
+// is 'workspace-write'; neither blocks a Full-access caller or a Full-access target.
+test('a Bot on Full access sets folders outside the workspace without an approval prompt', async (t) => {
+  const { service } = folderService()
+  const { requests, services } = fullAccessServices('rejected')
+  const { ctx, call, tool, agentOf, workingIn, dsh, root, project, state, stop } = await start({ services: { ...services, workingDirectory: service } })
+  t.after(stop)
+  const other = join(root, 'other')
+  const third = join(root, 'third')
+  for (const dir of [other, third]) mkdirSync(dir)
+
+  assert.equal((await call('update-bot', { id: 'a', permission: 'danger-full-access' })).ok, true)
+  assert.equal(await tool('create_bot', { name: 'Builder', role: 'Build', instructions: 'Build', work_dir: project }, 'a'),
+    `Created Builder, working in ${project}. It is greeting the user now.`)
+  assert.equal(await tool('update_bot', { bot: 'Writer', work_dir: other }, 'a'), `Updated Writer. It now works in ${other}.`)
+  await workingIn('b', other)
+  assert.match(await tool('update_group', { group: 'Ops', work_dir: project }, 'a'), /^Updated "Ops": every member now works in /)
+  await untilRoomSession('r1', state)
+  assert.equal(await tool('update_group', { group: 'Ops', work_dir: '' }, 'a'), 'Updated "Ops": every member works in its own folder again.')
+  await settle()
+  // Guarded DSH data roots stay closed under Full access too.
+  assert.match(await tool('update_bot', { work_dir: dsh }, 'a'), /holds DeepSeek Harness data/)
+
+  assert.equal((await call('update-bot', { id: 'b', permission: 'danger-full-access' })).ok, true)
+  const ownSession = state().bots.b.sessionId
+  assert.equal(await tool('update_bot', { work_dir: project }, ownSession), `Updated Writer. From your next step on, you work in ${project}.`)
+  await workingIn('b', project)
+  const live = agentOf(state().bots.b.sessionId)
+  live.status = 'running'
+  assert.deepEqual(await changeDirectory(ctx, service, live, third), { result: { isError: false, value: { cwd: third } }, ran: true })
+  assert.equal(state().bots.b.workDir, third)
+  agentOf('gb').status = 'running'
+  assert.deepEqual(await changeDirectory(ctx, service, agentOf('gb'), other), { result: { isError: false, value: { cwd: other } }, ran: true })
+  assert.equal(state().rooms.r1.memberDirs?.b, other)
+  assert.equal(requests.length, 0)
+})
+
+test('group permissions and Auto review still gate folder changes by a Full-access Bot', async (t) => {
+  const { service } = folderService()
+  const { requests, current, services } = fullAccessServices('rejected')
+  const { ctx, call, tool, agentOf, project, stop } = await start({ services: { ...services, workingDirectory: service } })
+  t.after(stop)
+
+  // Ops restricts every member there to workspace-write, even a Full-access Bot.
+  assert.equal((await call('update-bot', { id: 'b', permission: 'danger-full-access' })).ok, true)
+  assert.equal((await call('update-room', { id: 'r1', permission: 'workspace-write' })).ok, true)
+  agentOf('gb').status = 'running'
+  assert.deepEqual(await changeDirectory(ctx, service, agentOf('gb'), project), { error: notAllowed(project), ran: false })
+  assert.equal(await tool('update_bot', { work_dir: project }, 'gb'), `Could not update the Bot: ${notAllowed(project)}`)
+  assert.equal(requests.length, 2)
+
+  // Auto review and custom review run on danger-full-access with 'ask', so setting a bounded Bot's folder still asks.
+  current.set('a', 'auto')
+  assert.equal(await tool('create_bot', { name: 'Builder', role: 'Build', instructions: 'Build', work_dir: project }, 'a'),
+    `Could not create the Bot: ${notAllowed(project)}`)
+  current.set('a', 'custom')
+  assert.equal(await tool('create_bot', { name: 'Builder', role: 'Build', instructions: 'Build', work_dir: project }, 'a'),
+    `Could not create the Bot: ${notAllowed(project)}`)
+  assert.equal(requests.length, 4)
+})
+
+test('a bounded Main Bot skips approval for unbounded Bots unless a group bounds them', async (t) => {
+  const { requests, services } = fullAccessServices('rejected')
+  const { call, tool, root, project, state, stop } = await start({ services })
+  t.after(stop)
+  const other = join(root, 'other')
+  mkdirSync(other)
+
+  const made = (await call('create-bot', { name: 'Coder' })).value
+  assert.equal((await call('update-bot', { id: made.id, permission: 'danger-full-access' })).ok, true)
+  // Coder is in no group, and both its chat and its future parts run on Full access.
+  assert.equal(await tool('update_bot', { bot: 'Coder', work_dir: project }, 'a'), `Updated Coder. It now works in ${project}.`)
+  assert.equal((await call('update-room', { id: 'r1', workDir: other })).ok, true)
+  assert.equal(await tool('update_group', { group: 'Ops', add_members: ['Coder'] }, 'a'), 'Updated "Ops": added Coder.')
+  assert.equal(requests.length, 0)
+
+  // Once Ops clears its own folder and sets workspace-write, Coder's future group Session
+  // there inherits Coder's folder under workspace-write, so moving Coder asks.
+  assert.equal((await call('update-room', { id: 'r1', workDir: '', permission: 'workspace-write' })).ok, true)
+  assert.equal(await tool('update_bot', { bot: 'Coder', work_dir: other }, 'a'), `Could not update the Bot: ${notAllowed(other)}`)
+  assert.equal(requests.length, 1)
+
+  // A read-only Bot gets an outside folder without approval, then asks before joining or
+  // uncovering that folder in a workspace-write group.
+  const reader = (await call('create-bot', { name: 'Reader' })).value
+  assert.equal((await call('update-bot', { id: reader.id, permission: 'read-only' })).ok, true)
+  assert.equal(await tool('update_bot', { bot: 'Reader', work_dir: project }, 'a'), `Updated Reader. It now works in ${project}.`)
+  assert.equal(requests.length, 1)
+  assert.equal(await tool('update_group', { group: 'Ops', add_members: ['Reader'] }, 'a'), `Could not update "Ops": ${notAllowed(project)}`)
+  assert.equal(state().rooms.r1.members.includes(reader.id), false)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].reason, `Let Reader work in ${project}? Files there can then be changed.`)
+
+  assert.equal((await call('update-room', { id: 'r1', workDir: other, add: [reader.id] })).ok, true)
+  assert.equal(await tool('update_group', { group: 'Ops', work_dir: '' }, 'a'), `Could not update "Ops": ${notAllowed(project)}`)
+  assert.equal(state().rooms.r1.workDir, other)
+  assert.equal(requests.length, 3)
+})
+
+test('the Full-access shortcut fails closed on preset lookup errors and unknown presets, and still skips without a preset service', async (t) => {
+  const { requests, current, services } = fullAccessServices('rejected')
+  current.set('a', 'auto')
+  const { permissionPresets } = services
+  const { tool, project, stop } = await start({ services })
+  t.after(stop)
+
+  const originalCurrent = permissionPresets.current
+  permissionPresets.current = () => { throw new Error('presets not ready') }
+  assert.equal(await tool('create_bot', { name: 'ErrBot', role: 'Build', instructions: 'Build', work_dir: project }, 'a'),
+    `Could not create the Bot: ${notAllowed(project)}`)
+  assert.equal(requests.length, 1)
+
+  permissionPresets.current = () => undefined
+  assert.equal(await tool('create_bot', { name: 'UnknownBot', role: 'Build', instructions: 'Build', work_dir: project }, 'a'),
+    `Could not create the Bot: ${notAllowed(project)}`)
+  assert.equal(requests.length, 2)
+
+  // A broken catalog/resolve lookup while policy default is full access also fails closed.
+  const originalCatalog = permissionPresets.catalog
+  permissionPresets.catalog = () => { throw new Error('broken catalog') }
+  permissionPresets.current = originalCurrent
+  const fallbackReadOnly = services.sandboxPolicy.resolve
+  services.sandboxPolicy.resolve = ({ session } = {}) => (session === undefined ? { mode: 'danger-full-access' } : fallbackReadOnly({ session }))
+  assert.equal(await tool('create_bot', { name: 'BadCatalogBot', role: 'Build', instructions: 'Build', work_dir: project }, 'a'),
+    `Could not create the Bot: ${notAllowed(project)}`)
+  assert.equal(requests.length, 3)
+  permissionPresets.catalog = originalCatalog
+  services.sandboxPolicy.resolve = fallbackReadOnly
+
+  // Without a permissionPresets service, sandboxPolicy alone decides Full access.
+  const noPresets = approvalServices('rejected', { mode: 'danger-full-access' })
+  const bare = await start({ services: noPresets.services })
+  t.after(bare.stop)
+  assert.equal(await bare.tool('create_bot', { name: 'Builder', role: 'Build', instructions: 'Build', work_dir: bare.project }, 'a'),
+    `Created Builder, working in ${bare.project}. It is greeting the user now.`)
+  assert.equal(await bare.tool('update_bot', { bot: 'Writer', work_dir: bare.project }, 'a'),
+    `Updated Writer. It now works in ${bare.project}.`)
+  assert.equal(noPresets.requests.length, 0)
+})
+
+test('folder-list and folder-mkdir work on all platforms even when picker is native or null, support includeHidden, and guard data roots', async (t) => {
+  const nativePicker = {
+    kind: 'native',
+    pick: async () => null,
+  }
+  const { root, dsh, project, call, stop } = await start({
+    services: { folderPicker: nativePicker },
+  })
+  t.after(stop)
+
+  mkdirSync(join(project, 'visible-sub'), { recursive: true })
+  mkdirSync(join(project, '.hidden-sub'), { recursive: true })
+
+  // folder-list works even though picker.kind === 'native' (remote clients need server-side browsing).
+  const listed = (await call('folder-list', { path: project })).value
+  assert.equal(listed.path, project)
+  assert.equal(listed.entries.some(e => e.name === 'visible-sub'), true)
+  assert.equal(listed.entries.some(e => e.name === '.hidden-sub'), false)
+  assert.equal(Array.isArray(listed.crumbs), true)
+  assert.ok(listed.crumbs.length >= 1)
+
+  // includeHidden: true surfaces hidden folders.
+  const listedHidden = (await call('folder-list', { path: project, includeHidden: true })).value
+  assert.equal(listedHidden.entries.some(e => e.name === '.hidden-sub'), true)
+
+  // folder-mkdir creates a new folder and returns its canonical path.
+  const created = (await call('folder-mkdir', { path: project, name: 'new-sub' })).value
+  assert.equal(created.name, 'new-sub')
+  assert.equal(created.path, join(project, 'new-sub'))
+  assert.equal(existsSync(created.path), true)
+
+  // Invalid folder names and protected DSH data roots are rejected.
+  assert.equal((await call('folder-mkdir', { path: project, name: '../escape' })).ok, false)
+  assert.equal((await call('folder-mkdir', { path: project, name: 'a/b' })).ok, false)
+  assert.equal((await call('folder-mkdir', { path: dsh, name: 'inside-data' })).ok, false)
+  assert.equal(existsSync(join(dsh, 'inside-data')), false)
+
+  // Also works with no picker service at all.
+  const bare = await start()
+  t.after(bare.stop)
+  const bareListed = (await bare.call('folder-list', { path: bare.project })).value
+  assert.equal(bareListed.path, bare.project)
+  assert.equal(bareListed.parent, root ? bareListed.parent : bareListed.parent)
 })

@@ -1,17 +1,36 @@
 // Browser storage keys. Values saved under the plugin's legacy names (dsh-bot-team, dsh-bot)
 // move to the current keys once, so a renamed install keeps its unread marks, reactions,
 // visits, theme, panel width and Bot browser tabs.
-export const STORAGE = {
+export const STORAGE = Object.freeze({
   unread: 'ds-bot:unread',
   reactions: 'ds-bot:reactions',
   seen: 'ds-bot:seen',
   prefs: 'ds-bot:prefs',
   surface: 'ds-bot:surface',
   agentSessions: 'ds-bot:agent-sessions',
+  agentForks: 'ds-bot:pending-agent-forks',
   browserWidth: 'ds-bot:browser-width',
+  sideApps: 'ds-bot:side-apps',
+  browserImportSource: 'ds-bot:browser-import-source',
   sidebar: 'ds-bot:sidebar',
   browsers: 'ds-bot.browser.v2',
-}
+  drafts: 'ds-bot:drafts',
+  rescuedDrafts: 'ds-bot:rescued-drafts',
+  failedSends: 'ds-bot:failed-sends',
+  language: 'ds-bot:language',
+  notify: 'ds-bot:notify',
+  settingsTour: 'ds-bot:settings-tour-v1',
+  shortcuts: 'ds-bot.shortcuts.v1',
+  previewWrap: 'dsb.preview.wrap',
+  previewAutoRefresh: 'dsb.preview.autoRefresh',
+  workspaceTabs: 'dsb.workspace.tabs.v1',
+})
+
+// Session-scoped browser storage keys (window.sessionStorage).
+export const SESSION_STORAGE = Object.freeze({
+  desktopSession: 'ds-bot:desktop-session',
+  safeAppearance: 'ds-bot.safe-appearance',
+})
 
 // Newest legacy name first: when both exist, the more recent value wins.
 const LEGACY_PREFIXES = ['dsh-bot:', 'dsh-bot-team:']
@@ -19,11 +38,12 @@ const LEGACY_PREFIXES = ['dsh-bot:', 'dsh-bot-team:']
 const LEGACY_BROWSER_KEYS = ['ds-bot.browser.v1', 'dsh-bot.browser.v1']
 // The saved theme only paints the first frame before the team loads; it follows the
 // host's rename of the theme ids.
-const LEGACY_THEMES = { grok: 'mono' }
+const LEGACY_THEMES = { grok: 'mono', celadon: 'fei' }
 
 export function legacyKeys(key) {
   if (key === STORAGE.browsers) return LEGACY_BROWSER_KEYS
-  const name = key.slice(key.indexOf(':') + 1)
+  if (typeof key !== 'string' || !key.startsWith('ds-bot:')) return []
+  const name = key.slice('ds-bot:'.length)
   return LEGACY_PREFIXES.map(prefix => `${prefix}${name}`)
 }
 

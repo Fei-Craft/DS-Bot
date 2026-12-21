@@ -2,16 +2,48 @@
 // there, else a Bot works in its own folder, else in the team workspace. A Session's
 // folder is fixed when it is made, so a change moves the conversation on to a fresh
 // part (parts.js).
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { ownChatSessions } from './threads.js'
+import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { unquote } from './text.js'
 
 const PICK_TIMEOUT_MS = 10 * 60_000
+const FOLDER_LIST_MAX = 500
+const WINDOWS_BAD_NAME = /[<>:"/\\|?*]/u
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/iu
 
-export const within = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
+export function folderNameOk(name, platform = process.platform) {
+  if (typeof name !== 'string' || name.trim() === '' || name === '.' || name === '..' || name.length > 255) return false
+  if (name.includes('/') || name.includes('\\') || name.includes('\0')) return false
+  if (platform === 'win32') {
+    return !WINDOWS_BAD_NAME.test(name)
+      && ![...name].some(char => char.charCodeAt(0) < 32)
+      && !WINDOWS_RESERVED_NAME.test(name)
+      && !/[ .]$/u.test(name)
+  }
+  return true
+}
 
-const expandHome = text => (text === '~' ? homedir() : /^~[\\/]/.test(text) ? join(homedir(), text.slice(2)) : text)
+export function folderCrumbs(folderPath) {
+  const { root } = parse(folderPath)
+  const steps = [{ name: root.replace(/[\\/]+$/u, '') || root, path: root }]
+  let at = root
+  for (const part of folderPath.slice(root.length).split(/[\\/]+/u).filter(Boolean)) {
+    at = join(at, part)
+    steps.push({ name: part, path: at })
+  }
+  return steps
+}
+
+const foldPath = path => (process.platform === 'win32' ? path.toLowerCase() : path)
+export const within = (inner, outer) => {
+  const a = foldPath(inner)
+  const b = foldPath(outer)
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
+}
+
+export const expandHome = text => (text === '~' ? homedir() : /^~[\\/]/.test(text) ? join(homedir(), text.slice(2)) : text)
 
 // Read as DSH reads it, so the team's data and the guarded folder are where DSH keeps
 // its own: a blank value counts as unset.
@@ -20,7 +52,7 @@ export const dshHomeOf = value => resolve(expandHome(value?.trim() ? value : joi
 export function install(rt) {
   const { ctx, state } = rt
 
-  const teamFolder = () => ctx.workspaceRegistry.get?.(state.workspaceId)?.path
+  const teamFolder = () => ctx.workspaceRegistry?.get?.(state.workspaceId)?.path
   // The desktop app names the folder the user chose for the Bots' files.
   const defaultTeamFolder = () => rt.config.workspace ?? (process.env.DS_BOT_WORKSPACE?.trim() || join(rt.home, 'workspace'))
   // A member's own pick inside one group, made with working_directory there: a path,
@@ -53,13 +85,29 @@ export function install(rt) {
   // a change; undefined when nothing is there.
   const folderAt = (base, input) => realpath(resolve(base, input)).catch(() => undefined)
   // Where a Session works: the folder DSH has for it, else the one DS Bot made it for.
-  const sessionFolder = (session) => {
-    const reported = session?.header === undefined ? undefined : ctx.get?.('workingDirectory')?.get?.(session) ?? session.header.cwd
+  const sessionFolder = (session, observedWorkingDirectory) => {
+    // A local Agent runs its CLI in the folder DS Bot gives it. DSH creates that Session with the
+    // team folder, so the cwd it reports would outrank the Bot's own or the group's folder. An
+    // archived segment is the exception: its cwd is where it really ran, and its files stay there.
+    const archived = rt.pastOwners?.has?.(session?.id) === true
+    let reported
+    if (session?.header !== undefined && (archived || rt.isLocalAgentSession?.(session?.id) !== true)) {
+      // Cold observations carry the folded value because they do not hand out a Session view.
+      const projected = observedWorkingDirectory !== undefined
+        ? observedWorkingDirectory?.workingDirectory ?? ctx.get?.('workingDirectory')?.defaultDirectory
+        : typeof session?.snapshotEvents === 'function'
+          ? ctx.get?.('workingDirectory')?.get?.(session)
+          : undefined
+      reported = projected ?? session.header.cwd
+    }
     if (reported !== undefined) return reported
     const id = session?.id
     const room = rt.roomOf(id)
     if (room !== undefined) return workDirOf({ roomId: room.id }) ?? teamFolder()
-    return workDirOf({ botId: rt.selfOf?.(id), roomId: rt.groupOwners?.get(id)?.roomId }) ?? teamFolder()
+    const taskEntry = rt.taskBySession?.(id)?.task
+    if (taskEntry?.workDir !== undefined) return taskEntry.workDir ?? teamFolder()
+    // An archived group segment is out of `groupOwners`; its room is the one it ran in.
+    return workDirOf({ botId: rt.selfOf?.(id), roomId: rt.groupOwners?.get(id)?.roomId ?? rt.taskOwners?.get(id)?.roomId ?? rt.pastOwners?.get(id)?.roomId }) ?? teamFolder()
   }
   // The desktop app runs its own DSH and names the user's, which Bots must not write either.
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
@@ -145,41 +193,113 @@ export function install(rt) {
     return path
   }
 
-  // Every Session of a Bot: its own chat and its conversation in each of its groups.
-  const sessionsOfBot = botId => [rt.chatOf(botId), ...Object.values(state.rooms)
-    .filter(room => room.members.includes(botId)).map(room => room.sessions?.[botId])].filter(Boolean)
+  // Every place (its live Session, if made yet, and the preset its fresh part gets) that
+  // would work in the folder being set. A group with its own folder or a member's own
+  // folder pick there does not inherit the Bot's folder; extra folders still do, so
+  // their approval passes extra: true to keep such picks (matching extraDirsOf).
+  const folderPlaces = ({ botId, room, botIds, places, sessions = [], extra = false }) => {
+    if (places !== undefined) return places
+    if (botId !== undefined) {
+      const bot = rt.botOf(botId)
+      const own = [...new Set([rt.chatOf(botId), ...ownChatSessions(bot)].filter(Boolean))]
+      const list = own.length === 0
+        ? [{ preset: bot?.permission }]
+        : own.map(sessionId => ({ sessionId, preset: bot?.permission }))
+      for (const entry of Object.values(state.rooms)) {
+        if (!entry.members.includes(botId) || entry.workDir !== undefined || (!extra && Object.hasOwn(entry.memberDirs ?? {}, botId))) continue
+        list.push({ sessionId: entry.sessions?.[botId], preset: entry.permission ?? bot?.permission })
+      }
+      return list
+    }
+    if (room !== undefined && botIds !== undefined) {
+      return botIds.map(id => ({ sessionId: room.sessions?.[id], preset: room.permission ?? rt.botOf(id)?.permission }))
+    }
+    return [{ preset: undefined }, ...sessions.map(sessionId => ({ sessionId }))]
+  }
 
-  // A folder outside the team workspace widens where a Bot may write, so a Bot that
-  // sets one for Bots whose writes are bounded by their folder asks the user first.
-  // `sessions` are the Sessions that would work there; the default policy counts too,
-  // since the Sessions made there later start under it. Throws when it is not allowed.
-  async function approveFolder(exec, { path, sessions = [], who }) {
+  // "In the settings" left users hunting for the entry that allows a folder, so the refusal
+  // names it: a Bot's own Working folder menu and the team-wide one both end in Browse
+  // folders…, the two places a folder outside the team workspace is allowed by hand (#1384).
+  const FOLDER_SETTINGS_HINT = 'The user can allow it in Settings → Team → Bots → the Bot → Working folder → Browse folders…, or for the whole team in Settings → General → Team workspace.'
+
+  // A folder outside the team workspace widens where a bounded Session may write, so a
+  // bounded caller that sets one for Sessions bounded by their folder asks the user first.
+  // Both existing Sessions and the presets their fresh parts inherit count; a caller on
+  // Full access (not Auto review or custom review) widens nothing beyond its own reach.
+  async function approveFolder(exec, options) {
+    const { path, who } = options
     const team = await realTeam()
     const policy = ctx.get?.('sandboxPolicy')
     if (path === undefined || (team !== undefined && within(path, team))) return
+    const agent = exec.agent
+    const places = folderPlaces(options)
+    const sessions = [...new Set(places.map(place => place.sessionId).filter(Boolean))]
     if (policy !== undefined) {
-      const agents = await Promise.all(sessions.map(id => rt.resolveAgent(id)))
-      const modes = [policy.resolve(), ...agents.map(agent => policy.resolve({ session: agent.session }))].map(entry => entry.mode)
+      const presets = ctx.get?.('permissionPresets')
+      if (agent?.session !== undefined && policy.resolve({ session: agent.session }).mode === 'danger-full-access') {
+        if (typeof rt.isFullAccessSession === 'function') {
+          if (rt.isFullAccessSession(agent)) {
+            if (exec.signal?.aborted) throw new Error('The approval was cancelled, so nothing changed.')
+            return
+          }
+        } else if (presets === undefined) {
+          return
+        } else {
+          try {
+            if (presets.current?.(agent.session) === 'danger-full-access') return
+          } catch { /* fail closed: keep checking affected places */ }
+        }
+      }
+      const fallback = policy.resolve().mode
+      const presetMode = (name) => {
+        if (presets === undefined) return fallback
+        try {
+          const chosen = name || presets.catalog?.()?.defaultPreset
+          if (!chosen) return 'workspace-write'
+          return presets.resolve(chosen)?.sandbox ?? fallback
+        } catch {
+          return 'workspace-write'
+        }
+      }
+      const sessionModes = await Promise.all(sessions.map(async (id) => {
+        if (rt.inspectSession !== undefined) {
+          const inspected = await rt.inspectSession(id, session => policy.resolve({ session }).mode)
+          if (inspected?.ok) return inspected.value
+        }
+        if (typeof rt.observeSession === 'function') {
+          const observed = await rt.observeSession(id, (obs) => {
+            const proj = obs?.projections?.values?.sandboxPolicy?.mode
+            if (typeof proj === 'string') return proj
+            return obs?.header !== undefined ? policy.resolve({ session: { id, header: obs.header } }).mode : undefined
+          }, { projectionMode: 'all' }).catch(() => undefined)
+          if (typeof observed === 'string') return observed
+        }
+        const entry = await rt.resolveAgent(id)
+        return policy.resolve({ session: entry.session }).mode
+      }))
+      const modes = places.length === 0 ? [fallback] : [
+        ...sessionModes,
+        ...places.filter(place => Object.hasOwn(place, 'preset')).map(place => presetMode(place.preset)),
+      ]
       if (!modes.includes('workspace-write')) return
     }
     // With no policy service a Session's bounds cannot be checked, so a folder outside
     // the workspace asks like a bounded one would; when nobody can be asked it throws.
     const approval = ctx.get?.('approval')
-    const agent = exec.agent
-    if (approval === undefined || agent?.session === undefined) throw new Error(`Working in ${path} needs the user's approval, and there is no way to ask for it here, so nothing changed. The user can make this change in the settings.`)
-    const outcome = await approval.request({
+    if (approval === undefined || agent?.session === undefined) throw new Error(`Working in ${path} needs the user's approval, and there is no way to ask for it here, so nothing changed. ${FOLDER_SETTINGS_HINT}`)
+    const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
       agent,
       toolName: exec.name,
       ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
       reason: `Let ${who.en} work in ${path}? Files there can then be changed.`,
       displayReason: { en: `Let ${who.en} work in ${path}? Files there can then be changed.`, zh: `允许${who.zh}在 ${path} 中工作吗？之后可以修改这个文件夹里的文件。` },
       ...(exec.signal ? { signal: exec.signal } : {}),
-    })
+    }, { kind: 'folder', path, sessions, who, arguments: exec.arguments, persistent: true })
     if (outcome === 'allowed-once') return
     // An approval policy that never asks answers 'rejected' as well.
-    throw new Error(outcome === 'rejected' ? `Working in ${path} was not allowed, so nothing changed. The user can make this change in the settings.`
+    throw new Error(outcome === 'rejected' ? `Working in ${path} was not allowed, so nothing changed. ${FOLDER_SETTINGS_HINT}`
       : outcome === 'cancelled' ? 'The approval was cancelled, so nothing changed.'
-        : `Working in ${path} needs the user's approval, and no one could answer, so nothing changed. The user can make this change in the settings.`)
+        : `Working in ${path} needs the user's approval, and no one could answer, so nothing changed. ${FOLDER_SETTINGS_HINT}`)
   }
 
   const picker = () => {
@@ -188,6 +308,89 @@ export function install(rt) {
     } catch {
       return undefined
     }
+  }
+
+  async function listHostFolders(rawPath, { includeHidden = false } = {}) {
+    const home = resolve(homedir())
+    const text = typeof rawPath === 'string' ? unquote(rawPath) : ''
+    let folder = home
+    if (text !== '') {
+      const expanded = resolve(expandHome(text))
+      let info
+      try {
+        info = await stat(expanded)
+      } catch {
+        throw new Error(`There is no folder at ${text}`)
+      }
+      if (!info.isDirectory()) throw new Error(`${text} is a file, not a folder`)
+      folder = await realpath(expanded).catch(() => expanded)
+    } else {
+      folder = await realpath(home).catch(() => home)
+    }
+    let rawEntries
+    try {
+      rawEntries = await readdir(folder, { withFileTypes: true })
+    } catch (error) {
+      if (error?.code === 'EACCES' || error?.code === 'EPERM') throw new Error(`Permission denied reading ${folder}`)
+      throw new Error(`Could not read folder ${folder}`)
+    }
+    const visible = []
+    const hidden = []
+    for (const entry of rawEntries) {
+      if (entry.name.startsWith('$') || entry.name === 'System Volume Information') continue
+      const full = join(folder, entry.name)
+      let isDir = entry.isDirectory()
+      if (entry.isSymbolicLink()) {
+        try { isDir = (await stat(full)).isDirectory() } catch { continue }
+      }
+      if (!isDir) continue
+      const isHidden = entry.name.startsWith('.')
+      const row = { name: entry.name, path: full, hidden: isHidden }
+      if (isHidden) hidden.push(row)
+      else visible.push(row)
+    }
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    visible.sort((a, b) => collator.compare(a.name, b.name))
+    hidden.sort((a, b) => collator.compare(a.name, b.name))
+    const combined = includeHidden
+      ? [...visible, ...hidden].sort((a, b) => collator.compare(a.name, b.name))
+      : visible
+    const totalCount = combined.length
+    const truncated = totalCount > FOLDER_LIST_MAX
+    const parent = dirname(folder)
+    return {
+      path: folder,
+      parent: parent === folder ? null : parent,
+      home,
+      crumbs: folderCrumbs(folder),
+      entries: combined.slice(0, FOLDER_LIST_MAX),
+      truncated,
+    }
+  }
+
+  async function createHostFolder(parentPath, rawName) {
+    const parentText = unquote(String(parentPath ?? ''))
+    const name = String(rawName ?? '').trim()
+    if (!folderNameOk(name)) throw new Error('Invalid folder name')
+    const expandedParent = expandHome(parentText)
+    if (parentText === '' || !isAbsolute(expandedParent)) throw new Error(`Give the full path of the folder, not ${parentText}`)
+    let realParent
+    try {
+      realParent = await realpath(expandedParent)
+    } catch {
+      throw new Error(`There is no folder at ${parentText}`)
+    }
+    if (!(await isFolder(realParent))) throw new Error(`${parentText} is a file, not a folder`)
+    const target = join(realParent, name)
+    if (await guarded(target)) throw new Error(`${target} holds DeepSeek Harness data, so folders cannot be created there`)
+    try {
+      await mkdir(target)
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw new Error(`Folder "${name}" already exists`)
+      if (error?.code === 'EACCES' || error?.code === 'EPERM') throw new Error(`Permission denied creating "${name}"`)
+      throw new Error(`Could not create folder "${name}"`)
+    }
+    return { path: await realpath(target).catch(() => target), name }
   }
 
   async function folderEndpoint(endpoint, body, signal) {
@@ -200,12 +403,16 @@ export function install(rt) {
           if (workspace.path !== team) known.set(workspace.path, workspace.title)
         }
         for (const entry of [...Object.values(state.bots), ...Object.values(state.rooms)]) {
-          if (entry.workDir && !known.has(entry.workDir)) known.set(entry.workDir, basename(entry.workDir) || entry.workDir)
+          for (const dir of [entry.workDir, ...(entry.extraDirs ?? [])]) {
+            if (dir && !known.has(dir)) known.set(dir, basename(dir) || dir)
+          }
         }
         const present = await Promise.all([...known].map(async ([path, title]) => (await isFolder(path) ? { path, title } : undefined)))
         const kind = picker()?.kind
+        const data = rt.dshHome && resolve(rt.home) === resolve(rt.dshHome, 'bot') ? rt.dshHome : rt.home
         return {
           team,
+          data,
           picker: kind === 'native' || kind === 'browse' ? kind : null,
           folders: present.filter(Boolean),
         }
@@ -217,14 +424,20 @@ export function install(rt) {
       }
       case 'folder-list': {
         const browse = picker()
-        if (browse?.kind !== 'browse') throw new Error('This DeepSeek Harness cannot list folders')
-        const listing = await browse.list(typeof body.path === 'string' && body.path !== '' ? body.path : undefined, signal)
-        return { path: listing.path, home: listing.home, crumbs: listing.crumbs, entries: listing.entries, truncated: listing.truncated }
+        const target = typeof body.path === 'string' && body.path !== '' ? body.path : undefined
+        if (browse?.kind === 'browse' && body.includeHidden !== true) {
+          const listing = await browse.list(target, signal)
+          return { path: listing.path, home: listing.home, crumbs: listing.crumbs, entries: listing.entries, truncated: listing.truncated }
+        }
+        return await listHostFolders(target, { includeHidden: body.includeHidden === true })
+      }
+      case 'folder-mkdir': {
+        return await createHostFolder(body.path, body.name)
       }
       default:
         throw new Error(`Unknown endpoint ${endpoint}`)
     }
   }
 
-  Object.assign(rt, { teamFolder, defaultTeamFolder, workDirOf, sessionFolder, isFolder, real, realBeyond, folderAt, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, folderEndpoint })
+  Object.assign(rt, { teamFolder, defaultTeamFolder, workDirOf, sessionFolder, isFolder, real, realBeyond, folderAt, cleanWorkDir, workFolder, guarded, inData, setTeamWorkspace, approveFolder, folderEndpoint })
 }

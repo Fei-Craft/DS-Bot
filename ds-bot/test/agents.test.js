@@ -1,25 +1,31 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { TEAM_TOOLS } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { toolDefs as botBrowserTools } from '../src/host/browser/refs.js'
 import { fakeContext } from './fake-ctx.js'
+import { installAgentForks } from '../src/client/agent-fork.js'
 
 const flush = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve() }
 
 // Enough of the dsh services for the roster and the agents module; tool restrict
 // calls and archived Sessions are recorded for the assertions.
 let rt
-function start(team, { config = {} } = {}) {
+function start(team, { config = {}, lock } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-agents-'))
   if (team !== undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  if (lock !== undefined) writeFileSync(join(home, 'state.lock'), JSON.stringify(lock))
   const ctx = fakeContext()
   const workspaces = new Map()
   const created = []
   const archived = []
   const failArchive = { on: false }
+  // Session id -> the id a WorkspaceUnknownSessionError names (usually itself):
+  // the Session a third-party manager permanently deleted.
+  const missing = new Map()
   const restricted = []
   const scoped = []
   const renamed = []
@@ -35,6 +41,12 @@ function start(team, { config = {} } = {}) {
         return workspace
       },
       archiveSession: async (sessionId) => {
+        if (missing.has(sessionId)) {
+          throw Object.assign(
+            new Error(`cannot archive session '${missing.get(sessionId)}': live sessions and session persistence hold no such session`),
+            { name: 'WorkspaceUnknownSessionError', sessionId: missing.get(sessionId) },
+          )
+        }
         if (failArchive.on) throw new Error('session is running')
         archived.push(sessionId)
       },
@@ -79,7 +91,7 @@ function start(team, { config = {} } = {}) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { call, stop, home, created, archived, failArchive, restricted, scoped, renamed, createdAgents, ctx }
+  return { call, stop, home, created, archived, failArchive, missing, restricted, scoped, renamed, createdAgents, ctx, rt }
 }
 
 const TEAM = {
@@ -105,6 +117,46 @@ test('add-agent creates one record with a first Session in the DS Bot workspace'
   // The Session was created in the workspace the Bots live in.
   const workspaceId = view.workspaceId
   assert.equal(created.at(-1).workspaceId, workspaceId)
+})
+
+test('agent-chat pages the newest Session of the DSH Agent and refuses an unknown one', async (t) => {
+  const { call, stop, ctx } = start(TEAM)
+  t.after(stop)
+  const pages = []
+  ctx.sessionController.page = async (query) => { pages.push(query); return { records: [], hasMore: false } }
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const second = (await call('agent-session', { agentId: agent.id })).value
+  const page = (await call('agent-chat', { agentId: agent.id })).value
+  assert.equal(page.sessionId, second.sessionId)
+  assert.deepEqual(page.items, [])
+  assert.equal(page.cursor, null)
+  assert.equal(pages.at(-1).address.sessionId, second.sessionId)
+  await call('agent-archive', { agentId: agent.id, sessionId: agent.sessions[0] })
+  await call('agent-archive', { agentId: agent.id, sessionId: second.sessionId })
+  const empty = (await call('agent-chat', { agentId: agent.id })).value
+  assert.equal(empty.sessionId, undefined)
+  assert.deepEqual(empty.items, [])
+  const missing = await call('agent-chat', { agentId: 'nope' })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.error.code, 'bot/not-found')
+})
+
+test('a running DSH Agent shows in the work view, and stop-agent cancels its turn', async (t) => {
+  const { call, stop, ctx } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  assert.equal((await call('stop-agent', { agentId: agent.id })).value, false)
+  const cancels = []
+  rt.resolveAgent = async sessionId => ({ cancel: reason => cancels.push([sessionId, reason.kind]) })
+  const emit = async event => { for (const listener of ctx.listeners.get('session/event') ?? []) await listener({ id: agent.sessions[0] }, event) }
+  await emit({ type: 'turn/start', time: 5, data: { turn: 1 } })
+  assert.equal((await call('state', {})).value.work.agents[agent.id].since, 5)
+  assert.equal((await call('stop-agent', { agentId: agent.id })).value, true)
+  assert.deepEqual(cancels, [[agent.sessions[0], 'user']])
+  await emit({ type: 'turn/end', data: { turn: 1 } })
+  assert.deepEqual(rt.agentWorkView(), {})
 })
 
 test('a team holds at most one DSH Agent', async (t) => {
@@ -144,6 +196,103 @@ test('a failed archive keeps the Session in the Agent and answers with the error
   assert.deepEqual(archived, [])
   failArchive.on = false
   assert.equal((await call('agent-archive', { agentId: agent.id, sessionId: second.sessionId })).ok, true)
+})
+
+test('agent-archive clears a Session another plugin deleted outright', async (t) => {
+  const { call, stop, archived, missing } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const second = (await call('agent-session', { agentId: agent.id })).value
+  // The Session body is gone: only its id is left in the Agent's list.
+  missing.set(second.sessionId, second.sessionId)
+  assert.equal((await call('agent-archive', { agentId: agent.id, sessionId: second.sessionId })).ok, true)
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, agent.sessions)
+  assert.deepEqual(archived, [], 'nothing was archived: the Session was already gone')
+  // A miss that names another Session is not this Session's definite miss.
+  const third = (await call('agent-session', { agentId: agent.id })).value
+  missing.set(third.sessionId, 'someone-else')
+  const failed = await call('agent-archive', { agentId: agent.id, sessionId: third.sessionId })
+  assert.equal(failed.ok, false)
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, [...agent.sessions, third.sessionId])
+})
+
+test('remove-agent drops a Session deleted outright and removes the Agent', async (t) => {
+  const { call, stop, archived, missing } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const second = (await call('agent-session', { agentId: agent.id })).value
+  missing.set(second.sessionId, second.sessionId)
+  assert.equal((await call('remove-agent', { agentId: agent.id })).ok, true)
+  assert.deepEqual((await call('state', {})).value.agents, [])
+  assert.deepEqual(archived, [agent.sessions[0]])
+})
+
+test('a permanent-delete notification drops the reference, once, and it stays gone', async (t) => {
+  const { call, stop, home, ctx } = start(TEAM)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const second = (await call('agent-session', { agentId: agent.id })).value
+  await ctx.emitAsync('session-manager/session-deleted', { sessionId: second.sessionId })
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, agent.sessions)
+  // The same notification again, and one naming no Agent Session, change nothing.
+  await ctx.emitAsync('session-manager/session-deleted', { sessionId: second.sessionId })
+  await ctx.emitAsync('session-manager/session-deleted', { sessionId: 'not-in-any-agent' })
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, agent.sessions)
+  // The reference must not come back on a restart.
+  const saved = readFileSync(join(home, 'state.json'), 'utf8')
+  await stop()
+  const again = start(JSON.parse(saved))
+  t.after(again.stop)
+  assert.deepEqual((await again.call('state', {})).value.agents[0].sessions, agent.sessions)
+})
+
+test('a failed save keeps the reference and its Agent index for a retry', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const { call, stop, home, ctx, rt } = start(TEAM)
+  t.after(async () => { chmodSync(home, 0o700); await stop() })
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const second = (await call('agent-session', { agentId: agent.id })).value
+  assert.equal(rt.agentOf(second.sessionId)?.id, agent.id)
+  // A write that cannot land, as when the disk is full or the team moved to another
+  // host. The save rebuilds the Agent index before it writes, so the failure leaves
+  // the Session unindexed unless the listener rebuilds it with the reference.
+  chmodSync(home, 0o500)
+  try {
+    await assert.rejects(
+      ctx.emitAsync('session-manager/session-deleted', { sessionId: second.sessionId }),
+      /EACCES|EPERM|permission denied/i,
+    )
+  } finally {
+    chmodSync(home, 0o700)
+  }
+  // The reference is back in the list, and windows still see it as the Agent's own.
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, [agent.sessions[0], second.sessionId])
+  assert.equal(rt.agentOf(second.sessionId)?.id, agent.id)
+  // Once a write can land, the same notice clears the reference and its index entry.
+  await ctx.emitAsync('session-manager/session-deleted', { sessionId: second.sessionId })
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, [agent.sessions[0]])
+  assert.equal(rt.agentOf(second.sessionId), undefined)
+})
+
+test('a read-only host ignores unrelated delete notices and refuses owned ones', async (t) => {
+  // Another dsh host holds state.lock before this host even starts or loads state.json.
+  const { call, stop, ctx, rt } = start(
+    { ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['s1'], createdAt: 1 } } },
+    { lock: { pid: process.ppid, host: hostname(), token: 'other' } },
+  )
+  t.after(stop)
+  // Deleting an unrelated non-Agent Session must not throw a read-only error.
+  await ctx.emitAsync('session-manager/session-deleted', { sessionId: 'not-in-any-agent' })
+  assert.equal(typeof rt.readOnly(), 'string')
+  // Deleting an owned Agent Session still refuses to write and leaves the reference intact.
+  await assert.rejects(
+    ctx.emitAsync('session-manager/session-deleted', { sessionId: 's1' }),
+    /another dsh|read-only/i,
+  )
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, ['s1'])
+  assert.equal(rt.agentOf('s1')?.id, 'a1')
 })
 
 test('agent-rename retitles an owned Session and refuses others', async (t) => {
@@ -199,6 +348,41 @@ test('agents survive a state reload', async (t) => {
   assert.deepEqual(view.agents.map(entry => entry.id), [agent.id])
 })
 
+test('a fork without a parent is adopted through the Bot API and survives a restart', async (t) => {
+  const env = start(TEAM)
+  let fix
+  let again
+  t.after(async () => { await fix?.dispose(); await again?.stop() })
+  await env.call('state', {})
+  const agent = (await env.call('add-agent')).value
+  let view = (await env.call('state', {})).value
+  const sessions = {
+    list: { getSnapshot: () => ({ byId: { fork: { id: 'fork', blank: false } } }) },
+    fork: async (options) => { options.onCreated?.('fork'); return 'fork' },
+  }
+  fix = installAgentForks({
+    sessions, pending: new Map(),
+    ownerOf: id => view.agents.find(entry => entry.sessions.includes(id))?.id,
+    hasAgent: id => view.agents.some(entry => entry.id === id),
+    ready: async () => {},
+    adopt: async (agentId, sessionId) => {
+      const response = await env.call('agent-adopt', { agentId, sessionId })
+      assert.equal(response.ok, true)
+    },
+    refresh: async () => { view = (await env.call('state', {})).value },
+    report: error => { throw error },
+  })
+  assert.equal(await sessions.fork({ sessionId: agent.sessions[0] }), 'fork')
+  assert.ok(view.agents[0].sessions.includes('fork'))
+  const saved = JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8'))
+  assert.ok(saved.agents[agent.id].sessions.includes('fork'))
+  await fix.dispose()
+  await env.stop()
+  again = start(saved)
+  const restarted = (await again.call('state', {})).value
+  assert.ok(restarted.agents[0].sessions.includes('fork'))
+})
+
 test('a corrupt agents field resets instead of crashing the view', async (t) => {
   const { call, stop } = start({ ...TEAM, agents: 'junk' })
   t.after(stop)
@@ -208,9 +392,10 @@ test('a corrupt agents field resets instead of crashing the view', async (t) => 
 
 test('TEAM_TOOLS names exactly the tools ds-bot defines for Bot sessions', async (t) => {
   // read_browser exists only in the Desktop profile; the flag stands in for it.
-  const { stop } = start(TEAM, { config: { browser: true } })
+  // browserPlugin: false isolates core team tools from the default Bot Browser plugin tools.
+  const { stop } = start(TEAM, { config: { browser: true, browserPlugin: false } })
   t.after(stop)
-  assert.deepEqual(rt.teamTools.map(d => d.name).sort(), [...TEAM_TOOLS].sort())
+  assert.deepEqual(rt.teamTools.map(d => d.name).sort(), [...TEAM_TOOLS].filter(name => name !== 'read_document').sort())
 })
 
 test('agent-session honors a known workspace and falls back to the team workspace', async (t) => {
@@ -263,9 +448,15 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
     },
   })
   await flush()
+  // Main Bot m1 in a team with no groups and no catalog packs omits group-only tools
+  // (keeping create_group), delete_group, group_relay, and catalog pack tools, and
+  // receives the default built-in Bot Browser tools in its scope.
+  const prunedForGrouplessMain = new Set(['read_browser', 'open_browser', 'read_document', 'group_relay', 'delete_group', 'schedule_script', VAULT_SHELL_TOOL, ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS])
   assert.deepEqual(scoped.filter(entry => entry.sessionId === 'm1').map(entry => entry.name).sort(),
-    [...TEAM_TOOLS].filter(name => name !== 'read_browser').sort())
-  assert.equal(restricted.length, 0)
+    [...TEAM_TOOLS.filter(name => !prunedForGrouplessMain.has(name)), ...botBrowserTools.map(tool => tool.name)].sort())
+  // In non-app (plugin) mode without a desktop pane relay, default Bot Browser runs in
+  // an external window and masks only the sidebar read_browser/open_browser tools.
+  assert.deepEqual(restricted, [{ sessionId: 'm1', filter: { deny: ['read_browser', 'open_browser'] } }])
   // An Agent Session is a plain dsh conversation: nothing is scoped onto it and
   // nothing is masked, because the team tools never reach the global layer.
   const agent = (await call('add-agent')).value
@@ -282,6 +473,40 @@ test('a Bot Session gets the team tools in its own scope; a DSH Agent Session ge
     },
   })
   await flush()
-  assert.equal(restricted.length, 0)
+  assert.equal(restricted.some(entry => entry.sessionId === agent.sessions[0]), false)
   assert.equal(scoped.some(entry => entry.sessionId === agent.sessions[0]), false)
+})
+
+test('session-fork forks a Classic agent session, adopts it into the agent, and agent-session honors explicit workDir', async (t) => {
+  const { call, stop, ctx, created } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const sourceId = agent.sessions[0]
+
+  const forkCalls = []
+  ctx.sessionController.fork = async (opts) => {
+    forkCalls.push(opts)
+    return { sessionId: `forked-${forkCalls.length}` }
+  }
+
+  const forked = await call('session-fork', { sessionId: sourceId, atSeq: 5 })
+  assert.equal(forked.ok, true)
+  assert.equal(forked.value.sessionId, 'forked-1')
+  assert.equal(forked.value.agentId, agent.id)
+  assert.deepEqual(forkCalls[0], { sessionId: sourceId, atSeq: 5 })
+  assert.ok((await call('state', {})).value.agents[0].sessions.includes('forked-1'))
+
+  // Refuses forking a Bot session or unknown session.
+  assert.equal((await call('session-fork', { sessionId: 'm1' })).ok, false)
+  assert.equal((await call('session-fork', { sessionId: 'missing' })).ok, false)
+
+  // Explicit workDir on agent-session registers or reuses a workspace at that folder.
+  const customDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-classic-custom-dir-')))
+  t.after(() => rmSync(customDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const withDir = await call('agent-session', { agentId: agent.id, workDir: customDir })
+  assert.equal(withDir.ok, true)
+  const lastCreated = created.at(-1)
+  const resolvedPath = lastCreated.cwd ?? ctx.workspaceRegistry.get(lastCreated.workspaceId)?.path
+  assert.equal(resolvedPath, customDir)
 })

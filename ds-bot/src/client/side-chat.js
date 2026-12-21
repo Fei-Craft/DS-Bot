@@ -1,18 +1,19 @@
 // The side chat view in the Bot's panel, and the `/side` composer command that
 // starts one. A chat is a list of question/answer entries; a follow-up carries
 // the chat's earlier finished pairs to the model.
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { call } from './api.js'
+import { keepDraftText, readDraftText } from './draft-keep.js'
 import { MarkdownText } from './dsh-primitives.js'
-import { hostText, t } from './i18n.js'
-import { failureText, mdLabels } from './btw.js'
+import { hostText, mdLabels, t } from './i18n.js'
+import { failureText } from './btw.js'
 import { ArrowUpIcon } from './icons.js'
-import { sendsOnEnter } from './enter-key.js'
+import { isImeComposing, sendsOnEnter, submitModeForKey } from './enter-key.js'
 import {
   SIDE_SOURCE, SIDE_TOKEN, matchSideClaim, matchSideEnter, matchSideSpace, sideQueryMatches, sideSurface, submitSide,
 } from './side-model.js'
 
-function SideEntry({ chatId, entry, actions }) {
+function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = useState(false)
   const question = typeof entry.question === 'string' ? entry.question : ''
   const answer = typeof entry.answer === 'string' ? entry.answer : ''
@@ -33,44 +34,92 @@ function SideEntry({ chatId, entry, actions }) {
       : h('div', { className: 'bt-side-a' },
           entry.status === 'cancelled' ? h('p', { className: 'bt-side-status' }, t('Cancelled')) : null,
           entry.status === 'failed' ? h('p', { className: 'bt-side-fail' }, failureText(entry)) : null,
-          answer !== '' ? h(MarkdownText, { text: answer, labels: mdLabels(), variant: 'compact' }) : null))
+          answer !== '' ? h(MarkdownText, { text: answer, labels: mdLabels(), variant: 'compact', ...(sessionId ? { sessionId } : {}) }) : null))
 }
+
+const SIDE_INPUT_MAX_HEIGHT = 160
 
 export function SideChatView({ subject, chat, roster, actions }) {
   const scroll = useRef(null)
-  const [draft, setDraft] = useState('')
+  const inputRef = useRef(null)
+  const composingRef = useRef(false)
+  const compositionEndAtRef = useRef(0)
+  const draftKey = chat?.id ? `side:${chat.id}` : ''
+  const [draft, setDraft] = useState(() => (draftKey ? readDraftText(draftKey) : ''))
   const [fail, setFail] = useState(null)
+  const prevDraftKeyRef = useRef(draftKey)
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
+  const unmountedRef = useRef(false)
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => { unmountedRef.current = true }
+  }, [])
   const entries = Array.isArray(chat?.entries) ? chat.entries : []
   const busy = entries.some(entry => entry?.status === 'answering')
   const last = entries.at(-1)
+  useEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) return
+    prevDraftKeyRef.current = draftKey
+    setDraft(draftKey ? readDraftText(draftKey) : '')
+    setFail(null)
+  }, [draftKey])
+  useLayoutEffect(() => {
+    const node = inputRef.current
+    if (!node || !node.style) return
+    node.style.height = 'auto'
+    const nextH = Math.min(node.scrollHeight || 0, SIDE_INPUT_MAX_HEIGHT)
+    if (nextH > 0) node.style.height = `${nextH}px`
+  }, [draft, draftKey])
   useEffect(() => {
     const node = scroll.current
     if (node) node.scrollTop = node.scrollHeight
   }, [chat?.id, entries.length, last?.status])
   if (!chat) return null
+  const updateDraft = (next) => {
+    setDraft(next)
+    if (draftKey) keepDraftText({ chatId: draftKey, part: draftKey, text: next })
+  }
+  const isComposing = event => isImeComposing(event)
+    || composingRef.current
+    || (compositionEndAtRef.current > 0 && Date.now() - compositionEndAtRef.current < 50)
   const ask = () => {
     const text = draft.trim()
     if (text === '' || busy || typeof actions?.askSide !== 'function') return
-    setDraft('')
+    const targetDraftKey = draftKey
+    updateDraft('')
     setFail(null)
     Promise.resolve(actions.askSide(subject, chat.id, text)).catch((error) => {
       // A refused question keeps what was typed unless a new draft replaced it.
+      if (targetDraftKey && readDraftText(targetDraftKey) === '') {
+        keepDraftText({ chatId: targetDraftKey, part: targetDraftKey, text })
+      }
+      if (unmountedRef.current === true || draftKeyRef.current !== targetDraftKey) return
       setDraft(value => (value === '' ? text : value))
       setFail(hostText(error?.message ?? ''))
     })
   }
-  return h('div', { className: 'bt-side' },
+  return h('div', { className: 'bt-sidechat' },
     h('p', { className: 'bt-side-note' }, t('Answered from progress so far; nothing was run')),
     h('div', { className: 'bt-side-scroll', ref: scroll },
-      entries.map(entry => h(SideEntry, { key: entry.id, chatId: chat.id, entry, actions }))),
+      entries.map(entry => h(SideEntry, { key: entry.id, chatId: chat.id, sessionId: subject, entry, actions }))),
     h('div', { className: 'bt-side-form' },
       h('textarea', {
-        className: 'bt-side-input', rows: 1, value: draft, disabled: busy,
+        ref: inputRef,
+        className: 'bt-side-input', rows: 1, value: draft, autoFocus: true,
         placeholder: t('Ask about the work so far'),
         'aria-label': t('Ask about the work so far'),
-        onChange: (event) => { setDraft(event.target.value); if (fail !== null) setFail(null) },
+        onChange: (event) => { updateDraft(event.target.value); if (fail !== null) setFail(null) },
+        onCompositionStart: () => { composingRef.current = true; compositionEndAtRef.current = 0 },
+        onCompositionEnd: () => { composingRef.current = false; compositionEndAtRef.current = Date.now() },
+        onKeyUp: (event) => { if (event?.key === 'Enter') compositionEndAtRef.current = 0 },
+        onBlur: () => { composingRef.current = false; compositionEndAtRef.current = 0 },
         onKeyDown: (event) => {
-          if (event.key !== 'Enter' || !sendsOnEnter(roster?.prefs) || event.shiftKey || event.nativeEvent?.isComposing) return
+          if (isComposing(event)) return
+          const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+          const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+          const mode = submitModeForKey({ running: false, enterToSend: sendsOnEnter(roster?.prefs), plainEnter, modEnter })
+          if (mode === null) return
           event.preventDefault()
           ask()
         },
@@ -131,7 +180,8 @@ export function sideSource({ roster, actions }) {
 }
 
 export const SIDE_CSS = `
-.bt-side{flex:1;min-height:0;display:flex;flex-direction:column;animation:bt-panel-view-in .22s cubic-bezier(.16,1,.3,1)}
+.bt-sidechat{flex:1;min-height:0;display:flex;flex-direction:column;animation:bt-panel-view-in .22s cubic-bezier(.16,1,.3,1)}
+@media (prefers-reduced-motion:reduce){.bt-sidechat,.bt-pmenu-pop{animation:none}}
 .bt-side-note{flex:none;margin:0;padding:10px 16px 8px;font-size:12px;line-height:17px;color:var(--bt-ink-3);border-bottom:.5px solid var(--bt-line)}
 .bt-side-scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:14px 16px}
 .bt-side-pair{display:flex;flex-direction:column;gap:8px}
@@ -142,16 +192,21 @@ export const SIDE_CSS = `
 .bt-side-fail{margin:0;font-size:12px;line-height:17px;color:var(--bt-danger)}
 .bt-side-form{flex:none;padding:10px 14px 14px;border-top:.5px solid var(--bt-line);display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}
 .bt-side-form>.bt-side-fail{flex-basis:100%}
-.bt-side-send{width:36px;height:36px;border-radius:50%;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.bt-side-send{width:36px;height:36px;border-radius:50%;corner-shape:round;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
 .bt-side-send:disabled{opacity:.3;cursor:default}
-.bt-side-input{display:block;flex:1;min-width:0;box-sizing:border-box;min-height:36px;max-height:120px;padding:8px 12px;border:.5px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;line-height:19px;resize:none;outline:none;field-sizing:content}
+.bt-side-input{display:block;flex:1;min-width:0;box-sizing:border-box;min-height:36px;max-height:160px;overflow-y:auto;padding:8px 12px;border:.5px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;line-height:19px;resize:none;outline:none;field-sizing:content}
 .bt-side-input::placeholder{color:var(--bt-ink-3)}
 .bt-side-input:focus{border-color:var(--bt-accent)}
 .bt-side-input:disabled{opacity:.6}
 .bt-pmenu{position:relative;display:inline-flex;flex:none}
-.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 32px -8px rgba(0,0,0,.14),0 2px 8px rgba(0,0,0,.06);display:flex;flex-direction:column;gap:2px;animation:bt-bcard-in .18s cubic-bezier(.16,1,.3,1) both}
+.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop .18s cubic-bezier(.16,1,.3,1),bt-fade .14s ease-out}
+.bt-pmenu-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 .bt-pmenu-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:7px 10px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:12px;line-height:17px;text-align:left;cursor:pointer}
 .bt-pmenu-item:hover{background:var(--bt-hover)}
+.bt-pmenu-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-pmenu-item svg{flex:none;width:15px;height:15px;color:var(--bt-ink-3)}
+.bt-pmenu-item[data-checked]{font-weight:500}
+.bt-pmenu-check{margin-left:auto;display:inline-flex}
+.bt-pmenu-item .bt-pmenu-check svg{color:var(--bt-accent)}
 .bt-pmenu-sep{height:.5px;flex:none;margin:4px 8px;background:var(--bt-line-2)}
 `

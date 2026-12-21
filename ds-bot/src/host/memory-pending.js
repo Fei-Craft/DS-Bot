@@ -11,6 +11,7 @@
 // write, the files to remove, and the row that goes with them in the change log, so
 // finishing a change later is the same work as publishing it in the first place.
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 
 // The record inside the memory folder.
@@ -58,18 +59,7 @@ export function serialize(record) {
   return text
 }
 
-// The record waiting to be finished, if there is one. A record that cannot be read
-// or understood is an error, not an empty record: the change it holds is unknown,
-// and a change that is half done must not be passed over.
-export function read(root) {
-  const path = pendingPath(root)
-  let text
-  try {
-    text = readFileSync(path, 'utf8')
-  } catch (error) {
-    if (error?.code === 'ENOENT') return undefined
-    throw Object.assign(new Error(`${PENDING_FILE} could not be read (${error?.code ?? error?.message})`), { code: PENDING })
-  }
+function parsePending(text) {
   if (Buffer.byteLength(text) > MAX_BYTES) {
     throw Object.assign(new Error(`${PENDING_FILE} is larger than a memory change record`), { code: PENDING })
   }
@@ -83,13 +73,46 @@ export function read(root) {
   return value
 }
 
+// The record waiting to be finished, if there is one. A record that cannot be read
+// or understood is an error, not an empty record: the change it holds is unknown,
+// and a change that is half done must not be passed over.
+export function read(root) {
+  const path = pendingPath(root)
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined
+    throw Object.assign(new Error(`${PENDING_FILE} could not be read (${error?.code ?? error?.message})`), { code: PENDING })
+  }
+  return parsePending(text)
+}
+
+export async function readAsync(root) {
+  const path = pendingPath(root)
+  let text
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined
+    throw Object.assign(new Error(`${PENDING_FILE} could not be read (${error?.code ?? error?.message})`), { code: PENDING })
+  }
+  return parsePending(text)
+}
+
 const wellFormed = (value) => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   if (typeof value.id !== 'string' || value.id === '') return false
   if (typeof value.op !== 'string' || typeof value.scope !== 'string') return false
   if (!Array.isArray(value.steps) || value.steps.length === 0) return false
   if (!value.steps.every(step => step !== null && typeof step === 'object' && typeof step.path === 'string' && step.path !== ''
-    && (step.action === 'remove' ? step.text === undefined : step.action === 'write' && typeof step.text === 'string'))) return false
+    && (step.action === 'remove'
+      ? step.text === undefined
+      : step.action === 'write'
+        ? typeof step.text === 'string'
+        : step.action === 'append'
+          ? typeof step.text === 'string' && Number.isInteger(step.offset) && step.offset >= 0
+          : step.action === 'truncate' && step.text === undefined && Number.isInteger(step.offset) && step.offset >= 0))) return false
   if (value.row === null || typeof value.row !== 'object' || Array.isArray(value.row)) return false
   return typeof value.row.id === 'string' && value.row.id !== ''
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { reviewContext } from '../src/host/approval-review.js'
 
 let rt
 function start(state, { config = {}, services } = {}) {
@@ -29,6 +30,26 @@ function start(state, { config = {}, services } = {}) {
   return { ctx, call, stop, rt }
 }
 
+test('approval context reads full group messages through the ledger interface', async t => {
+  const { rt, stop } = start()
+  t.after(async () => { await rt.ledger.flush(); await stop() })
+  await rt.load()
+  const room = { id: 'r', name: 'Ops', members: [], sessions: {}, log: [], seq: 0 }
+  rt.state.rooms.r = room
+  const text = 'Report context. '.repeat(200) + 'Send only to Alice.'
+  // The write path carries the original message's identity: the review binds
+  // the ledger line to its source event, never to lookalike text.
+  rt.logRoom(room, { who: 'User', text, messageId: 'm-1', eventSeq: 41, eventSession: rt.sessionOfRoom(room) })
+  rt.resolveAgent = async id => ({ session: { id }, inbox: { nextStep: [], nextTurn: [] } })
+  rt.eventsBackwards = async function* () {
+    yield { type: 'user/message', seq: 41, data: { id: 'm-1', source: { kind: 'user' }, content: [{ type: 'text', text }] } }
+  }
+  const context = await reviewContext(rt, { roomId: 'r' })
+  assert.deepEqual(context.filter(line => line.source !== 'snapshot'), [
+    { source: 'user', text, id: 'u41' },
+  ])
+})
+
 // Listeners run in registration order; the team tools are not in this list
 // because they are registered per Bot session scope, not globally.
 test('apply registers listeners and effects in a fixed order', (t) => {
@@ -37,72 +58,242 @@ test('apply registers listeners and effects in a fixed order', (t) => {
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
     'effect ds-bot: state lock',
+    'effect ds-bot: session recovery',
+    'on workspace/session-archived',
+    'on workspace/session-unarchiving',
+    'effect ds-bot: session lifecycle',
+    'effect ds-bot: coordination db',
+    'effect ds-bot: ledger',
+    'on session/event',
+    'on workspace/session-archived',
+    'on agent/pre-step',
+    'effect ds-bot: dsh adapter',
+    'on agent/pre-step (prepend)',
+    'on agent/assistant-stream',
+    'on session/event',
+    'on agent/inbox/claimed',
+    'on agent/inbox/discarded',
+    'on agent/error',
+    'on agent/request-error (prepend)',
     'on llm/adapters-updated',
     'on credentials/reference-updated',
     'on credentials/record-updated',
     'on settings/document-updated',
+    'on agent/disposed',
+    'effect ds-bot: auxiliary llm retry',
+    'on tools/pre-execute (prepend)',
     'on subagent/start',
     'on subagent/end',
+    'on agent/inbox/claimed',
+    'on agent/assistant-stream',
     'on session/event',
     'on subagent/start',
     'on subagent/end',
     'on tools/result',
+    'on agent/disposed',
+    'on agent/inbox/inserted',
+    'on agent/disposed',
+    'on agent/assistant-stream',
     'on session/event',
+    'effect ds-bot: lost hand-offs',
+    'effect ds-bot: requests dedup cache',
+    'on session/event',
+    'on agent/status',
+    'on agent/disposed',
+    'on workspace/session-archived',
+    'effect ds-bot: session pool',
+    'effect ds-bot: delivery',
+    'effect ds-bot: privacy cache',
     'on tools/execute',
+    'on session-manager/session-deleted',
     'effect ds-bot: identity section',
-    'prompt bot-identity 640',
+    'prompt bot-team-rules 640',
+    'prompt bot-identity 10300',
     'on agent/pre-step (prepend)',
+    'on session/event',
+    'on agent/created',
+    'on llm/stream',
+    'effect ds-bot: built-in pack roles',
     'on tools/execute',
     'effect ds-bot: scoped team tools',
+    'on tools/change',
     'tools guard',
     'on agent/created',
+    'on agent/pre-step',
     'on system-prompt/assemble',
-    'on session/event',
-    'effect ds-bot: chat index',
-    'effect ds-bot: group step lines',
     'on llm/stream',
-    'on approval/request (prepend)',
-    'on agent/inbox/discarded',
     'on session/event',
-    'effect ds-bot: resume interrupted turns',
+    'on agent/disposed',
+    'effect ds-bot: deepseek services',
+    // side-app.js: the write/edit diff-base capture, then the module's own cleanup.
+    'on tools/execute',
+    'effect ds-bot: side apps',
+    'effect ds-bot: chat index',
+    'effect ds-bot: group rounds',
+    'on session/event',
+    'effect ds-bot: group step lines',
+    'effect ds-bot: clean room scan cache on agent dispose',
+    'on agent/disposed',
+    // groups.js: group inbox-to-ledger ownership handover, dispatch recovery, and pre-step backstop.
+    'on agent/created',
+    'on session/event',
+    'on agent/status',
+    'on agent/pre-step',
+    'on llm/stream',
+    'on agent/created',
+    'on agent/disposed',
+    'on commands/change',
+    'effect ds-bot: command shield cleanup',
+    'on session/event',
+    'on tools/pre-execute (prepend)',
+    'on tools/result',
+    'on approval/request (prepend)',
+    'effect ds-bot: approval review',
+    'on tools/execute',
+    'on approval/request (prepend)',
+    'effect ds-bot: extra folders section',
+    'prompt bot-extra-folders 10315',
+    'effect ds-bot: resume lifecycle',
+    'on session/event',
     'effect ds-bot: memory recovery',
     'effect ds-bot: memory section',
-    'prompt bot-memory 645',
+    'prompt bot-memory 10320',
     'on agent/pre-step',
     'on agent/status',
+    'on agent/disposed',
     'effect ds-bot: memory review',
+    'effect ds-bot: memory tidy',
+    'on agent/inbox/inserted',
+    'effect ds-bot: idle compaction cleanup',
     'effect ds-bot: Bot compaction',
     'on agent/created',
+    'on session/event',
+    'effect ds-bot: wake parts that wait for their run mode',
     'on agent/pre-step (prepend)',
     'on system-prompt/assemble (prepend)',
     'on agent/request-error (prepend)',
     'on agent/request-error (prepend)',
     'effect ds-bot: hand on input kept in earlier parts',
+    'on workspace/session-stop',
+    'on workspace/session-activity',
     'on agent/status',
     'on llm/stream',
+    'on session/event',
+    'on agent/disposed',
+    // bot-tasks.js: retired L3/L4 cleanup, send-admission RPC tracking, and group-relay discard hooks.
+    'effect ds-bot: retired bot-tasks cleanup',
+    'on agent/inbox/inserted',
+    'on agent/inbox/discarded',
+    'on session/event',
+    // changes.js: the announced workspace/changes turn, remembered for the group row.
+    'on session/event',
     'on llm/stream',
+    'on session/event',
+    'on agent/disposed',
     'on agent/status',
+    'effect ds-bot: images cleanup',
+    'effect ds-bot: unused background pictures',
+    // mcp-calls.js: the MCP call log. It runs outside the secrets wrapper, so it
+    // measures what the model is given, not what the tool returned before redaction.
+    'on tools/execute',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
     'effect ds-bot: connectors',
+    'on workspace/session-archived',
+    'prompt feature-packs 10310',
+    'on session/event',
     'on agent/created',
     'effect ds-bot: capabilities',
+    'effect ds-bot: plugins',
+    'on plugin-manager/changed',
+    'on tools/execute',
     'on agent/status',
     'effect ds-bot: learning',
+    'on agent/disposed',
+    'on workspace/session-archived',
+    'effect ds-bot: script schedules lifecycle',
+    'on tools/pre-execute',
+    'on tools/execute',
+    'on agent/inbox/inserted',
+    'on agent/created',
+    'effect ds-bot: browser plugin',
+    'effect ds-bot: browser plugins cleanup',
+    'on agent/status',
+    'on agent/created',
+    'on agent/disposed',
+    'on tools/change',
+    'on user-questions/request (prepend)',
+    'on tools/pre-execute',
+    'on tools/result',
+    'on tools/execute',
+    'on session/event',
+    'on llm/stream',
+    'effect ds-bot: computer use section',
+    'prompt computer-use:ds-bot 0',
+    'on workspace/session-archived',
+    'effect ds-bot: computer use',
+    'effect ds-bot: inbox',
+    'on llm/stream',
+    'on llm-pi-ai/request-headers',
+    'effect ds-bot: xai-plan',
+    'on llm/stream',
+    'effect ds-bot: provider concurrency gate',
     'effect ds-bot: usage ledger',
     'on llm/stream',
+    'on session/event',
+    'on session-manager/session-deleted',
+    'on session/disposed',
+    'on agent/disposed',
     'effect ds-bot: update check',
     'effect ds-bot: dsh update install',
+    'on session-telemetry/record',
+    'on session/event',
+    'effect ds-bot: telemetry',
+    'on session/event',
+    'effect ds-bot: mobile room signals',
+    'on user-questions/request (prepend)',
+    'on session/event',
+    'on goal/activation-changed',
+    'effect ds-bot: session controls',
     'on agent/status',
+    'on agent/disposed',
     'on session/event',
     'on agent/assistant-stream',
     'effect ds-bot: live feed route',
     'route GET /api/bot/feed',
     'effect ds-bot: live feed',
+    'effect ds-bot: font route ds-bot-serif-latin.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-latin.woff2',
+    'effect ds-bot: font route ds-bot-serif-latin-italic.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-latin-italic.woff2',
+    'effect ds-bot: font route ds-bot-serif-sc-medium.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-sc-medium.woff2',
+    'effect ds-bot: font route ds-bot-serif-sc-bold.woff2',
+    'route GET /api/bot/fonts/ds-bot-serif-sc-bold.woff2',
+    'effect ds-bot: deep-view rich asset route',
+    'route GET /api/bot/deep-view-rich.js',
+    'effect ds-bot: deep-view html frame route',
+    'route GET /api/bot/deep-view-html-frame.html',
+    'effect ds-bot: session follow route',
+    'route GET /api/bot/session',
+    'effect ds-bot: session follows',
+    'effect ds-bot: background jobs',
+    'effect ds-bot: engine-settings passive session cache',
+    'effect ds-bot: cloud auth',
+    'on session/event',
+    'effect ds-bot: im',
+    'on agent/inbox/inserted',
+    'effect ds-bot: external API gateway',
+    'effect ds-bot: phone link',
+    'on agent/inbox/discarded',
+    'on agent/disposed',
     'effect ds-bot: api route',
+    'route POST /api/bot/upload',
+    'route GET,HEAD /api/bot/workspace-media',
     'route POST /api/bot',
     'effect ds-bot: load state',
+    'effect ds-bot: local agents',
   ])
 })
 
@@ -186,10 +377,14 @@ const TEAM = {
   questions: {},
 }
 
-test('in the Desktop profile read_browser is the last tool and reads through the window', async (t) => {
+test('in the Desktop profile read_browser and open_browser are registered alongside default Bot Browser and read_browser reads through the window', async (t) => {
   const { ctx, call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
-  assert.equal(rt.teamTools.at(-1).name, 'read_browser')
+  const readIdx = rt.teamTools.findIndex(d => d.name === 'read_browser')
+  const openIdx = rt.teamTools.findIndex(d => d.name === 'open_browser')
+  assert.ok(readIdx >= 0, 'read_browser must be registered in the Desktop profile')
+  assert.equal(openIdx, readIdx + 1, 'open_browser immediately follows read_browser')
+  assert.ok(rt.teamTools.some(d => d.name === 'browser_open'), 'default Bot Browser tools are registered too')
   assert.ok(ctx.calls.indexOf('effect ds-bot: browser channel') < ctx.calls.indexOf('effect ds-bot: api route'))
   const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
 
@@ -208,6 +403,40 @@ test('in the Desktop profile read_browser is the last tool and reads through the
   assert.match(text, /Hello from the page/)
   assert.match(text, /\[1\] link "More" → https:\/\/example\.com\/more/)
   assert.equal((await call('state', {})).value.browser, true)
+  const open = args => rt.teamTools.find(d => d.name === 'open_browser').execute(args, { agent: { id: 'b2' } })
+  assert.match(await open({ url: 'file:///etc/passwd' }), /cannot open in your browser panel/)
+  assert.match(await open({ url: 'http://user:pass@localhost:5173/' }), /cannot open in your browser panel/)
+  const openingPoll = call('browser-wait', { clientId: 'w2', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const opening = open({ url: 'http://localhost:5173/demo' })
+  const openResponse = (await openingPoll).value
+  assert.equal(openResponse.requests.length, 1)
+  assert.equal(openResponse.requests[0].botId, 'b2')
+  assert.equal(openResponse.requests[0].url, 'http://localhost:5173/demo')
+  assert.equal(openResponse.requests[0].open, true)
+  assert.equal((await call('browser-result', { id: openResponse.requests[0].id, ok: true, opened: true })).value, true)
+  assert.match(await opening, /Opened http:\/\/localhost:5173\/demo in your browser panel/)
+})
+
+test('read_browser with a connected desktop window but no readable page does not claim the panel is missing', async (t) => {
+  const { call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
+  t.after(stop)
+  await call('state')
+  const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
+  // No window connected at all: the panel only exists in the desktop apps.
+  const absent = await read({})
+  assert.match(absent, /browser panel is not open/)
+  assert.match(absent, /exists only in the desktop apps/)
+  // A desktop window is connected and polling, but Writer has no readable page: the
+  // answer must not send the user hunting for a panel that is already there.
+  const poll = call('browser-wait', { clientId: 'w-no-page', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const connected = await read({})
+  assert.doesNotMatch(connected, /browser panel is not open/)
+  assert.doesNotMatch(connected, /exists only in the desktop apps/)
+  assert.match(connected, /open_browser/)
+  await stop()
+  await poll
 })
 
 test('browser takeover and give-back are user-only and publish hold state', async t => {
@@ -240,4 +469,55 @@ test('config.browser turns Bot browsers off even in the Desktop profile', (t) =>
   const { stop } = start(TEAM, { config: { browser: false }, services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
   assert.ok(!rt.teamTools.some(d => d.name === 'read_browser'))
+})
+
+test('a custom agent keeps the local agents adapter live after install', async (t) => {
+  const { ctx, stop, rt } = start({ version: 1, localAgents: { custom: [{ id: 'a1', name: 'A', command: 'node', args: [] }], sessions: {} } })
+  t.after(stop)
+  await rt.load()
+  const entry = (ctx.adapters ?? []).find(candidate => candidate.routes.includes('local-acp-a1'))
+  assert.ok(entry, 'the custom route is registered')
+  assert.equal(entry.adapter.disposed, false, 'the adapter survives install')
+})
+
+// Local-agent routes have their own prefix (#1059): a Bot on DSH's own OpenCode
+// provider stays there, and DS Bot never registers a name another provider has.
+test('a Bot on DSH\'s opencode provider is not taken for a local agent', async (t) => {
+  const bot = { id: 'b1', name: 'Zen', model: 'opencode/glm-5', appliedModel: 'opencode/glm-5' }
+  const { ctx, stop, rt } = start({ version: 1, bots: { b1: bot }, localAgents: { custom: [], sessions: {} } })
+  t.after(stop)
+  await rt.load()
+  assert.equal(rt.state.bots.b1.model, 'opencode/glm-5')
+  assert.equal(rt.isLocalAgentRef('opencode/glm-5'), false)
+  const routes = (ctx.adapters ?? []).flatMap(entry => entry.routes)
+  assert.ok(!routes.includes('opencode'), 'DS Bot does not register the name DSH\'s provider uses')
+})
+
+test('a Bot saved on an old local-agent route moves to the prefixed one', async (t) => {
+  const state = {
+    version: 1,
+    bots: {
+      b1: { id: 'b1', name: 'Codex', model: 'codex-cli/gpt-6.1-sol', appliedModel: 'codex-cli/gpt-6.1-sol' },
+      b2: { id: 'b2', name: 'OC', sessionId: 's-oc', model: 'opencode/grok-code' },
+      b3: { id: 'b3', name: 'Mine', model: 'acp-a1/default' },
+    },
+    localAgents: {
+      custom: [{ id: 'a1', name: 'A', command: 'node', args: [] }],
+      sessions: { b1: { route: 'codex-cli', cliSessionId: 't1' }, 's-oc': { route: 'opencode', cliSessionId: 'oc1' } },
+    },
+  }
+  const { ctx, stop, rt } = start(state)
+  t.after(stop)
+  await rt.load()
+  const bots = rt.state.bots
+  assert.equal(bots.b1.model, 'local-codex-cli/gpt-6.1-sol')
+  assert.equal(bots.b1.appliedModel, undefined, 'the Sessions are selected again on the new route')
+  // The opencode CLI served this Bot's Session, so its old ref meant the CLI.
+  assert.equal(bots.b2.model, 'local-opencode/grok-code')
+  assert.equal(bots.b3.model, 'local-acp-a1/default')
+  assert.equal(rt.state.localAgents.sessions.b1.route, 'local-codex-cli')
+  assert.equal(rt.state.localAgents.sessions['s-oc'].route, 'local-opencode')
+  const routes = (ctx.adapters ?? []).flatMap(entry => entry.routes)
+  for (const route of ['local-codex-cli', 'local-opencode', 'local-acp-a1']) assert.ok(routes.includes(route), route)
+  assert.ok(!routes.some(route => ['codex-cli', 'opencode', 'acp-a1'].includes(route)))
 })

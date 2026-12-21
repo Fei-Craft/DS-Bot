@@ -12,6 +12,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { modelsFor } from '../src/shared/agent-routes.js'
 
 const [name, port, ...rest] = process.argv.slice(2)
 if (!name || !port) {
@@ -145,8 +146,8 @@ async function step(title, run, check) {
     return undefined
   }
   const calls = mockLog().slice(before)
-  const problem = (() => {
-    try { return check?.(value, calls) } catch (error) { return error.message }
+  const problem = await (async () => {
+    try { return await check?.(value, calls) } catch (error) { return error.message }
   })()
   transcript.push({ step: title, said: said(calls), state: normalized() })
   if (problem) {
@@ -167,7 +168,8 @@ let models = []
 await step('bootstrap: Chief waits for a model', () => api('state'), (value, calls) => {
   const current = state()
   const bots = Object.values(current.bots)
-  models = value.models ?? []
+  // The model card offers DS Bot models only; a CLI found on this machine is no pick there.
+  models = modelsFor(value.models)
   return expect(bots.length === 1 && bots[0].name === 'Chief' && current.mainBotIds[0] === bots[0].id, 'expected one Main Bot named Chief')
     ?? expect(bots[0].model === undefined && bots[0].kickoff !== undefined, 'Chief should hold its greeting until a model is picked')
     ?? expect(value.bots[0].waiting === true, 'the view should show Chief as waiting')
@@ -183,10 +185,11 @@ await step('user picks a model; Chief greets and asks in its reply', () => api('
     ?? expect(saidText(calls, /先让团队帮你做哪块/), 'expected Chief to ask in its reply')
 })
 
-await step('Chief creates Writer, who replies', () => send(chief().id, '创建一个叫Writer的bot'), () => {
+await step('Chief creates Writer, who replies', () => send(chief().id, '创建一个叫Writer的bot'), async () => {
   const writer = botNamed('Writer')
   if (!writer) return 'no Writer'
-  const kinds = state().exchanges.filter(entry => [entry.from, entry.to].includes(writer.id)).map(entry => entry.role)
+  const entries = await api('exchange', { a: chief().id, b: writer.id })
+  const kinds = entries.map(entry => entry.role)
   return expect(writer.createdBy === chief().id, 'Writer should be created by Chief')
     ?? expect(kinds.includes('request') && kinds.includes('reply'), `expected a request and a reply, got ${kinds}`)
 })
@@ -258,6 +261,29 @@ await step('admin calls everyone', () => send(roomNamed('研发群').id, '讨论
   const answers = log.slice(at + 1).filter(line => line.who !== 'User' && line.kind === undefined)
   return expect(answers.length >= 2, `expected at least two answers, got ${answers.length}`)
 })
+
+await step('group request returns once; mentions in the goal, result and receipt do not wake peers',
+  () => send(roomNamed('研发群').id, '@Chief route-contract: start'), () => {
+    const room = roomNamed('研发群')
+    const lines = room.log.slice(room.log.findLastIndex(line => line.who === 'User') + 1).filter(line => line.botId)
+    const routed = lines.filter(line => line.text.includes('route-contract:'))
+    const isCall = kind => kind === 'call' || kind === 'request'
+    const isVisible = kind => kind === 'visible' || kind === 'note'
+    return expect(routed.length === 3
+      && routed[0].who === 'Chief' && isCall(routed[0].route?.kind)
+      && routed[1].who === 'Writer' && routed[1].route?.kind === 'result'
+      && routed[2].who === 'Chief' && isVisible(routed[2].route?.kind),
+      `unexpected routing: ${routed.map(line => `${line.who}:${line.route?.kind}`)}`)
+      ?? expect(!lines.some(line => line.who === 'Coder') && !room.paused?.length, 'an FYI opened or parked another turn')
+  })
+
+await step('a private completion rejects a fresh acknowledgement delegation without waking the worker',
+  () => send(chief().id, '转告 Writer: route-contract: check backup'), async (_value, calls) => {
+    const messages = await api('exchange', { a: chief().id, b: botNamed('Writer').id })
+    const marked = messages.filter(entry => entry.roomId === undefined && entry.text?.includes('route-contract:'))
+    return expect(calls.some(call => call.out?.some(block => block.name === 'delegate_work' && block.input?.goal === 'route-contract: acknowledgement')), 'the model never attempted the bounce')
+      ?? expect(marked.map(entry => entry.role).join(',') === 'request,reply', `unexpected private deliveries: ${marked.map(entry => entry.role)}`)
+  })
 
 await step('Chief posts to the group', () => send(chief().id, '群发 研发群: 今天下午开会'), () => {
   const log = roomNamed('研发群').log ?? []
@@ -354,9 +380,12 @@ await step('Writer waits for the work it handed on, then answers with it', async
     if (activity[writer] === 'waiting') return work.waiting?.[writer]
   }
   return undefined
-}, (waiting, calls) => expect(waiting?.bots?.includes(botNamed('Coder').id) && waiting.for.includes(chief().id), `Writer did not show that it waits for Coder (${JSON.stringify(waiting)})`)
-  ?? expect(saidText(calls, /^Coder 交回了，我把结果交给 Chief/), 'Writer did not go on when Coder answered')
-  ?? expect(state().exchanges.some(entry => entry.role === 'reply' && entry.from === botNamed('Writer').id && entry.text.includes('[Handed back to Writer for this work]')), 'Chief did not get Coder\'s result with Writer\'s answer'))
+}, async (waiting, calls) => {
+  const entries = await api('exchange', { a: chief().id, b: botNamed('Writer').id })
+  return expect(waiting?.bots?.includes(botNamed('Coder').id) && waiting.for.includes(chief().id), `Writer did not show that it waits for Coder (${JSON.stringify(waiting)})`)
+    ?? expect(saidText(calls, /^Coder 交回了，我把结果交给 Chief/), 'Writer did not go on when Coder answered')
+    ?? expect(entries.some(entry => entry.role === 'reply' && entry.from === botNamed('Writer').id && String(entry.text).includes('[Handed back to Writer for this work]')), 'Chief did not get Coder\'s result with Writer\'s answer')
+})
 
 await step('update Writer', () => api('update-bot', { id: botNamed('Writer').id, role: 'Copywriter', instructions: 'Write the copy.' }), () => {
   const writer = botNamed('Writer')
@@ -444,6 +473,50 @@ await attach(chief(), skillName, false)
 await step('detached capabilities disappear from Chief', () => send(chief().id, '查能力 smoke'), (_value, calls) => {
   const report = reportOf(calls, 'Chief')
   return expect(report?.endsWith(seesNothing), `Chief reported ${report}`)
+})
+
+const peerGoal = '并行核对接口'
+const peerDelivery = call => call.last?.startsWith('[Work #') && call.last.endsWith(`\n${peerGoal}`)
+await step('peer delegation waits for busy Chief, then runs in the same chat', async () => {
+  const chiefId = chief().id
+  const coderId = botNamed('Coder').id
+  const chat = chief().sessionId ?? chiefId
+  const mark = mockLog().length
+  await send(chiefId, '慢活 10')
+
+  const pendingReply = call => call.out?.some(block => block.type === 'text' && block.text.startsWith('慢活已完成'))
+  let slowCall
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(100)) {
+    slowCall = mockLog().slice(mark).find(pendingReply)
+    if (slowCall) break
+  }
+  if (!slowCall?.session) throw new Error('Chief did not start the slow reply in its chat')
+
+  const busySince = (await api('state')).work?.turns?.[chat]
+  if (busySince === undefined) throw new Error('Chief was not busy before delegation')
+  await send(coderId, `转告 Chief: ${peerGoal}`)
+
+  let queued = false
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(100)) {
+    const { work } = await api('state')
+    const calls = mockLog().slice(mark)
+    if (work?.turns?.[chat] !== busySince || calls.some(peerDelivery)) break
+    const sender = calls.find(call => call.out?.some(block => block.name === 'delegate_work' && block.input?.goal === peerGoal))
+    if (sender && calls.some(call => call.id > sender.id && call.session === sender.session)) {
+      queued = true
+      break
+    }
+  }
+  return { chiefId, coderId, chat, queued, slowSession: slowCall.session }
+}, async ({ chiefId, coderId, chat, queued, slowSession }, calls) => {
+  const deliveries = calls.filter(peerDelivery)
+  const entries = await api('exchange', { a: chiefId, b: coderId })
+  const request = entries.find(entry => entry.role === 'request' && entry.from === coderId && entry.text === peerGoal)
+  return expect(queued, 'Chief did not keep its busy turn while Coder delegated')
+    ?? expect(deliveries.length === 1, `expected one delegation delivery, got ${deliveries.length}`)
+    ?? expect((chief().sessionId ?? chiefId) === chat && deliveries[0].session === slowSession, "delegated work did not run in Chief's unchanged chat")
+    ?? expect(request !== undefined && entries.some(entry => entry.role === 'reply' && entry.from === chiefId
+      && entry.replyTo === request.id && entry.text.startsWith('给 Coder 的回复：')), 'Coder did not receive the result')
 })
 
 if (outFile) writeFileSync(outFile, `${JSON.stringify(transcript, null, 2)}\n`)

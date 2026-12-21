@@ -7,6 +7,7 @@ directories:
 files:
   - package.json
   - src/**
+  - ui/dist/**
   - assets/**
   # The LibreOffice engine goes beside the app instead (extraResources).
   - '!node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
@@ -17,8 +18,21 @@ asarUnpack:
   - node_modules/@deepseek-ai/libreoffice-kit/**
   # The payload Node cannot read office.js through the asar.
   - node_modules/ds-bot/office.js
+  # Bots and local agent CLIs read bundled skill files and references from disk on demand.
+  - node_modules/ds-bot/src/host/skills/**
   # Automatic unpacking misses versioned Linux libraries such as libvips-cpp.so.8.18.7.
   - node_modules/@img/sharp*/**
+  # QuickJS WASM sandbox children run under Node --permission and must load outside app.asar.
+  - node_modules/ds-bot/src/host/sandbox-permission.js
+  - node_modules/ds-bot/src/host/browser/**
+  - node_modules/ds-bot/src/host/code-mode/**
+  - node_modules/quickjs-emscripten-core/**
+  - node_modules/@jitl/quickjs-ng-wasmfile-release-sync/**
+  # The signed "DSH Computer Use" helper and the Cua Driver binaries are programs;
+  # inside the asar they would not run, and an ad-hoc re-sign would lose DeepSeek's
+  # Developer ID signature (mac.signIgnore below keeps it).
+  - node_modules/@deepseek-ai/dsh-experimental-cua-macos/**
+  - node_modules/@trycua/cua-driver*/**
 # The Office payload that scripts/prepare-runtime.mjs writes in beforePack (see package.json's
 # `runtime` script). build/ is not in `files`, so nothing of it lands inside the asar.
 extraResources:
@@ -38,7 +52,22 @@ extraResources:
 npmRebuild: false
 # So the binaries come from npm as it installed them; a build for another architecture stops.
 beforePack: ./scripts/before-pack.mjs
+# Give DS Bot's macOS executables their own Mach-O LC_UUID before signing so macOS NECP Local
+# Network rules never collide with other apps built on the same Electron version (#2485).
+afterPack: ./scripts/after-pack.mjs
 win:
+  # The Cua Driver SDK finds its DLL from where its own module lies and hands that path to
+  # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here
+  # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
+  # import goes up from app.asar/node_modules to resources/node_modules and finds them.
+  files:
+    - '!node_modules/@trycua{,/**/*}'
+    - '!node_modules/@ubjs{,/**/*}'
+  extraResources:
+    - from: node_modules/@trycua
+      to: node_modules/@trycua
+    - from: node_modules/@ubjs
+      to: node_modules/@ubjs
   target:
     - target: nsis
       arch: [x64]
@@ -58,6 +87,9 @@ mac:
   target: zip
   # Ad-hoc signing seals the bundle; no Developer ID or notarization.
   identity: '-'
+  # The DSH helper keeps the signature it was notarized with; the rest is ours to seal.
+  signIgnore:
+    - 'DSH Computer Use\.app'
   hardenedRuntime: false
   icon: assets/icon.png
   category: public.app-category.productivity
@@ -82,7 +114,10 @@ linux:
   maintainer: Fei2411 <https://github.com/Fei2411>
   # Links the running window to the menu entry (WM_CLASS = app id).
   syncDesktopName: true
-  icon: assets/icon.png
+  # The menu/taskbar reads the icon from hicolor/<size>x<size>/apps/. electron-builder installs
+  # each PNG from this directory; a single PNG file would install at just its own size again,
+  # and 1024x1024 is not a registered hicolor size.
+  icon: assets/icons
   category: Utility
 # Let apt replace the legacy deb instead of leaving two installed applications.
 deb:
@@ -92,5 +127,5 @@ deb:
 # so the build itself never publishes (--publish never).
 publish:
   provider: github
-  owner: Fei2411
+  owner: Fei-Craft
   repo: DS-Bot

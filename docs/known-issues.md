@@ -2,9 +2,68 @@
 
 English | [中文](known-issues.zh.md)
 
+## Figma remote MCP cannot be connected directly
+
+Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients approved in the Figma MCP catalog and rejects Dynamic Client Registration from unlisted clients with `HTTP 403 Forbidden` ([#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)). Custom Figma OAuth apps cannot request the `mcp:connect` scope either.
+
+**Workaround (official local MCP server):**
+
+1. In the **Figma desktop app**, enable the Dev Mode local MCP server (requires a Dev or Full seat; listens at `http://127.0.0.1:3845/mcp` by default).
+2. In DS Bot, open **Settings → Connectors → Design → Figma** and click **Add local server** (or open **Custom → Address**, enter `http://127.0.0.1:3845/mcp`, and leave **Sign in** off).
+
+## Kiro CLI models are missing behind a local proxy (macOS)
+
+If `kiro-cli chat --list-models` shows the expected models only when you set a proxy in the terminal, configure DS Bot to start Kiro with that same proxy ([#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)).
+
+1. Open **Settings → Models → Local agents → Custom agents → Add agent**.
+2. Enter the following values. Replace `7890` with your local HTTP proxy's port. Arguments are saved in the agent settings, so use a local proxy URL without credentials.
+
+   | Field | Value |
+   | --- | --- |
+   | Name | Kiro (local proxy) |
+   | Command | `/usr/bin/env` |
+   | Arguments | `HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NO_PROXY=127.0.0.1,localhost,::1 kiro-cli acp` |
+
+   `NO_PROXY` lets Kiro reach DS Bot's local team tools directly.
+   If your proxy bypass list already includes other hosts, keep them in the comma-separated list alongside the three loopback addresses.
+   If your environment uses lowercase variables, add `http_proxy=http://127.0.0.1:7890`, `https_proxy=http://127.0.0.1:7890`, and `no_proxy=127.0.0.1,localhost,::1` before `kiro-cli`, matching your port and full bypass list in both cases.
+
+3. Save the agent and select **Kiro (local proxy)** for the Bot. The built-in **Kiro CLI** entry uses its own launch settings.
+4. Pick a model from the custom agent's list and send a message to check model access. Then ask the Bot to call `list_bots` and confirm the tool returns the team roster.
+
+## A Bot session will not open (`tool/result is outside an open turn` or out-of-step orphan `tool/result`)
+
+If a session fails to load with `tool/result is outside an open turn` or `tool/result does not match an open turn and step`, an older version may have written tool-result replacements after closing a turn ([#2649](https://github.com/Fei-Craft/DS-Bot/issues/2649)) or left orphan `tool/result` rows between turns ([#2666](https://github.com/Fei-Craft/DS-Bot/issues/2666)). DS Bot quarantines the session read-only without modifying the original log. To inspect and recover the history:
+
+1. Quit DS Bot and any DSH instances using the same data folder.
+2. Create a new empty folder outside any DSH installation or npm project, and open a terminal in that folder. With Node.js 24 or later, run the command below there so npm does not reuse a locally installed `ds-bot`:
+
+   ```sh
+   # Optional: run fail-all diagnostics to list every violation before repairing
+   npm exec --legacy-peer-deps --package=ds-bot \
+     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     -- ds-bot repair-session --check "/path/to/session.v4.jsonl.zstd"
+
+   # Write a validated repaired copy without touching the original
+   npm exec --legacy-peer-deps --package=ds-bot \
+     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     -- ds-bot repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
+   ```
+
+   This installs the listed DSH libraries only for offline repair, without changing your installed plugin or DSH. Use the raw log path reported in the error and a new output path (or pass `--in-place "/path/to/session.v4.jsonl.zstd"` to save a SHA-256-verified `.corrupt-*.bak` backup beside the file before replacing it). The command repairs post-turn replacement blocks, prunes unreferenced orphan `tool/result` clusters, renumbers `seq` and all event references, and validates the result through DSH's strict v4 reader before writing. Unrecoverable damage is refused with the full violation list.
+3. Keep the original (or `.corrupt-*.bak` backup) somewhere outside the session store. Put the repaired copy at the original path with the original filename. If the session has a cached projection, move its JSON file in `storages/session_projcache/sessions/` aside as well so DSH rebuilds it. Then restart DS Bot.
+
 ## "@Name" shows as a file in a message that is not sent yet
 
-**Where:** your own message while it waits: just after you press Send, or while it waits in the queue for a Bot that is busy.
+**Where:** DSH Web / DSH Desktop plugin mode only (the standalone desktop app is unaffected because its own frontend renders waiting messages without DSH's file-reference parser). Occurs on your own message while it waits: just after you press Send, or while it waits in the queue for a Bot that is busy.
 
 **What you see:** DeepSeek Harness draws the "@" part of that message as a file reference, with a file icon. In these cases it also cuts the name:
 
@@ -36,10 +95,10 @@ Installing another version of DS Bot does not help.
 
 1. Quit DSH.
 2. Open `cordis.patch.yml` in the profile folder. Look for a row with `id: bot` that has no `name: ds-bot` line, and remove that row. Keep a copy of the file first.
-3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add DS Bot again: `npx @deepseek-ai/dsh@0.2.1-rc.5 plugin --profile web add ds-bot`.
+3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add DS Bot again: `npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`.
 4. Start DSH again.
 
-To see where the row comes from, run `npx @deepseek-ai/dsh@0.2.1-rc.5 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
+To see where the row comes from, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
 
 Deleting the whole profile folder also fixes it, but it removes the profile's other plugins and its settings, such as models. The Bot team is in `~/.dsh/bot/` and is not affected either way.
 
@@ -53,12 +112,14 @@ Error: configured web provider "auto" is not registered
 
 The error code is `WEB_PROVIDER_CONFIGURED_MISSING`.
 
-**Why:** DS Bot's `cordis.patch.yml` sets the `web` row's `searchProvider` to `auto` whether or not the `web-search-auto` row is on, and DeepSeek Harness does not fall back to another provider when the one it names is missing.
+The standalone desktop app reconciles both `web-search-auto` (`searchProvider`) and `web-fetch-auto` (`fetchProvider`) on its next launch when its own base bundles supply a `web` row (`app/src/search-patch.mjs`). Restart the app first. The manual recovery below is for plugin hosts, or when no usable base selection exists.
+
+**Why:** DS Bot's `cordis.patch.yml` sets `searchProvider: auto` (`web-search-auto`) and `fetchProvider: auto` (`web-fetch-auto`) on the `web` row whether or not those plugin rows are enabled, and DeepSeek Harness does not fall back to another provider when the configured one is missing.
 
 **What to do:** the profile folder is the same as in the entry above.
 
 1. Quit DSH.
-2. Open `cordis.patch.yml` in the profile folder. Next to the row that turns off `web-search-auto`, add a `web` row that names another search provider. This row replaces the whole config of the `web` row, so keep `fetchProvider` in it:
+2. Open `cordis.patch.yml` in the profile folder. Next to the row that turns off `web-search-auto` (or `web-fetch-auto`), add a `web` row that names another provider. Because this row replaces the whole config of `web`, restate both `searchProvider` and `fetchProvider` (keep `fetchProvider: auto` unless you also disabled `web-fetch-auto`, in which case set `fetchProvider: http`):
 
    ```yaml
    - id: web-search-auto
@@ -68,14 +129,14 @@ The error code is `WEB_PROVIDER_CONFIGURED_MISSING`.
      name: '@deepseek-ai/dsh-web'
      config:
        searchProvider: deepseek-official
-       fetchProvider: http
+       fetchProvider: auto
    ```
 
 3. Start DSH again.
 
-To check the result, run `npx @deepseek-ai/dsh@0.2.1-rc.5 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
+To check the result, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
 
-See also [Web search](../ds-bot/README.md#web-search) in the plugin README and issue [#128](https://github.com/Fei2411/DS-Bot/issues/128).
+See also [Web search](../ds-bot/README.md#web-search) in the plugin README and issue [#128](https://github.com/Fei-Craft/DS-Bot/issues/128).
 
 ## Linux: "GLIBC_2.27 not found" loading libghostty-vt.so
 

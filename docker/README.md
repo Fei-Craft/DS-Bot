@@ -3,6 +3,8 @@
 This directory deploys DS Bot as a Docker image: a `dsh web` server (DeepSeek
 Harness) with the `ds-bot` plugin installed, ready for a NAS or any always-on
 box. The container is the sandbox boundary — see [Permissions](#permissions).
+For local source development with frontend rebuilds and host restarts, see
+[the development Compose setup](README.dev.md).
 
 ## Requirements
 
@@ -38,12 +40,12 @@ Compose file publishes host port **13080**, and stores data and workspace files
 in `docker/data` and `docker/workspace`.
 
 The log prints a line like `dsh web: http://127.0.0.1:3080/?token=… (LAN:
-http://172.x.x.x:3080/?token=…)`. Take the token from it and open
-`http://<NAS IP>:13080/?token=…` once in your browser: the token sets a signed
-cookie (valid 30 days, bound to that authority), after which
-`http://<NAS IP>:13080/` opens the UI directly. The printed port is the container's;
-use the host port from `ports:` when opening it. The first time the team opens,
-DS Bot creates a Main Bot called Chief.
+http://172.x.x.x:3080/?token=…)`. Replace the container port (`3080`) with your
+published host port (`13080` in the root Compose file) and open
+`http://<NAS IP>:13080/?token=…` once in your browser. The per-start token
+exchanges itself for a 30-day signed cookie whose key persists in `/data`, so
+subsequent visits and restarts stay signed in—bookmark the root URL without
+`?token=…`. On first open, DS Bot creates a Main Bot called Chief.
 
 An alternative for users who prefer `.env` is still available in `docker/`:
 
@@ -72,15 +74,15 @@ so file ownership stays right.
 
 ## Network
 
-`dsh web` binds only loopback or all interfaces (`0.0.0.0`) — never a concrete
-LAN address — and its `--host` flag refuses `0.0.0.0`, so the entrypoint writes
-a config overlay that binds all interfaces. Inside a container the publish rule
-is the real boundary, and the trust fence below still applies. The UI checks
-the `Host` header of every `/api` request: loopback is always trusted, and
-every other name or IP you open it at must be listed in `DSH_TRUSTED_HOST`
-(no port — a bare entry trusts it on any port), or the API answers 403.
-`DSH_HOST=127.0.0.1` narrows the bind to loopback (e.g. a reverse proxy in the
-same network namespace); published ports then no longer reach it.
+On dsh 0.2.2, the entrypoint passes one concrete address to `--host`.
+The default `DSH_HOST=0.0.0.0` selects the container's own address. Inside a
+container the publish rule is the real boundary, and the trust fence below
+still applies. The UI checks the `Host` header of every `/api` request:
+loopback is always trusted, and every other name or IP you open it at must be
+listed in `DSH_TRUSTED_HOST` (no port — a bare entry trusts it on any port),
+or the API answers 403. `DSH_HOST=127.0.0.1` narrows the bind to loopback
+(e.g. a reverse proxy in the same network namespace); published ports then no
+longer reach it.
 
 Alternatives:
 
@@ -110,12 +112,13 @@ see `docker/.env.example` for its full list. The main variables are:
 | `DEEPSEEK_BASE_URL` | Override the endpoint (Anthropic-Messages-compatible) |
 | `DSH_TRUSTED_HOST` | Comma-separated host names / IPs the UI answers to |
 | `DSH_PORT` | Alternative `.env` deployment's host port (default 3080); edit `ports` directly in the root Compose file |
-| `DSH_HOST` | Bind address: `0.0.0.0` (default) or `127.0.0.1`; only relevant with `network_mode: host` |
+| `DSH_HOST` | Bind address: `0.0.0.0` selects the container address (default); `127.0.0.1` selects loopback; a concrete host address is useful with `network_mode: host` |
 | `DSH_LISTEN_PORT` | Listen port inside the container (default 3080); only relevant with `network_mode: host` |
 | `PUID` / `PGID` | User/group the server runs as and new files belong to |
+| `DS_BOT_CLOUD_AUTH_MODE` | Set to `device` in the image so DS Bot Cloud Account uses device-code sign-in instead of loopback callbacks |
 | `DSH_TELEMETRY_DISABLED` | `1` turns off dsh's anonymous telemetry |
 
-Extra `dsh` CLI flags can be appended to the container command.
+Build arguments (`--build-arg` / Compose `args:`): `DSH_VERSION` (defaults to verified `0.2.2-rc.5`; other versions are untested) and `NPM_REGISTRY` (optional npm registry mirror for image builds). Extra `dsh` CLI flags can be appended to the container command.
 
 ## Custom model endpoint
 
@@ -136,8 +139,8 @@ layer, applied after the profile's own — with an `llm-pi-ai` provider and an
           - id: my-model
             contextWindow: 131072
             maxTokens: 8192
-# New Bots made from the Create Bot form start on DSH's default model;
-# point it at the relay too, or they start on deepseek-official without a key.
+# Without a usable team default, Create Bot falls back to DSH's default model
+# (then the first usable model). Point the default at the relay too.
 - id: agent-default-model
   config:
     provider: relay
@@ -176,28 +179,28 @@ docker compose up -d
 ```
 
 A rebuild changes the image and the DSH it contains. An existing persisted
-profile is reused, and the entrypoint does not manage plugin upgrades. The
-image is built and tested with dsh `0.2.0-rc.2`, the version
-DS Bot is verified with; a `DSH_VERSION` build arg exists, but other releases
-are untested and newer ones change how the server binds.
+profile is reused, and the entrypoint does not manage plugin upgrades.
+The packed plugin stays at `/opt/ds-bot/ds-bot.tgz` for later dependency
+installs. `/tmp/ds-bot.tgz` links to it for profiles created by older images.
+A manual dependency install can therefore pick up the plugin bundled in the
+current image; restarting alone does not update the persisted profile.
+The image is built and tested with dsh `0.2.2-rc.5`, the version
+DS Bot is verified with. The entrypoint translates the default wildcard setting
+to the concrete container address this release requires. A `DSH_VERSION` build
+arg exists, but other releases are untested.
 
 ## Prebuilt image
 
-GitHub Actions publishes the image to GHCR after the branch CI succeeds:
-`main` as `latest`, `dev` as `dev`, and every successful push also as
-`sha-<full commit SHA>`. Only the tested linux/amd64 image is published. The
-first publication happens only after this workflow is merged and a push
-succeeds. The maintainer must set the GHCR package visibility to Public once
-before anonymous pulls work.
+GitHub Actions publishes tested `linux/amd64` images to GHCR:
+- `ghcr.io/fei-craft/ds-bot:latest` (plus `sha-<commit>`): published on every successful push to `main`.
+- `ghcr.io/fei-craft/ds-bot:dev` (plus `sha-<commit>`): published on the daily scheduled Nightly CI run against `dev` (ordinary pushes to `dev` do not publish).
 
-Save this as `compose.yml` in the directory you want to deploy from. Fill in
-the API key and your NAS host names before starting it. Running these commands
-from the repository root would use the local root Compose file instead.
+Save this as `compose.yml` in the directory you want to deploy from (use `:latest` for stable releases or `:dev` for daily Nightly builds). Fill in the API key and your NAS host names before starting it. Running these commands from the repository root would use the local root Compose file instead.
 
 ```yaml
 services:
   ds-bot:
-    image: ghcr.io/fei2411/ds-bot:dev
+    image: ghcr.io/fei-craft/ds-bot:latest
     ports:
       - "13080:3080"
     environment:
@@ -238,7 +241,8 @@ After building the image, run `node docker/test.mjs ds-bot:local` from the
 repository root. The test uses isolated, network-disabled containers and
 temporary Docker volumes, with no host directory mounts or model calls. It
 checks entrypoint permissions, first start, UID/GID changes, restored files,
-workspace ownership and web startup. All test containers and volumes are
-removed when it finishes.
-CI builds the image from the Linux checkout and runs this test as part of the
-required Test result check.
+workspace ownership and the authenticated DS Bot API. It also checks that the
+runtime user can read and repack the profile's plugin archive offline, and
+that legacy archive references work without rewriting the persisted profile.
+All test containers and volumes are removed when it finishes.
+CI builds the release and dev images from the Linux checkout and runs both `docker/test.mjs` and `docker/test-dev.mjs` as part of the required Test result check.

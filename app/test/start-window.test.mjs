@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { readStartFrame, writeStartFrame } from '../src/start-frame.mjs'
 import {
-  acceptsAct, centred, clampInto, clockMs, cubicBezier, detailsText, explainOf, failureReason, fallbackMs, CROSSFADE, handoffBox, HOLD_MS, TEAM_HANDOFF, TEAM_WAIT_MS,
+  acceptsAct, centred, clampInto, clockMs, detailsText, explainOf, failureReason, fallbackMs, CROSSFADE, handoffBox, HOLD_MS, TEAM_HANDOFF, TEAM_WAIT_MS,
   isStartPage, landingOf, MAIN_SIZE, mainRect, OPEN_MS, PAINT_WAIT_MS, START_ACT, START_ACTS, START_STATE, startSize, startSnapshot, startUrl, StartWindow,
   TEAM_VIEW_MS, WATCHDOG_MS,
 } from '../src/start-window.mjs'
@@ -36,13 +36,6 @@ test('the team window is centred on the start window and stays inside the work a
   assert.deepEqual(clampInto({ x: -50, y: 900, width: 2000, height: 300 }, AREA), { x: 0, y: 740, width: 1920, height: 300 })
 })
 
-test('the easing is CSS cubic-bezier()', () => {
-  const ease = cubicBezier(0.25, 0.1, 0.25, 1)
-  assert.ok(Math.abs(ease(0.5) - 0.8024) < 1e-3)
-  assert.equal(ease(0), 0)
-  assert.equal(ease(1), 1)
-})
-
 test('the team window shows by itself after 2.5 s on a first start or a celebration, else 0.8 s', () => {
   assert.equal(fallbackMs({ start: 'first', celebrate: true }), 2500)
   assert.equal(fallbackMs({ start: 'first', celebrate: false }), 2500)
@@ -60,6 +53,7 @@ test('a failure gets one of the six reasons of the failure page', () => {
   assert.equal(failureReason(new Error('The app could not load its own bundles:\nds-bot: missing')), 'files')
   assert.equal(failureReason(new Error('The DSH Host stopped (exit 1):\nError: EACCES: permission denied, open \'state.json\'')), 'permission')
   assert.equal(failureReason(new Error('The DSH Host stopped (exit 3221225477)')), 'engine')
+  assert.equal(failureReason(new Error('The DSH Host stopped (exit null, signal SIGKILL)')), 'engine')
   assert.equal(failureReason(new Error('The profile in D:\\x does not start the engine\'s web server and connection.')), 'engine')
   assert.equal(failureReason(new Error('DS Bot: no free port on 127.0.0.1')), 'other')
   assert.equal(failureReason('a string'), 'other')
@@ -141,7 +135,7 @@ test('acts come only from the start page that was loaded', () => {
 })
 
 const state = (change = {}) => ({
-  lang: 'zh', start: 'first', motion: 'normal', frame: 'band', view: 'boot', done: [], celebrate: true,
+  lang: 'zh', start: 'first', motion: 'normal', effects: 'full', frame: 'band', view: 'boot', done: [], celebrate: true,
   explain: explainOf(), clock: { base: 0, from: 1000, running: true }, hint: undefined, failure: undefined, ...change,
 })
 
@@ -149,10 +143,11 @@ test('the snapshot carries the phase, the stages done and the clock', () => {
   const now = 1_700_000_000_000
   const booting = startSnapshot(state({ clock: { base: 0, from: now - 6400, running: true } }), now)
   assert.deepEqual(booting, {
-    v: 1, lang: 'zh', start: 'first', motion: 'normal', frame: 'band', view: 'boot', phases: ['data', 'engine', 'team'], phase: 'data', done: [],
+    v: 1, lang: 'zh', start: 'first', motion: 'normal', effects: 'full', frame: 'band', view: 'boot', phases: ['data', 'engine', 'team'], phase: 'data', done: [],
     clock: { ms: 6400, at: now, running: true, rate: 1 },
-    explain: { mode: 'new', nextStep: true, previewNotice: true }, celebrate: true, shown: false,
+    explain: { mode: 'new', nextStep: true, previewNotice: false }, celebrate: true, shown: false,
   })
+  assert.equal(startSnapshot(state({ effects: 'off' }), now).effects, 'off')
   assert.equal(startSnapshot(state({ done: ['data'] }), now).phase, 'engine')
   const ready = startSnapshot(state({ view: 'handoff', done: ['team', 'data', 'engine'] }), now)
   assert.equal(ready.phase, 'team')
@@ -163,6 +158,9 @@ test('the snapshot carries the phase, the stages done and the clock', () => {
   assert.equal(clockMs({ base: 1000, from: now + 500, running: true }, now), 1000)
   const failed = startSnapshot(state({ view: 'failed', failure: { reason: 'engine', log: ['a', 'b'] } }), now)
   assert.deepEqual(failed.failure, { reason: 'engine', log: ['a', 'b'] })
+  assert.equal('running' in failed.failure, false)
+  const stopped = startSnapshot(state({ view: 'failed', failure: { reason: 'engine', running: true, log: ['a'] } }), now)
+  assert.deepEqual(stopped.failure, { reason: 'engine', running: true, log: ['a'] })
   assert.equal('card' in failed, false)
   assert.equal('hint' in failed, false)
   assert.deepEqual(startSnapshot(state({ hint: { drive: 'C', free: '1.2 GB' } }), now).hint, { drive: 'C', free: '1.2 GB' })
@@ -179,8 +177,7 @@ test('the snapshot carries the phase, the stages done and the clock', () => {
 })
 
 test('what the hint row can prepare for: a new team, a reinstall or an import', () => {
-  // DSH shows its preview notice on a data folder without a team, which has no Session yet.
-  assert.deepEqual(explainOf(), { mode: 'new', nextStep: true, previewNotice: true })
+  assert.deepEqual(explainOf(), { mode: 'new', nextStep: true, previewNotice: false })
   assert.deepEqual(explainOf({ team: { bots: 6, rooms: 2 } }), { mode: 'reinstall', bots: 6, groups: 2, nextStep: false, previewNotice: false })
   assert.deepEqual(explainOf({ offered: true }), { mode: 'import', nextStep: false, previewNotice: false })
   assert.deepEqual(explainOf({ offered: true, team: { bots: 1, rooms: 0 } }).mode, 'import')
@@ -196,20 +193,25 @@ test('the copied details name the version and the reason before the log', () => 
   assert.equal(detailsText({ version: '0.2.2', platform: 'win32', arch: 'x64', reason: 'engine', lines: ['l1', 'l2'] }), 'DS Bot 0.2.2 (win32 x64)\nreason: engine\n\nl1\nl2')
 })
 
-test('the start window remembers the theme and the motion tier in its own file', (t) => {
+test('the start window remembers the theme, the motion tier and the effects tier in its own file', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-start-frame-'))
   t.after(() => { rmSync(dir, { recursive: true, force: true }) })
   const file = join(dir, 'start-frame.json')
-  assert.deepEqual(readStartFrame(file), { themeSource: 'system', motion: 'normal' })
+  assert.deepEqual(readStartFrame(file), { themeSource: 'system', motion: 'normal', effects: 'full' })
   assert.equal(writeStartFrame(file, { themeSource: 'dark' }), true)
   assert.equal(writeStartFrame(file, { themeSource: 'dark' }), false)
   assert.equal(writeStartFrame(file, { motion: 'lively', themeSource: 'moonlight' }), true)
-  assert.deepEqual(readStartFrame(file), { themeSource: 'dark', motion: 'lively' })
+  assert.deepEqual(readStartFrame(file), { themeSource: 'dark', motion: 'lively', effects: 'full' })
+  assert.equal(writeStartFrame(file, { effects: 'reduced' }), true)
+  assert.equal(writeStartFrame(file, { effects: 'reduced' }), false)
+  assert.deepEqual(readStartFrame(file), { themeSource: 'dark', motion: 'lively', effects: 'reduced' })
+  assert.equal(writeStartFrame(file, { effects: 'off' }), true)
+  assert.deepEqual(readStartFrame(file), { themeSource: 'dark', motion: 'lively', effects: 'off' })
   assert.deepEqual(readdirSync(dir), ['start-frame.json'])
-  writeFileSync(file, '{"themeSource":"neon","motion":7}')
-  assert.deepEqual(readStartFrame(file), { themeSource: 'system', motion: 'normal' })
+  writeFileSync(file, '{"themeSource":"neon","motion":7,"effects":"blur"}')
+  assert.deepEqual(readStartFrame(file), { themeSource: 'system', motion: 'normal', effects: 'full' })
   writeFileSync(file, 'not json')
-  assert.deepEqual(readStartFrame(file), { themeSource: 'system', motion: 'normal' })
+  assert.deepEqual(readStartFrame(file), { themeSource: 'system', motion: 'normal', effects: 'full' })
 })
 
 // Onboarding acceptance: no dialog during the first start without a window it belongs to.
@@ -290,15 +292,16 @@ function fakeElectron() {
   return { electron, windows, act: (event, name, payload) => act(event, name, payload) }
 }
 
-function startWindow(t) {
+function startWindow(t, { effects = 'full' } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   t.mock.method(console, 'log', () => {})
   const fake = fakeElectron()
   const main = new fake.electron.BrowserWindow({ show: false })
+  main.focused = false
   const calls = { retry: 0, reload: 0, close: 0, pick: [], answer: [], update: [], saveAs: [], saveTo: undefined }
   const start = new StartWindow({
-    electron: fake.electron, page: join(tmpdir(), 'start', 'start.html'), preload: 'preload.cjs', icon: 'icon.ico', mica: false, devTools: false,
-    lang: () => 'en', motion: 'normal', version: '0.0.0', program: [], log: { dir: 'logs', tail: () => ['a log line'] },
+    electron: fake.electron, page: join(tmpdir(), 'start', 'start.html'), preload: 'preload.cjs', icon: 'icon.ico', devTools: false,
+    lang: () => 'en', motion: 'normal', effects, version: '0.0.0', program: [], log: { dir: 'logs', tail: () => ['a log line'] },
     mainWindow: () => main,
     onRetry: () => { calls.retry += 1 }, onReload: () => { calls.reload += 1 }, onClose: () => { calls.close += 1 },
     onPick: (value) => { calls.pick.push(value) }, onAnswer: (value) => { calls.answer.push(value) }, onUpdate: (name) => { calls.update.push(name) },
@@ -514,10 +517,13 @@ test('a retry after the engine was up guards the new engine, while the whale kee
   s.start.fail(new Error('The DSH Host stopped (exit 1)'))
   assert.equal(s.state().view, 'failed')
   assert.equal(s.state().failure.reason, 'engine')
+  assert.equal(s.state().failure.running, true)
+  assert.deepEqual(s.state().done, ['data'])
+  assert.equal(s.state().phase, 'engine')
   assert.equal(s.act('retry'), true)
   assert.equal(s.calls.retry, 1)
-  assert.deepEqual(s.state().done, ['data', 'engine'])
-  assert.equal(s.state().phase, 'team')
+  assert.deepEqual(s.state().done, ['data'])
+  assert.equal(s.state().phase, 'engine')
   // The old team view cannot hand over before the new engine is up.
   s.start.ready()
   assert.equal(s.state().view, 'boot')
@@ -554,6 +560,30 @@ test('the team view has 20 s to call ready(); a late ready() hands over without 
   assert.equal(s.state().view, 'handoff')
   assert.equal(s.state().celebrate, false)
   assert.equal('failure' in s.state(), false)
+})
+
+test('teamViewFailed enters viewFailed immediately without waiting TEAM_VIEW_MS', (t) => {
+  const s = startWindow(t)
+  s.start.open('later')
+  s.start.done('data')
+  s.start.done('engine')
+  s.start.teamLoading()
+  s.start.teamViewFailed(new Error('ERR_CONNECTION_REFUSED'))
+  assert.equal(s.state().view, 'viewFailed')
+  assert.deepEqual(s.state().failure, { reason: 'other', log: ['a log line'] })
+})
+
+test('teamViewFailed waits while a card is open and shows once the card clears', (t) => {
+  const c = startWindow(t)
+  c.start.open('first')
+  c.start.done('data')
+  c.start.done('engine')
+  c.start.teamLoading()
+  c.start.card({ kind: 'picked', path: '/tmp/x' })
+  c.start.teamViewFailed(new Error('ERR_FAILED'))
+  assert.equal(c.state().view, 'card')
+  c.start.card(undefined)
+  assert.equal(c.state().view, 'viewFailed')
 })
 
 for (const [kind, wait] of [['first', 2500], ['later', 800]]) {
@@ -593,8 +623,8 @@ test('the whale the start page hands over is put in the team page\'s own coordin
 
 // The start window never resizes: the team window, see-through under it since ready(), takes the
 // whale, and the two windows cross-fade.
-function handingOver(t, { focused = true } = {}) {
-  const s = startWindow(t)
+function handingOver(t, { focused = true, effects = 'full' } = {}) {
+  const s = startWindow(t, { effects })
   s.start.open('later')
   s.win().focused = focused
   s.start.placeMain()
@@ -635,6 +665,17 @@ test('at handoffShow the team page gets the whale, and the windows cross-fade on
   // It never resized.
   assert.equal(start.calls.includes('setBounds'), false)
   assert.equal(s.calls.close, 0)
+})
+
+test('when interface motion is off, the handoff reveals the team window at once with zero cross-fade ticks', (t) => {
+  const s = handingOver(t, { effects: 'off' })
+  assert.equal(s.state().effects, 'off')
+  s.act('handoffShow')
+  const start = s.win()
+  assert.equal(start.opacity, 0)
+  assert.equal(s.main.opacity, 1)
+  assert.equal(start.destroyed, true)
+  assert.equal(s.main.calls.at(-1), 'focus')
 })
 
 test('the cross-fade starts anyway when the team page does not say it drew the whale', (t) => {
@@ -756,6 +797,10 @@ test('a failure during the hand-off draws the failure page on a fresh page', (t)
   s.tick(300)
   s.start.fail(new Error('The DSH Host stopped (exit 1)'))
   assert.equal(s.state().view, 'failed')
+  assert.equal(s.state().phase, 'engine')
+  assert.deepEqual(s.state().done, ['data'])
+  assert.equal(s.state().failure.reason, 'engine')
+  assert.equal(s.state().failure.running, true)
   assert.equal(s.win().webContents.reloads, 1)
   // The team window that waited under the start window is hidden again.
   assert.deepEqual(s.win().bounds, centred(startSize(AREA), AREA))
@@ -775,14 +820,96 @@ test('a failure after the hand-off opens a fresh start window over the hidden te
   s.tick(2500)
   const handed = s.win()
   assert.equal(s.main.visible, true)
-  s.start.fail(new Error('The DSH Host stopped (exit 1)'), 'later')
+  s.start.fail(new Error('The DSH Host stopped (exit null, signal SIGKILL)'), 'later')
   assert.equal(handed.destroyed, true)
   assert.notEqual(s.win(), handed)
   assert.equal(s.main.visible, false)
+  assert.equal(s.main.opacity, 1)
+  assert.deepEqual(s.main.calls.slice(-3), ['hide', 'opacity 1', 'skipTaskbar false'])
   assert.equal(s.state().view, 'failed')
+  assert.equal(s.state().phase, 'engine')
+  assert.deepEqual(s.state().done, ['data'])
+  assert.equal(s.state().failure.reason, 'engine')
+  assert.equal(s.state().failure.running, true)
   assert.equal(s.state().start, 'later')
   assert.equal(s.start.owner(), s.win())
   assert.equal(s.calls.close, 0)
+  // A retry that fails during boot reports a startup failure again, not a running stop.
+  assert.equal(s.act('retry'), true)
+  s.start.fail(new Error('The DSH Host stopped (exit 1)'), 'later')
+  assert.equal(s.state().view, 'failed')
+  assert.equal(s.state().phase, 'engine')
+  assert.equal(s.state().failure.reason, 'engine')
+  assert.equal('running' in s.state().failure, false)
+})
+
+test('an engine stop after done(engine) but before team window reveal is classified as a runtime stop', async (t) => {
+  await t.test('while the team view is still loading', (st) => {
+    const loading = startWindow(st)
+    loading.start.open('later')
+    loading.start.done('data')
+    loading.start.done('engine')
+    loading.start.teamLoading()
+    assert.equal(loading.start.revealed, false)
+    loading.start.fail(new Error('The DSH Host stopped (exit null, signal SIGTERM)'))
+    assert.equal(loading.state().view, 'failed')
+    assert.equal(loading.state().phase, 'engine')
+    assert.deepEqual(loading.state().done, ['data'])
+    assert.equal(loading.state().failure.reason, 'engine')
+    assert.equal(loading.state().failure.running, true)
+    // Retrying clears running when the next attempt fails before done('engine').
+    assert.equal(loading.act('retry'), true)
+    loading.start.fail(new Error('The DSH Host stopped (exit 1)'))
+    assert.equal(loading.state().view, 'failed')
+    assert.equal(loading.state().phase, 'engine')
+    assert.deepEqual(loading.state().done, ['data'])
+    assert.equal('running' in loading.state().failure, false)
+  })
+
+  await t.test('while a start card holds handoff after import', (st) => {
+    const held = startWindow(st)
+    held.start.open('first')
+    held.start.done('data')
+    held.start.done('import')
+    held.start.done('engine')
+    held.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+    held.start.ready()
+    assert.equal(held.start.revealed, false)
+    held.start.fail(new Error('The DSH Host stopped (exit null, signal SIGKILL)'))
+    assert.equal(held.state().view, 'failed')
+    assert.equal(held.state().phase, 'engine')
+    assert.deepEqual(held.state().done, ['data', 'import'])
+    assert.equal(held.state().failure.reason, 'engine')
+    assert.equal(held.state().failure.running, true)
+  })
+
+  await t.test('with a data-stage reason after engineUp', (st) => {
+    const space = startWindow(st)
+    space.start.open('later')
+    space.start.done('data')
+    space.start.done('engine')
+    space.start.fail(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }))
+    assert.equal(space.state().view, 'failed')
+    assert.equal(space.state().phase, 'data')
+    assert.deepEqual(space.state().done, [])
+    assert.equal(space.state().failure.reason, 'space')
+    assert.equal(space.state().failure.running, true)
+  })
+})
+
+test('a failure mid-crossfade restores mainWindow opacity to 1 and skipTaskbar to false', (t) => {
+  const s = handingOver(t)
+  s.act('handoffShow', { whale: { x: 304, y: 147, size: 112 } })
+  s.start.teamReady()
+  s.tick(CROSSFADE.duration / 2)
+  assert.equal(s.start.revealed, true)
+  assert.ok(s.main.opacity > 0 && s.main.opacity < 1, 'mainWindow is mid-crossfade')
+  s.start.fail(new Error('The DSH Host stopped (exit null, signal SIGKILL)'), 'later')
+  assert.equal(s.main.visible, false)
+  assert.equal(s.main.opacity, 1)
+  assert.deepEqual(s.main.calls.slice(-3), ['hide', 'opacity 1', 'skipTaskbar false'])
+  assert.equal(s.state().view, 'failed')
+  assert.equal(s.state().failure.running, true)
 })
 
 test('the place line, its picker and its cards, and a start over in another folder', (t) => {
@@ -971,4 +1098,82 @@ test('the 20 s check\'s verdict waits for a card\'s answer instead of being lost
   assert.equal(v.state().view, 'card')
   v.start.card(undefined)
   assert.equal(v.state().view, 'viewFailed')
+})
+
+test('teamViewFailed redacts launch tokens from console output', (t) => {
+  const s = startWindow(t)
+  const logged = []
+  const origLog = console.log
+  console.log = (...args) => { logged.push(args.join(' ')) }
+  try {
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.teamLoading()
+    s.start.teamViewFailed(new Error('ERR_CONNECTION_REFUSED (-102) loading http://127.0.0.1:4123/?token=secret-launch-token'))
+  } finally {
+    console.log = origLog
+  }
+  assert.equal(s.state().view, 'viewFailed')
+  assert.ok(logged.some(line => line.includes('token=<hidden>')), 'redacted token should appear in log line')
+  assert.equal(logged.some(line => line.includes('secret-launch-token')), false, 'raw launch token must never print to console')
+})
+
+test('deferred teamViewFailed transitions to viewFailed after card closes without logging a 20 s timeout', (t) => {
+  const s = startWindow(t)
+  const logged = []
+  const origLog = console.log
+  console.log = (...args) => { logged.push(args.join(' ')) }
+  try {
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.teamLoading()
+    s.start.card({ kind: 'rejected', reason: 'onedrive', path: 'C:\\OneDrive' })
+    s.start.teamViewFailed(new Error('ERR_CONNECTION_REFUSED (-102)'))
+    assert.equal(s.state().view, 'card')
+    s.start.card(undefined)
+  } finally {
+    console.log = origLog
+  }
+  assert.equal(s.state().view, 'viewFailed')
+  assert.ok(logged.some(line => line.includes('the team view failed to load')), 'load failure should be logged once')
+  assert.equal(logged.some(line => line.includes('did not call ready() within 20 s')), false, 'must not log misleading 20 s timeout after teamViewFailed')
+})
+
+test('handoffShow still reveals when sending TEAM_HANDOFF hits a disposed main frame', (t) => {
+  const s = startWindow(t)
+  s.start.open('later')
+  s.start.done('data')
+  s.start.done('engine')
+  s.start.ready({ viewportWidth: 1200, avatar: { left: 20, top: 80, width: 32, height: 32 } })
+  assert.equal(s.state().view, 'handoff')
+  const origSend = s.main.webContents.send
+  s.main.webContents.send = () => { throw new Error('Render frame was disposed before WebFrameMain could be accessed') }
+  try {
+    assert.doesNotThrow(() => s.act('handoffShow', { whale: { left: 300, top: 200, width: 64, height: 64 } }))
+  } finally {
+    s.main.webContents.send = origSend
+  }
+  assert.equal(s.start.revealed, true, 'must fall through to reveal instead of deadlocking in handoff')
+})
+
+test('teamViewFailed during pre-reveal handoff cancels handoff, unlays mainWindow, and enters viewFailed', (t) => {
+  const s = startWindow(t)
+  s.start.open('later')
+  s.start.done('data')
+  s.start.done('engine')
+  s.start.ready()
+  assert.equal(s.state().view, 'handoff')
+  assert.equal(s.start.revealed, false)
+  assert.equal(s.main.visible, true)
+  const reloadsBefore = s.win().webContents.reloads
+  const handled = s.start.teamViewFailed(new Error('renderer crashed during handoff'))
+  assert.equal(handled, true)
+  assert.equal(s.state().view, 'viewFailed')
+  assert.equal(s.start.revealed, false)
+  assert.equal(s.main.visible, false, 'dead underlaid main window is hidden')
+  assert.equal(s.main.opacity, 1, 'main window opacity is restored')
+  assert.deepEqual(s.main.calls.slice(-3), ['hide', 'opacity 1', 'skipTaskbar false'], 'main window unlays cleanly')
+  assert.equal(s.win().webContents.reloads, reloadsBefore + 1, 'emptied handoff page reloads to draw viewFailed')
 })

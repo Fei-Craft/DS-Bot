@@ -3,12 +3,20 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { createScope } from '@deepseek-ai/dsh-scope'
+import SystemPrompt, { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as subagentControl from '@deepseek-ai/dsh-tool-subagent-control'
+import { ToolsService } from '@deepseek-ai/dsh-tools'
+import * as time from '@deepseek-ai/dsh-util-time'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
 const QUESTION = 'ask_user_question'
-const DELEGATION = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph']
-const DELEGATION_REFUSAL = 'Bots do not start subagents or workflows. Do the work yourself, or hand it to another Bot with message_bot.'
+const AGENT_TEAMS = ['spawn_teammate', 'wait_agent', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update']
+const DELEGATION = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph', ...AGENT_TEAMS]
+const DELEGATION_REFUSAL = 'Bots do not start subagents, teammates or workflows. Do the work yourself, or delegate it to another Bot with delegate_work.'
 
 const team = () => ({
   version: 1,
@@ -29,10 +37,10 @@ const team = () => ({
 // the first time a Session resolves one. restrict() calls are recorded per Session and
 // throw when deny holds throwOn (a name in the Agent's own scope fails the whole list);
 // ctx.on() listeners are recorded per Session too, with their disposal.
-async function setup({ served = ['read', 'ask_user', QUESTION], goals, throwOn } = {}) {
+async function setup({ served = ['read', 'ask_user', QUESTION], goals, schedule, throwOn } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-blocking-question-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
-  const ctx = fakeContext({ services: goals === undefined ? {} : { goals } })
+  const ctx = fakeContext({ services: { goals, schedule } })
   const agents = new Map()
   const hidden = []
   const sent = []
@@ -238,6 +246,18 @@ test('a Bot\'s chat and its group Sessions lose the delegation tools; other Sess
   assert.deepEqual(hidden.filter(([sessionId]) => sessionId === 'plain' || sessionId === 'elsewhere'), [])
 })
 
+// Fei2411/DS-Bot#973: an admin started an Agent Teams teammate it could not message,
+// list or stop; the teammate died and nobody heard of it. Agent Teams registers its
+// tools in each Agent's own scope, where restrict() cannot reach them; the guard test
+// below is what holds there.
+test('a Bot\'s chat and its group Sessions mask the Agent Teams tools; other Sessions keep them', async (t) => {
+  const { agentFor, hidden, stop } = await setup({ served: ['read', 'ask_user', 'send_message', 'list_agents', ...AGENT_TEAMS] })
+  t.after(stop)
+  for (const id of ['chief', 'room-writer', 'plain']) await agentFor(id)
+  for (const id of ['chief', 'room-writer']) assert.deepEqual(hidden.filter(([sessionId]) => sessionId === id), [[id, ['send_message', 'list_agents', ...AGENT_TEAMS]]])
+  assert.deepEqual(hidden.filter(([sessionId]) => sessionId === 'plain'), [])
+})
+
 test('the guard refuses the delegation tools in Bot Sessions only', async (t) => {
   const { guard, stop } = await setup()
   t.after(stop)
@@ -267,18 +287,27 @@ test('a delegation name restrict() cannot mask keeps the other masks and stays r
 })
 
 // The standard preset registers subagent (model selection) in the Agent's own scope,
-// which restrict() and a same-name section cannot reach, so Bot Sessions filter the
-// hidden tools and their guidance sections out of the assembled prompt instead.
+// which restrict() and a same-name section cannot reach, so the host assembly hook
+// filters the hidden tools and their guidance sections out of Bot Sessions instead.
 test('Bot Sessions filter the hidden tools and their guidance out of the prompt assembly', async (t) => {
-  const { rt, agentFor, scopedListeners, stop } = await setup({ served: ['read'] })
+  const { ctx, rt, agentFor, scopedListeners, stop } = await setup({ served: ['read'] })
   t.after(stop)
-  for (const id of ['chief', 'room-writer', 'plain']) await agentFor(id)
+  const chief = await agentFor('chief')
+  await agentFor('room-writer')
+  const plain = await agentFor('plain')
   const filters = scopedListeners.filter(record => record.event === 'system-prompt/assemble')
+  // Only the computer-use filter attaches per Bot Session; hidden-tool assembly
+  // filtering runs once at host level, and a plain Agent gets neither.
   assert.deepEqual(filters.map(record => record.sessionId), ['chief', 'room-writer'])
+  assert.deepEqual(scopedListeners.filter(record => record.event === 'llm/stream'), [])
   // Resolving the same Agent again adds no listener.
+  const before = scopedListeners.length
   await rt.resolveAgent('chief')
-  assert.equal(scopedListeners.length, 2)
-  const filtered = await filters[0].listener({}, {}, async () => ({
+  assert.equal(scopedListeners.length, before)
+  assert.equal(scopedListeners.filter(record => record.event === 'system-prompt/assemble').length, 2)
+  const hostAssemble = ctx.listeners.get('system-prompt/assemble').find(listener => listener.name === 'scopeTeamTools')
+  assert.ok(hostAssemble)
+  const filtered = await hostAssemble({}, { agent: chief }, async () => ({
     sections: [{ name: 'bot-identity' }, { name: 'tool:goal' }, { name: 'tool:workflow' }, { name: 'tool:subagent' }, { name: 'tool:bash' }],
     contexts: [{ name: 'x' }],
     tools: [{ name: 'read' }, { name: 'subagent' }, { name: 'workflow' }, { name: 'send_message' }, { name: 'message_bot' }, { name: 'ask_user_question' }],
@@ -288,6 +317,203 @@ test('Bot Sessions filter the hidden tools and their guidance out of the prompt 
   assert.deepEqual(filtered.tools.map(tool => tool.name), ['read', 'message_bot'])
   assert.deepEqual(filtered.contexts, [{ name: 'x' }])
   assert.deepEqual(filtered.variables, { a: 1 })
+  // Plain Sessions pass through the host assembly filter untouched.
+  const plainAssembly = {
+    sections: [{ name: 'tool:subagent' }, { name: 'team:policy' }],
+    tools: [{ name: 'subagent' }, { name: 'ask_user_question' }],
+  }
+  assert.equal(await hostAssemble({}, { agent: plain }, async () => plainAssembly), plainAssembly)
+  // Fei2411/DS-Bot#814: DSH 0.2.2 adds the tool list after this waterfall, so the
+  // assembly it passes has none; the guidance is still filtered and no tools appear.
+  const current = await hostAssemble({}, { agent: chief }, async () => ({
+    sections: [{ name: 'bot-identity' }, { name: 'tool:subagent' }],
+    contexts: [],
+    variables: {},
+  }))
+  assert.deepEqual(current, { sections: [{ name: 'bot-identity' }], contexts: [], variables: {} })
+  // Fei2411/DS-Bot#973: Agent Teams' Team Lead guidance goes too.
+  const team = await hostAssemble({}, { agent: chief }, async () => ({
+    sections: [{ name: 'bot-identity' }, { name: 'team:policy' }, { name: 'tool:spawn_teammate' }],
+    contexts: [{ name: 'subagent:identity', text: 'You are the root agent. Your name is "lead".' }, { name: 'team:identity', text: 'lead' }, { name: 'working-directory', text: '/work' }],
+    variables: {},
+  }))
+  assert.deepEqual(team.sections.map(section => section.name), ['bot-identity'])
+  assert.deepEqual(team.contexts.map(entry => entry.name), ['working-directory'])
+  // Plain Sessions keep DSH's subagent:identity context untouched.
+  const plainContexts = {
+    sections: [{ name: 'team:policy' }],
+    contexts: [{ name: 'subagent:identity', text: 'You are the root agent. Your name is "lead".' }],
+  }
+  assert.equal(await hostAssemble({}, { agent: plain }, async () => plainContexts), plainContexts)
+  // The computer-use filter keeps everything but the provider's own sections.
+  const computer = await filters[0].listener({}, {}, async () => ({
+    sections: [{ name: 'bot-identity' }, { name: 'computer-use:dsh-cua' }],
+    contexts: [],
+    variables: {},
+  }))
+  assert.deepEqual(computer, { sections: [{ name: 'bot-identity' }], contexts: [], variables: {} })
   await stop()
   for (const record of scopedListeners) assert.equal(record.disposed, true)
+})
+
+test('a Bot refuses schedule update fields DSH would silently ignore', async (t) => {
+  const { ctx, stop } = await setup()
+  t.after(stop)
+  const guard = (args, sessionId = 'writer', name = 'schedule_edit') => ctx.guards.map(check => check({ name, arguments: args, agent: { id: sessionId } })).find(reason => reason !== undefined)
+  for (const sessionId of ['writer', 'room-writer', 'chief']) {
+    for (const field of ['everySeconds', 'every_seconds', 'scheduledAt', 'timing', 'unknown']) {
+      const args = { id: 's1', action: 'update', prompt: 'Unchanged prompt', [field]: 10800 }
+      const reason = guard(args, sessionId)
+      assert.equal(typeof reason, 'string')
+      assert.ok(reason.includes(field))
+      assert.match(reason, /not editable/)
+      assert.match(reason, /rrule/)
+      assert.match(reason, /RRULE:FREQ=HOURLY;INTERVAL=3/)
+      assert.match(reason, /kind rrule/)
+    }
+  }
+  const valid = { id: 's1', action: 'update', title: 'Task', prompt: 'Do it', rrule: 'DTSTART;TZID=Asia/Taipei:20261118T090000\nRRULE:FREQ=HOURLY;INTERVAL=3', target: 'this_session', active: false, expectedUpdatedAt: '2026-11-01T00:00:00.000Z' }
+  for (const args of [valid, { id: 's1', action: 'update' }, { id: 's1', action: 'delete' }, undefined]) assert.equal(guard(args), undefined)
+  const unsupported = { id: 's1', action: 'update', prompt: 'Unchanged prompt', everySeconds: 10800 }
+  assert.equal(guard(unsupported, 'plain'), undefined)
+  assert.equal(guard(unsupported, 'writer', 'schedule_create'), undefined)
+})
+
+test('schedule edit recovery gives a recurrence accepted by DSH', { skip: time.RRule === undefined && 'DSH does not support rrule yet' }, async (t) => {
+  const { ctx, stop } = await setup()
+  t.after(stop)
+  const exec = { name: 'schedule_edit', agent: { id: 'writer' }, arguments: { id: 's1', action: 'update', prompt: 'Unchanged prompt', everySeconds: 10800 } }
+  const reason = ctx.guards.map(check => check(exec)).find(reason => reason !== undefined)
+  const example = /"(DTSTART[^"]+)"/.exec(reason)?.[1]
+  assert.ok(example)
+  assert.equal(time.RRule.parse(example, { rejectIneffectiveSetPositions: true }).kind, 'accepted')
+})
+
+// DSH 0.2.2's schedule tools can deliver to a new Session, outside the team.
+test('a Bot schedules only into its own chat', async (t) => {
+  const { ctx, stop } = await setup({ schedule: { edit() {} } })
+  t.after(stop)
+  const guard = (name, sessionId, args) => ctx.guards.map(check => check({ name, arguments: args, agent: { id: sessionId } })).find(reason => reason !== undefined)
+  for (const target of ['new_once', 'new']) {
+    assert.match(guard('schedule_create', 'writer', { target }), /this_session/)
+    assert.match(guard('schedule_edit', 'room-writer', { id: 's1', action: 'update', target }), /this_session/)
+    assert.equal(guard('schedule_create', 'plain', { target }), undefined)
+  }
+  assert.match(guard('schedule_create', 'room-writer', { target: 'new' }), /group_schedule_create/)
+  assert.doesNotMatch(guard('schedule_create', 'writer', { target: 'new' }), /group_schedule_create/)
+  assert.equal(guard('schedule_create', 'writer', { target: 'this_session' }), undefined)
+  assert.equal(guard('schedule_edit', 'writer', { id: 's1', action: 'delete' }), undefined)
+})
+
+// Fei-Craft/DS-Bot#2795: DSH's tool-subagent-control registers a required
+// `subagent:identity` runtime context ("Your name is \"lead\".") that lands
+// after the user's kickoff message. Bot Sessions shadow it on their own scope
+// so both assemble() and refreshContext() omit it, while plain DSH Sessions
+// keep it and plugin teardown lifts the shadow cleanly.
+test('Bot Sessions shadow DSH required subagent:identity in assemble and refreshContext (#2795)', async (t) => {
+  const root = new Context()
+  await root.plugin(SystemPrompt)
+  await root.plugin(ToolsService)
+  await root.plugin(nativeToolExecutor)
+  root.provide('subagents', { namesOf: () => ({ self: 'lead', parent: undefined }) })
+  root.provide('agents', {})
+  await root.plugin(subagentControl)
+  t.after(() => root.fiber.dispose())
+
+  let loopCtx
+  await root.inject(['tools', 'systemPrompt'], (injected) => { loopCtx = injected })
+
+  root.systemPrompt.context({
+    name: 'working-directory',
+    order: root.systemPrompt.getContextOrder('WORKING_DIRECTORY'),
+    interpolate: false,
+    text: () => 'Working directory: /tmp/work',
+  })
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-subagent-identity-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
+
+  const makeAgent = (id) => {
+    const agent = { id, session: { id } }
+    const scope = createScope(loopCtx, agent)
+    t.after(() => scope.dispose())
+    agent.ctx = scope.ctx
+    return agent
+  }
+
+  const ctx = fakeContext({ services: { systemPrompt: root.systemPrompt } })
+  // Forward ds-bot's host-level system-prompt/assemble listener onto the real Cordis root
+  // so late-attached Sessions exercise both the waterfall filter and scoped shadowing.
+  const originalOn = ctx.on
+  ctx.on = (event, listener) => {
+    const offFake = originalOn(event, listener)
+    const offRoot = event === 'system-prompt/assemble' ? root.on(event, listener) : undefined
+    if (offRoot !== undefined) ctx.effect(() => offRoot, `root listener ${event}`)
+    return () => { offRoot?.(); offFake?.() }
+  }
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'deepseek-v4-flash' }],
+      resolveModelInfo: async () => ({}),
+    },
+    workspaceRegistry: {
+      get: () => undefined,
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: 'new1' }),
+      resolveAgent: async id => ({ agent: makeAgent(id) }),
+      selectModel: async () => {},
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  await rt.load()
+
+  const chief = makeAgent('chief')
+  const writer = makeAgent('writer')
+  const roomWriter = makeAgent('room-writer')
+  const plain = makeAgent('plain')
+
+  // Normal path: agent/created (or resolveAgent) runs hideBotUnusedTools before assemble().
+  rt.hideBotUnusedTools(chief)
+  // Idempotent on repeat calls (no duplicate-context throw).
+  rt.hideBotUnusedTools(chief)
+  rt.hideBotUnusedTools(roomWriter)
+  rt.hideBotUnusedTools(plain)
+
+  for (const botAgent of [chief, roomWriter]) {
+    const assembled = await root.systemPrompt.assemble({ agent: botAgent, scope: botAgent })
+    const refreshed = root.systemPrompt.refreshContext(assembled, { agent: botAgent, scope: botAgent })
+    for (const stage of [assembled, refreshed]) {
+      const names = renderContextSections(stage).map(section => section.name)
+      assert.deepEqual(names, ['working-directory'])
+      assert.equal(renderContextSnapshot(stage).includes('"lead"'), false)
+    }
+  }
+
+  // Late-attach path: writer enters assemble() before hideBotUnusedTools() has run.
+  const lateAssembled = await root.systemPrompt.assemble({ agent: writer, scope: writer })
+  const lateRefreshed = root.systemPrompt.refreshContext(lateAssembled, { agent: writer, scope: writer })
+  for (const stage of [lateAssembled, lateRefreshed]) {
+    const names = renderContextSections(stage).map(section => section.name)
+    assert.deepEqual(names, ['working-directory'])
+    assert.equal(renderContextSnapshot(stage).includes('"lead"'), false)
+  }
+
+  // Plain DSH Session still receives DSH's required subagent:identity context.
+  const plainAssembled = await root.systemPrompt.assemble({ agent: plain, scope: plain })
+  const plainRefreshed = root.systemPrompt.refreshContext(plainAssembled, { agent: plain, scope: plain })
+  assert.deepEqual(renderContextSections(plainAssembled).map(section => section.name), ['working-directory', 'subagent:identity'])
+  assert.match(renderContextSnapshot(plainRefreshed), /Your name is "lead"/)
+
+  // Plugin teardown disposes the scoped shadow cleanly so reload does not collide.
+  await ctx.dispose()
+  const afterDispose = await root.systemPrompt.assemble({ agent: chief, scope: chief })
+  assert.match(renderContextSnapshot(afterDispose), /Your name is "lead"/)
 })

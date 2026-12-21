@@ -2,11 +2,15 @@ import { createElement as h, Fragment, useEffect, useState } from 'react'
 import { FishLogo } from './dsh-primitives.js'
 import { isMainOf } from './sources.js'
 import { currentPart, stripHeader } from './text.js'
-import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon } from './icons.js'
+import { activityTime } from '../shared/conversation-order.js'
+import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
-import { useEscape } from './overlay-hooks.js'
+import { sessionEventMessageId } from './message-jump.js'
+import { Dialog } from './ui/dialog.js'
 import { QUICK_EDGES, useFlip, useGlide } from './motion.js'
 import { t } from './i18n.js'
+import { effectiveBinding, formatBindingCaps, isMacPlatform, shortcutsStore } from './shortcuts-model.js'
+import { KeyCaps, useShortcutOverrides } from './shortcuts-page.js'
 
 // Search is a command palette: a 560px dialog, a search header, and 49px
 // rows (24px avatar, title, subtitle). Bots and groups match on name and role; past
@@ -22,8 +26,8 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     setLeaving(true)
     setTimeout(() => actions.closePalette(token), PALETTE_EXIT_MS)
   }
-  useEscape(close)
-  const ids = [...roster.bots.map(currentPart), ...roster.rooms.map(item => item.id)]
+  const rooms = new Map(roster.rooms.map(room => [currentPart(room), room]))
+  const ids = [...roster.bots.map(currentPart), ...rooms.keys()]
   const found = useSessions((list) => {
     if (wanted.length < 2) return '[]'
     const hits = []
@@ -34,12 +38,16 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
       for (let index = outline.length - 1; index >= 0 && hits.length < 30; index -= 1) {
         const entry = outline[index]
         if (hidden.includes(entry.turn)) continue
-        for (const raw of [entry.response, entry.prompt]) {
-          const text = stripHeader(raw ?? '').replace(/\s+/g, ' ').trim()
+        for (const role of ['response', 'prompt']) {
+          const text = stripHeader(entry[role] ?? '').replace(/\s+/g, ' ').trim()
           const at = text.toLowerCase().indexOf(wanted)
           if (at < 0) continue
           const from = Math.max(0, at - 24)
-          hits.push([id, entry.turn, (from > 0 ? '…' : '') + text.slice(from, at + wanted.length + 60)])
+          const synthetic = entry._synthetic === true
+          const messageId = rooms.has(id)
+            ? (role === 'response' ? entry.messageId : undefined)
+            : synthetic ? sessionEventMessageId(entry[`${role}Seq`]) : undefined
+          hits.push([id, entry.turn, (from > 0 ? '…' : '') + text.slice(from, at + wanted.length + 60), synthetic, role, messageId])
           break
         }
       }
@@ -61,28 +69,105 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     })),
   ]
   if (people.length) sections.push([t('Bots'), people])
-  const agents = (roster.agents ?? []).filter(() => matchesName('DSH Agent')).map(agent => ({
-    key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: 'DSH Agent',
-    subtitle: t('Plain dsh session'),
-    run: () => actions.openAgent(agent.id),
-  }))
+  const classicSessionRows = useSessions((list) => {
+    const out = []
+    for (const agent of roster.agents ?? []) {
+      const sids = Array.isArray(agent.sessions) ? agent.sessions : []
+      for (let order = 0; order < sids.length; order += 1) {
+        const sid = sids[order]
+        const row = list.byId?.[sid]
+        const blank = row?.blank === true
+        const title = !blank && (row?.displayTitle || row?.title) ? (row.displayTitle || row.title) : t('New session')
+        out.push({ id: sid, agentId: agent.id, title, at: activityTime(row?.updatedAt), order })
+      }
+    }
+    out.sort((a, b) => (b.at - a.at) || (b.order - a.order))
+    return JSON.stringify(out)
+  })
+  const classicItems = JSON.parse(classicSessionRows)
+  const agents = classicItems.length > 0
+    ? classicItems
+      .filter(entry => matchesName(entry.title, 'DSH Agent'))
+      .map(entry => ({
+        key: `agent-session:${entry.id}`,
+        avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })),
+        title: entry.title,
+        subtitle: 'DSH Agent',
+        run: () => (typeof actions.openAgentSession === 'function' ? actions.openAgentSession(entry.id) : actions.openAgent(entry.agentId)),
+      }))
+    : (roster.agents ?? []).filter(() => matchesName('DSH Agent')).map(agent => ({
+        key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: 'DSH Agent',
+        subtitle: t('Plain dsh session'),
+        run: () => actions.openAgent(agent.id),
+      }))
   if (agents.length) sections.push(['DSH Agent', agents])
-  const messages = JSON.parse(found).map(([id, turn, snippet]) => {
+  const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId]) => {
     const bot = roster.byId[id]
-    const room = roster.roomsById[id]
+    const room = rooms.get(id)
     return {
       key: `${id}:${turn}`, title: bot?.name ?? room?.name ?? t('Bot'), subtitle: snippet,
       avatar: bot ? h(BotAvatar, { bot, size: 24, badge: false, live: false }) : h(RoomAvatar, { room, roster, size: 24 }),
-      run: () => actions.openSession(id),
+      run: () => actions.openSession(id, { turn, snippet, role, ...(synthetic ? { synthetic } : {}), ...(room ? { group: true, sessionIds: [...new Set([room.sessionId, room.id, ...(room.ownParts ?? [])].filter(Boolean))] } : {}), ...(messageId ? { messageId } : {}) }),
     }
   })
   if (messages.length) sections.push([t('Messages'), messages])
+  const overrides = useShortcutOverrides(shortcutsStore)
+  const mac = isMacPlatform()
+  // Only show local shortcut store keycaps in the desktop own-frontend (where ShortcutsDialog exists);
+  // in DSH plugin mode DSH manages its own shortcut bindings.
+  const showLocalCaps = typeof actions.openShortcuts === 'function'
+  const capsFor = (id) => (showLocalCaps ? formatBindingCaps(effectiveBinding(id, overrides), mac) : [])
+  const inAgentMode = typeof actions.surfaceMode === 'function' && actions.surfaceMode() === 'agent'
+  const activeSessionId = useSessions((list) => {
+    for (const [sid, info] of Object.entries(list.byId ?? {})) {
+      if ((info?.retainedBy?.mainView ?? 0) > 0) return sid
+    }
+    return null
+  })
+  const activeBotId = (activeSessionId && roster.byId?.[activeSessionId]?.id) || roster.mainBotId || roster.bots?.[0]?.id || null
+  const browserTargetId = inAgentMode ? 'classic' : activeBotId
+  const canToggleBrowser = roster.browser !== false && (typeof actions.toggleBrowser === 'function' || typeof actions.openBrowser === 'function')
   const commands = [
-    { key: 'cmd:new', icon: h(PlusIcon), title: t('New chat'), run: () => actions.openNewChat('new') },
+    {
+      key: 'cmd:new',
+      icon: h(PlusIcon),
+      title: t('New chat'),
+      shortcut: 'new-chat',
+      run: () => (inAgentMode && typeof actions.createClassicSession === 'function'
+        ? actions.createClassicSession()
+        : actions.openNewChat('new')),
+    },
     { key: 'cmd:bot', icon: h(PlusIcon), title: t('Create Bot'), run: () => actions.openNewChat('create') },
     { key: 'cmd:group', icon: h(PeopleIcon), title: t('Create group chat'), run: () => actions.openNewChat('group') },
-    { key: 'cmd:settings', icon: h(GearIcon), title: t('Bot settings'), run: () => actions.openSettings('general') },
-  ].filter(command => matchesName(command.title))
+    !inAgentMode && typeof actions.openInbox === 'function'
+      ? { key: 'cmd:inbox', icon: h(UnreadIcon), title: t('Open Inbox'), shortcut: 'inbox', run: () => actions.openInbox() }
+      : null,
+    typeof actions.setSurface === 'function'
+      ? {
+        key: 'cmd:surface',
+        icon: h(SwitchIcon),
+        title: inAgentMode ? t('Switch to Bot mode') : t('Switch to classic Agent mode'),
+        shortcut: 'switch-surface',
+        run: () => actions.setSurface(inAgentMode ? 'bot' : 'agent'),
+      }
+      : null,
+    canToggleBrowser && browserTargetId
+      ? {
+        key: 'cmd:browser',
+        icon: h(GlobeIcon),
+        title: t('Toggle Bot browser'),
+        shortcut: 'browser',
+        run: () => (typeof actions.toggleBrowser === 'function' ? actions.toggleBrowser(browserTargetId) : actions.openBrowser(browserTargetId)),
+      }
+      : null,
+    typeof actions.saveSection === 'function'
+      ? { key: 'cmd:section', icon: h(FolderIcon), title: t('New section'), run: () => Promise.resolve(actions.saveSection({})).then((sec) => { if (sec?.id) actions.beginSectionRename?.(sec.id) }) }
+      : null,
+    { key: 'cmd:settings', icon: h(GearIcon), title: t('Settings'), run: () => actions.openSettings('overview'), shortcut: 'settings' },
+    typeof actions.openShortcuts === 'function'
+      ? { key: 'cmd:shortcuts', icon: h(KeyboardIcon), title: t('Keyboard shortcuts'), shortcut: 'shortcuts', run: () => actions.openShortcuts() }
+      : null,
+  ].filter(command => command && matchesName(command.title))
   if (commands.length) sections.push([t('Commands'), commands])
   const rows = sections.flatMap(([, items]) => items)
   const active = Math.min(cursor, Math.max(rows.length - 1, 0))
@@ -99,9 +184,13 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     close()
   }
   let index = -1
-  return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('div', { className: 'bt-palette', role: 'dialog', 'aria-label': t('Search'), 'aria-modal': true },
+  return h(Dialog, {
+    variant: 'palette',
+    leaving,
+    label: t('Search'),
+    onClose: close,
+    className: 'bt-palette',
+  },
       h('div', { className: 'bt-palette-head' },
         h('span', { className: 'bt-palette-glyph', 'aria-hidden': true }, h(SearchIcon)),
         h('input', {
@@ -136,6 +225,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
                 h('span', { className: 'bt-palette-text' },
                   h('span', { className: 'bt-palette-title' }, row.title),
                   row.subtitle ? h('span', { className: 'bt-palette-sub' }, row.subtitle) : null),
-                row.badge ? h('span', { className: 'bt-palette-badge' }, row.badge) : null)
-              }))))))
+                row.badge ? h('span', { className: 'bt-palette-badge' }, row.badge) : null,
+                row.shortcut ? h(KeyCaps, { caps: capsFor(row.shortcut), className: 'bt-palette-kbd' }) : null)
+              })))))
 }

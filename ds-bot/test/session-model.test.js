@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sessionComplete } from '../src/host/browser/session-model.js'
+import { stableCacheKey } from '../src/host/cache-key.js'
 
 const header = {
   config: { provider: 'mock-provider', model: 'session-model', temperature: 0.25 },
@@ -35,7 +36,7 @@ function fixture(chunks, { attachments, inputModalities, textOnlyModels } = {}) 
       return messages
     },
   }
-  return { ctx, exec: { agent: { session }, signal: new AbortController().signal }, rt, requests, tags, modelInfoCalls: () => modelInfoCalls }
+  return { ctx, exec: { agent: { session }, callId: 'call-browser-task', signal: new AbortController().signal }, rt, requests, tags, modelInfoCalls: () => modelInfoCalls }
 }
 
 const stop = { type: 'finish', reason: { kind: 'stop' } }
@@ -118,7 +119,7 @@ test('follow-up assistant tool call and tool result are converted to DSH message
   }])
   assert.equal(request.model, 'session-model')
   assert.equal(request.provider, 'mock-provider')
-  assert.equal(request.sessionId, 'session-browser-task')
+  assert.equal(request.sessionId, stableCacheKey('browser-task', 'call-browser-task'))
   assert.deepEqual(setup.tags, [{ sessionId: 'session-browser-task', kind: 'browser-task' }])
 })
 
@@ -219,3 +220,45 @@ test('missing Bot session model fails with a clear error', async () => {
     { message: 'browser_task needs a Bot session model' },
   )
 })
+
+test('session completion retries TRANSPORT failures and cancels during retry backoff on abort', async () => {
+  let attempts = 0
+  const ctx = {
+    get: () => undefined,
+    llm: {
+      providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 3, retryableCodes: ['TRANSPORT'], initialDelayMs: 1, maxDelayMs: 5, jitterRatio: 0 }),
+      async *stream() {
+        attempts += 1
+        if (attempts < 3) {
+          yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'DeepSeek Messages transport failed' } } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: 'Recovered.' }
+        yield stop
+      },
+    },
+  }
+  const exec = { agent: { session: { id: 's-browser', requestHeader: () => header } }, signal: new AbortController().signal }
+  const result = await sessionComplete(ctx, exec)({ messages: [{ role: 'user', content: 'Open.' }], tools: [] })
+  assert.equal(attempts, 3)
+  assert.equal(result.choices[0].message.content, 'Recovered.')
+
+  const abort = new AbortController()
+  let abortedAttempts = 0
+  const slowCtx = {
+    get: () => undefined,
+    llm: {
+      providerRetryPolicy: () => ({ mode: 'normal', maxRetries: 3, retryableCodes: ['TRANSPORT'], initialDelayMs: 5_000, maxDelayMs: 5_000, jitterRatio: 0 }),
+      async *stream() {
+        abortedAttempts += 1
+        setTimeout(() => abort.abort(), 10)
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'DeepSeek Messages transport failed' } } }
+      },
+    },
+  }
+  await assert.rejects(
+    sessionComplete(slowCtx, { agent: { session: { id: 's-browser', requestHeader: () => header } }, signal: abort.signal })({ messages: [{ role: 'user', content: 'Open.' }], tools: [] }),
+  )
+  assert.equal(abortedAttempts, 1)
+})
+

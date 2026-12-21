@@ -6,6 +6,10 @@
 import { pathToFileURL } from 'node:url'
 import { writeFile } from 'node:fs/promises'
 import { within } from './copy-tree.mjs'
+import { redactor } from './logs.mjs'
+import { frameOptions, framelessOn, keepVibrancy } from './window-frame.mjs'
+
+const redactDetail = redactor()
 
 export const START_STATE = 'ds-bot:start-state'
 export const START_ACT = 'ds-bot:start-act'
@@ -39,9 +43,8 @@ export const FAILURE_LINES = 200
 // 〔保存日志…〕 saves this many of the latest log lines, after the same header as the copied details.
 export const SAVED_LINES = 5000
 // The DeepSeek theme's --bt-main and --bt-ink (ui-standard 2.1), as in start.css: the window's
-// own background and caption symbols, which show before the page paints and where Mica is not.
+// own background and caption symbols, which show before the page paints and where no material is.
 const COLORS = { light: { main: '#fcfcfc', ink: '#141414' }, dark: { main: '#141414', ink: '#f2f2f2' } }
-const CAPTION_HEIGHT = 40
 export const PAINT_WAIT_MS = 3000
 // A window that Windows has just shown is drawn a few frames before its page is (and its own
 // opening transition runs over them): the start window shows see-through and turns opaque
@@ -124,30 +127,6 @@ export function mainRect(start, area, size = MAIN_SIZE) {
   return clampInto({ x, y, width: size.width, height: size.height }, area)
 }
 
-/** CSS's cubic-bezier() as a function of the time fraction. */
-export function cubicBezier(x1, y1, x2, y2) {
-  const curve = (p1, p2) => {
-    const c = 3 * p1
-    const b = 3 * (p2 - p1) - c
-    const a = 1 - c - b
-    return s => ((a * s + b) * s + c) * s
-  }
-  const x = curve(x1, x2)
-  const y = curve(y1, y2)
-  return (t) => {
-    if (t <= 0) return 0
-    if (t >= 1) return 1
-    // x is monotonic for control points inside [0, 1], so halving finds its parameter.
-    let low = 0
-    let high = 1
-    for (let step = 0; step < 40; step += 1) {
-      const mid = (low + high) / 2
-      if (x(mid) < t) low = mid
-      else high = mid
-    }
-    return y((low + high) / 2)
-  }
-}
 /**
  * Where the start page's whale lands at the hand-off (start-window §8): the Main Bot's avatar as
  * the team view reported it, in CSS px of that page, turned into DIP and then into the start
@@ -230,16 +209,15 @@ export function mainBotName(state) {
 }
 
 // What the start knows about the team it opens. The ring page no longer shows it (no greeting or
-// hint lines since 2026-10-30); the snapshot keeps it for now. previewNotice: DSH shows its
-// preview notice when the Session is ready and the main view has no non-empty Session, which a
-// data folder without a team always has.
+// hint lines since 2026-10-30); the snapshot keeps it for now. With DS Bot's own frontend no
+// DSH preview notice is ever shown.
 export function explainOf({ offered = false, team } = {}) {
   if (offered) return { mode: 'import', nextStep: false, previewNotice: false }
   if (team !== undefined) {
     const name = mainBotName(team.team)
     return { mode: 'reinstall', bots: team.bots, groups: team.rooms, ...(name === undefined ? {} : { name }), nextStep: false, previewNotice: false }
   }
-  return { mode: 'new', nextStep: true, previewNotice: true }
+  return { mode: 'new', nextStep: true, previewNotice: false }
 }
 
 export const clockMs = (clock, now) => clock.base + (clock.running ? Math.max(0, now - clock.from) : 0)
@@ -251,7 +229,8 @@ export function startSnapshot(state, now) {
     lang: state.lang,
     start: state.start,
     motion: state.motion,
-    // Windows draws the caption buttons over the page's band; macOS and Linux a system title bar.
+    effects: state.effects ?? 'full',
+    // Windows and macOS draw their window controls over the page's band; Linux a system title bar.
     frame: state.frame,
     view: state.view,
     phases: [...phasesOf(state)],
@@ -266,7 +245,13 @@ export function startSnapshot(state, now) {
   if (state.hint !== undefined) snapshot.hint = { ...state.hint }
   if (state.place !== undefined) snapshot.place = { ...state.place }
   if (state.card !== undefined) snapshot.card = { ...state.card }
-  if (state.failure !== undefined) snapshot.failure = { reason: state.failure.reason, log: [...state.failure.log] }
+  if (state.failure !== undefined) {
+    snapshot.failure = {
+      reason: state.failure.reason,
+      ...(state.failure.running ? { running: true } : {}),
+      log: [...state.failure.log],
+    }
+  }
   if (state.landing !== undefined) snapshot.landing = { ...state.landing }
   if (state.update !== undefined) snapshot.update = { ...state.update }
   return snapshot
@@ -296,6 +281,9 @@ export class StartWindow {
   #handing = false
   #under = false
   #revealed = false
+  #boundsReady = false
+  #pendingReveal
+  #savedBounds
   // Whether the engine of this attempt is up; the stages done say where the whale is, which a
   // retry never moves back.
   #engineUp = false
@@ -312,7 +300,7 @@ export class StartWindow {
   /**
    * @param {{
    *   electron: { BrowserWindow: any, ipcMain: any, screen: any, shell: any, clipboard: any, nativeTheme: any, systemPreferences: any },
-   *   page: string, preload: string, icon: string, mica: boolean, devTools: boolean, css?: string,
+   *   page: string, preload: string, icon: string, material?: 'mica' | 'vibrancy', devTools: boolean, css?: string,
    *   lang: () => 'zh' | 'en', motion: string, version: string, program: string[],
    *   log: { dir: string, tail: (count: number) => string[] },
    *   mainWindow: () => any,
@@ -346,28 +334,30 @@ export class StartWindow {
   /** Whether the team window has shown at this start's hand-off. */
   get revealed() { return this.#revealed }
 
+  /** Whether initial hand-off and any deferred maximized restoration have settled. */
+  get boundsReady() { return this.#boundsReady }
+
   /** Opens the window, unless one is open, with a fresh state for this kind of start. */
   open(kind) {
     if (this.#open()) return
     const { BrowserWindow, screen, nativeTheme } = this.#o.electron
     const start = START_KINDS.includes(kind) ? kind : 'later'
     this.#reset(start)
-    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    const saved = this.#resolveSavedBounds({ refresh: true })
+    const area = saved !== undefined
+      ? screen.getDisplayMatching({ x: saved.x, y: saved.y, width: saved.width, height: saved.height }).workArea
+      : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     const win32 = process.platform === 'win32'
-    const { mica } = this.#o
+    const { material } = this.#o
     const colors = this.#colors()
     const rect = centred(startSize(area), area)
     const win = new BrowserWindow({
       ...rect,
       useContentSize: true, resizable: false, maximizable: false, fullscreenable: false, minimizable: true,
       show: false, title: 'DS Bot', icon: this.#o.icon,
-      backgroundColor: mica ? '#00000000' : colors.main,
-      // Frameless with the system minimize and close buttons over the page's empty 40 px band.
-      ...(win32 ? {
-        titleBarStyle: 'hidden',
-        titleBarOverlay: { height: CAPTION_HEIGHT, color: mica ? '#00000000' : colors.main, symbolColor: colors.ink },
-        ...(mica ? { backgroundMaterial: 'mica' } : {}),
-      } : {}),
+      backgroundColor: material ? '#00000000' : colors.main,
+      // Frameless with the system window controls over the page's empty 40 px band.
+      ...frameOptions(process.platform, material, { color: material ? '#00000000' : colors.main, symbolColor: colors.ink }),
       webPreferences: {
         preload: this.#o.preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false,
         // The page paces the whale and the hand-off on timers, which a covered or minimized
@@ -379,6 +369,7 @@ export class StartWindow {
     // At a fractional display scale, Electron 44 on Windows makes a frameless window a few pixels
     // larger than asked; setting the size again once it exists gives the size asked for.
     win.setContentBounds(rect)
+    if (material === 'vibrancy') keepVibrancy(win, () => this.#colors().main)
     this.#window = win
     this.#url = startUrl(this.#o.page, start)
     const contents = win.webContents
@@ -387,9 +378,30 @@ export class StartWindow {
     win.once('ready-to-show', () => { note(`the start page painted ${sinceLaunch()} ms after launch`) })
     this.#later('show', PAINT_WAIT_MS, () => { this.#showStart('the page did not say it painted', { now: true }) })
     this.#painted = new Promise((resolve) => {
-      win.once('ready-to-show', resolve)
-      contents.once('did-finish-load', resolve)
-      setTimeout(resolve, PAINT_WAIT_MS)
+      let settled = false
+      let timer
+      const cleanup = () => {
+        clearTimeout(timer)
+        win.off?.('ready-to-show', done)
+        win.off?.('closed', onClosed)
+        contents.off?.('did-finish-load', done)
+      }
+      const done = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const onClosed = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+      }
+      win.once('ready-to-show', done)
+      win.once('closed', onClosed)
+      contents.once('did-finish-load', done)
+      timer = setTimeout(done, PAINT_WAIT_MS)
+      timer.unref?.()
     })
     win.on('page-title-updated', (event) => { event.preventDefault() })
     contents.on('will-navigate', (event) => { event.preventDefault() })
@@ -409,8 +421,8 @@ export class StartWindow {
     const recolor = () => {
       if (win.isDestroyed()) return
       const next = this.#colors()
-      if (win32) win.setTitleBarOverlay({ color: mica ? '#00000000' : next.main, symbolColor: next.ink })
-      if (!mica) win.setBackgroundColor(next.main)
+      if (win32) win.setTitleBarOverlay({ color: material ? '#00000000' : next.main, symbolColor: next.ink })
+      if (!material) win.setBackgroundColor(next.main)
     }
     nativeTheme.on('updated', recolor)
     win.once('closed', () => {
@@ -450,6 +462,13 @@ export class StartWindow {
     if (!this.#open() || this.#state.shown) return
     this.#window.setOpacity(1)
     this.#update({ shown: true })
+  }
+
+  /** The tray's reload while the recovery card is up: the same as the card's button. */
+  reloadView() {
+    if (!this.#open() || this.#revealed || this.#state.view !== 'viewFailed') return false
+    this.#reload()
+    return true
   }
 
   /** Brings the start window back while it is the one showing. */
@@ -553,8 +572,10 @@ export class StartWindow {
       note(`the hand-off waited ${String(Date.now() - this.#heldAt)} ms for the answer`)
       this.ready(this.#readyReport)
     } else if (this.#viewLate) {
+      const kind = this.#viewLate
       this.#viewLate = false
-      this.#teamViewLate()
+      if (kind === 'failed') this.#showViewFailed()
+      else this.#teamViewLate()
     }
   }
 
@@ -593,12 +614,38 @@ export class StartWindow {
     this.#later('teamView', TEAM_VIEW_MS, () => { this.#teamViewLate() })
   }
 
+  /** The team window's loadURL failed: show the team-view failure page now instead of waiting 20 s. */
+  teamViewFailed(error) {
+    const midHandoff = this.#state?.view === 'handoff' && !this.#revealed
+    if (!this.#open() || (!['boot', 'card'].includes(this.#state.view) && !midHandoff)) return false
+    this.#clear('teamView')
+    const rawDetail = error instanceof Error ? error.message : String(error ?? '')
+    const detail = rawDetail ? redactDetail(rawDetail) : ''
+    note(detail ? `the team view failed to load: ${detail}` : 'the team view failed to load')
+    if (midHandoff) {
+      this.#cancelHandoff()
+      this.#clear('fallback')
+      this.#showStart('team view failed', { now: true })
+      this.#update({ view: 'viewFailed', failure: { reason: 'other', log: this.#o.log.tail(FAILURE_LINES) } })
+      this.#window.webContents.reload()
+      return true
+    }
+    if (this.#asks > 0 || this.#state.view === 'card') { this.#viewLate = 'failed'; return true }
+    this.#showViewFailed()
+    return true
+  }
+
+  #showViewFailed() {
+    if (!['boot', 'card'].includes(this.#state.view)) return
+    this.#update({ view: 'viewFailed', failure: { reason: 'other', log: this.#o.log.tail(FAILURE_LINES) } })
+  }
+
   #teamViewLate() {
     if (!['boot', 'card'].includes(this.#state.view)) return
     // A dialog or a card is up: the verdict waits for the answer (#resume).
-    if (this.#asks > 0 || this.#state.view === 'card') { this.#viewLate = true; return }
+    if (this.#asks > 0 || this.#state.view === 'card') { this.#viewLate = 'timeout'; return }
     note(`the team view did not call ready() within ${String(TEAM_VIEW_MS / 1000)} s`)
-    this.#update({ view: 'viewFailed', failure: { reason: 'other', log: this.#o.log.tail(FAILURE_LINES) } })
+    this.#showViewFailed()
   }
 
   /**
@@ -609,6 +656,7 @@ export class StartWindow {
   ready(report) {
     if (!this.#open() || !['boot', 'card', 'viewFailed'].includes(this.#state.view) || !this.#engineUp) return
     this.#clear('teamView')
+    this.#viewLate = false
     this.#readyReport = report
     if (this.#asks > 0 || this.#state.view === 'card') {
       if (!this.#readyHeld) {
@@ -639,20 +687,41 @@ export class StartWindow {
    */
   fail(error, kind = 'later') {
     const showing = this.#revealed
+    const engineRan = showing || this.#engineUp
+    const reason = failureReason(error, { program: this.#o.program })
     // The page's hand-off empties it for the growth and cannot be undone there: a fresh page
     // draws the failure.
     const emptied = !showing && this.#open() && this.#state.view === 'handoff'
     if (showing) {
+      this.#clearPendingReveal()
       this.#destroy()
       const main = this.#o.mainWindow()
-      if (main !== undefined && !main.isDestroyed()) main.hide()
+      if (main !== undefined && !main.isDestroyed()) this.#unlay(main)
     }
     if (!this.#open()) this.open(showing || this.#state === undefined ? kind : this.#state.start)
     this.#cancelHandoff()
     this.#holdsOff()
     this.#clear('teamView')
     this.#clear('fallback')
-    this.#update({ view: 'failed', failure: { reason: failureReason(error, { program: this.#o.program }), log: this.#o.log.tail(FAILURE_LINES) } })
+    this.#engineUp = false
+    let done
+    if (engineRan) {
+      if (['permission', 'space', 'missing'].includes(reason)) {
+        done = []
+      } else {
+        const kept = (this.#state?.done ?? []).filter(phase => phase !== 'engine' && phase !== 'team')
+        done = showing && kept.length === 0 ? ['data'] : kept
+      }
+    }
+    this.#update({
+      view: 'failed',
+      ...(done !== undefined ? { done } : {}),
+      failure: {
+        reason,
+        ...(engineRan ? { running: true } : {}),
+        log: this.#o.log.tail(FAILURE_LINES),
+      },
+    })
     if (emptied) this.#window.webContents.reload()
   }
 
@@ -667,8 +736,17 @@ export class StartWindow {
     this.#update({ update: update === undefined ? undefined : { ...update } })
   }
 
-  /** The team window's rect: centred on the start window, inside that display's work area. */
+  #resolveSavedBounds({ refresh = false } = {}) {
+    if (refresh || this.#savedBounds === undefined) {
+      this.#savedBounds = this.#o.savedBounds?.() ?? null
+    }
+    return this.#savedBounds ?? undefined
+  }
+
+  /** The team window's rect: saved bounds clamped to current displays, or centred on the start window. */
   mainBounds() {
+    const saved = this.#open() ? this.#resolveSavedBounds() : this.#o.savedBounds?.()
+    if (saved !== undefined) return { x: saved.x, y: saved.y, width: saved.width, height: saved.height }
     const { screen } = this.#o.electron
     if (!this.#open()) return centred(clampInto({ x: 0, y: 0, ...MAIN_SIZE }, screen.getPrimaryDisplay().workArea), screen.getPrimaryDisplay().workArea)
     const start = this.#window.getNormalBounds()
@@ -684,11 +762,15 @@ export class StartWindow {
     const main = this.#o.mainWindow()
     if (main === undefined || main.isDestroyed() || this.#window.isMinimized()) return undefined
     if (report === undefined) { note('no place to land: the whale dives'); return undefined }
+    if (this.#resolveSavedBounds()?.maximized === true) return undefined
     try {
       const measured = main.getContentBounds()
       const rect = this.placeMain(main)
       const team = main.getContentBounds()
       const outer = this.#window.getBounds()
+      const overlaps = outer.x < rect.x + rect.width && outer.x + outer.width > rect.x
+        && outer.y < rect.y + rect.height && outer.y + outer.height > rect.y
+      if (!overlaps) return undefined
       const inner = this.#window.getContentBounds()
       const landing = landingOf(report, { team: { x: team.x, y: team.y, width: measured.width }, start: { x: rect.x + inner.x - outer.x, y: rect.y + inner.y - outer.y } })
       const inside = landing !== undefined && landing.x >= 0 && landing.y >= 0 && landing.x + landing.size <= rect.width && landing.y + landing.size <= rect.height
@@ -717,16 +799,18 @@ export class StartWindow {
 
   #reset(start) {
     this.#clearTimers()
+    this.#clearPendingReveal()
     this.#handing = false
     this.#under = false
     this.#revealed = false
+    this.#boundsReady = false
     this.#engineUp = false
     this.#holdsOff()
     this.#watchAt = WATCHDOG_MS
     const now = Date.now()
     this.#phaseAt = now
     this.#state = {
-      lang: this.#o.lang(), start, motion: this.#o.motion, frame: process.platform === 'win32' ? 'band' : 'system',
+      lang: this.#o.lang(), start, motion: this.#o.motion, effects: this.#o.effects ?? 'full', frame: framelessOn(process.platform) ? 'band' : 'system',
       view: start === 'moving' ? 'moving' : 'boot',
       done: [], explain: this.#explain, celebrate: start === 'first', shown: false,
       clock: { base: 0, from: now, running: true },
@@ -811,8 +895,8 @@ export class StartWindow {
   #reload() {
     note('reloading the team view')
     this.#update({ view: 'boot', failure: undefined })
-    this.#o.onReload()
     this.teamLoading()
+    this.#o.onReload()
   }
 
   #copyDetails() {
@@ -851,7 +935,14 @@ export class StartWindow {
     this.placeMain(main)
     const box = this.#state.landing === undefined || this.#readyReport === undefined ? undefined : this.#teamBox(main, payload)
     if (box === undefined || !this.#under) { this.#reveal(); return }
-    main.webContents.send(TEAM_HANDOFF, { ...box, hold: HOLD_MS })
+    try {
+      if (main.webContents.isDestroyed?.() || main.webContents.isCrashed?.()) { this.#reveal(); return }
+      main.webContents.send(TEAM_HANDOFF, { ...box, hold: HOLD_MS })
+    } catch (error) {
+      note(`could not hand off whale to team page (${error instanceof Error ? error.message : String(error)})`)
+      this.#reveal()
+      return
+    }
     this.#later('teamWait', TEAM_WAIT_MS, () => { note('the team page did not say it drew the whale'); this.#reveal() })
   }
 
@@ -910,56 +1001,149 @@ export class StartWindow {
     this.#clear('teamWait')
     const win = this.#window
     const how = win.isMinimized() ? 'minimized' : win.isFocused() ? 'focused' : 'behind'
-    if (this.#under && how !== 'minimized') { this.#crossfade(main, win, how); return }
+    const savedMaximized = this.#resolveSavedBounds()?.maximized === true
+    if (this.#under && how !== 'minimized') {
+      if (savedMaximized && how === 'focused') main.maximize?.()
+      this.#crossfade(main, win, how, savedMaximized)
+      return
+    }
     if (this.#under) this.#unlay(main)
     if (how === 'focused') {
+      if (savedMaximized) main.maximize?.()
       main.show()
       main.focus()
+      this.#boundsReady = true
     } else if (how === 'minimized') {
       main.minimize()
+      main.flashFrame(true)
+      const onFocus = () => { if (!main.isDestroyed()) main.flashFrame(false) }
+      let onRestore
+      main.once('focus', onFocus)
+      if (savedMaximized) {
+        onRestore = () => {
+          if (!main.isDestroyed() && !main.isFullScreen?.()) main.maximize?.()
+          this.#boundsReady = true
+        }
+        main.once('restore', onRestore)
+      } else {
+        this.#boundsReady = true
+      }
+      this.#setPendingReveal(() => {
+        if (main.isDestroyed()) return
+        main.off?.('focus', onFocus)
+        if (onRestore !== undefined) main.off?.('restore', onRestore)
+      })
     } else {
       main.showInactive()
       try { main.moveAbove(win.getMediaSourceId()) } catch { /* the order stays the system's */ }
-    }
-    if (how !== 'focused') {
-      main.flashFrame(true)
-      main.once('focus', () => { main.flashFrame(false) })
+      if (main.isFocused?.()) {
+        if (savedMaximized && !main.isMinimized?.() && !main.isFullScreen?.()) main.maximize?.()
+        this.#boundsReady = true
+      } else {
+        main.flashFrame(true)
+        if (!savedMaximized) this.#boundsReady = true
+        const onFocus = () => {
+          this.#clearPendingReveal()
+          if (!main.isDestroyed()) {
+            main.flashFrame(false)
+            if (savedMaximized && !main.isMinimized?.() && !main.isFullScreen?.()) main.maximize?.()
+          }
+          this.#boundsReady = true
+        }
+        main.once('focus', onFocus)
+        this.#setPendingReveal(() => {
+          if (!main.isDestroyed()) main.off?.('focus', onFocus)
+        })
+      }
     }
     // Leaves the taskbar only now, so the app's button never goes away.
     win.setSkipTaskbar(true)
     note(`team window shown (${how}) at ready + ${String(Date.now() - this.#readyAt)} ms`)
+    this.#o.onRevealed?.()
     this.#later('destroy', DESTROY_AFTER_MS, () => { this.#destroy() })
   }
 
   // The team window, on its rect around and under the start window, fades in while the start
   // window fades out over it. With a whale handed over, the team page holds it where the start
   // page's whale is through this fade, so the two stay on each other.
-  #crossfade(main, win, how) {
+  #crossfade(main, win, how, savedMaximized = false) {
     // A team window hidden while it waited (closed to the tray) comes back for the fade.
     if (!main.isVisible()) main.showInactive()
     main.setSkipTaskbar(false)
     win.setSkipTaskbar(true)
+    // Register the behind-mode focus handler before the first fade frame: the team window is
+    // visible and focusable as soon as the fade starts, so focus arriving mid-fade must apply
+    // any deferred maximize and flip `boundsReady` without leaving a stale focus listener behind.
+    let focusedDuringFade = false
+    let flashing = false
+    let settled = false
+    const applyBehindFocus = () => {
+      if (settled) return
+      settled = true
+      this.#clearPendingReveal()
+      if (!main.isDestroyed()) {
+        if (flashing) {
+          flashing = false
+          main.flashFrame(false)
+        }
+        if (savedMaximized && !main.isMinimized?.() && !main.isFullScreen?.()) main.maximize?.()
+      }
+      this.#boundsReady = true
+    }
+    if (how !== 'focused') {
+      const onFocus = () => {
+        focusedDuringFade = true
+        applyBehindFocus()
+      }
+      main.once('focus', onFocus)
+      this.#setPendingReveal(() => {
+        if (!main.isDestroyed()) main.off?.('focus', onFocus)
+      })
+    }
     note(`cross-fade at ready + ${String(Date.now() - this.#readyAt)} ms`)
     const began = Date.now()
     const step = () => {
-      if (!this.#open() || main.isDestroyed()) return
-      const time = Math.min(1, (Date.now() - began) / CROSSFADE.duration)
+      if (!this.#open()) {
+        if (!main.isDestroyed()) this.#o.onRevealed?.()
+        return
+      }
+      if (main.isDestroyed()) return
+      const time = this.#o.effects === 'off' ? 1 : Math.min(1, (Date.now() - began) / CROSSFADE.duration)
       const eased = time * time * (3 - 2 * time)
       main.setOpacity(eased)
       win.setOpacity(1 - eased)
       if (time < 1) { this.#later('fade', CROSSFADE.step, step); return }
-      if (how === 'focused') main.focus()
-      else {
+      this.#destroy()
+      if (how === 'focused') {
+        main.focus()
+        main.webContents?.focus?.()
+        this.#boundsReady = true
+      } else if (focusedDuringFade || main.isFocused?.()) {
+        applyBehindFocus()
+      } else {
+        flashing = true
         main.flashFrame(true)
-        main.once('focus', () => { main.flashFrame(false) })
+        if (!savedMaximized) this.#boundsReady = true
       }
       note(`team window shown (${how}) at ready + ${String(Date.now() - this.#readyAt)} ms`)
-      this.#destroy()
+      this.#o.onRevealed?.()
     }
     step()
   }
 
+  #setPendingReveal(cleanup) {
+    this.#clearPendingReveal()
+    this.#pendingReveal = cleanup
+  }
+
+  #clearPendingReveal() {
+    const cleanup = this.#pendingReveal
+    this.#pendingReveal = undefined
+    try { cleanup?.() } catch { /* window already gone */ }
+  }
+
   #cancelHandoff() {
+    this.#clearPendingReveal()
     const main = this.#o.mainWindow()
     if (this.#under && !this.#revealed && main !== undefined) this.#unlay(main)
     if (!this.#handing || this.#revealed) return

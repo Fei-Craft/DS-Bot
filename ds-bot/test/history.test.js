@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { termQuery } from '../src/host/chat-index.js'
-import { canonicalHeadings, cardText, historyEntry, questionReply, readReply, replyText, viewCardText } from '../src/host/parts.js'
-import { VIEW_BYTE_LIMIT, viewBytes } from 'deep-view/core'
+import { canonicalHeadings, cardText, historyEntry, normalizeNoteHeadings, questionReply, readReply, replyText, viewCardText } from '../src/host/parts.js'
+import { VIEW_BYTE_LIMIT, viewBytes } from '../src/deep-view/core.js'
 
 test('cardText shows a question card as the user saw it', () => {
   const card = { question: ' Start where? ', detail: 'pick one', options: [{ label: 'Plan' }, { label: ' ' }, { label: 'Draft' }] }
@@ -52,6 +52,7 @@ test('historyEntry keeps answers, user and Bot messages, and skips setup', () =>
   assert.equal(historyEntry(asked, true), undefined)
   assert.equal(historyEntry({ ...asked, type: 'tool/ptc-dispatch' }, false), undefined)
   assert.deepEqual(historyEntry(said('hello', { kind: 'user' }), false), { answer: false, who: 'user', text: 'hello', keepAnswers: true })
+  assert.deepEqual(historyEntry(said('hello', { kind: 'user', rpcId: 'im:telegram:opaque' }), false), { answer: false, who: 'user', text: 'hello', keepAnswers: true, via: 'Telegram' })
   assert.deepEqual(historyEntry(said('[Reply from W]\nok', { kind: 'bot', role: 'reply' }), false), { answer: false, who: 'bot', text: '[Reply from W]\nok', keepAnswers: true })
   assert.deepEqual(historyEntry(said('[Bot team setup]\nhi', { kind: 'bot', role: 'kickoff' }), false), { answer: false, who: 'bot', text: '', keepAnswers: false })
   assert.deepEqual(historyEntry(said('[Handoff · part 2]', { kind: 'bot', handoff: true }), false), { answer: false, who: 'bot', text: '', keepAnswers: false })
@@ -64,12 +65,16 @@ test('historyEntry keeps answers, user and Bot messages, and skips setup', () =>
 test('termQuery matches long words with FTS5 and short ones with LIKE', () => {
   const sessions = ['s1', 's2']
   assert.deepEqual(termQuery(['needle', 'a"b"c'], sessions, 20), {
-    sql: 'SELECT text, session, seq, time, who FROM lines WHERE lines MATCH ? AND session IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 20',
+    sql: 'SELECT rowid AS id, text, session, seq, time, who, via FROM lines WHERE lines MATCH ? AND session IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 20',
     args: ['"needle" "a""b""c"', '["s1","s2"]'],
   })
   assert.deepEqual(termQuery(['会议', '5%'], sessions, 5, { session: 's2', from: 40 }), {
-    sql: "SELECT text, session, seq, time, who FROM lines WHERE session IN (SELECT value FROM json_each(?)) AND NOT (session = ? AND seq >= ?) AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\' ORDER BY time DESC LIMIT 5",
-    args: ['["s1","s2"]', 's2', 40, '%会议%', '%5\\%%'],
+    sql: "SELECT id, text, session, seq, time, who, via FROM messages WHERE session IN (SELECT value FROM json_each(?)) AND NOT (session = ? AND seq >= ?) AND (text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\') AND (text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\') ORDER BY time DESC LIMIT 5",
+    args: ['["s1","s2"]', 's2', 40, '%会议%', '%会议%', '%5\\%%', '%5\\%%'],
+  })
+  assert.deepEqual(termQuery(['needle'], sessions, 10, undefined, [{ session: 's1', throughSeq: 7 }]), {
+    sql: 'SELECT rowid AS id, text, session, seq, time, who, via FROM lines WHERE lines MATCH ? AND session IN (SELECT value FROM json_each(?)) AND NOT (session = ? AND seq > ?) ORDER BY rank LIMIT 10',
+    args: ['"needle"', '["s1","s2"]', 's1', 7],
   })
 })
 
@@ -83,6 +88,8 @@ test('a card answer carries its question, so it reads on its own', () => {
   assert.equal(replyText(reply.text), '[Answer to question card] Start where?\nAnswer: Draft')
   const event = { type: 'user/message', data: { source: reply.source, content: [{ type: 'text', text: reply.text }] } }
   assert.deepEqual(historyEntry(event, false), { answer: false, who: 'user', text: '[Answer to question card] Start where?\nAnswer: Draft', keepAnswers: true })
+  const imReplyEvent = { type: 'user/message', data: { source: { ...reply.source, rpcId: 'im:telegram:opaque-card-1' }, content: [{ type: 'text', text: reply.text }] } }
+  assert.deepEqual(historyEntry(imReplyEvent, false), { answer: false, who: 'user', text: '[Answer to question card] Start where?\nAnswer: Draft', keepAnswers: true, via: 'Telegram' })
   assert.deepEqual(readReply(reply.text).questions[0].options, question.options)
 })
 
@@ -109,4 +116,104 @@ test('canonicalHeadings keeps a note whose known headings are repeated or out of
   const swapped = '## Progress\n- b\n## 目标\n- a\n## 决定\n- c'
   assert.equal(canonicalHeadings(swapped, names), swapped)
   assert.equal(canonicalHeadings('## 目标\n- a\n## Progress\n- b\n## 决定\n- c', names), '## Goals\n- a\n## Progress\n- b\n## Decisions\n- c')
+})
+
+test('normalizeNoteHeadings unwraps code fences and normalizes numbered, bold, bilingual, and partial Chinese headings', () => {
+  const names = ['Goals', 'Constraints and preferences', 'Progress', 'Decisions', 'Facts to keep', 'Open threads', 'Next step', 'Where to look']
+  const fenced = [
+    '```markdown',
+    '# Handoff Note',
+    '## 1. **Goals** (目标)',
+    '- Finish migration',
+    '### 2、约束与偏好：',
+    '- Never skip tests',
+    '**3. 进展**',
+    '- Done: schema updated',
+    '## 4) 决策 / Decisions',
+    '- Kept D1 schema unchanged',
+    '## 关键事实',
+    '- Endpoint is telemetry.dsbot.app',
+    '## 下一步：',
+    '- Deploy fix',
+    '```',
+  ].join('\n')
+  const out = normalizeNoteHeadings(fenced, names)
+  assert.doesNotMatch(out, /^```/)
+  assert.match(out, /^## Goals$/m)
+  assert.match(out, /^## Constraints and preferences$/m)
+  assert.match(out, /^## Progress$/m)
+  assert.match(out, /^## Decisions$/m)
+  assert.match(out, /^## Facts to keep$/m)
+  assert.match(out, /^## Next step$/m)
+  assert.match(out, /- Finish migration/)
+
+  // Nested fenced code blocks must not be rewritten or steal `seen` from real headings.
+  const withCodeBlock = [
+    '## 目标',
+    '- Ship fix',
+    '## 关键事实',
+    '```bash',
+    '# 下一步',
+    '## 下一步',
+    'echo ok',
+    '```',
+    '## 下一步',
+    '- Run tests',
+  ].join('\n')
+  const normalizedCode = normalizeNoteHeadings(withCodeBlock, names)
+  assert.match(normalizedCode, /```bash\n# 下一步\n## 下一步\necho ok\n```/)
+  assert.match(normalizedCode, /```\n## Next step\n- Run tests/)
+
+  // Already-valid notes with subheadings mentioning a section word must stay untouched.
+  const validWithSubheading = [
+    '## Goals',
+    '### PR #123 — Decisions',
+    '- Keep PR #123 scoped',
+    '## Constraints and preferences',
+    '- (none)',
+    '## Progress',
+    '- Done: fixed bug',
+    '## Decisions',
+    '- Kept existing contract',
+    '## Facts to keep',
+    '- (none)',
+    '## Open threads',
+    '- (none)',
+    '## Next step',
+    '- (none)',
+    '## Where to look',
+    '- (none)',
+  ].join('\n')
+  assert.equal(normalizeNoteHeadings(validWithSubheading, names), validWithSubheading)
+
+  // Two separate fenced blocks (including indented interior closers) must not be unwrapped.
+  const twoFences = '~~~text\nfirst block\n  ~~~\n## 目标\n- keep fences\n~~~text\nlast block\n~~~'
+  const normalizedTwoFences = normalizeNoteHeadings(twoFences, names)
+  assert.match(normalizedTwoFences, /^~~~text\nfirst block\n  ~~~/)
+  assert.match(normalizedTwoFences, /~~~text\nlast block\n~~~$/)
+  assert.match(normalizedTwoFences, /^## Goals$/m)
+
+  // Indented canonical headings (1-3 spaces) normalize to column 0; 4-space list-nested headings stay untouched.
+  const indented = [
+    '  ## Goals',
+    '- Ship cleanly',
+    '    ### Progress',
+    '  ## Progress',
+    '- Done: fixed',
+  ].join('\n')
+  const normalizedIndented = normalizeNoteHeadings(indented, names)
+  assert.match(normalizedIndented, /^## Goals$/m)
+  assert.match(normalizedIndented, /^    ### Progress$/m)
+  assert.match(normalizedIndented, /^## Progress$/m)
+
+  // Triple-backtick inline code spans must not be misread as opening fences.
+  const withInlineBackticks = [
+    '## 目标',
+    '```npm test``` runs the suite',
+    '## 进展',
+    '- Done: verified',
+  ].join('\n')
+  const normalizedInline = normalizeNoteHeadings(withInlineBackticks, names)
+  assert.match(normalizedInline, /^## Goals$/m)
+  assert.match(normalizedInline, /^## Progress$/m)
 })

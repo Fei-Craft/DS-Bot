@@ -1,0 +1,417 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { execFile } from 'node:child_process'
+import { createServer } from 'node:net'
+import { test } from 'node:test'
+import { promisify } from 'node:util'
+import { connectGmail, connectImap } from '../src/host/connectors/mail/transport.js'
+
+const execFileP = promisify(execFile)
+const account = {
+  address: 'test@invalid.test',
+  imap: { host: '127.0.0.1', port: 1 },
+  smtp: { host: '127.0.0.1', port: 1 },
+}
+
+const transport = ({ connect = async () => {}, verify = async () => {} } = {}) => {
+  let imap
+  class ImapFlow extends EventEmitter {
+    usable = false
+    closed = false
+    constructor() { super(); imap = this }
+    async connect() { await connect(); this.usable = true }
+    close() { this.closed = true; this.usable = false; this.emit('close') }
+    async logout() { this.close() }
+  }
+  const smtp = new EventEmitter()
+  smtp.verify = verify
+  smtp.closed = false
+  smtp.close = () => { smtp.closed = true }
+  return { modules: { ImapFlow, nodemailer: { createTransport: () => smtp } }, get imap() { return imap }, smtp }
+}
+
+test('idle IMAP errors and close retire the session without escaping', async () => {
+  const fake = transport()
+  let gone = 0
+  const session = await connectImap(account, { modules: fake.modules, onGone: () => { gone += 1 } })
+  assert.equal(session.usable, true)
+  assert.doesNotThrow(() => fake.imap.emit('error', new Error('Socket timeout')))
+  assert.equal(session.usable, false)
+  fake.imap.emit('close')
+  assert.equal(gone, 1)
+  assert.equal(fake.smtp.closed, true)
+})
+
+test('SMTP errors cannot escape and close both transports', async () => {
+  const fake = transport()
+  const session = await connectImap(account, { modules: fake.modules })
+  assert.doesNotThrow(() => fake.smtp.emit('error', new Error('SMTP dropped')))
+  assert.equal(session.usable, false)
+  assert.equal(fake.imap.closed, true)
+  assert.equal(fake.smtp.closed, true)
+})
+
+test('IMAP connect and SMTP verify start together', async () => {
+  const imapGate = Promise.withResolvers()
+  const smtpStarted = Promise.withResolvers()
+  const fake = transport({ connect: () => imapGate.promise, verify: async () => { smtpStarted.resolve() } })
+  const pending = connectImap(account, { modules: fake.modules })
+  try {
+    await Promise.race([smtpStarted.promise, new Promise((_, reject) => setTimeout(() => reject(new Error('SMTP waited for IMAP')), 100))])
+  } finally { imapGate.resolve(); await (await pending).close() }
+})
+
+for (const side of ['IMAP', 'SMTP']) {
+  test(`${side} verification failure closes both transports, including a late connection`, async () => {
+    const gate = Promise.withResolvers()
+    const fail = async () => { throw new Error(`${side} refused`) }
+    const fake = transport({
+      connect: side === 'IMAP' ? fail : () => gate.promise,
+      verify: side === 'SMTP' ? fail : () => gate.promise,
+    })
+    const pending = connectImap(account, { modules: fake.modules })
+    try {
+      await assert.rejects(Promise.race([
+        pending,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('verification did not reject')), 100)),
+      ]), new RegExp(`${side} refused`))
+    } finally { gate.resolve(); await pending.catch(() => {}) }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(fake.imap.closed, true)
+    assert.equal(fake.imap.usable, false)
+    assert.equal(fake.smtp.closed, true)
+  })
+}
+
+test('an IMAP failure cancels a real nodemailer verification socket', async (t) => {
+  const accepted = Promise.withResolvers()
+  const closed = Promise.withResolvers()
+  const server = createServer(socket => {
+    socket.on('error', () => {})
+    socket.on('close', () => closed.resolve())
+    accepted.resolve()
+    // Deliberately never send an SMTP greeting.
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const fake = transport({ connect: async () => { await accepted.promise; throw new Error('IMAP refused') } })
+  const nodemailer = await import('nodemailer')
+  await assert.rejects(connectImap({
+    ...account, smtp: { host: '127.0.0.1', port: server.address().port, secure: false },
+  }, { modules: { ImapFlow: fake.modules.ImapFlow, nodemailer } }), /IMAP refused/)
+  await closed.promise
+})
+
+test('cancelling verification retires IMAP and closes a stalled SMTP socket', { timeout: 5000 }, async (t) => {
+  const accepted = Promise.withResolvers()
+  const closed = Promise.withResolvers()
+  const server = createServer(socket => {
+    t.after(() => socket.destroy())
+    socket.on('error', () => {})
+    socket.on('close', closed.resolve)
+    accepted.resolve()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const fake = transport()
+  const nodemailer = await import('nodemailer')
+  const controller = new AbortController()
+  const pending = connectImap({
+    ...account, smtp: { host: '127.0.0.1', port: server.address().port, secure: false },
+  }, { signal: controller.signal, modules: { ImapFlow: fake.modules.ImapFlow, nodemailer } })
+  const rejected = assert.rejects(pending, { name: 'TimeoutError' })
+  await accepted.promise
+  controller.abort(new DOMException('Verification timed out', 'TimeoutError'))
+  await Promise.all([rejected, closed.promise])
+  assert.equal(fake.imap.closed, true)
+})
+
+test('a verified SMTP transport opens a fresh socket when sending', async (t) => {
+  let connections = 0
+  const server = createServer(socket => {
+    connections += 1
+    socket.on('error', () => {})
+    socket.write('220 fake SMTP\r\n')
+    let data = ''
+    let body = false
+    socket.on('data', chunk => {
+      data += chunk.toString()
+      let end
+      while ((end = data.indexOf('\r\n')) !== -1) {
+        const line = data.slice(0, end)
+        data = data.slice(end + 2)
+        if (body) {
+          if (line === '.') { body = false; socket.write('250 queued\r\n') }
+        } else if (line.startsWith('DATA')) { body = true; socket.write('354 send data\r\n') }
+        else if (line.startsWith('QUIT')) socket.end('221 bye\r\n')
+        else socket.write('250 OK\r\n')
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const fake = transport()
+  const nodemailer = await import('nodemailer')
+  const session = await connectImap({
+    ...account, smtp: { host: '127.0.0.1', port: server.address().port, secure: false },
+  }, { modules: { ImapFlow: fake.modules.ImapFlow, nodemailer } })
+  t.after(() => session.close())
+  await session.send({ to: 'other@invalid.test', subject: 'Test', text: 'body' })
+  assert.equal(connections, 2)
+  assert.equal(session.usable, true)
+})
+
+test('loading the plugin does not load mailparser', async () => {
+  const script = `
+    import { registerHooks } from 'node:module'
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === 'mailparser') throw new Error('mailparser loaded at import time')
+      return next(specifier, context)
+    } })
+    await import(${JSON.stringify(new URL('../src/host/connectors/mail/transport.js', import.meta.url).href)})
+  `
+  await execFileP(process.execPath, ['--input-type=module', '-e', script])
+})
+
+test('a mail is parsed by mailparser, loaded on the first read', async () => {
+  const fake = transport()
+  const source = Buffer.from('From: a@b.test\r\nTo: c@d.test\r\nSubject: =?GBK?B?1tDOxA==?=\r\nMessage-ID: <1@b.test>\r\n\r\nhello')
+  fake.modules.ImapFlow.prototype.getMailboxLock = async () => ({ release() {} })
+  fake.modules.ImapFlow.prototype.fetchOne = async () => ({ source, envelope: {} })
+  const session = await connectImap(account, { ...fake, password: 'x' })
+  const { messages } = await session.read({ uid: 1 })
+  assert.equal(messages[0].subject, '中文')
+  await session.close()
+})
+
+test('IMAP reads HTML when multipart mail has no usable plain text', async (t) => {
+  const fake = transport()
+  const html = [
+    'Content-Type: text/html; charset=utf-8', '',
+    '<html><style>unused style</style><p>HTML &amp; 正文</p><p>Second<br>Line</p></html>',
+  ]
+  const plain = 'Content-Type: text/plain; charset=utf-8'
+  const multipart = (textPart = [], htmlPart = html) => [
+    'Content-Type: multipart/alternative; boundary="body"', '', ...textPart,
+    '--body', ...htmlPart, '--body--',
+  ]
+  const encodedHtml = [
+    'Content-Type: text/html; charset=iso-8859-1',
+    'Content-Transfer-Encoding: quoted-printable', '',
+    '<p>Jos=E9 &amp; Mira&nbsp;<BR />Lunch</p>=',
+    '<table><tr><th>Dish  of the day</th><td>Salad</td></tr></table>',
+  ]
+  const mixed = [
+    'Content-Type: multipart/mixed; boundary="mixed"', '', '--mixed',
+    ...multipart(['--body', plain, '', ''], encodedHtml),
+    '--mixed', 'Content-Type: text/html; charset=utf-8',
+    'Content-Disposition: attachment; filename="menu.html"', '',
+    '<p>Attached menu</p>', '--mixed--',
+  ]
+  const htmlText = 'HTML & 正文\nSecond\nLine'
+  const cases = [
+    ['empty plain part', multipart(['--body', plain, '', '']), htmlText],
+    ['whitespace-only plain part', multipart(['--body', plain, '', '   ']), htmlText],
+    ['empty base64 plain part', multipart(['--body', plain, 'Content-Transfer-Encoding: base64', '', '']), htmlText],
+    ['missing plain part', multipart(), htmlText],
+    ['useful plain part', multipart(['--body', plain, '', '  Keep the plain body.  ']), '  Keep the plain body.  '],
+    ['standalone plain body', [plain, '', 'Plain body.'], 'Plain body.'],
+    ['standalone HTML body', html, 'HTML & 正文\n\nSecond\nLine'],
+    ['encoded HTML with a separate attachment', mixed, 'José & Mira\nLunch\nDish  of the day\tSalad', 'menu.html'],
+  ]
+  const messagesByUid = new Map(cases.map(([, body], index) => {
+    const uid = index + 1
+    const messageId = `<${uid}@example.invalid>`
+    const inReplyTo = uid === 2 ? '<1@example.invalid>' : undefined
+    const source = Buffer.from([
+      'From: sender@example.invalid', 'To: reader@example.invalid', `Subject: Message ${uid}`,
+      `Message-ID: ${messageId}`, ...(inReplyTo ? [`In-Reply-To: ${inReplyTo}`] : []),
+      'MIME-Version: 1.0', ...body,
+    ].join('\r\n'))
+    return [uid, { uid, source, envelope: { messageId, inReplyTo } }]
+  }))
+  fake.modules.ImapFlow.prototype.getMailboxLock = async () => ({ release() {} })
+  fake.modules.ImapFlow.prototype.fetchOne = async uid => messagesByUid.get(uid)
+  fake.modules.ImapFlow.prototype.search = async () => [1, 2]
+  fake.modules.ImapFlow.prototype.fetch = async function* (uids) {
+    for (const uid of uids) yield messagesByUid.get(uid)
+  }
+  const session = await connectImap(account, { modules: fake.modules })
+  t.after(() => session.close())
+
+  for (const [index, [name, , expected, attachment]] of cases.entries()) {
+    await t.test(name, async () => {
+      const { messages } = await session.read({ uid: index + 1 })
+      assert.equal(messages[0].text, expected)
+      assert.deepEqual(messages[0].attachments.map(file => file.filename), attachment === undefined ? [] : [attachment])
+    })
+  }
+  await t.test('both messages in a thread use the fallback', async () => {
+    const { messages } = await session.read({ uid: 1, thread: true })
+    assert.deepEqual(messages.map(message => [message.uid, message.text]), [[1, htmlText], [2, htmlText]])
+  })
+})
+
+test('Gmail preserves plain text and renders ordinary HTML using the shared fallback', async () => {
+  const mailPart = (type, data) => ({ mimeType: `text/${type}`, body: { data: Buffer.from(data).toString('base64url') } })
+  const html = mailPart('html', '<p><a title="Lunch < 2pm">Menu</a>&nbsp;<br>Soup&nbsp;&amp; salad</p>')
+  const makeMessage = (id, text) => ({
+    id, payload: { mimeType: 'multipart/alternative', parts: [mailPart('plain', text), html] },
+  })
+  const messages = {
+    plain: makeMessage('plain', '  Keep this text.  '),
+    html: makeMessage('html', ' '),
+  }
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async url => {
+      const id = new URL(url).pathname.split('/').at(-1)
+      return Response.json(messages[id])
+    },
+  })
+  const plain = await session.read({ uid: 'plain' })
+  assert.equal(plain.messages[0].text, '  Keep this text.  ')
+  const fallback = await session.read({ uid: 'html' })
+  assert.equal(fallback.messages[0].text, 'Menu\nSoup & salad')
+})
+
+test('Gmail search fetches metadata with bounded concurrency and preserves order', async () => {
+  const total = 15
+  const ids = Array.from({ length: total }, (_, index) => `msg-${index + 1}`)
+  let inFlight = 0
+  let maxInFlight = 0
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      const num = Number(id.replace('msg-', ''))
+      assert.equal(parsed.searchParams.get('format'), 'metadata')
+      assert.deepEqual(parsed.searchParams.getAll('metadataHeaders'), ['Subject', 'From', 'To', 'Date'])
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      try {
+        // Reverse delays so later messages resolve before earlier ones.
+        await new Promise(resolve => setTimeout(resolve, (total - num + 1) * 4))
+        return Response.json({
+          id,
+          labelIds: num % 2 === 0 ? ['INBOX', 'STARRED'] : ['INBOX', 'UNREAD'],
+          payload: {
+            headers: [
+              { name: 'From', value: `sender-${num}@example.invalid` },
+              { name: 'To', value: 'reader@example.invalid' },
+              { name: 'Subject', value: `Subject ${num}` },
+              { name: 'Date', value: `2026-01-${String(num).padStart(2, '0')}T00:00:00Z` },
+            ],
+          },
+        })
+      } finally {
+        inFlight -= 1
+      }
+    },
+  })
+
+  const rows = await session.search({ limit: total })
+  assert.equal(maxInFlight, 6)
+  assert.equal(rows.length, total)
+  assert.deepEqual(rows.map(row => row.uid), ids)
+  assert.deepEqual(rows[0], {
+    uid: 'msg-1',
+    folder: 'gmail',
+    from: 'sender-1@example.invalid',
+    to: 'reader@example.invalid',
+    subject: 'Subject 1',
+    date: '2026-01-01T00:00:00Z',
+    seen: false,
+    flagged: false,
+  })
+  assert.deepEqual(rows[1], {
+    uid: 'msg-2',
+    folder: 'gmail',
+    from: 'sender-2@example.invalid',
+    to: 'reader@example.invalid',
+    subject: 'Subject 2',
+    date: '2026-01-02T00:00:00Z',
+    seen: true,
+    flagged: true,
+  })
+})
+
+test('Gmail search aborts in-flight peer fetches and stops queueing on the first failure', async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `msg-${index + 1}`)
+  const requested = []
+  const aborted = []
+  const batchStarted = Promise.withResolvers()
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async (url, init) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      requested.push(id)
+      if (requested.length === 6) batchStarted.resolve()
+      if (id === 'msg-3') {
+        await batchStarted.promise
+        return new Response('boom', { status: 500 })
+      }
+      return await new Promise((_, reject) => {
+        const onAbort = () => {
+          aborted.push(id)
+          reject(init.signal.reason ?? new Error('aborted'))
+        }
+        if (init.signal.aborted) onAbort()
+        else init.signal.addEventListener('abort', onAbort, { once: true })
+      })
+    },
+  })
+
+  await assert.rejects(() => session.search({ limit: 12 }), /Gmail answered 500/)
+  assert.equal(requested.length, 6)
+  assert.deepEqual(aborted.sort(), ['msg-1', 'msg-2', 'msg-4', 'msg-5', 'msg-6'])
+})
+
+test('Gmail search returns an empty array without fetching metadata when no messages match', async () => {
+  let calls = 0
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async () => {
+      calls += 1
+      return Response.json({})
+    },
+  })
+
+  const rows = await session.search({ from: 'nobody@example.invalid' })
+  assert.deepEqual(rows, [])
+  assert.equal(calls, 1)
+})
+
+test('Gmail search finishes faster than sequential metadata fetches under simulated latency', async () => {
+  const total = 12
+  const latencyMs = 40
+  const ids = Array.from({ length: total }, (_, index) => `msg-${index + 1}`)
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      await new Promise(resolve => setTimeout(resolve, latencyMs))
+      return Response.json({ id, payload: { headers: [{ name: 'Subject', value: id }] } })
+    },
+  })
+
+  const startedAt = performance.now()
+  const rows = await session.search({ limit: total })
+  const elapsedMs = performance.now() - startedAt
+  assert.equal(rows.length, total)
+  assert.deepEqual(rows.map(row => row.uid), ids)
+  // Sequential execution would take at least 12 * 40ms = 480ms; 6 workers need 2 batches (~80ms).
+  assert.ok(elapsedMs < total * latencyMs * 0.6, `expected concurrent search < ${total * latencyMs * 0.6}ms, got ${elapsedMs.toFixed(1)}ms`)
+})

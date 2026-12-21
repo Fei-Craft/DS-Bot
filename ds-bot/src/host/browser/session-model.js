@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import {
-  BlockAssembler,
   createAssistantMessage,
   createSystemMessage,
   createToolResultMessage,
   createUserMessage,
 } from '@deepseek-ai/dsh-llm'
+import { stableCacheKey } from '../cache-key.js'
+import { serviceOf } from '../services.js'
+import { assembleLlmStream } from '../models.js'
 
 const NO_SESSION_MODEL = 'browser_task needs a Bot session model'
+
 const OMITTED_IMAGE = '[Browser screenshot omitted.]'
 
 function routeOf(exec) {
@@ -38,11 +42,7 @@ function imageInput(part) {
 }
 
 function attachmentsOf(ctx) {
-  try {
-    return ctx.get?.('attachments') ?? ctx.attachments
-  } catch {
-    return ctx.attachments
-  }
+  return serviceOf(ctx, 'attachments')
 }
 
 async function userContent(content, attachments, readsImages) {
@@ -151,9 +151,10 @@ function driverTools(tools) {
 
 async function routeReadsImages(ctx, config, rt) {
   if (rt?.config?.textOnlyModels?.includes?.(`${config.provider}/${config.model}`)) return false
-  if (typeof ctx.llm?.resolveModelInfo !== 'function') return true
+  const llm = serviceOf(ctx, 'llm')
+  if (typeof llm?.resolveModelInfo !== 'function') return true
   try {
-    const info = await ctx.llm.resolveModelInfo(config.provider, config.model)
+    const info = await llm.resolveModelInfo(config.provider, config.model)
     return info.inputModalities === undefined || info.inputModalities.includes('image')
   } catch {
     return true
@@ -161,6 +162,7 @@ async function routeReadsImages(ctx, config, rt) {
 }
 
 export function sessionComplete(ctx, exec, rt) {
+  const cacheSessionId = stableCacheKey('browser-task', typeof exec?.callId === 'string' && exec.callId !== '' ? exec.callId : randomUUID())
   return async ({ messages, tools }) => {
     const { header, sessionId } = routeOf(exec)
     const hasImages = (messages ?? []).some(message => (
@@ -171,14 +173,14 @@ export function sessionComplete(ctx, exec, rt) {
     const requestMessages = typeof rt?.tagUsage === 'function'
       ? rt.tagUsage(converted.messages, { sessionId, kind: 'browser-task' })
       : converted.messages
-    const assembler = new BlockAssembler()
-    for await (const chunk of ctx.llm.stream({
+    const callOptions = {
       ...header.config,
       messages: requestMessages,
       tools: driverTools(tools),
-      sessionId,
+      sessionId: cacheSessionId,
       signal: exec.signal,
-    })) assembler.push(chunk)
+    }
+    const assembler = await (rt?.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt?.config?.llmRetryBackoff }))
     const finish = assembler.finish
     if (finish.kind === 'error' || finish.kind === 'aborted') {
       throw new Error(finish.failure?.message ?? finish.kind)

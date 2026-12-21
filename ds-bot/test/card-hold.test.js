@@ -12,17 +12,18 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export { useDockHold } from './src/client/card-hold.js'",
-      "export { PendingQuestion } from './src/client/questions.js'",
+      "export { PendingQuestion, SettledQuestion, takeJustAnswered } from './src/client/questions.js'",
       "export { SecretCard } from './src/client/secret-card.js'",
-      "export { PendingView, AnsweredReply } from './src/client/widget-cell.js'",
+      "export { PendingView, AnsweredReply, SettledView } from './src/client/widget-cell.js'",
       "export { AnsweredCell } from './src/client/questions.js'",
-      "export { HandoffCall, HandoffDock, PendingHandoff, SettledHandoff } from './src/client/handoff-card.js'",
+      "export { HandoffCall, HandoffTail, PendingHandoff, SettledHandoff } from './src/client/handoff-card.js'",
+      "export { makeTailContext } from './src/client/request-registry.js'",
       "export { CellEmpty } from './src/client/cell-empty.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
-  external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 let current
 const slot = (make) => {
@@ -31,7 +32,7 @@ const slot = (make) => {
 }
 const effect = (make, deps) => {
   const cell = slot(() => ({}))
-  if (!cell.deps || deps.some((value, index) => value !== cell.deps[index])) {
+  if (!deps || !cell.deps || deps.some((value, index) => value !== cell.deps[index])) {
     current.effects.push(() => { cell.stop?.(); cell.stop = make(); cell.deps = deps })
   }
 }
@@ -52,22 +53,42 @@ const react = {
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
 }
 const keys = new Set()
+const timers = new Set()
+const flushTimers = () => {
+  const due = [...timers]
+  timers.clear()
+  for (const timer of due) timer.fn()
+}
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: (name) => {
-    assert.ok(name === 'react' || name === '@deepseek-ai/dsh-client-ui-primitives')
-    return name === 'react' ? react : { MarkdownText: ({ text }) => text }
+    assert.ok(name === 'react' || name === 'react-dom' || name === '@deepseek-ai/dsh-client-ui-primitives')
+    if (name === 'react') return react
+    if (name === 'react-dom') return { createPortal: node => node }
+    return { MarkdownText: ({ text }) => text }
   },
   document: {
     activeElement: null, querySelector: () => null,
     addEventListener: (type, listener) => { if (type === 'keydown') keys.add(listener) },
     removeEventListener: (type, listener) => { if (type === 'keydown') keys.delete(listener) },
   },
+  setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
+  clearTimeout: timer => timers.delete(timer),
   HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {}, HTMLElement: class {},
   URL,
 })
-const { useDockHold, PendingQuestion, SecretCard, PendingView, AnsweredReply, AnsweredCell, HandoffCall, HandoffDock, PendingHandoff, SettledHandoff, CellEmpty } = module.exports
+const { useDockHold, PendingQuestion, SettledQuestion, takeJustAnswered, SecretCard, PendingView, AnsweredReply, SettledView, AnsweredCell, HandoffCall, HandoffTail, PendingHandoff, SettledHandoff, CellEmpty, makeTailContext } = module.exports
+const UI_CARRIERS = new Set(['DeepView', 'PendingFrame', 'SettledFrame', 'DeepViewOptions', 'DeepViewFields', 'DeepViewActions'])
+const expand = (node) => {
+  if (Array.isArray(node)) return node.map(expand)
+  if (!node || typeof node !== 'object') return node
+  if (typeof node.type === 'function' && UI_CARRIERS.has(node.type.name)) {
+    return expand(node.type(node.props))
+  }
+  if (!node.props || !('children' in node.props)) return node
+  return { ...node, props: { ...node.props, children: expand(node.props.children) } }
+}
 const mount = (Component, props) => {
   const instance = {
     slots: [], effects: [], props,
@@ -75,7 +96,7 @@ const mount = (Component, props) => {
       instance.props = next
       instance.index = 0
       current = instance
-      const out = Component(next)
+      const out = expand(Component(next))
       current = undefined
       for (const run of instance.effects.splice(0)) run()
       return out
@@ -107,9 +128,10 @@ const deferred = () => {
 }
 const lease = () => {
   const source = createSource({})
-  const actions = teamActions({ heldCards: source })
+  const ui = createSource({})
+  const actions = teamActions({ heldCards: source, ui })
   const count = (sessionId, kind, id) => source.getSnapshot()[sessionId]?.[heldCardKey(kind, id)] ?? 0
-  return { source, actions, count }
+  return { source, ui, actions, count }
 }
 const Hold = props => useDockHold(props.sessionId, props.kind, props.id, props.actions, props.inline)
 const question = { id: 'question', question: 'Which draft?', options: ['Short', 'Detailed'], allowCustom: true, multiSelect: true }
@@ -306,7 +328,7 @@ test('secret edits stay local and an in-flight save preserves value and scope fo
 
 const pendingView = () => ({ id: 'view-1', callId: 'call-1', title: 'Pick', view: { type: 'options', id: 'pick', options: [{ label: 'A' }, { label: 'B' }] } })
 
-test('a pending view hides but stays mounted while its request is in flight', async () => {
+test('a pending view stays visible and busy while its request is in flight', async () => {
   const { actions, count } = lease()
   const wait = deferred()
   const sent = []
@@ -316,38 +338,72 @@ test('a pending view hides but stays mounted while its request is in flight', as
   const pending = mount(PendingView, { actions, sessionId: 'chief', view: pendingView(), inline: false })
   const card = pending.render()
   assert.equal(card.props.style, undefined)
+  assert.equal(childOf(card).props.busy, false)
   // A second submit while the first is in flight is swallowed.
   childOf(card).props.onSubmit('pick', { selected: ['A'] })
   childOf(card).props.onSubmit('pick', { selected: ['B'] })
   const flying = pending.render()
-  assert.deepEqual(plain(flying.props.style), { display: 'none' })
+  assert.equal(flying.props.style, undefined)
   assert.equal(childOf(flying).props.busy, true)
   assert.equal(count('chief', 'view', 'view-1'), 1)
   await tick()
   assert.deepEqual(sent, [['chief', 'view-1', 'pick', { selected: ['A'] }]])
   wait.reject(new Error('Temporary failure'))
   await tick()
-  // The rejection brings the card back, still holding what the user picked.
+  // The rejection brings the card back to interactive, still holding what the user picked.
   const back = pending.render()
   assert.equal(back.props.style, undefined)
   assert.equal(childOf(back).props.busy, false)
-  // A failed dismiss brings the card back too: the server still waits on it.
+  // A failed dismiss recovers too, and a resolved dismiss stays mounted until roster swaps.
   const dismiss = deferred()
   result = dismiss.promise
   childOf(pending.render()).props.onDismiss()
-  assert.deepEqual(plain(pending.render().props.style), { display: 'none' })
+  const dismissing = pending.render()
+  assert.equal(dismissing.props.style, undefined)
+  assert.equal(childOf(dismissing).props.busy, true)
   await tick()
   assert.deepEqual(sent.at(-1), 'dismiss')
   dismiss.reject(new Error('flush failed'))
   await tick()
-  assert.equal(pending.render().props.style, undefined)
+  assert.equal(childOf(pending.render()).props.busy, false)
+  const dismissOk = deferred()
+  result = dismissOk.promise
+  childOf(pending.render()).props.onDismiss()
+  assert.equal(childOf(pending.render()).props.busy, true)
+  dismissOk.resolve()
+  await tick()
+  const settledDismiss = pending.render()
+  assert.notEqual(settledDismiss.type, CellEmpty)
+  assert.equal(childOf(settledDismiss).props.busy, false)
+  // Answering settles the view cleanly to CellEmpty.
   result = Promise.resolve()
   childOf(pending.render()).props.onSubmit('pick', { selected: ['B'] })
   await tick()
   assert.equal(sent.at(-1)[2], 'pick')
-  assert.deepEqual(plain(pending.render().props.style), { display: 'none' })
+  assert.equal(pending.render().type, CellEmpty)
   pending.unmount()
   assert.equal(count('chief', 'view', 'view-1'), 0)
+})
+
+// A card the host already closed (the user wrote in the chat, a newer card replaced it)
+// refuses its answer with `bot/stale`. The user must see why, not a card that snaps
+// back as if the click never happened (#2357).
+test('a refused answer tells the user why instead of snapping back silently', async (t) => {
+  const { actions, ui } = lease()
+  const refuse = message => () => Promise.reject(Object.assign(new Error(message), { code: 'bot/stale' }))
+  actions.answerQuestion = refuse('This question is no longer open')
+  actions.answerView = refuse('This view is no longer open')
+  const asked = mount(PendingQuestion, { actions, sessionId: 'chief', question: { ...question, multiSelect: false }, inline: false })
+  const initial = childOf(asked.render())
+  const card = mount(initial.type, initial.props)
+  const shown = mount(PendingView, { actions, sessionId: 'chief', view: pendingView(), inline: false })
+  t.after(() => { for (const instance of [card, asked, shown]) instance.unmount() })
+  options(card.render())[0].props.onClick()
+  await tick()
+  assert.equal(ui.getSnapshot().toast?.text, 'This question is no longer open')
+  childOf(shown.render()).props.onSubmit('pick', { selected: ['A'] })
+  await tick()
+  assert.equal(ui.getSnapshot().toast?.text, 'This view is no longer open')
 })
 
 test('letter keys answer a card only while it is the sole open card with keys', async () => {
@@ -494,8 +550,10 @@ test('a handoff call draws its card only while the browser is held for that call
     const hooks = { ...browser, useBrowserHolds: pick => pick({ b2: props.hold }) }
     return mount(HandoffCall, { sessionId: 'b2', callId: 'call-1', roster, actions, heldCards: {}, hooks, ...props }).render()
   }
-  assert.equal(draw({ hold: handoff() }).type, PendingHandoff)
-  assert.equal(draw({ hold: handoff() }).props.inline, true)
+  const inlineCard = draw({ hold: handoff() })
+  assert.equal(inlineCard.props.className, 'bt-q-inline')
+  assert.equal(childOf(inlineCard).type, PendingHandoff)
+  assert.equal(childOf(inlineCard).props.inline, true)
   // Answered, another call's hold, no hold, a chat without the Bot, or no answer path: nothing, and no gap.
   for (const gone of [draw({ hold: undefined }), draw({ hold: handoff({ callId: 'call-2' }) }), draw({ hold: handoff(), roster: { byId: {} } }), draw({ hold: handoff(), actions: {} })]) {
     assert.equal(gone.type, CellEmpty)
@@ -505,44 +563,57 @@ test('a handoff call draws its card only while the browser is held for that call
   assert.equal(draw({ hold: handoff(), heldCards: { [JSON.stringify(['handoff', 'call-1'])]: 1 } }).type, CellEmpty)
 })
 
-test('the dock draws a handoff the transcript does not, and keeps one the user started on', () => {
+test('the tail draws a handoff the transcript does not, and keeps one the user started on', () => {
   const { actions } = lease()
   actions.browserGiveBack = () => Promise.resolve()
-  const dock = ({ drawn = 0, held = 0, ...rest } = {}) => mount(HandoffDock, {
-    sessionId: 'b2',
-    useRoster: pick => pick({ byId: { b2: { id: 'b2' } } }),
-    useCards: pick => pick({ b2: { 'call-1': drawn } }),
-    useHeldCards: pick => pick({ b2: { [JSON.stringify(['handoff', 'call-1'])]: held } }),
-    useBrowserHolds: pick => pick({ b2: 'hold' in rest ? rest.hold : handoff() }),
-    ...browser,
-    actions,
-    ...rest,
+  const dock = ({ drawn = 0, held = 0, ...rest } = {}) => mount(HandoffTail, {
+    ctx: makeTailContext({
+      sessionId: 'b2',
+      hooks: {
+        useRoster: pick => pick({ byId: { b2: { id: 'b2' } } }),
+        useCards: pick => pick({ b2: { 'call-1': drawn } }),
+        useHeldCards: pick => pick({ b2: { [JSON.stringify(['handoff', 'call-1'])]: held } }),
+        useBrowserHolds: pick => pick({ b2: 'hold' in rest ? rest.hold : handoff() }),
+        ...browser,
+      },
+      actions: rest.actions ?? actions,
+    }),
   }).render()
   const card = dock()
-  assert.equal(card.type, PendingHandoff)
-  assert.equal(card.props.inline, false)
+  assert.equal(card.props.className, 'bt-q-inline')
+  assert.equal(childOf(card).type, PendingHandoff)
   assert.equal(dock({ drawn: 1 }), null)
-  assert.equal(dock({ drawn: 1, held: 1 }).type, PendingHandoff)
+  assert.equal(childOf(dock({ drawn: 1, held: 1 })).type, PendingHandoff)
   assert.equal(dock({ hold: undefined }), null)
   assert.equal(dock({ hold: { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' } }), null)
   assert.equal(dock({ actions: {} }), null)
 })
 
 test('an answered handoff keeps its title and how it ended, and nothing to press', () => {
-  const done = SettledHandoff({ handoff: { reason: 'payment', note: 'Pay the invoice.', outcome: 'done' } })
+  const done = mount(SettledHandoff, { handoff: { reason: 'payment', note: 'Pay the invoice.', outcome: 'done' } }).render()
   assert.equal(byClass(done, 'bt-q-title').props.children[0], 'Payment needed')
   assert.ok(byClass(done, 'bt-q-check'))
   assert.equal(byClass(done, 'bt-q-badge'), undefined)
   assert.equal(buttons(done).length, 0)
-  const skipped = SettledHandoff({ handoff: { reason: 'login', note: '', outcome: 'skipped' } })
+  const skipped = mount(SettledHandoff, { handoff: { reason: 'login', note: '', outcome: 'skipped' } }).render()
   assert.equal(byClass(skipped, 'bt-q-badge').props.children[0], 'Skipped')
   assert.equal(byClass(skipped, 'bt-q-check'), undefined)
   assert.match(skipped.props.children[0].props.className, /bt-q-dismissed/)
   assert.doesNotMatch(done.props.children[0].props.className, /bt-q-dismissed/)
-  const returned = SettledHandoff({ handoff: { reason: 'login', note: '', outcome: 'returned' } })
+  const returned = mount(SettledHandoff, { handoff: { reason: 'login', note: '', outcome: 'returned' } }).render()
   assert.equal(byClass(returned, 'bt-q-badge').props.children[0], 'Returned')
   assert.equal(byClass(returned, 'bt-q-check'), undefined)
   assert.doesNotMatch(returned.props.children[0].props.className, /bt-q-dismissed/)
+})
+
+// The reply node as DSH 0.2.2-rc.1 builds it from a recorded ask_user answer: its
+// question pairs carry no options, the text still holds ds-bot's payload.
+test('an answered question card reads its options from the reply text when DSH drops them', () => {
+  const text = JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId: 'call-2-1', questions: [{ id: 'q1', question: '接下来先做哪个？', options: [{ label: '写正文' }, { label: '改标题' }, { label: '先停' }], multiSelect: false }], answers: [{ id: 'q1', selected: ['改标题'] }] })
+  const cell = AnsweredCell({ node: { data: { callId: 'call-2-1', outcome: 'answered', text, questions: [{ id: 'q1', question: '接下来先做哪个？' }], answers: [{ id: 'q1', selected: ['改标题'] }] } } })
+  const settled = [cell.props.children].flat(2)[0]
+  assert.deepEqual(plain(settled.props.question.options), [{ label: '写正文' }, { label: '改标题' }, { label: '先停' }])
+  assert.deepEqual(plain(settled.props.answer.selected), ['改标题'])
 })
 
 test('answered handoff replies route to their settled row in history and live transcripts', () => {
@@ -562,4 +633,145 @@ test('answered handoff replies route to their settled row in history and live tr
   ]) {
     assert.equal(AnsweredReply({ node }).type, AnsweredCell)
   }
+})
+
+test('settled question and settled view cards expand and collapse cleanly with leaving linger', () => {
+  const detailedQuestion = {
+    id: 'q-fold',
+    question: '#1483、#1491 要让 Reviewer 补审吗？',
+    detail: '上次只跑了本地单测，还没有过 Reviewer 审查。',
+    options: [
+      { label: '补审两个 PR', description: '按顺序补齐 review' },
+      { label: '先跳过', description: '等下一个批次' },
+    ],
+  }
+  const qInstance = mount(SettledQuestion, {
+    question: detailedQuestion,
+    answer: { selected: ['补审两个 PR'], custom: '只审高风险改动' },
+  })
+  let tree = qInstance.render()
+  assert.equal(tree.props['data-expandable'], '')
+  assert.equal(tree.props['data-open'], undefined)
+  assert.equal(find(tree, node => node.props?.className?.includes('bt-q-expand')), undefined)
+  let foldBtn = find(tree, node => node.props?.className?.includes('bt-q-fold'))
+  assert.equal(foldBtn.props['aria-expanded'], false)
+  let summary = find(tree, node => node.props?.className?.includes('bt-q-summary'))
+  assert.deepEqual(all(summary, node => node.props?.className === 'bt-key').map(node => node.props.children.join('')), ['A', 'C'])
+
+  // Clicking the outer card expands it and locks out further outer card clicks while open.
+  tree.props.onClick({ target: {} })
+  tree = qInstance.render()
+  assert.equal(tree.props['data-open'], '')
+  assert.equal(tree.props.onClick, undefined)
+  assert.equal(find(tree, node => node.props?.className?.includes('bt-q-summary')), undefined)
+  foldBtn = find(tree, node => node.props?.className?.includes('bt-q-fold'))
+  assert.equal(foldBtn.props['aria-expanded'], true)
+  const expandedList = find(tree, node => node.props?.className?.includes('bt-q-full-list'))
+  const rows = all(expandedList, node => node.props?.className === 'bt-q-opt')
+  assert.equal(rows.length, 3)
+  assert.deepEqual(rows.map(row => row.props['data-chosen']), ['', undefined, ''])
+
+  // Toggling header button collapses: summary returns and expand lingers with data-leaving until timer fires.
+  foldBtn.props.onClick()
+  tree = qInstance.render()
+  assert.equal(tree.props['data-open'], undefined)
+  assert.ok(find(tree, node => node.props?.className?.includes('bt-q-summary')))
+  const leavingExpand = find(tree, node => node.props?.className?.includes('bt-q-expand'))
+  assert.equal(leavingExpand.props['data-leaving'], '')
+  flushTimers()
+  tree = qInstance.render()
+  assert.equal(find(tree, node => node.props?.className?.includes('bt-q-expand')), undefined)
+  qInstance.unmount()
+
+  // SettledView closed by message expands the full blueprint Card read-only.
+  const viewBlueprint = {
+    type: 'stack',
+    children: [
+      { type: 'callout', tone: 'info', text: 'Reviewer backlog check' },
+      { type: 'options', id: 'lane', options: [{ label: '补审' }, { label: '跳过' }] },
+    ],
+  }
+  const vInstance = mount(SettledView, { title: '#1483、#1491 要让 Reviewer 补审吗？', view: viewBlueprint, closed: 'replied' })
+  let vTree = vInstance.render()
+  assert.equal(find(vTree, node => node.props?.className === 'bt-q-badge').props.children[0], 'Answered by message')
+  assert.equal(find(vTree, node => node.props?.className?.includes('bt-q-expand')), undefined)
+  find(vTree, node => node.props?.className?.includes('bt-q-fold')).props.onClick()
+  vTree = vInstance.render()
+  assert.equal(vTree.props['data-open'], '')
+  const vExpand = find(vTree, node => node.props?.className?.includes('bt-q-expand'))
+  assert.ok(vExpand)
+  const viewBody = [childOf(vExpand)].flat(Infinity)[0]
+  assert.equal(viewBody.type.name, 'SettledViewBody', 'the expanded body keeps the chart menu wiring')
+  assert.deepEqual(plain(viewBody.props.view), viewBlueprint)
+  find(vTree, node => node.props?.className?.includes('bt-q-fold')).props.onClick()
+  vTree = vInstance.render()
+  assert.equal(find(vTree, node => node.props?.className?.includes('bt-q-expand')).props['data-leaving'], '')
+  flushTimers()
+  vTree = vInstance.render()
+  assert.equal(find(vTree, node => node.props?.className?.includes('bt-q-expand')), undefined)
+  vInstance.unmount()
+})
+
+test('inline answer handoff claims and hides the pending card before RPC resolves and keeps keycaps steady while busy', async () => {
+  const { actions } = lease()
+  const reported = []
+  actions.reportError = (err, kind) => reported.push([kind, err?.message])
+  const wait = deferred()
+  actions.answerView = () => wait.promise
+  actions.answerQuestion = () => wait.promise
+  actions.dismissView = () => Promise.resolve()
+  actions.dismissQuestion = () => Promise.resolve()
+
+  // Inline PendingView claims synchronously when SettledView calls takeJustAnswered in the same flow,
+  // refuses cross-flow / null-flow callers without stealing the entry, and ignores a late RPC rejection.
+  const viewPending = mount(PendingView, { actions, sessionId: 'chief', view: { ...pendingView(), id: 'view-handoff' }, inline: true, bare: true })
+  const vBox = viewPending.render()
+  const flow = {}
+  const otherFlow = {}
+  const fakeDom = {
+    offsetHeight: 158,
+    firstElementChild: { offsetHeight: 158 },
+    dataset: {},
+    closest: sel => (sel === '[data-bt-flow]' ? flow : null),
+  }
+  vBox.props.ref.current = fakeDom
+  childOf(vBox).props.onSubmit('pick', { selected: ['A'] })
+  assert.equal(childOf(viewPending.render()).props.busy, true)
+  assert.equal(takeJustAnswered('view', 'view-handoff', { closest: sel => (sel === '[data-bt-flow]' ? otherFlow : null) }), undefined, 'mismatched flow must not steal entry')
+  assert.equal(takeJustAnswered('view', 'view-handoff', { closest: () => null }), undefined, 'null-flow node must not steal entry')
+  assert.equal(fakeDom.dataset.claimed, undefined)
+  const height = takeJustAnswered('view', 'view-handoff', { closest: sel => (sel === '[data-bt-flow]' ? flow : null) })
+  assert.equal(height, 158)
+  assert.equal(fakeDom.dataset.claimed, '', 'pending inline card is marked claimed synchronously on settled mount')
+  assert.equal(viewPending.render().type, CellEmpty, 'pending inline view collapses to CellEmpty without waiting for RPC')
+  wait.reject(new Error('late network timeout'))
+  await tick()
+  assert.equal(viewPending.render().type, CellEmpty, 'late RPC failure after settled claim must not revive pending card')
+  assert.deepEqual(reported, [], 'late RPC failure after settled claim must not surface a spurious error')
+  viewPending.unmount()
+
+  // Inline PendingQuestion keeps visual .bt-key badges while busy, but clears aria-keyshortcuts since keys are unregistered.
+  const qWait = deferred()
+  actions.answerQuestion = () => qWait.promise
+  const qPending = mount(PendingQuestion, {
+    actions,
+    sessionId: 'chief',
+    question: { ...question, id: 'q-busy-keys', multiSelect: false },
+    inline: true,
+    bare: true,
+  })
+  const qTree = qPending.render()
+  const qCard = mount(childOf(qTree).type, childOf(qTree).props)
+  const initialCard = qCard.render()
+  assert.equal(all(initialCard, node => node.props?.className === 'bt-key').length, 2)
+  assert.equal(options(initialCard)[0].props['aria-keyshortcuts'], 'a')
+  options(initialCard)[0].props.onClick()
+  const busyCard = qCard.render({ ...childOf(qPending.render()).props })
+  assert.equal(busyCard.props['aria-busy'], true)
+  assert.equal(all(busyCard, node => node.props?.className === 'bt-key').length, 2, 'keycaps stay mounted while submission is in flight')
+  assert.equal(options(busyCard)[0].props['aria-keyshortcuts'], undefined, 'aria-keyshortcuts clears while shortcuts are unregistered')
+  qWait.resolve()
+  await tick()
+  qCard.unmount()
+  qPending.unmount()
 })

@@ -57,7 +57,7 @@ const textOf = (node) => {
 
 // `status` is what the account plugin's snapshot reports; `running` is what its
 // hasRunningAccountTasks answers (or throws); `fail` makes signOut reject.
-function launcher({ status = 'credential-stored', running = false, runningError = false, fail = '', withEntry = true, actions = {} } = {}) {
+function launcher({ status = 'credential-stored', running = false, runningError = false, fail = '', withEntry = true, roster, hooks, actions = {} } = {}) {
   const calls = []
   slots.length = 0
   const ops = {
@@ -67,6 +67,8 @@ function launcher({ status = 'credential-stored', running = false, runningError 
   }
   const props = {
     seat: false,
+    ...(roster !== undefined ? { roster } : {}),
+    ...(hooks !== undefined ? { hooks } : {}),
     actions: {
       signInEntry: () => ((typeof withEntry === 'function' ? withEntry() : withEntry) ? { inject: () => ops } : null),
       accountT: () => key => `acc:${key}`,
@@ -162,13 +164,11 @@ test('cancel closes the confirm without signing out', async () => {
   assert.deepEqual(side.calls, ['hasRunningAccountTasks'])
 })
 
-test('Models and API keys opens DS Bot\'s Models page, or DSH\'s own where the host serves no providers', () => {
+test('Models and API keys opens the Models page of Settings', () => {
   const opened = []
-  const page = launcher({ actions: { providers: () => {}, openModels: () => opened.push('models'), openHarnessModels: () => opened.push('harness') } })
+  const page = launcher({ actions: { providers: () => {}, openModels: () => opened.push('models') } })
   page.item(page.open(), 'Models and API keys').props.onClick()
-  const shell = launcher({ actions: { openHarnessModels: () => opened.push('harness') } })
-  shell.item(shell.open(), 'Models and API keys').props.onClick()
-  assert.deepEqual(opened, ['models', 'harness'])
+  assert.deepEqual(opened, ['models'])
   const none = launcher()
   assert.equal(none.item(none.open(), 'Models and API keys'), undefined)
 })
@@ -197,6 +197,79 @@ test('the account menu opens the connectors and the automation panel', () => {
   const side = launcher({ actions: { openConnectors: () => calls.push('connectors'), selectPanel: id => calls.push(id) } })
   const menu = side.open()
   side.item(menu, 'Connectors').props.onClick()
-  side.item(menu, 'Automation tasks').props.onClick()
+  side.item(menu, 'Scheduled tasks').props.onClick()
   assert.deepEqual(calls, ['connectors', 'schedules'])
+})
+
+test('the account menu falls back to Settings schedules when selectPanel is absent and reports synchronous throws', () => {
+  const calls = []
+  const errors = []
+  const side = launcher({
+    actions: {
+      openSettings: (page) => calls.push(page),
+      openConnectors: () => { throw new Error('boom') },
+      reportError: (err, where) => errors.push([err.message, where]),
+    },
+  })
+  const menu = side.open()
+  side.item(menu, 'Scheduled tasks').props.onClick()
+  side.item(menu, 'Connectors').props.onClick()
+  assert.deepEqual(calls, ['schedules'])
+  assert.deepEqual(errors, [['boom', 'menu']])
+})
+
+test('the account menu switches to classic Agent mode, and only where the surface can switch', () => {
+  const calls = []
+  const side = launcher({ actions: { setSurface: mode => calls.push(mode) } })
+  side.item(side.open(), 'Classic Agent mode').props.onClick()
+  assert.deepEqual(calls, ['agent'])
+  const plain = launcher()
+  assert.equal(plain.item(plain.open(), 'Classic Agent mode'), undefined)
+})
+
+test('when DS Bot cloud auth is available, the account menu shows Sign in to DS Bot and opens Settings Account', () => {
+  const opened = []
+  const side = launcher({
+    status: 'signed-out',
+    roster: { cloudAuth: { signedIn: false, user: null } },
+    actions: {
+      cloudAuthStatus: async () => ({ signedIn: false }),
+      openSettings: page => opened.push(page),
+      signIn: () => opened.push('deepseek-signin'),
+    },
+  })
+  const menu = side.open()
+  assert.equal(side.item(menu, 'Sign in to DeepSeek'), undefined)
+  const item = side.item(menu, 'Sign in to DS Bot')
+  assert.ok(item !== undefined)
+  item.props.onClick()
+  assert.deepEqual(opened, ['account'])
+})
+
+test('when signed in to DS Bot, the account menu shows Sign out with account hint and confirms before signing out', async () => {
+  const calls = []
+  const rosterSnap = { cloudAuth: { signedIn: true, user: { displayName: 'Ada', email: 'ada@example.com' } } }
+  const side = launcher({
+    status: 'signed-out',
+    hooks: { roster: { subscribe: () => () => {}, getSnapshot: () => rosterSnap } },
+    actions: {
+      cloudAuthStatus: async () => rosterSnap.cloudAuth,
+      cloudAuthSignOut: async () => { calls.push('cloudAuthSignOut') },
+      openSettings: page => calls.push(page),
+    },
+  })
+  let tree = side.open()
+  const signOutItem = side.items(tree).find(node => textOf(node) === 'Sign outAda')
+  assert.ok(signOutItem !== undefined)
+  signOutItem.props.onClick()
+  tree = side.render()
+  const [confirm] = walk(tree, node => node.props?.className === 'bt-confirm')
+  assert.match(textOf(confirm), /Sign out of your DS Bot account\?/)
+  const [go] = walk(tree, node => node.props?.className === 'bt-confirm-go')
+  assert.equal(go.props.disabled, false)
+  go.props.onClick()
+  await tick()
+  await tick()
+  assert.deepEqual(calls, ['cloudAuthSignOut'])
+  assert.equal(walk(side.render(), node => node.props?.className === 'bt-menu').length, 0)
 })

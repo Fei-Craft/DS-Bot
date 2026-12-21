@@ -4,60 +4,90 @@
 // Electron webviews kept in a body-level layer by bot-browsers.js; the panel
 // draws the strip and the toolbar and reports the rectangle the shown webview
 // covers.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { STORAGE } from './storage.js'
-import { MIN_CHAT } from './frame-layout.js'
-import { chatRoom } from './frame-watch.js'
-import { SPRING_SHAPE, springEasing } from './motion.js'
+import { chatRoom } from './chat-room.js'
+import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useMorph } from './motion.js'
+import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
+import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems } from './browser-menu.js'
+export { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems }
 import { SideChatView } from './side-chat.js'
 import { panelHasStrip, sideChatsOf, stripMenuKeys } from './side-model.js'
-import { DotsIcon, FolderIcon, SideIcon, TerminalIcon } from './icons.js'
+import { FileIcon, SideIcon } from './icons.js'
+import { CanvasIcon, ReaderIcon } from './side-app-icons.js'
+import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost, useCookieImportFlow } from './cookie-import-ui.js'
+import { attachSideAppView, defaultWidthOf, getSideApp, isFileApp, isSideAppAvailable, sideAppsVersion, subscribeSideApps, tabLabels, widthRangeOf } from './side-apps.js'
+import { focusTargetOnClose, openerBeforeOpen } from './panel-focus.js'
+import { CanvasView } from './canvas-app.js'
+import { ReaderView } from './reader-app.js'
 import { t } from './i18n.js'
 import { rectsOverlap } from './browser-overlap.js'
+import { browserPaneMode } from './browser-plugin-mode.js'
+import {
+  CONSOLE_ERRORS_VISIBLE_LIMIT,
+  ELEMENT_PICKER_CANCEL_SCRIPT,
+  ELEMENT_PICKER_START_SCRIPT,
+  PREVIEW_VIEWPORTS,
+  buildElementPickerScript,
+  formatConsoleErrorsMessage,
+  formatPickedElementMessage,
+  isLocalPreviewUrl,
+  nextAppearance,
+  nextZoom,
+  pickedElementLabel,
+  sanitizeErrorSource,
+} from './browser-preview.js'
+import { ESCAPE_PRIORITY, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
+
+// Bind built-in file Side Apps lazily when the panel chunk loads, keeping Canvas
+// and Reader out of the cold-start graph while sharing one registry contract.
+attachSideAppView('canvas', {
+  icon: CanvasIcon,
+  label: ({ tab }) => t('Canvas: {path}', { path: tab.displayPath }),
+  render: ({ tab, mode, onMode, visible, actions }) => h(CanvasView, { key: `canvas:${tab.key}`, tab, mode, onMode, visible, actions }),
+})
+attachSideAppView('reader', {
+  icon: ReaderIcon,
+  label: ({ tab }) => t('Reader: {path}', { path: tab.displayPath }),
+  render: ({ tab, mode, onMode, visible, actions, openFile }) => h(ReaderView, { key: `reader:${tab.key}`, tab, mode, onMode, visible, actions, openFile }),
+})
+
+export { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost }
 
 export const PANEL_LINGER_MS = 300
 const WIDTH_KEY = STORAGE.browserWidth
-// One width for the panel, shared by both views. The Bot page keeps it within
-// DETAILS_WIDTH..DETAILS_MAX, so a wider browser comes back to DETAILS_MAX and a
-// narrower one keeps its width; the browser takes any width from MIN_WIDTH.
-const DEFAULT_WIDTH = 520
+// One width for the unified panel, shared across tabs; each App's range lives in side-apps.js.
 const DETAILS_WIDTH = 320
-const DETAILS_MAX = 520
-const MIN_WIDTH = 360
 // How long the Bot's mark shows that it read the page.
 const READ_FLASH_MS = 2400
 const EMPTY_PAGE = { url: '', title: '', favicon: null, loading: false, canGoBack: false, canGoForward: false, error: null, excerpt: '' }
 const EMPTY_TABS = { ids: [], active: null }
-// The indicator's leading edge runs the fast spring, the trailing one the slow
-// spring — the capsule stretches into the move, then settles.
-const SPRING_LEAD = springEasing(576, 39.4)
-const SPRING_TRAIL = springEasing(144, 19.7)
 
-const icon = paths => function BrowserIcon() {
-  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+const icon = (paths, strokeWidth = 1.5) => function BrowserIcon() {
+  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
     paths.map((d, index) => h('path', { key: index, d })))
 }
-export const GlobeIcon = icon(['M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M3 10h14', 'M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z'])
 const BackIcon = icon(['M12.5 4.5L7 10l5.5 5.5'])
 const ForwardIcon = icon(['M7.5 4.5L13 10l-5.5 5.5'])
 const ReloadIcon = icon(['M15.5 10a5.5 5.5 0 1 1-1.6-3.9', 'M15.5 3.5v3.5H12'])
 const StopIcon = icon(['M5.5 5.5l9 9M14.5 5.5l-9 9'])
 const CloseIcon = icon(['M5.5 5.5l9 9M14.5 5.5l-9 9'])
-const PlusTabIcon = icon(['M10 5v10M5 10h10'])
 const LockIcon = icon(['M6.5 9V7a3.5 3.5 0 0 1 7 0v2', 'M5.5 9h9v7h-9z'])
-const ImportIcon = icon(['M10 3.5v8.5', 'M6 8.5l4 4 4-4', 'M4.5 14v1.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V14'])
-const FileIcon = icon(['M6 3.5h5.5L14.5 6.5v10H6z', 'M11 3.5v3.5h3.5'])
-const WindowIcon = icon(['M4 5h12v9.5H4z', 'M4 7.5h12'])
-
-/** A page's favicon, or the globe while there is none or it fails to load. */
-export function Favicon({ src, className }) {
-  const [failed, setFailed] = useState(null)
-  if (!src || failed === src) return h('span', { className: `${className} bt-ptab-globe` }, h(GlobeIcon))
-  return h('img', { className, src, alt: '', 'aria-hidden': true, onError: () => setFailed(src) })
-}
+const ImportIcon = icon(['M10 3.5v8', 'M6.75 8.5L10 11.75l3.25-3.25', 'M4.5 13.25v1.25A1.5 1.5 0 0 0 6 16h8a1.5 1.5 0 0 0 1.5-1.5v-1.25'])
+const OpenExternalIcon = icon(['M11 4h5v5', 'M16 4l-7 7', 'M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9'])
+const PickElementIcon = icon(['M3.5 9.5V5a1.5 1.5 0 0 1 1.5-1.5h10A1.5 1.5 0 0 1 16.5 5v4.5', 'M3.5 13v2A1.5 1.5 0 0 0 5 16.5h4.5', 'M10.5 10.5l6 2.5-2.6.9-.9 2.6-2.5-6z'])
+const PreviewToolsIcon = icon(['M3.5 5.5A1.5 1.5 0 0 1 5 4h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 15 14H5a1.5 1.5 0 0 1-1.5-1.5v-7z', 'M7.5 16.5h5'])
+const FitViewportIcon = icon(['M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8', 'M12 4h2.5A1.5 1.5 0 0 1 16 5.5V8', 'M16 12v2.5a1.5 1.5 0 0 1-1.5 1.5H12', 'M8 16H5.5A1.5 1.5 0 0 1 4 14.5V12'])
+const DesktopViewportIcon = icon(['M3.5 5.5A1.5 1.5 0 0 1 5 4h10a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 15 13H5a1.5 1.5 0 0 1-1.5-1.5v-6z', 'M7.5 16h5', 'M10 13v3'])
+const TabletViewportIcon = icon(['M5 3.5h10A1.5 1.5 0 0 1 16.5 5v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5z', 'M9 14h2'])
+const PhoneViewportIcon = icon(['M6.5 3.5h7A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15V5a1.5 1.5 0 0 1 1.5-1.5z', 'M9 14h2'])
+const ThemeAutoIcon = icon(['M10 3.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z', 'M10 3.5v13'])
+const SunIcon = icon(['M10 6.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', 'M10 2.5v1.5', 'M10 16v1.5', 'M2.5 10H4', 'M16 10h1.5', 'M4.7 4.7l1.1 1.1', 'M14.2 14.2l1.1 1.1', 'M15.3 4.7l-1.1 1.1', 'M5.8 14.2l-1.1 1.1'])
+const MoonIcon = icon(['M15.5 12.2A5.8 5.8 0 0 1 7.8 4.5a6 6 0 1 0 7.7 7.7z'])
+const VIEWPORT_ICONS = { fit: FitViewportIcon, desktop: DesktopViewportIcon, tablet: TabletViewportIcon, phone: PhoneViewportIcon }
 
 // null until the user sets a width: the Bot page then opens at DETAILS_WIDTH and the
 // browser at DEFAULT_WIDTH.
@@ -70,76 +100,89 @@ const savedWidth = () => {
 // `room` is what the panel and the conversation share: the viewport minus the
 // left column's footprint (frame-layout.js). The panel never takes the last
 // MIN_CHAT px of it; below that it covers the conversation instead.
-const widthRange = (view, room) => (view === 'browser'
-  ? [MIN_WIDTH, room - MIN_CHAT]
-  : [DETAILS_WIDTH, Math.min(DETAILS_MAX, room - MIN_CHAT)])
+const widthRange = (view, room) => widthRangeOf(view, room)
 const fitWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)))
+const attrValue = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 // The address as the bar shows it while not editing: no scheme, no trailing slash.
-const shortAddress = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
-const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+const isBlankUrl = url => !url || url === 'about:blank' || String(url).startsWith('about:blank#')
+const visibleUrl = url => (isBlankUrl(url) ? '' : String(url))
+const shortAddress = url => visibleUrl(url).replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 
 const tabLabel = page => page.title || shortAddress(page.url) || t('New tab')
-
-// The `···` popover anchored to its button. `items` holds {key, icon, label,
-// onPick} and {sep:true} entries; Escape or a click outside closes it. The
-// callers hide the button when the list is empty.
-export function PanelMenu({ items, className, 'aria-label': label }) {
-  const [open, setOpen] = useState(false)
-  const wrap = useRef(null)
-  useEffect(() => {
-    if (!open) return undefined
-    const onDown = (event) => { if (wrap.current && !wrap.current.contains(event.target)) setOpen(false) }
-    const onKey = (event) => {
-      if (event.key !== 'Escape') return
-      event.stopPropagation()
-      setOpen(false)
-    }
-    window.addEventListener('pointerdown', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => { window.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey) }
-  }, [open])
-  if (items.length === 0) return null
-  return h('span', { className: 'bt-pmenu', ref: wrap },
-    h('button', {
-      type: 'button', className, 'aria-label': label, title: label,
-      'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => setOpen(value => !value),
-    }, h(DotsIcon)),
-    open ? h('div', { className: 'bt-pmenu-pop', role: 'menu' },
-      items.map((item, index) => (item.sep
-        ? h('span', { key: `sep-${index}`, className: 'bt-pmenu-sep', role: 'separator' })
-        : h('button', {
-          key: item.key, type: 'button', role: 'menuitem', className: 'bt-pmenu-item',
-          onClick: () => { setOpen(false); item.onPick() },
-        }, h(item.icon), h('span', null, item.label))))) : null)
-}
-
-// The menu builders in side-model.js give keys; each maps to an icon, a label
-// and the action it runs. A rejected action surfaces through reportError.
-export function menuItemFor(key, actions, subject) {
-  const report = run => () => { void Promise.resolve(run()).catch(error => actions.reportError(error, 'panel-menu')) }
-  switch (key) {
-    case 'browser': return { key, icon: GlobeIcon, label: t('Browser'), onPick: report(() => actions.openBrowser(subject)) }
-    case 'new-tab': return { key, icon: PlusTabIcon, label: t('New browser tab'), onPick: report(() => actions.browserNewTab(subject)) }
-    case 'side': return { key, icon: SideIcon, label: t('Side chat'), onPick: report(() => actions.newSideChat(subject)) }
-    case 'terminal': return { key, icon: TerminalIcon, label: t('Terminal'), onPick: report(() => actions.newTerminal()) }
-    case 'files': return { key, icon: FolderIcon, label: t('Files'), onPick: report(() => actions.openFiles()) }
-    default: return { sep: true }
-  }
-}
 
 // A side chat tab names itself after its first question.
 const sideTitle = chat => chat?.entries?.[0]?.question?.trim() || t('Side chat')
 
 // The strip across the panel's top: the Bot's own tab first (the details view,
-// collapsed), then one tab per browser page, one per side chat, then `···` and
-// close.
-function PanelStrip({ bot, subject, view, ids, active, sides, side, canBrowse, reading, onView, actions, useBrowserPages }) {
+// collapsed), then browser pages, side chats, the task reader, workspace tabs and
+// file tabs, followed by browser-style `+` and right-pinned close.
+const syncStripOverflow = (box) => {
+  if (!box?.dataset) return
+  const maxScroll = Math.max(0, (box.scrollWidth ?? 0) - (box.clientWidth ?? 0))
+  const left = box.scrollLeft ?? 0
+  if (maxScroll > 1 && left > 1) box.dataset.overflowLeft = ''
+  else delete box.dataset.overflowLeft
+  if (maxScroll > 1 && left < maxScroll - 1) box.dataset.overflowRight = ''
+  else delete box.dataset.overflowRight
+}
+const measureTabSpot = (box, node, isStickyBot) => {
+  const left = isStickyBot ? 0 : node.offsetLeft
+  return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth }
+}
+
+export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side, workspace, files = [], fileKey = null, customApp = undefined, pinnedApps = [], onCloseSideApp = null, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
+  const browserId = browserOwner ?? bot?.id ?? subject
+  useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const pages = useBrowserPages(map => map)
+  const labels = tabLabels(files)
+  const wsTabs = workspace?.tabs ?? []
+  const wsActive = workspace?.active ?? null
+  const [tabMenu, setTabMenu] = useState(null)
+  const tabMenuRef = useRef(null)
   const wrap = useRef(null)
   const ind = useRef(null)
   const spot = useRef(null)
   const under = useRef(null)
+  const isStickyBot = useRef(false)
   const watcher = useRef(null)
+  const observed = useRef(new Set())
+  useEscape(() => setTabMenu(null), Boolean(tabMenu), { priority: ESCAPE_PRIORITY.MENU })
+  useEffect(() => {
+    if (!tabMenu) return undefined
+    const onDown = (event) => {
+      if (tabMenuRef.current?.contains?.(event.target)) return
+      setTabMenu(null)
+    }
+    const onKey = (event) => {
+      stepMenuFocus(tabMenuRef.current, event)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [tabMenu])
+  const stripKey = [
+    hasSubjectDetails ? (bot?.name ?? roomSubject?.name ?? '') : '',
+    ids.map(tabId => `${tabId}:${tabLabel(pages[tabId] ?? EMPTY_PAGE)}`).join('\0'),
+    sides.map(chat => `${chat.id}:${sideTitle(chat)}`).join('\0'),
+    wsTabs.map(tab => `${tab.id}:${tab.label}`).join('\0'),
+    files.map(file => `${file.key}:${file.displayPath}`).join('\0'),
+    [...new Set([...pinnedApps.map(app => app.id), ...(customApp ? [customApp.id] : [])])].join('\0'),
+  ].join('\u0001')
+  const syncObserved = () => {
+    const observer = watcher.current
+    const box = wrap.current
+    if (!observer || !box) return
+    const next = new Set(box.querySelectorAll('.bt-ptab-bot, .bt-ptab-wrap'))
+    for (const el of observed.current) {
+      if (!next.has(el)) { observer.unobserve(el); observed.current.delete(el) }
+    }
+    for (const el of next) {
+      if (!observed.current.has(el)) { observer.observe(el); observed.current.add(el) }
+    }
+  }
   // The capsule sits under the active tab; its two edges move on different springs.
   useLayoutEffect(() => {
     const box = wrap.current
@@ -148,22 +191,38 @@ function PanelStrip({ bot, subject, view, ids, active, sides, side, canBrowse, r
     const node = view === 'details'
       ? box.querySelector('.bt-ptab-bot')
       : view === 'side'
-        ? box.querySelector(`[data-side="${side}"]`)
-        : box.querySelector(`[data-tab="${active}"]`)
-    if (under.current !== node) {
-      if (under.current) watcher.current?.unobserve(under.current)
-      under.current = node
-      if (node) watcher.current?.observe(node)
+        ? box.querySelector(`[data-side="${attrValue(side)}"]`)
+        : view === 'workspace' && wsActive !== null
+          ? box.querySelector(`[data-ws-tab="${attrValue(wsActive)}"]`)
+          : isFileApp(view)
+            ? [...box.querySelectorAll('[data-file]')].find(node => node.dataset.file === fileKey) ?? null
+            : customApp && view === customApp.id
+              ? box.querySelector(`[data-side-app="${attrValue(customApp.id)}"]`)
+              : view === 'browser'
+                ? box.querySelector(`[data-tab="${attrValue(active)}"]`)
+                : null
+    const sticky = view === 'details' && node !== null
+    under.current = node
+    isStickyBot.current = sticky
+    syncObserved()
+    if (!node) {
+      capsule.style.opacity = '0'
+      spot.current = null
+      syncStripOverflow(box)
+      return undefined
     }
-    if (!node) { capsule.style.opacity = '0'; spot.current = null; return undefined }
     // The Bot tab is pinned at the strip's start; showing it scrolls the pages back
     // so the capsule and the pinned tab line up.
     if (view === 'details') box.scrollLeft = 0
     else node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    const to = { left: node.offsetLeft, right: box.offsetWidth - node.offsetLeft - node.offsetWidth }
-    const from = spot.current
+    syncStripOverflow(box)
+    const to = measureTabSpot(box, node, sticky)
+    const rawFrom = spot.current
+    const from = rawFrom === null
+      ? null
+      : { left: rawFrom.left, right: rawFrom.right + (to.boxWidth - rawFrom.boxWidth) }
     spot.current = to
-    capsule.style.opacity = '1'
+    capsule.style.opacity = sticky && (box.scrollLeft ?? 0) > 0 ? '0' : '1'
     capsule.style.left = `${to.left}px`
     capsule.style.right = `${to.right}px`
     if (from === null || (from.left === to.left && from.right === to.right) || reducedMotion()) return undefined
@@ -172,164 +231,449 @@ function PanelStrip({ bot, subject, view, ids, active, sides, side, canBrowse, r
     const lead = capsule.animate([{ [ahead]: `${from[ahead]}px` }, { [ahead]: `${to[ahead]}px` }], { duration: SPRING_LEAD.duration, easing: SPRING_LEAD.easing })
     const trail = capsule.animate([{ [behind]: `${from[behind]}px` }, { [behind]: `${to[behind]}px` }], { duration: SPRING_TRAIL.duration, easing: SPRING_TRAIL.easing })
     return () => { lead.cancel(); trail.cancel() }
-  })
-  // A drag resizes the strip without a render; the capsule's right edge keeps to its tab.
-  // The tab itself is watched too — its width can still change after the measure.
+  }, [view, active, side, wsActive, fileKey, stripKey])
+  // A drag resizes the strip without a render; sibling tab widths can change too
+  // (e.g. a title or font loading), shifting the active tab's offsetLeft.
+  // Vertical wheel input over an overflowing strip also scrolls it horizontally.
   useEffect(() => {
     const box = wrap.current
     if (!box) return undefined
     const observer = new ResizeObserver(() => {
+      syncStripOverflow(box)
       const node = under.current
       const capsule = ind.current
       if (!node?.isConnected || !capsule || spot.current === null) return
-      spot.current = { left: node.offsetLeft, right: box.offsetWidth - node.offsetLeft - node.offsetWidth }
+      spot.current = measureTabSpot(box, node, isStickyBot.current)
       capsule.style.left = `${spot.current.left}px`
       capsule.style.right = `${spot.current.right}px`
+      if (isStickyBot.current) capsule.style.opacity = (box.scrollLeft ?? 0) > 0 ? '0' : '1'
     })
+    const onScroll = () => {
+      syncStripOverflow(box)
+      if (isStickyBot.current && ind.current) {
+        ind.current.style.opacity = (box.scrollLeft ?? 0) > 0 ? '0' : '1'
+      }
+    }
+    const onWheel = (event) => {
+      if ((box.scrollWidth ?? 0) <= (box.clientWidth ?? 0)) return
+      if (event.deltaY === 0 || Math.abs(event.deltaY) < Math.abs(event.deltaX)) return
+      const dy = event.deltaMode === 1
+        ? event.deltaY * 24
+        : event.deltaMode === 2
+          ? event.deltaY * box.clientWidth
+          : event.deltaY
+      if (dy === 0) return
+      event.preventDefault()
+      box.scrollLeft += dy
+      syncStripOverflow(box)
+    }
     watcher.current = observer
     observer.observe(box)
-    if (under.current) observer.observe(under.current)
-    return () => { watcher.current = null; observer.disconnect() }
+    syncObserved()
+    syncStripOverflow(box)
+    box.addEventListener?.('scroll', onScroll, { passive: true })
+    box.addEventListener?.('wheel', onWheel, { passive: false })
+    return () => {
+      watcher.current = null
+      observed.current.clear()
+      observer.disconnect()
+      box.removeEventListener?.('scroll', onScroll)
+      box.removeEventListener?.('wheel', onWheel)
+    }
   }, [])
-  const items = stripMenuKeys({
+  const baseItems = stripMenuKeys({
     canBrowse,
+    canSide: Boolean(bot),
     canTerminal: actions.canOpenTerminal?.() === true,
     canFiles: actions.canOpenFiles?.() === true,
-  }).map(key => menuItemFor(key, actions, subject))
-  return h('div', { className: 'bt-ptabs', role: 'tablist', 'aria-label': t('Panel tabs') },
+  }).map(key => menuItemFor(key, actions, key === 'browser' || key === 'new-tab' ? browserId : subject))
+  const extraItems = sideAppMenuItems(subject, actions, onView, workspace?.menuItems, { hasSubjectDetails })
+  const items = extraItems.length > 0
+    ? (baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems)
+    : baseItems
+  // `data-window-drag` is the shell's window drag-row mark on macOS: base.css turns it
+  // into the drag geometry, and the shell's watcher re-collects that geometry while the
+  // panel slides in. The rule in styles.js declares the same row for a shell without it.
+  return h('div', { className: 'bt-ptabs', role: 'tablist', 'data-window-drag': true, 'aria-label': t('Panel tabs') },
     h('div', { className: 'bt-ptabs-in', ref: wrap },
-      h('button', {
+      hasSubjectDetails ? h('button', {
         type: 'button', role: 'tab', 'aria-selected': view === 'details', className: 'bt-ptab bt-ptab-bot',
-        title: bot.name, onClick: () => onView('details'),
+        title: bot?.name ?? roomSubject?.name ?? t('Details'), onClick: () => onView('details'),
       },
-        h(BotMark, { bot, size: 20, state: reading ? 'searching' : 'idle' }),
-        view === 'details' ? h('span', { className: 'bt-ptab-name' }, bot.name) : null),
+        bot ? h(BotMark, { bot, size: 20, state: reading ? 'searching' : 'idle' }) : null,
+        view === 'details' || !bot ? h('span', { className: 'bt-ptab-name' }, bot?.name ?? roomSubject?.name ?? t('Details')) : null) : null,
       ids.map((tabId) => {
         const page = pages[tabId] ?? EMPTY_PAGE
         const on = view === 'browser' && tabId === active
-        return h('button', {
-          key: tabId, type: 'button', role: 'tab', 'aria-selected': on, 'data-tab': tabId, className: 'bt-ptab',
-          title: page.url || t('New tab'),
-          onClick: () => { actions.browserActivate(bot.id, tabId); onView('browser') },
-          onAuxClick: (event) => { if (event.button === 1) { event.preventDefault(); void actions.browserCloseTab(bot.id, tabId) } },
+        return h('div', {
+          key: tabId, role: 'presentation', 'data-tab': tabId, 'data-selected': on || undefined, className: 'bt-ptab-wrap',
         },
-          h(Favicon, { src: page.favicon, className: 'bt-ptab-fav' }),
-          h('span', { className: 'bt-ptab-title' }, tabLabel(page)),
-          h('span', {
-            className: 'bt-ptab-x', role: 'button', 'aria-label': t('Close tab'), title: t('Close tab'),
-            onClick: (event) => { event.stopPropagation(); void actions.browserCloseTab(bot.id, tabId) },
+          h('button', {
+            type: 'button', role: 'tab', 'aria-selected': on, className: 'bt-ptab bt-ptab-btn',
+            title: visibleUrl(page.url) || t('New tab'),
+            onClick: () => { actions.browserActivate(browserId, tabId); onView('browser') },
+            onAuxClick: (event) => { if (event.button === 1) { event.preventDefault(); void actions.browserCloseTab(browserId, tabId) } },
+          },
+            h(Favicon, { src: page.favicon, className: 'bt-ptab-fav' }),
+            h('span', { className: 'bt-ptab-title' }, tabLabel(page))),
+          h('button', {
+            type: 'button', className: 'bt-ptab-x', 'aria-label': t('Close tab'), title: t('Close tab'),
+            onClick: () => { void actions.browserCloseTab(browserId, tabId) },
           }, '×'))
       }),
       sides.map((chat) => {
         const on = view === 'side' && chat.id === side
-        return h('button', {
-          key: chat.id, type: 'button', role: 'tab', 'aria-selected': on, 'data-side': chat.id, className: 'bt-ptab bt-ptab-side',
-          title: sideTitle(chat),
-          onClick: () => actions.openSideChat(subject, chat.id),
-          onAuxClick: (event) => { if (event.button === 1) { event.preventDefault(); void actions.closeSideChat(chat.id) } },
+        return h('div', {
+          key: chat.id, role: 'presentation', 'data-side': chat.id, 'data-selected': on || undefined, className: 'bt-ptab-wrap bt-ptab-side',
         },
-          h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(SideIcon)),
-          h('span', { className: 'bt-ptab-title' }, sideTitle(chat)),
-          h('span', {
-            className: 'bt-ptab-x', role: 'button', 'aria-label': t('Close side chat'), title: t('Close side chat'),
-            onClick: (event) => { event.stopPropagation(); void actions.closeSideChat(chat.id) },
+          h('button', {
+            type: 'button', role: 'tab', 'aria-selected': on, className: 'bt-ptab bt-ptab-btn',
+            title: sideTitle(chat),
+            onClick: () => actions.openSideChat(subject, chat.id),
+            onAuxClick: (event) => { if (event.button === 1) { event.preventDefault(); void actions.closeSideChat(chat.id) } },
+          },
+            h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(SideIcon)),
+            h('span', { className: 'bt-ptab-title' }, sideTitle(chat))),
+          h('button', {
+            type: 'button', className: 'bt-ptab-x', 'aria-label': t('Close side chat'), title: t('Close side chat'),
+            onClick: () => { void actions.closeSideChat(chat.id) },
           }, '×'))
       }),
+      wsTabs.map((tab, tabIndex) => {
+        const on = view === 'workspace' && tab.id === wsActive
+        const closable = tab.closable !== false
+        return h('div', {
+          key: `ws:${tab.id}`, role: 'presentation', 'data-ws-tab': tab.id, 'data-selected': on || undefined,
+          className: closable ? 'bt-ptab-wrap bt-ptab-ws' : 'bt-ptab-wrap bt-ptab-ws bt-ptab-fixed',
+        },
+          h('button', {
+            type: 'button', role: 'tab', 'aria-selected': on, className: 'bt-ptab bt-ptab-btn',
+            title: tab.title ?? tab.label,
+            onClick: () => {
+              if (view !== 'workspace') onView('workspace')
+              workspace.onSelect?.(tab.id)
+            },
+            onAuxClick: closable
+              ? (event) => { if (event.button === 1) { event.preventDefault(); workspace.onCloseTab?.(tab.id) } }
+              : undefined,
+            onContextMenu: (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              setTabMenu({ tabId: tab.id, index: tabIndex, closable, x: event.clientX, y: event.clientY })
+            },
+          },
+            tab.icon ? h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(tab.icon)) : null,
+            h('span', { className: 'bt-ptab-title' }, tab.label)),
+          closable
+            ? h('button', {
+                type: 'button', className: 'bt-ptab-x', 'aria-label': t('Close tab'), title: t('Close tab'),
+                onClick: () => { workspace.onCloseTab?.(tab.id) },
+              }, '×')
+            : null)
+      }),
+      files.map((file) => {
+        const on = isFileApp(view) && file.key === fileKey
+        const Icon = getSideApp(file.app)?.icon ?? FileIcon
+        const label = labels.get(file.key) ?? file.displayPath
+        return h('div', {
+          key: file.key, role: 'presentation', 'data-file': file.key, 'data-selected': on || undefined, className: 'bt-ptab-wrap bt-ptab-side',
+        },
+          h('button', {
+            type: 'button', role: 'tab', 'aria-selected': on, className: 'bt-ptab bt-ptab-btn',
+            title: file.displayPath,
+            onClick: () => actions.activateSideApp(subject, file.key),
+            onAuxClick: (event) => { if (event.button === 1) { event.preventDefault(); actions.closeSideAppTab(subject, file.key) } },
+          },
+            h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(Icon)),
+            h('span', { className: 'bt-ptab-title' }, label)),
+          h('button', {
+            type: 'button', className: 'bt-ptab-x', 'aria-label': t('Close file tab'), title: t('Close file tab'),
+            onClick: () => { actions.closeSideAppTab(subject, file.key) },
+          }, '×'))
+      }),
+      (() => {
+        const shownApps = []
+        const seenIds = new Set()
+        for (const app of pinnedApps) {
+          if (!app || seenIds.has(app.id)) continue
+          seenIds.add(app.id)
+          shownApps.push(app)
+        }
+        if (customApp && !seenIds.has(customApp.id)) shownApps.push(customApp)
+        return shownApps.map((app) => {
+          const Icon = typeof app.icon === 'function' ? app.icon : FileIcon
+          const label = typeof app.label === 'function' ? app.label({ subject }) : (app.title ?? app.label ?? app.id)
+          const on = view === app.id
+          return h('div', {
+            key: `side-app:${app.id}`, role: 'presentation', 'data-side-app': app.id, 'data-selected': on || undefined, className: 'bt-ptab-wrap bt-ptab-side',
+          },
+            h('button', {
+              type: 'button', role: 'tab', 'aria-selected': on, className: 'bt-ptab bt-ptab-btn', title: label,
+              onClick: () => onView(app.id),
+              onAuxClick: (event) => {
+                if (event.button !== 1) return
+                event.preventDefault()
+                if (onCloseSideApp) onCloseSideApp(app.id)
+                else if (hasSubjectDetails) onView('details')
+                else actions.closePanel?.()
+              },
+            },
+              h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(Icon)),
+              h('span', { className: 'bt-ptab-title' }, label)),
+            h('button', {
+              type: 'button', className: 'bt-ptab-x', 'aria-label': t('Close tab'), title: t('Close tab'),
+              onClick: () => {
+                if (onCloseSideApp) onCloseSideApp(app.id)
+                else if (hasSubjectDetails) onView('details')
+                else actions.closePanel?.()
+              },
+            }, '×'))
+        })
+      })(),
       h('span', { ref: ind, className: 'bt-ptab-ind', 'aria-hidden': true })),
-    // The `···` and Close stay outside the scrolling tabs, so a narrow panel keeps both.
-    h(PanelMenu, { items, className: 'bt-ptab-new', 'aria-label': t('More') }),
+    tabMenu ? (() => {
+      const otherClosable = wsTabs.filter(item => item.id !== tabMenu.tabId && item.closable !== false)
+      const rightClosable = wsTabs.slice(tabMenu.index + 1).filter(item => item.closable !== false)
+      const closeOthers = () => {
+        setTabMenu(null)
+        if (typeof workspace?.onCloseOtherTabs === 'function') workspace.onCloseOtherTabs(tabMenu.tabId)
+        else for (const item of otherClosable) workspace?.onCloseTab?.(item.id)
+      }
+      const closeToRight = () => {
+        setTabMenu(null)
+        if (typeof workspace?.onCloseTabsToRight === 'function') workspace.onCloseTabsToRight(tabMenu.tabId)
+        else for (const item of rightClosable) workspace?.onCloseTab?.(item.id)
+      }
+      const left = typeof window !== 'undefined' ? Math.max(8, Math.min(tabMenu.x, window.innerWidth - 180)) : tabMenu.x
+      const top = typeof window !== 'undefined' ? Math.max(8, Math.min(tabMenu.y, window.innerHeight - 130)) : tabMenu.y
+      const menuNode = h('div', {
+        ref: tabMenuRef,
+        className: 'bt-menu bt-ptab-menu',
+        role: 'menu',
+        'aria-label': t('Tab actions'),
+        style: { left, top },
+      },
+      h('button', {
+        type: 'button',
+        role: 'menuitem',
+        className: 'bt-menu-item',
+        'data-tab-action': 'close',
+        disabled: !tabMenu.closable,
+        onClick: () => { setTabMenu(null); workspace?.onCloseTab?.(tabMenu.tabId) },
+      }, h('span', { className: 'bt-menu-label' }, t('Close'))),
+      h('button', {
+        type: 'button',
+        role: 'menuitem',
+        className: 'bt-menu-item',
+        'data-tab-action': 'close-others',
+        disabled: otherClosable.length === 0,
+        onClick: closeOthers,
+      }, h('span', { className: 'bt-menu-label' }, t('Close Others'))),
+      h('button', {
+        type: 'button',
+        role: 'menuitem',
+        className: 'bt-menu-item',
+        'data-tab-action': 'close-right',
+        disabled: rightClosable.length === 0,
+        onClick: closeToRight,
+      }, h('span', { className: 'bt-menu-label' }, t('Close to Right'))))
+      const portalTarget = typeof document !== 'undefined' && document?.body ? document.body : null
+      return portalTarget ? createPortal(menuNode, portalTarget) : menuNode
+    })() : null,
+    // `+` sits right after the tabs (and pins before Close on overflow); Close stays right-aligned.
+    items.length > 0 ? h(PanelMenu, { items, className: 'bt-ptab-new', 'aria-label': t('New tab') }) : null,
     h('button', { type: 'button', className: 'bt-icon-btn bt-ptab-close', 'aria-label': t('Close panel'), title: t('Close panel'), onClick: () => actions.closePanel() }, h(CloseIcon)))
 }
 
+const OVERLAY_SELECTOR = '[role="dialog"],[role="menu"],[role="listbox"]'
+const isElementNode = node => node !== null && typeof node === 'object' && node.nodeType === 1
+function hasOverlayNode(nodes) {
+  if (!nodes) return false
+  for (const node of nodes) {
+    if (isElementNode(node) && (node.matches?.(OVERLAY_SELECTOR) || node.querySelector?.(OVERLAY_SELECTOR) != null)) {
+      return true
+    }
+  }
+  return false
+}
+export function shouldCheckBrowserCover(records) {
+  return records.some((record) => {
+    if (record.type === 'attributes') {
+      if (record.attributeName === 'role') return true
+      const target = record.target
+      return isElementNode(target) && (target.matches?.(OVERLAY_SELECTOR) || target.closest?.(OVERLAY_SELECTOR) != null || target.querySelector?.(OVERLAY_SELECTOR) != null)
+    }
+    if (!isElementNode(record.target)) return false
+    if (record.target.closest?.(OVERLAY_SELECTOR)) return true
+    return hasOverlayNode(record.addedNodes) || hasOverlayNode(record.removedNodes)
+  })
+}
+
+export { browserPaneMode }
+
 // The browser view: toolbar (back, forward, reload/stop, address) over the frame
-// the guest webview covers.
-function BrowserView({ bot, tabId, leaving, landed, actions, useBrowserPages, hold }) {
+// the guest webview covers. Local dev URLs auto-enable lightweight preview tools
+// (element picker, viewport presets, appearance emulation, zoom, console errors).
+export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot }) {
+  const browserId = ownerId ?? bot?.id ?? ''
+  const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? ''
   const page = useBrowserPages(pages => pages[tabId ?? '']) ?? EMPTY_PAGE
+  const pageUrl = visibleUrl(page.url)
+  const isLocalPreview = isLocalPreviewUrl(pageUrl)
+  const consoleErrors = Array.isArray(page.consoleErrors) ? page.consoleErrors : []
   const frame = useRef(null)
+  const viewportRef = useRef(null)
   const input = useRef(null)
+  const importBoxRef = useRef(null)
+  const pickedInputRef = useRef(null)
+  const pickTokenRef = useRef(0)
+  const pickingRef = useRef(false)
   const [draft, setDraft] = useState(null)
   const [covered, setCovered] = useState(false)
+  const [localPreview, setLocalPreview] = useState({})
+  const [picking, setPicking] = useState(false)
+  const [picked, setPicked] = useState(null)
+  const [pickedNote, setPickedNote] = useState('')
+  const [errorsOpen, setErrorsOpen] = useState(false)
 
-  // Cookie imports (the desktop app's bridge only): 'menu' lists the sources; a card
-  // stage then runs running → preview → result | error above the guest.
-  const imports = actions.browserImport
-  const [flow, setFlow] = useState(null)
-  // A mirrored flow: the cleanup on leaving the tab or the panel can still cancel
-  // an unconfirmed pending import.
-  const flowRef = useRef(null)
-  const [sources, setSources] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const setFlowTracked = (next) => {
-    flowRef.current = typeof next === 'function' ? next(flowRef.current) : next
-    setFlow(flowRef.current)
+  const viewport = page.previewViewport ?? localPreview.viewport ?? 'fit'
+  const appearance = page.previewAppearance ?? localPreview.appearance ?? 'system'
+  const zoom = page.previewZoom ?? localPreview.zoom ?? 100
+  const previewOverride = page.previewBarOverride !== undefined
+    ? page.previewBarOverride
+    : (localPreview.barOverride ?? null)
+
+  // Cookie imports (the desktop app's bridge only, Bot browser only): 'menu' lists browser profiles first,
+  // then file/paste; a card stage runs connecting / remote-debug / running / paste →
+  // preview → result | error above the guest.
+  const imports = bot ? actions.browserImport : undefined
+  const {
+    flow, sources, loadingSources, lastSourceId, busy, setFlowTracked,
+    openImport, pickFile, openPaste, submitPaste, pickSource, closeAndImport,
+    applyImport, cancelImport, doneImport, retrySource, launchSource, openPermission,
+  } = useCookieImportFlow({
+    imports,
+    botId: bot?.id ?? '',
+    pageUrl,
+    resetKey: tabId,
+    idleFlow: null,
+    onReload: () => actions.browserCommand(tabId, 'reload'),
+  })
+  const importStageKey = flow === null ? null : flow === 'menu' ? 'menu' : flow.stage
+  useMorph(importBoxRef, importStageKey)
+
+  const canPickElement = typeof actions.browserExecute === 'function' && Boolean(pageUrl) && !page.error && !page.loading && flow === null
+  const canPreviewControl = Boolean(pageUrl) && !page.error && flow === null
+  const previewOpen = previewOverride !== null ? previewOverride : isLocalPreview
+  const showPreviewBar = canPreviewControl && previewOpen
+  const showPickedBar = Boolean(picked) && flow === null && !page.error && Boolean(pageUrl)
+  const showErrorsBar = errorsOpen && consoleErrors.length > 0 && flow === null && !page.error && Boolean(pageUrl)
+  const viewportWidth = PREVIEW_VIEWPORTS.find(([id]) => id === viewport)?.[1] ?? null
+
+  const cancelPick = () => {
+    pickTokenRef.current += 1
+    if (!pickingRef.current) return
+    pickingRef.current = false
+    setPicking(false)
+    if (tabId && typeof actions.browserPreview === 'function') {
+      void Promise.resolve(actions.browserPreview(tabId, { picking: false })).catch(() => {})
+    }
+    if (tabId && typeof actions.browserExecute === 'function') {
+      void Promise.resolve(actions.browserExecute(tabId, ELEMENT_PICKER_CANCEL_SCRIPT, { allowWhileLoading: true })).catch(() => {})
+    }
+  }
+
+  const startPick = () => {
+    if (!canPickElement || !tabId) return
+    if (pickingRef.current) {
+      cancelPick()
+      return
+    }
+    const token = ++pickTokenRef.current
+    pickingRef.current = true
+    setPicking(true)
+    setPicked(null)
+    setPickedNote('')
+    setErrorsOpen(false)
+    if (typeof actions.browserPreview === 'function') {
+      void Promise.resolve(actions.browserPreview(tabId, { picking: true })).catch(() => {})
+    }
+    actions.browserFocus?.(tabId)
+    let pickScript = ELEMENT_PICKER_START_SCRIPT
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && typeof document !== 'undefined' && document.body) {
+      try {
+        const cs = window.getComputedStyle(document.body)
+        const accent = cs.getPropertyValue('--bt-accent')?.trim()
+        const tagBg = cs.getPropertyValue('--bt-ink')?.trim()
+        const tagInk = cs.getPropertyValue('--bt-main')?.trim()
+        if (accent || tagBg || tagInk) {
+          pickScript = buildElementPickerScript({
+            ...(accent ? { accent } : {}),
+            ...(tagBg ? { tagBg } : {}),
+            ...(tagInk ? { tagInk } : {}),
+          })
+        }
+      } catch {}
+    }
+    void Promise.resolve(actions.browserExecute(tabId, pickScript))
+      .then((result) => {
+        if (pickTokenRef.current !== token) return
+        pickingRef.current = false
+        setPicking(false)
+        if (typeof actions.browserPreview === 'function') {
+          void Promise.resolve(actions.browserPreview(tabId, { picking: false })).catch(() => {})
+        }
+        if (!result || result.cancelled) return
+        setPicked(result)
+        requestAnimationFrame(() => pickedInputRef.current?.focus())
+      })
+      .catch((error) => {
+        if (pickTokenRef.current !== token) return
+        pickingRef.current = false
+        setPicking(false)
+        if (typeof actions.browserPreview === 'function') {
+          void Promise.resolve(actions.browserPreview(tabId, { picking: false })).catch(() => {})
+        }
+        // Page reloads/navigations during picking destroy the execution context; treat as quiet cancel.
+        const msg = String(error?.message ?? error ?? '')
+        if (/destroyed|navigat|aborted|disposed|closed|frame/i.test(msg)) return
+        actions.reportError?.(error, 'browser-pick')
+      })
   }
 
   // The guest goes on screen once the panel has landed and settled on its width,
   // and only over a page: the empty, error and import states are the panel's own.
-  const showGuest = landed && !leaving && !covered && Boolean(page.url) && !page.error && flow === null
+  const showGuest = landed && !leaving && !covered && Boolean(pageUrl) && !page.error && flow === null
 
   useEffect(() => {
+    let raf = 0
     const update = () => {
-      const panel = frame.current?.getBoundingClientRect()
-      const overlaps = panel && [...document.querySelectorAll('[role="dialog"],[role="menu"],[role="listbox"]')]
+      raf = 0
+      const panel = (viewportRef.current ?? frame.current)?.getBoundingClientRect()
+      const overlaps = panel && [...document.querySelectorAll(OVERLAY_SELECTOR)]
         .some(element => rectsOverlap(panel, element.getBoundingClientRect()))
       setCovered(Boolean(overlaps))
     }
-    const observer = new MutationObserver(update)
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(update) }
+    const observer = new MutationObserver((records) => {
+      if (shouldCheckBrowserCover(records)) schedule()
+    })
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['role', 'data-leaving'] })
-    window.addEventListener('resize', update)
+    window.addEventListener('resize', schedule)
     update()
-    return () => { observer.disconnect(); window.removeEventListener('resize', update) }
+    return () => { cancelAnimationFrame(raf); observer.disconnect(); window.removeEventListener('resize', schedule) }
   }, [])
 
-  // Leaving the tab or the panel abandons an unconfirmed import.
-  useEffect(() => {
-    setFlowTracked(null)
-    return () => {
-      const id = typeof flowRef.current === 'object' && flowRef.current !== null ? flowRef.current.id : null
-      if (id) void imports?.cancel(id).catch(() => {})
-    }
-    // The flow controls live in this component; the effect re-runs only per tab.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId])
-
-  const openImport = () => {
-    setFlowTracked('menu')
-    if (sources === null) void imports.sources().then(setSources, () => setSources([]))
-  }
-  const showPicked = (r) => {
-    if (r?.id) setFlowTracked({ stage: 'preview', id: r.id, preview: r.preview, restarted: r.restarted === true })
-    else if (r?.error) setFlowTracked({ stage: 'error', message: importError(r.error) })
-    else setFlowTracked(null)
-  }
-  const job = async (work) => {
-    setBusy(true)
-    try { await work() } catch (error) { setFlowTracked({ stage: 'error', message: String(error?.message ?? error) }) } finally { setBusy(false) }
-  }
-  const pickFile = () => job(async () => showPicked(await imports.pick()))
-  const pickSource = (source) => job(async () => {
-    const r = await imports.live(source.id)
-    if (r?.running) setFlowTracked({ stage: 'running', source })
-    else showPicked(r)
-  })
-  const closeAndImport = () => job(async () => showPicked(await imports.live(flowRef.current?.source?.id, true)))
-  const applyImport = () => job(async () => {
-    const report = await imports.apply(bot.id, flowRef.current?.id)
-    setFlowTracked((current) => ({ stage: 'result', report, label: current?.preview?.source?.label ?? null }))
-  })
-  const cancelImport = () => {
-    const id = typeof flow === 'object' && flow !== null ? flow.id : null
-    setFlowTracked(null)
-    if (id) void imports?.cancel(id).catch(() => {})
-  }
   useLayoutEffect(() => {
-    const element = frame.current
+    const element = viewportRef.current ?? frame.current
     if (!element || leaving || !tabId) { void actions.browserShow(null); return undefined }
     let raf = 0
     const measure = () => {
       cancelAnimationFrame(raf)
       raf = 0
-      const box = element.getBoundingClientRect()
+      const target = viewportRef.current ?? frame.current
+      if (!target) return
+      const box = target.getBoundingClientRect()
       void actions.browserShow(tabId, showGuest ? { left: box.left, top: box.top, width: box.width, height: box.height } : null)
     }
     const schedule = () => { if (!raf) raf = requestAnimationFrame(measure) }
@@ -338,201 +682,481 @@ function BrowserView({ bot, tabId, leaving, landed, actions, useBrowserPages, ho
     // the same frame as the panel edge instead of one behind it.
     const observer = new ResizeObserver(measure)
     observer.observe(element)
+    if (frame.current && frame.current !== element) observer.observe(frame.current)
     window.addEventListener('resize', schedule)
     return () => {
       cancelAnimationFrame(raf)
       observer.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [tabId, showGuest, leaving])
+  }, [tabId, showGuest, leaving, viewport, showPreviewBar, showPickedBar, showErrorsBar])
 
   // A fresh tab starts on its address bar.
   useEffect(() => {
     setDraft(null)
-    if (landed && !page.url) input.current?.focus()
+    if (landed && !pageUrl) input.current?.focus()
   }, [tabId, landed])
+
+  // Clear transient selection/errors and local fallback state when switching tabs;
+  // per-tab preview settings live in the browser pages store so they survive tab/view switches.
+  useEffect(() => {
+    setLocalPreview({})
+    setPicked(null)
+    setPickedNote('')
+    setErrorsOpen(false)
+  }, [tabId])
+
+  const updatePreviewPref = (localPatch, bridgePatch) => {
+    setLocalPreview(prev => ({ ...prev, ...localPatch }))
+    if (tabId && typeof actions.browserPreview === 'function') {
+      void Promise.resolve(actions.browserPreview(tabId, bridgePatch)).catch(() => {})
+    }
+  }
+
+  // Re-evaluate automatic preview detection only when navigating within the same tab across local/external URLs.
+  const prevLocalRef = useRef({ tabId, isLocal: isLocalPreview })
+  useEffect(() => {
+    const prev = prevLocalRef.current
+    prevLocalRef.current = { tabId, isLocal: isLocalPreview }
+    if (prev.tabId !== tabId || prev.isLocal === isLocalPreview) return
+    updatePreviewPref({ barOverride: null }, { barOverride: null })
+    setPicked(null)
+    setPickedNote('')
+  }, [tabId, isLocalPreview])
+
+  // Clear transient picked element whenever the page URL changes or reloads within the same tab.
+  useEffect(() => {
+    setPicked(null)
+    setPickedNote('')
+  }, [pageUrl])
+
+  // Cancel any in-flight in-page picker when navigating, reloading, switching tabs, opening overlays, or leaving.
+  useEffect(() => () => cancelPick(), [tabId, pageUrl])
+  useEffect(() => {
+    if (leaving || flow !== null || Boolean(page.error) || page.loading || !pageUrl) {
+      cancelPick()
+      if (page.loading) {
+        setPicked(null)
+        setPickedNote('')
+      }
+    }
+  }, [leaving, flow, page.error, page.loading, pageUrl])
+
+  useEffect(() => {
+    if (consoleErrors.length === 0 && errorsOpen) setErrorsOpen(false)
+  }, [consoleErrors.length, errorsOpen])
 
   const go = (event) => {
     event.preventDefault()
     const text = draft ?? ''
     if (text.trim() === '') return
+    cancelPick()
     setDraft(null)
     input.current?.blur()
     void actions.browserNavigate(tabId, text).then((opened) => { if (opened) actions.browserFocus(tabId) })
   }
 
   const editing = draft !== null
-  const secure = /^https:/i.test(page.url)
-  return h('div', { className: 'bt-panel-view bt-panel-browser', 'aria-label': t("{name}'s browser", { name: bot.name }) },
-    actions.browserTakeover ? h('div', { className: 'bt-browser-takeover', 'data-held': hold?.by === 'user' || undefined },
+  useEscape(() => { setDraft(null); input.current?.blur() }, editing, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
+  useEscape(() => cancelPick(), picking, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
+  useEscape(() => { setPicked(null); setPickedNote('') }, showPickedBar && !editing && !picking, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
+  useEscape(() => setErrorsOpen(false), showErrorsBar && !editing && !picking && !showPickedBar, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
+
+  const canDraft = Boolean(bot && targetSessionId && typeof actions.draftInsert === 'function')
+  const canSend = Boolean(bot && targetSessionId && typeof actions.send === 'function')
+
+  const deliverToChat = (message, { send = false } = {}) => {
+    const clean = String(message ?? '').trim()
+    if (clean === '') return
+    if (send && canSend) {
+      void Promise.resolve(actions.send(targetSessionId, clean)).catch(error => actions.reportError?.(error, 'browser-preview-send'))
+      return
+    }
+    if (canDraft) {
+      actions.draftInsert(targetSessionId, clean)
+      return
+    }
+    if (canSend) {
+      void Promise.resolve(actions.send(targetSessionId, clean)).catch(error => actions.reportError?.(error, 'browser-preview-send'))
+      return
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      void navigator.clipboard.writeText(clean).catch(() => {})
+    }
+  }
+
+  const submitPicked = (send) => {
+    if (!picked) return
+    const message = formatPickedElementMessage(picked, pickedNote)
+    deliverToChat(message, { send })
+    setPicked(null)
+    setPickedNote('')
+  }
+
+  const handleAppearanceCycle = () => {
+    const next = nextAppearance(appearance)
+    updatePreviewPref({ appearance: next }, { appearance: next })
+  }
+
+  const handleZoomCycle = () => {
+    const next = nextZoom(zoom)
+    updatePreviewPref({ zoom: next }, { zoom: next / 100 })
+  }
+
+  const appearanceLabel = appearance === 'dark' ? t('Dark mode') : appearance === 'light' ? t('Light mode') : t('System')
+  const AppearanceIcon = appearance === 'dark' ? MoonIcon : appearance === 'light' ? SunIcon : ThemeAutoIcon
+  const viewportLabel = id => (id === 'fit' ? t('Fit') : id === 'desktop' ? t('Desktop') : id === 'tablet' ? t('Tablet') : t('Phone'))
+
+  const secure = /^https:/i.test(pageUrl)
+  const paneMode = browserPaneMode(browserSlot, hold)
+  const viewLabel = bot ? t("{name}'s browser", { name: bot.name }) : t('Browser')
+  return h('div', { className: 'bt-panel-view bt-panel-browser', 'aria-label': viewLabel, 'data-preview': isLocalPreview || undefined },
+    bot && actions.browserTakeover && paneMode.showTakeover ? h('div', { className: 'bt-browser-takeover', 'data-held': hold?.by === 'user' || undefined },
       h('span', null, hold?.by === 'user' ? t('You control this browser') : hold?.by === 'bot' ? t('The Bot handed this browser to you: {reason}', { reason: hold.reason }) : t('The Bot controls this browser')),
       hold?.by
         ? h('button', { type: 'button', onClick: () => void actions.browserGiveBack(bot.id) }, t('Give back'))
         : h('span', { className: 'bt-browser-takeover-actions' },
             h('button', { type: 'button', onClick: () => void actions.browserTakeover(bot.id) }, t('Take over')),
-            h('button', { type: 'button', onClick: () => void actions.browserStop(bot.id) }, t('Stop')))) : null,
+            h('button', { type: 'button', onClick: () => void actions.browserStop(bot.id) }, t('Stop'))))
+      : bot && paneMode.isExternal ? h('div', { className: 'bt-browser-takeover', 'data-external': '' },
+        h('span', null, t('{name} opens in an external window, not this sidebar', { name: paneMode.activeLabel })),
+        actions.openSettings ? h('button', { type: 'button', onClick: () => actions.openSettings('plugins', 'browser') }, t('Switch')) : null)
+        : null,
     h('div', { className: 'bt-browser-bar' },
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), title: t('Back'), disabled: !page.canGoBack, onClick: () => actions.browserCommand(tabId, 'back') }, h(BackIcon)),
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Forward'), title: t('Forward'), disabled: !page.canGoForward, onClick: () => actions.browserCommand(tabId, 'forward') }, h(ForwardIcon)),
+      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), title: t('Back'), disabled: !page.canGoBack, onClick: () => { cancelPick(); actions.browserCommand(tabId, 'back') } }, h(BackIcon)),
+      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Forward'), title: t('Forward'), disabled: !page.canGoForward, onClick: () => { cancelPick(); actions.browserCommand(tabId, 'forward') } }, h(ForwardIcon)),
       h('button', {
-        type: 'button', className: 'bt-icon-btn', disabled: !page.url,
+        type: 'button', className: 'bt-icon-btn', disabled: !pageUrl,
         'aria-label': page.loading ? t('Stop') : t('Reload'), title: page.loading ? t('Stop') : t('Reload'),
-        onClick: () => actions.browserCommand(tabId, page.loading ? 'stop' : 'reload'),
+        onClick: () => { cancelPick(); actions.browserCommand(tabId, page.loading ? 'stop' : 'reload') },
       }, h(page.loading ? StopIcon : ReloadIcon)),
-      h('form', { className: 'bt-browser-address', onSubmit: go, 'data-editing': editing || undefined },
-        h('span', { className: 'bt-browser-scheme', 'aria-hidden': true }, h(secure && !editing ? LockIcon : GlobeIcon)),
+      h('form', { className: 'bt-browser-address', onSubmit: go, 'data-editing': editing || undefined, 'data-preview': isLocalPreview || undefined },
+        isLocalPreview && !editing
+          ? h('span', { className: 'bt-browser-local-dot', title: t('Local preview detected'), 'aria-hidden': true })
+          : h('span', { className: 'bt-browser-scheme', 'aria-hidden': true }, h(secure && !editing ? LockIcon : GlobeIcon)),
         h('input', {
           ref: input, type: 'text', spellCheck: false, autoComplete: 'off', 'aria-label': t('Address'),
           placeholder: t('Search or enter address'),
-          value: editing ? draft : shortAddress(page.url),
-          onFocus: (event) => { setDraft(page.url); const target = event.target; requestAnimationFrame(() => target.select()) },
+          value: editing ? draft : shortAddress(pageUrl),
+          onFocus: (event) => { setDraft(pageUrl); const target = event.target; requestAnimationFrame(() => target.select()) },
           onBlur: () => setDraft(null),
           onChange: event => setDraft(event.target.value),
-          onKeyDown: (event) => { if (event.key === 'Escape') { event.stopPropagation(); setDraft(null); event.currentTarget.blur() } },
+          onKeyDown: (event) => {
+            if (event.key === 'Escape' && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
+              if (event.defaultPrevented || topEscapePriority() > ESCAPE_PRIORITY.INLINE_ACTION) return
+              event.preventDefault?.()
+              event.stopPropagation?.()
+              event.nativeEvent?.stopPropagation?.()
+              setDraft(null)
+              event.currentTarget.blur()
+            }
+          },
         })),
+      canPickElement && !showPreviewBar ? h('button', {
+        type: 'button',
+        className: 'bt-icon-btn bt-browser-pick-btn',
+        'aria-label': picking ? t('Cancel element picker') : t('Pick element'),
+        title: picking ? t('Cancel element picker') : t('Pick element'),
+        'aria-pressed': picking,
+        'data-picking': picking || undefined,
+        onClick: startPick,
+      }, h(PickElementIcon)) : null,
+      canPreviewControl ? h('button', {
+        type: 'button',
+        className: 'bt-icon-btn bt-browser-preview-toggle',
+        'aria-label': showPreviewBar ? t('Hide preview tools') : t('Preview tools'),
+        title: showPreviewBar ? t('Hide preview tools') : t('Preview tools'),
+        'aria-pressed': showPreviewBar,
+        'data-open': showPreviewBar || undefined,
+        'data-has-errors': (!showPreviewBar && consoleErrors.length > 0) || undefined,
+        onClick: () => {
+          const next = !previewOpen
+          updatePreviewPref({ barOverride: next }, { barOverride: next })
+        },
+      }, h(PreviewToolsIcon)) : null,
+      h('button', {
+        type: 'button', className: 'bt-icon-btn', 'aria-label': t('Open in system browser'), title: t('Open in system browser'),
+        disabled: !/^https?:\/\//i.test(pageUrl),
+        onClick: () => {
+          if (!/^https?:\/\//i.test(pageUrl)) return
+          if (typeof actions.openExternalUrl === 'function') {
+            void Promise.resolve(actions.openExternalUrl(pageUrl)).catch(error => actions.reportError?.(error, 'browser'))
+          } else if (typeof window !== 'undefined' && typeof window.dsBotApp?.openExternal === 'function') {
+            void Promise.resolve(window.dsBotApp.openExternal(pageUrl)).catch(error => actions.reportError?.(error, 'browser'))
+          } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(pageUrl, '_blank', 'noopener,noreferrer')
+          }
+        },
+      }, h(OpenExternalIcon)),
       h('button', {
         type: 'button', className: 'bt-icon-btn', 'aria-label': t('New browser tab'), title: t('New browser tab'),
-        onClick: () => actions.browserNewTab(bot.id),
+        onClick: () => actions.browserNewTab(browserId),
       }, h(PlusTabIcon)),
       imports ? h('button', {
         type: 'button', className: 'bt-icon-btn bt-import-btn', 'aria-label': t('Import cookies'), title: t('Import cookies'),
-        'aria-expanded': flow === 'menu', disabled: busy,
-        onClick: () => { if (flow === 'menu') setFlowTracked(null); else openImport() },
+        'aria-expanded': flow !== null, 'data-open': flow !== null || undefined, disabled: busy,
+        onClick: () => { if (flow !== null) cancelImport(); else openImport() },
       }, h(ImportIcon)) : null,
       page.loading ? h('span', { className: 'bt-browser-progress', 'aria-hidden': true }) : null),
-    h('div', { ref: frame, className: 'bt-browser-frame', 'data-guest': showGuest || undefined },
-      flow === 'menu' ? h(ImportMenu, { sources, busy, onFile: pickFile, onSource: pickSource, onClose: () => setFlowTracked(null) }) : null,
-      typeof flow === 'object' && flow !== null
-        ? h(ImportCard, { flow, page, busy, onApply: applyImport, onCancel: cancelImport, onCloseAndImport: closeAndImport, onDone: () => setFlowTracked(null), onReload: () => actions.browserCommand(tabId, 'reload') })
-        : null,
+    showPreviewBar ? h('div', { className: 'bt-browser-preview-bar', role: 'toolbar', 'aria-label': t('Preview tools') },
+      canPickElement ? h('button', {
+        type: 'button',
+        className: 'bt-preview-pick',
+        'aria-pressed': picking,
+        'data-picking': picking || undefined,
+        onClick: startPick,
+      },
+        h(PickElementIcon),
+        h('span', null, picking ? t('Picking… Esc to cancel') : t('Pick element'))) : null,
+      h('div', { className: 'bt-preview-controls' },
+        h('div', { className: 'bt-preview-seg', role: 'group', 'aria-label': t('Viewport') },
+          PREVIEW_VIEWPORTS.map(([id, widthPx]) => {
+            const Icon = VIEWPORT_ICONS[id] ?? FitViewportIcon
+            const label = widthPx ? `${viewportLabel(id)} (${widthPx}px)` : viewportLabel(id)
+            return h('button', {
+              key: id,
+              type: 'button',
+              className: 'bt-preview-seg-btn',
+              'aria-label': label,
+              title: label,
+              'aria-pressed': viewport === id,
+              'data-active': viewport === id || undefined,
+              onClick: () => {
+                updatePreviewPref({ viewport: id }, { viewport: id })
+              },
+            }, h(Icon))
+          })),
+        h('button', {
+          type: 'button',
+          className: 'bt-preview-btn',
+          'aria-label': `${t('Appearance')}: ${appearanceLabel}`,
+          title: `${t('Appearance')}: ${appearanceLabel}`,
+          'data-active': appearance !== 'system' || undefined,
+          onClick: handleAppearanceCycle,
+        }, h(AppearanceIcon)),
+        h('button', {
+          type: 'button',
+          className: 'bt-preview-btn bt-preview-zoom',
+          'aria-label': `${t('Zoom')}: ${zoom}%`,
+          title: `${t('Zoom')}: ${zoom}%`,
+          'data-active': zoom !== 100 || undefined,
+          onClick: handleZoomCycle,
+        }, `${zoom}%`),
+        consoleErrors.length > 0 ? h('button', {
+          type: 'button',
+          className: 'bt-preview-err-btn',
+          'aria-label': t('{count} console errors', { count: consoleErrors.length }),
+          title: t('{count} console errors', { count: consoleErrors.length }),
+          'aria-expanded': errorsOpen,
+          'data-open': errorsOpen || undefined,
+          onClick: () => setErrorsOpen(value => !value),
+        },
+          h('span', { className: 'bt-preview-err-dot', 'aria-hidden': true }),
+          h('span', null, String(consoleErrors.length))) : null)) : null,
+    showPickedBar ? h('div', { className: 'bt-browser-picked', role: 'region', 'aria-label': t('Selected element') },
+      h('div', { className: 'bt-picked-head' },
+        h('div', {
+          className: 'bt-picked-chip',
+          title: formatPickedElementMessage(picked),
+        },
+          picked.component ? h('span', { className: 'bt-picked-comp' }, picked.component) : null,
+          h('span', { className: 'bt-picked-tag' }, `<${pickedElementLabel(picked)}>`),
+          picked.rect ? h('span', { className: 'bt-picked-dim' }, `${picked.rect.width}×${picked.rect.height}`) : null),
+        h('div', { className: 'bt-picked-head-actions' },
+          h('button', {
+            type: 'button', className: 'bt-picked-link', onClick: startPick,
+          }, t('Repick')),
+          h('button', {
+            type: 'button', className: 'bt-picked-close', 'aria-label': t('Dismiss'), title: t('Dismiss'),
+            onClick: () => { setPicked(null); setPickedNote('') },
+          }, '×'))),
+      h('form', {
+        className: 'bt-picked-form',
+        onSubmit: (event) => {
+          event.preventDefault()
+          submitPicked(canSend)
+        },
+      },
+        h('input', {
+          ref: pickedInputRef,
+          type: 'text',
+          className: 'bt-picked-input',
+          value: pickedNote,
+          placeholder: t('Describe what to change…'),
+          'aria-label': t('Describe what to change…'),
+          onChange: event => setPickedNote(event.target.value),
+        }),
+        canDraft ? h('button', {
+          type: 'button',
+          className: 'bt-picked-btn',
+          onClick: () => submitPicked(false),
+        }, t('Add to chat')) : null,
+        canSend ? h('button', {
+          type: 'submit',
+          className: 'bt-picked-btn bt-picked-send',
+        }, t('Send')) : (!canDraft ? h('button', {
+          type: 'button',
+          className: 'bt-picked-btn bt-picked-send',
+          onClick: () => submitPicked(false),
+        }, t('Copy')) : null))) : null,
+    showErrorsBar ? h('div', { className: 'bt-browser-errors', role: 'region', 'aria-label': t('Console errors') },
+      h('div', { className: 'bt-errors-head' },
+        h('span', { className: 'bt-errors-title' }, t('{count} console errors', { count: consoleErrors.length })),
+        h('div', { className: 'bt-errors-actions' },
+          canDraft ? h('button', {
+            type: 'button', className: 'bt-picked-link',
+            onClick: () => { deliverToChat(formatConsoleErrorsMessage(consoleErrors, pageUrl), { send: false }); setErrorsOpen(false) },
+          }, t('Add to chat')) : null,
+          canSend ? h('button', {
+            type: 'button', className: 'bt-picked-link bt-picked-link-accent',
+            onClick: () => { deliverToChat(formatConsoleErrorsMessage(consoleErrors, pageUrl), { send: true }); setErrorsOpen(false) },
+          }, t('Fix with Bot')) : null,
+          !canDraft && !canSend ? h('button', {
+            type: 'button', className: 'bt-picked-link bt-picked-link-accent',
+            onClick: () => { deliverToChat(formatConsoleErrorsMessage(consoleErrors, pageUrl), { send: false }); setErrorsOpen(false) },
+          }, t('Copy')) : null,
+          typeof actions.browserClearErrors === 'function' ? h('button', {
+            type: 'button', className: 'bt-picked-link',
+            onClick: () => { actions.browserClearErrors(tabId); setErrorsOpen(false) },
+          }, t('Clear')) : null,
+          h('button', {
+            type: 'button', className: 'bt-picked-close', 'aria-label': t('Close'), title: t('Close'),
+            onClick: () => setErrorsOpen(false),
+          }, '×'))),
+      h('ul', { className: 'bt-errors-list' },
+        consoleErrors.slice(-CONSOLE_ERRORS_VISIBLE_LIMIT).map((err, idx) => {
+          const cleanSrc = sanitizeErrorSource(err.source)
+          return h('li', { key: `${err.at ?? idx}-${idx}`, className: 'bt-error-item' },
+            h('span', { className: 'bt-error-msg' }, err.message),
+            cleanSrc ? h('span', { className: 'bt-error-src' }, `${cleanSrc}${err.line ? `:${err.line}` : ''}`) : null)
+        }))) : null,
+    h('div', { ref: frame, className: 'bt-browser-frame', 'data-guest': showGuest || undefined, 'data-viewport': viewport !== 'fit' ? viewport : undefined },
+      h('div', {
+        ref: viewportRef,
+        className: 'bt-browser-viewport',
+        style: viewportWidth ? { width: `min(100%, ${viewportWidth}px)` } : undefined,
+      }),
+      flow !== null ? h('div', {
+        className: 'bt-import-card',
+        onClick: (event) => {
+          if (event.target !== event.currentTarget || busy) return
+          if (typeof flow === 'object' && flow.stage === 'result') setFlowTracked(null)
+          else cancelImport()
+        },
+      },
+        h('div', { ref: importBoxRef, className: 'bt-import-box', 'data-stage': importStageKey },
+          flow === 'menu'
+            ? h(ImportMenu, {
+              sources,
+              lastSourceId,
+              loading: loadingSources,
+              busy,
+              canPaste: Boolean(imports?.paste),
+              onFile: pickFile,
+              onPaste: openPaste,
+              onSource: pickSource,
+              onClose: cancelImport,
+            })
+            : h(ImportCard, {
+              flow,
+              page,
+              busy,
+              imports,
+              onApply: applyImport,
+              onCancel: cancelImport,
+              onBack: openImport,
+              onCloseAndImport: closeAndImport,
+              onRetrySource: retrySource,
+              onLaunchSource: launchSource,
+              onOpenPermission: openPermission,
+              onFile: pickFile,
+              onSubmitPaste: submitPaste,
+              onDone: doneImport,
+              onReload: () => actions.browserCommand(tabId, 'reload'),
+            }))) : null,
       flow === null && page.error
         ? h('div', { className: 'bt-browser-empty' },
             h('div', { className: 'bt-browser-empty-title' }, t('This page didn’t load')),
             h('div', { className: 'bt-browser-empty-text' }, t(page.error)),
-            page.url ? h('button', { type: 'button', className: 'bt-browser-retry', onClick: () => { void actions.browserNavigate(tabId, page.url) } }, t('Try again')) : null)
-        : flow === null && !page.url
+            pageUrl ? h('button', { type: 'button', className: 'bt-browser-retry', onClick: () => { void actions.browserNavigate(tabId, pageUrl) } }, t('Try again')) : null)
+        : flow === null && !pageUrl
           ? h('div', { className: 'bt-browser-empty' },
-              h(BotMark, { bot, size: 48, state: 'idle', live: true }),
-              h('div', { className: 'bt-browser-empty-title' }, t("{name}'s browser", { name: bot.name })),
-              h('div', { className: 'bt-browser-empty-text' }, t('Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.', { name: bot.name })),
-              imports ? h('button', { type: 'button', className: 'bt-browser-retry', onClick: openImport }, t('Import cookies')) : null)
+              bot
+                ? h(BotMark, { bot, size: 48, state: 'idle', live: true })
+                : h('span', { className: 'bt-browser-empty-icon', 'aria-hidden': true }, h(GlobeIcon)),
+              h('div', { className: 'bt-browser-empty-title' }, bot ? t("{name}'s browser", { name: bot.name }) : t('Browser')),
+              h('div', { className: 'bt-browser-empty-text' }, bot
+                ? (paneMode.isExternal
+                  ? t('{plugin} runs in an external window, so {name} does not use pages opened here. Switch to a built-in browser plugin to browse in this sidebar.', { plugin: paneMode.activeLabel, name: bot.name })
+                  : t('Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.', { name: bot.name }))
+                : t('Open a page beside your session. Enter an address above to get started.')),
+              bot && paneMode.isExternal
+                ? (actions.openSettings
+                    ? h('button', { type: 'button', className: 'bt-browser-retry', onClick: () => actions.openSettings('plugins', 'browser') }, t('Switch browser plugin'))
+                    : null)
+                : (bot && imports ? h('button', { type: 'button', className: 'bt-browser-retry', onClick: openImport }, t('Import cookies')) : null))
           : null))
 }
 
 
-function importError(error) {
-  if (error === 'too-large') return t('That file is too large to be a cookie export.')
-  if (error === 'unreadable') return t('That file could not be read.')
-  if (error === 'app-bound') return t('This browser encrypts its cookies so only it can read them. Export them to a file first, then import that file.')
-  return String(error)
-}
-
-// The sources popover: a cookie file, then every importable browser profile.
-function ImportMenu({ sources, busy, onFile, onSource, onClose }) {
-  useEffect(() => {
-    const close = (event) => { if (event.key === 'Escape') onClose() }
-    window.addEventListener('keydown', close)
-    return () => window.removeEventListener('keydown', close)
-  }, [onClose])
-  return h('div', { className: 'bt-import-menu', role: 'menu', 'aria-label': t('Import cookies') },
-    h('div', { className: 'bt-import-menu-title' }, t('Import cookies')),
-    h('button', { type: 'button', className: 'bt-import-item', role: 'menuitem', disabled: busy, onClick: onFile },
-      h(FileIcon, { className: 'bt-import-item-icon' }),
-      h('span', { className: 'bt-import-item-name' }, t('From a file…')),
-      h('span', { className: 'bt-import-item-sub' }, t('cookies.txt, JSON, storageState'))),
-    sources === null
-      ? h('div', { className: 'bt-import-menu-note' }, t('Loading…'))
-      : sources.length === 0
-        ? h('div', { className: 'bt-import-menu-note' }, t('No browsers found'))
-        : sources.map((source) => h('button', {
-          key: source.id, type: 'button', className: 'bt-import-item', role: 'menuitem', disabled: busy,
-          onClick: () => onSource(source),
-        },
-          h(WindowIcon, { className: 'bt-import-item-icon' }),
-          h('span', { className: 'bt-import-item-name' }, source.label),
-          h('span', { className: 'bt-import-item-sub' }, t('Copy of its cookies')))))
-}
-
-// The card that runs an import: close confirmation → preview → result | error.
-function ImportCard({ flow, page, busy, onApply, onCancel, onCloseAndImport, onDone, onReload }) {
-  const { stage } = flow
-  if (stage === 'running') {
-    return h('div', { className: 'bt-import-card' }, h('div', { className: 'bt-import-box' },
-      h('div', { className: 'bt-import-title' }, t('{name} is running', { name: flow.source.name })),
-      h('div', { className: 'bt-import-text' }, t('It must close for a moment so its cookies can be copied. It will reopen with your tabs.')),
-      h('div', { className: 'bt-import-actions' },
-        h('button', { type: 'button', className: 'bt-import-primary', disabled: busy, onClick: onCloseAndImport }, busy ? t('Closing…') : t('Close {name} and import', { name: flow.source.name })),
-        h('button', { type: 'button', className: 'bt-import-plain', disabled: busy, onClick: onCancel }, t('Cancel')))))
-  }
-  if (stage === 'error') {
-    return h('div', { className: 'bt-import-card' }, h('div', { className: 'bt-import-box' },
-      h('div', { className: 'bt-import-title' }, t('Import failed')),
-      h('div', { className: 'bt-import-text' }, flow.message),
-      h('div', { className: 'bt-import-actions' }, h('button', { type: 'button', className: 'bt-import-plain', onClick: onCancel }, t('Close')))))
-  }
-  if (stage === 'result') {
-    const { report } = flow
-    const problems = [...(report.dropped ?? []), ...(report.failed ?? [])]
-    return h('div', { className: 'bt-import-card' }, h('div', { className: 'bt-import-box' },
-      h('div', { className: 'bt-import-title' }, report.stored > 0 ? t('Imported {count} cookies', { count: report.stored }) : t('No cookies were stored')),
-      flow.label ? h('div', { className: 'bt-import-sub' }, flow.label) : null,
-      problems.length ? h('div', { className: 'bt-import-list' },
-        problems.slice(0, 8).map((item, index) => h('div', { key: index, className: 'bt-import-line' },
-          h('span', { className: 'bt-import-line-name' }, item.name ?? '—'),
-          h('span', { className: 'bt-import-line-reason' }, item.reason))),
-        problems.length > 8 ? h('div', { className: 'bt-import-line' }, h('span', { className: 'bt-import-line-reason' }, t('and {count} more', { count: problems.length - 8 }))) : null) : null,
-      h('div', { className: 'bt-import-actions' },
-        page.url ? h('button', { type: 'button', className: 'bt-import-plain', onClick: onReload }, t('Reload the page')) : null,
-        h('button', { type: 'button', className: 'bt-import-primary', onClick: onDone }, t('Done')))))
-  }
-  // stage === 'preview'
-  const { preview } = flow
-  return h('div', { className: 'bt-import-card' }, h('div', { className: 'bt-import-box' },
-    h('div', { className: 'bt-import-title' }, t('Import {count} cookies', { count: preview.cookies })),
-    h('div', { className: 'bt-import-sub' },
-      preview.source?.label ?? '',
-      flow.restarted ? ` · ${t('the browser was restarted')}` : ''),
-    preview.sites.length ? h('div', { className: 'bt-import-list' },
-      preview.sites.map((site) => h('div', { key: site.site, className: 'bt-import-line' },
-        h('span', { className: 'bt-import-line-name' }, site.site),
-        h('span', { className: 'bt-import-line-count' },
-          t('{count}', { count: site.cookies }),
-          site.session > 0 ? ` · ${t('{count} session', { count: site.session })}` : '')))) : null,
-    preview.skipped.length ? h('div', { className: 'bt-import-list' },
-      h('div', { className: 'bt-import-note' }, t('{count} skipped', { count: preview.skipped.length })),
-      preview.skipped.slice(0, 5).map((item, index) => h('div', { key: index, className: 'bt-import-line' },
-        h('span', { className: 'bt-import-line-name' }, item.name ?? item.where),
-        h('span', { className: 'bt-import-line-reason' }, item.reason))),
-      preview.skipped.length > 5 ? h('div', { className: 'bt-import-line' }, h('span', { className: 'bt-import-line-reason' }, t('and {count} more', { count: preview.skipped.length - 5 }))) : null) : null,
-    preview.warnings.length ? h('details', { className: 'bt-import-warns' },
-      h('summary', null, t('{count} adjusted', { count: preview.warnings.reduce((n, w) => n + w.count, 0) })),
-      preview.warnings.map((w, index) => h('div', { key: index, className: 'bt-import-line' },
-        h('span', { className: 'bt-import-line-reason' }, `${w.count} × ${w.message}`)))) : null,
-    preview.notes.includes('session-cookies') ? h('div', { className: 'bt-import-note' }, t('Cookies without an expiry stay until the app closes.')) : null,
-    preview.notes.includes('local-storage-left') ? h('div', { className: 'bt-import-note' }, t('Some sites also keep sign-in outside cookies; you may need to sign in again there.')) : null,
-    h('div', { className: 'bt-import-actions' },
-      h('button', { type: 'button', className: 'bt-import-primary', disabled: busy, onClick: onApply }, busy ? t('Importing…') : t('Import')),
-      h('button', { type: 'button', className: 'bt-import-plain', disabled: busy, onClick: onCancel }, t('Cancel')))))
-}
-
 /**
- * One aside for the Bot's details, browser and side chats. `pane` is
- * `{ id, view: 'details'|'browser'|'side', renaming, tab, side }`; `id` is the
- * Session id the panel follows and `side` the open chat's id. Without the
+ * One aside for the Bot's details, browser, side chats, task viewer, and optional
+ * workspace tabs. `pane` is `{ id, view: 'details'|'browser'|'side'|'task'|'workspace', renaming, tab, side, task }`;
+ * `id` is the Session id the panel follows and `side` the open chat's id. Without the
  * Desktop bridge the browser view never shows; side chats need no bridge.
  */
-export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds }) {
+export function BotPanel({ pane, leaving, covered, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
+  useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const bot = roster.byId[pane.id]
-  const canBrowse = Boolean(bot && roster.browser === true && actions.browserShow)
+  const roomSubject = roster.roomsById?.[pane.id]
+  const subjectId = bot?.id ?? roomSubject?.id ?? pane.id
+  const hasSubjectDetails = Boolean(bot || roomSubject)
+  const wsTabs = workspace?.tabs ?? []
+  const hasWs = wsTabs.length > 0
+  const activeWsTab = wsTabs.find(tab => tab.id === workspace?.active)
+  const browserOwner = bot ? bot.id : (!hasSubjectDetails && workspace?.browserId ? workspace.browserId : null)
+  const canBrowse = Boolean(browserOwner && roster.browser === true && actions.browserShow)
   const sideChats = bot ? sideChatsOf(roster, bot.id) : []
   const sideChat = sideChats.find(chat => chat?.id === pane.side)
-  const view = pane.view === 'browser' && canBrowse ? 'browser' : pane.view === 'side' && sideChat !== undefined ? 'side' : 'details'
-  const tabState = useBrowserTabs(map => (bot ? (map[bot.id] ?? EMPTY_TABS) : EMPTY_TABS))
+  const fileTab = isFileApp(pane.view) ? fileTabs.find(tab => tab.key === pane.fileTab && tab.app === pane.view) : undefined
+  const registeredView = getSideApp(pane.view)
+  const customSideApp = registeredView && (registeredView.source === 'plugin' || registeredView.menu === true) && !registeredView.files && typeof registeredView.render === 'function' && isSideAppAvailable(registeredView, { hasSubjectDetails })
+    ? registeredView
+    : undefined
+  const [openAppIds, setOpenAppIds] = useState(() => (customSideApp ? [customSideApp.id] : []))
+  useEffect(() => {
+    if (!customSideApp) return
+    setOpenAppIds(prev => (prev.includes(customSideApp.id) ? prev : [...prev, customSideApp.id]))
+  }, [customSideApp?.id])
+  const pinnedApps = openAppIds
+    .map(id => getSideApp(id))
+    .filter(app => app && (app.source === 'plugin' || app.menu === true) && !app.files && typeof app.render === 'function' && isSideAppAvailable(app, { hasSubjectDetails }))
+  const closeSideApp = (appId) => {
+    setOpenAppIds(prev => prev.filter(id => id !== appId))
+    if (view === appId) {
+      if (hasSubjectDetails) switchView('details')
+      else if (hasWs) switchView('workspace')
+      else actions.closePanel?.()
+    }
+  }
+  const view = pane.view === 'browser' && canBrowse ? 'browser'
+    : pane.view === 'side' && sideChat !== undefined ? 'side'
+      : fileTab !== undefined ? fileTab.app
+        : customSideApp !== undefined ? customSideApp.id
+          : pane.view === 'workspace' && (hasWs || leaving) ? 'workspace'
+            : hasSubjectDetails ? 'details'
+              : hasWs ? 'workspace'
+                : 'details'
+  const tabState = useBrowserTabs(map => (browserOwner ? (map[browserOwner] ?? EMPTY_TABS) : EMPTY_TABS))
   const active = tabState.active
   const page = useBrowserPages(pages => (active ? pages[active] : null) ?? EMPTY_PAGE)
   const hold = useBrowserHolds?.(map => bot ? map[bot.id] ?? null : null) ?? null
   const root = useRef(null)
-  const fly = useRef(null)
+  useInert(root, covered)
+  // The Bot's mark flying between the drawer and the strip, and the note a switch leaves
+  // for the commit that follows it (what to fly, from where).
+  const [flight] = useState(() => createFlight({ shape: SPRING_SHAPE }))
+  const intent = useRef(null)
   const [landed, setLanded] = useState(false)
   const [settling, setSettling] = useState(false)
   const [width, setWidth] = useState(savedWidth)
@@ -542,9 +1166,15 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const instant = dragging || resizing
   const [reading, setReading] = useState(false)
 
-  const panelWidth = fitWidth(width ?? (view === 'browser' ? DEFAULT_WIDTH : DETAILS_WIDTH), widthRange(view, room))
-  // Once the browser has shown, the Bot page keeps its width (up to DETAILS_MAX).
-  useLayoutEffect(() => { if (view === 'browser' && width === null) setWidth(DEFAULT_WIDTH) }, [view, width])
+  // One shared width across every tab in the unified panel so switching tabs stays steady.
+  const defaultWidth = defaultWidthOf(view)
+  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room))
+  // Once any wide tab (browser, workspace, Canvas, Reader, or plugin) has shown,
+  // keep that width across switches instead of shrinking back to DETAILS_WIDTH.
+  useLayoutEffect(() => {
+    if (width !== null) return
+    if (view !== 'details' && view !== 'side') setWidth(defaultWidthOf(view))
+  }, [view, width])
   useLayoutEffect(() => { chatRoom.hold(instant) }, [instant])
   // A view switch that changes the width holds the guest back and pins both views to
   // the final width until the panel edge has settled. It is set while rendering, so the
@@ -553,7 +1183,8 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const [last, setLast] = useState({ view, width: panelWidth })
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth })
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant)
+    // An overlay panel covers the window whatever its width variable says: nothing settles.
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !overlay)
   }
   // Such a switch gives the conversation its new width at once, so it reflows once
   // instead of every frame of the glide. Opening and closing glide it with the panel.
@@ -565,7 +1196,21 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     chatRoom.setRight(leaving || overlay ? null : panelWidth)
     if (switched) chatRoom.hold(false)
   }, [view, panelWidth, leaving, overlay])
-  useEffect(() => () => { chatRoom.setRight(null); chatRoom.hold(false) }, [])
+  const dragCleanup = useRef(null)
+  useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL })
+  // Focus is not taken when the panel opens (the chat box keeps it). When the panel starts
+  // to leave, focus that is inside it goes back to what had it before, else to the
+  // conversation's own entry in the header; focus anywhere else stays put.
+  const opener = useRef(null)
+  useLayoutEffect(() => {
+    opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
+  }, [])
+  useLayoutEffect(() => {
+    if (!leaving || typeof document === 'undefined') return
+    const target = focusTargetOnClose({ panel: root.current, active: document.activeElement, opener: opener.current, find: selector => document.querySelector(selector) })
+    target?.focus?.({ preventScroll: true })
+  }, [leaving])
+  useEffect(() => () => { dragCleanup.current?.(); chatRoom.setRight(null); chatRoom.hold(false) }, [])
   // A `room` change (window resize, the left column moving) lands at once.
   const mounted = useRef(false)
   useEffect(() => {
@@ -584,16 +1229,38 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     return () => clearTimeout(timer)
   }, [])
 
-  // A Bot's strip restores as soon as the panel opens for it.
-  useEffect(() => { if (canBrowse) actions.browserEnsure(bot.id) }, [bot?.id, canBrowse])
-  // With the last tab closed the browser view folds back into the details view.
+  // A Bot's (or Classic session's) browser strip restores as soon as the panel opens for it.
+  useEffect(() => { if (canBrowse && browserOwner) actions.browserEnsure(browserOwner) }, [browserOwner, canBrowse])
+  // With the last tab closed the browser view folds back into workspace (if open), details, or closes.
   useEffect(() => {
-    if (view === 'browser' && (active === null || !tabState.ids.includes(active))) actions.setPanelView('details')
-  }, [view, active, tabState.ids.length])
+    if (view === 'browser' && (active === null || !tabState.ids.includes(active))) {
+      if (workspace !== undefined && hasWs) actions.setPanelView('workspace')
+      else if (hasSubjectDetails) actions.setPanelView('details')
+      else actions.closePanel?.()
+    }
+  }, [view, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails])
   // A side chat closed here or in another window folds back into details too.
   useEffect(() => {
     if (pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')
   }, [pane.view, sideChat])
+  // A file tab closed in another window, or one the panel never knew, folds back too.
+  useEffect(() => {
+    if (isFileApp(pane.view) && fileTab === undefined) actions.setPanelView('details')
+  }, [pane.view, fileTab])
+  // In standalone desktop mode, close the panel if subject details, workspace tabs, and
+  // browser tabs are all gone, or fold workspace back to details/browser when workspace tabs clear.
+  useEffect(() => {
+    if (leaving) return
+    const hasBrowser = canBrowse && (pane.view === 'browser' || tabState.ids.length > 0)
+    if (workspace !== undefined && !hasSubjectDetails && !hasWs && !hasBrowser && customSideApp === undefined) {
+      actions.closePanel?.()
+      return
+    }
+    if (pane.view !== 'workspace' || hasWs) return
+    if (canBrowse && tabState.ids.length > 0) actions.setPanelView('browser')
+    else if (hasSubjectDetails) actions.setPanelView('details')
+    else actions.closePanel?.()
+  }, [leaving, workspace, pane.view, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp])
   // The guest leaves the screen while the details view is up, and on close.
   useEffect(() => {
     if (view !== 'browser' || leaving) void actions.browserShow?.(null)
@@ -607,33 +1274,41 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     return () => clearTimeout(timer)
   }, [page.readAt])
 
-  // A view switch flies the Bot's mark between the drawer avatar and the strip,
-  // and the outgoing view fades out over the incoming one at its own width.
+  // A view switch flies the Bot's mark between the drawer avatar and the strip, and the
+  // outgoing view fades out over the incoming one at its own width. This runs before the
+  // view changes and leaves a note; the layout effect below takes it up once the new
+  // view stands, because only then is there a target to fly to.
   const beginSwitch = (next) => {
-    if (reducedMotion()) return
     const panel = root.current
+    intent.current = null
+    if (reducedMotion()) { flight.finish(); return }
+    if (!panel) return
     // The mark flies between the drawer avatar (details view) and the strip's Bot tab:
     // up into the tab when the details view is left, back down when it returns. A switch
     // between the browser and a side chat has no drawer avatar and nothing to fly.
-    const source = next === 'details'
-      ? panel?.querySelector('.bt-ptab-bot .bt-mark')
-      : panel?.querySelector('.bt-drawer-id .bt-mark')
-    const outgoing = panel?.querySelector('.bt-panel-view')
+    const plan = planFlight(flight.active(), next)
+    const source = plan === 'start' ? panel.querySelector(FLIGHT_ENDS[flightStart(next)]) : null
+    const flies = plan !== 'keep' && (plan === 'reverse' || source !== null)
+    const outgoing = panel.querySelector(':scope > .bt-panel-view:not([hidden])')
     if (outgoing) {
       const ghostEl = document.createElement('div')
       ghostEl.className = 'bt-panel-ghost'
-      ghostEl.style.width = `${outgoing.offsetWidth}px`
-      ghostEl.append(outgoing.cloneNode(true))
-      // The flying clone stands in for the drawer's mark; the fading copy must not
-      // show it a second time.
-      if (source && next !== 'details') for (const mark of ghostEl.querySelectorAll('.bt-drawer-id .bt-mark')) mark.style.visibility = 'hidden'
-      outgoing.parentElement.append(ghostEl)
+      // The fading copy stays exactly where the view stood, whatever the panel grows around it.
+      Object.assign(ghostEl.style, { top: `${outgoing.offsetTop}px`, width: `${outgoing.offsetWidth}px`, height: `${outgoing.offsetHeight}px` })
+      ghostEl.append(uniqueIds(outgoing.cloneNode(true)))
+      // The flying mark stands in for the drawer's; the fading copy must not show it a second time.
+      if (flies && next !== 'details') for (const mark of ghostEl.querySelectorAll('.bt-drawer-id .bt-mark')) mark.style.visibility = 'hidden'
+      panel.append(ghostEl)
       void ghostEl.animate([
         { opacity: 1, transform: 'scale(1)' },
         { opacity: 0, transform: 'scale(0.985)' },
       ], { duration: 160, easing: 'ease-out', fill: 'forwards' }).finished.catch(() => {}).finally(() => ghostEl.remove())
     }
-    if (source) fly.current = { node: source.cloneNode(true), from: source.getBoundingClientRect() }
+    if (plan === 'start' && source === null) return
+    intent.current = {
+      plan, next, id: subjectId, at: performance.now(), end: flightEnd(next),
+      node: source ? uniqueIds(source.cloneNode(true)) : null, from: source ? source.getBoundingClientRect() : null,
+    }
   }
   const switchView = (next) => {
     if (next === view || leaving) return
@@ -641,43 +1316,39 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     actions.setPanelView(next)
   }
   // Every path into the browser view (globe, card, +) animates the same collapse.
-  const panelActions = { ...actions }
-  for (const name of ['openBrowser', 'browserNewTab', 'browserPick']) {
-    if (actions[name]) panelActions[name] = (...args) => { if (view !== 'browser') beginSwitch('browser'); return actions[name](...args) }
-  }
-  for (const name of ['openSideChat', 'newSideChat']) {
-    if (actions[name]) panelActions[name] = (...args) => { if (view !== 'side') beginSwitch('side'); return actions[name](...args) }
-  }
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const beginSwitchRef = useRef(beginSwitch)
+  beginSwitchRef.current = beginSwitch
+  const panelActions = useMemo(() => {
+    const next = { ...actions }
+    for (const name of ['openBrowser', 'browserNewTab', 'browserPick', 'browserOpenUrl']) {
+      if (actions[name]) next[name] = (...args) => { if (viewRef.current !== 'browser') beginSwitchRef.current('browser'); return actions[name](...args) }
+    }
+    for (const name of ['openSideChat', 'newSideChat']) {
+      if (actions[name]) next[name] = (...args) => { if (viewRef.current !== 'side') beginSwitchRef.current('side'); return actions[name](...args) }
+    }
+    for (const name of ['openFiles', 'openFile', 'openChanges', 'newTerminal']) {
+      if (actions[name]) next[name] = (...args) => { if (viewRef.current !== 'workspace') beginSwitchRef.current('workspace'); return actions[name](...args) }
+    }
+    return next
+  }, [actions])
+  // The note is good for the one switch it was made for. A view change without a note
+  // (a closed tab folding the panel back, say) or after the note went stale ends the flight:
+  // its target is no longer what it flew for.
   useLayoutEffect(() => {
-    const move = fly.current
-    if (!move) return
-    fly.current = null
-    const target = view === 'details'
-      ? root.current?.querySelector('.bt-drawer-id .bt-mark')
-      : root.current?.querySelector('.bt-ptab-bot .bt-mark')
-    if (!target || move.from.width === 0) return
-    // A strip that has just appeared still grows from zero height; the target is
-    // measured where it stands once the strip is full height.
-    const growing = root.current.getAnimations({ subtree: true }).filter(animation => animation.animationName === 'bt-strip-in')
-    const at = growing.map(animation => animation.currentTime)
-    for (const animation of growing) animation.currentTime = animation.effect.getComputedTiming().endTime
-    const to = target.getBoundingClientRect()
-    growing.forEach((animation, index) => { animation.currentTime = at[index] })
-    const clone = move.node
-    Object.assign(clone.style, {
-      position: 'fixed', left: `${move.from.left}px`, top: `${move.from.top}px`,
-      width: `${move.from.width}px`, height: `${move.from.height}px`, margin: '0',
-      transformOrigin: '0 0', zIndex: '80', pointerEvents: 'none', visibility: '',
-    })
-    document.body.append(clone)
-    target.style.visibility = 'hidden'
-    const scale = to.width / move.from.width
-    const anim = clone.animate([
-      { transform: 'translate(0px, 0px) scale(1)' },
-      { transform: `translate(${to.left - move.from.left}px, ${to.top - move.from.top}px) scale(${scale})` },
-    ], { duration: SPRING_SHAPE.duration, easing: SPRING_SHAPE.easing, fill: 'forwards' })
-    void anim.finished.catch(() => {}).finally(() => { clone.remove(); target.style.visibility = '' })
-  }, [view, pane.id])
+    const note = intent.current
+    intent.current = null
+    const current = note !== null && note.next === view && note.id === subjectId && performance.now() - note.at < INTENT_MS && !instant && !leaving && !reducedMotion()
+    if (!current) { flight.finish(); return }
+    if (note.plan === 'keep') return
+    if (note.plan === 'reverse') { if (!flight.retarget(note.end)) flight.finish(); return }
+    flight.begin({ panel: root.current, end: note.end, node: note.node, from: note.from })
+  }, [view, subjectId])
+  // A drag, a window resize, the panel leaving or going away end the flight on the spot:
+  // the mark is back where it belongs and nothing of the copy stays.
+  useLayoutEffect(() => { if (instant || leaving) flight.finish() }, [instant, leaving])
+  useEffect(() => flight.finish, [])
 
   // A drag writes the width into the panel's and the column's own inline styles each
   // frame (each restyles one element) and renders once, on release.
@@ -694,7 +1365,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     setSettling(false)
     chatRoom.hold(true)
     const columns = chatRoom.columns()
-    for (const column of columns) column.style.setProperty('transition', 'none', 'important')
+    for (const column of columns) chatRoom.setColumnTransition(column, 'none')
     const onMove = (move) => {
       next = fitWidth(from.width + from.x - move.clientX, range)
       panel.style.width = `${next}px`
@@ -702,29 +1373,53 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
       for (const column of columns) column.style.setProperty('margin-right', `${next}px`, 'important')
     }
     const ends = ['pointerup', 'pointercancel', 'lostpointercapture']
-    const onEnd = (end) => {
-      if (end.type === 'pointerup') onMove(end)
+    const cleanup = () => {
+      dragCleanup.current = null
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
+      for (const column of columns) column.style.removeProperty('margin-right')
+      chatRoom.clearColumnTransitions(columns)
+      panel?.style.removeProperty('width')
+    }
+    const onEnd = (end) => {
+      if (end.type === 'pointerup') onMove(end)
+      cleanup()
       // Hand the width back to the rule and the panel's variable in the same frame.
       chatRoom.setRight(next)
-      for (const column of columns) { column.style.removeProperty('margin-right'); column.style.removeProperty('transition') }
-      panel.style.setProperty('--bt-panel-w', `${next}px`)
-      panel.style.removeProperty('width')
+      panel?.style.setProperty('--bt-panel-w', `${next}px`)
       setDragging(false)
       if (next === from.width) return
       setWidth(next)
       try { localStorage.setItem(WIDTH_KEY, String(next)) } catch { /* storage unavailable */ }
     }
+    dragCleanup.current = cleanup
     grip.addEventListener('pointermove', onMove)
     for (const name of ends) grip.addEventListener(name, onEnd)
   }
 
-  const hasStrip = panelHasStrip(canBrowse, tabState.ids.length, sideChats.length)
+  const hasStrip = panelHasStrip(canBrowse, tabState.ids.length, sideChats.length, false, fileTabs.length, wsTabs.length)
+    || customSideApp !== undefined
+    || pinnedApps.length > 0
+    || (workspace !== undefined && (!hasSubjectDetails || (leaving && (pane.view === 'workspace' || pane.view === 'browser'))))
+  const activeFileApp = fileTab ? getSideApp(fileTab.app) : undefined
+  const activeFileLabel = activeFileApp && typeof activeFileApp.label === 'function'
+    ? activeFileApp.label({ tab: fileTab })
+    : (activeFileApp?.label ?? fileTab?.displayPath)
+  const customAppLabel = customSideApp
+    ? (typeof customSideApp.label === 'function' ? customSideApp.label({ subject: pane.id, roster }) : (customSideApp.label ?? customSideApp.id))
+    : null
+  const viewLabel = view === 'browser' ? (bot ? t("{name}'s browser", { name: bot.name }) : t('Browser'))
+    : view === 'side' ? t('Side chat')
+      : fileTab ? activeFileLabel
+        : customSideApp ? customAppLabel
+          : view === 'workspace' ? (activeWsTab?.label || t('Workspace'))
+            : t('Conversation details')
+  const setMode = (mode) => actions.setSideAppMode(pane.id, fileTab.key, mode)
+  const openFile = (path) => actions.openSideApp(pane.id, { v: 1, app: 'reader', workspaceTag: fileTab.workspaceTag, displayPath: path, sessionId: fileTab.sessionId })
   return h('aside', {
     ref: root, className: 'bt-panel', 'data-view': view,
-    'aria-label': view === 'browser' && bot ? t("{name}'s browser", { name: bot.name }) : view === 'side' ? t('Side chat') : t('Conversation details'),
-    'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, 'data-settling': settling || undefined,
+    'aria-label': viewLabel,
+    'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
@@ -732,59 +1427,91 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     // Over the whole window while dragging: the cursor stays a resize cursor and the
     // pages underneath (the chat, the guest) see no pointer.
     dragging ? createPortal(h('div', { className: 'bt-drag-shield', 'aria-hidden': true }), document.body) : null,
-    hasStrip ? h(PanelStrip, { bot, subject: pane.id, view, ids: tabState.ids, active, sides: sideChats, side: pane.side, canBrowse, reading, onView: switchView, actions: panelActions, useBrowserPages }) : null,
-    view === 'browser' && bot
-      ? h(BrowserView, { key: `browser:${active}`, bot, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold })
-      : view === 'side' && sideChat
-        ? h('div', { key: `side:${sideChat.id}`, className: 'bt-panel-view' }, h(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions }))
-        : h('div', { key: `details:${pane.id}:${pane.renaming ? 'rename' : ''}:${pane.tab ?? ''}`, className: 'bt-panel-view' },
-            h(DetailsDrawer, {
-              sessionId: pane.id, startRenaming: pane.renaming, startTab: pane.tab, hasStrip,
-              roster, actions: panelActions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages,
-            })))
+    hasStrip ? h(PanelStrip, {
+      bot, roomSubject, subject: pane.id, browserOwner, view, ids: tabState.ids, active, sides: sideChats, side: pane.side,
+      workspace, files: fileTabs, fileKey: fileTab?.key ?? null, customApp: customSideApp, pinnedApps, onCloseSideApp: closeSideApp, hasSubjectDetails: hasSubjectDetails || workspace === undefined,
+      canBrowse, reading, onView: switchView, actions: panelActions, useBrowserPages,
+    }) : null,
+    hasWs
+      ? h('div', { key: 'workspace', className: 'bt-panel-view bt-panel-workspace', hidden: view !== 'workspace' },
+          workspace.render(workspace.active, view === 'workspace'))
+      : null,
+    view === 'workspace'
+      ? (!hasWs ? h('div', { key: 'workspace-empty', className: 'bt-panel-view bt-panel-workspace' }) : null)
+      : view === 'browser' && browserOwner
+        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
+        : fileTab && typeof activeFileApp?.render === 'function'
+          ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id })
+          : customSideApp
+            ? h('div', { key: `side-app:${customSideApp.id}`, className: 'bt-panel-view' }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus }))
+            : view === 'side' && sideChat
+              ? h('div', { key: `side:${sideChat.id}`, className: 'bt-panel-view' }, h(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions }))
+              : (hasSubjectDetails || workspace === undefined)
+                ? h('div', { key: `details:${subjectId}:${pane.renaming ? 'rename' : ''}:${pane.tab ?? ''}`, className: 'bt-panel-view' },
+                    h(DetailsDrawer, {
+                      sessionId: pane.id, startRenaming: pane.renaming, startTab: pane.tab, hasStrip,
+                      extraMenuItems: workspace?.menuItems, onSelectSideApp: switchView,
+                      roster, actions: panelActions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer,
+                    }))
+                : null)
 }
 
 export const BROWSER_CSS = `
 .bt-panel{--bt-panel-view-fade:${SPRING_SHAPE.duration}ms}
-.bt-ptabs{position:relative;display:flex;align-items:center;height:44px;flex:none;border-bottom:.5px solid var(--bt-line);padding:0 6px;gap:0;animation:bt-strip-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-ptabs{position:relative;display:flex;align-items:center;height:52px;box-sizing:border-box;flex:none;border-bottom:.5px solid var(--bt-line);padding:0 8px;gap:2px;animation:bt-strip-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 @keyframes bt-strip-in{from{height:0;opacity:0}}
-.bt-ptabs-in{position:relative;display:flex;align-items:center;gap:2px;flex:1;min-width:0;height:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:4px 2px;scroll-padding-left:48px;mask-image:linear-gradient(to right,#000,#000 calc(100% - 10px),transparent)}
-.bt-ptabs-in>.bt-ptab-bot{position:sticky;left:0;z-index:2;background:var(--bt-main)}
-.bt-ptabs-in>.bt-ptab-bot[aria-selected=true]{background:transparent}
+.bt-ptabs-in{position:relative;display:flex;align-items:center;gap:2px;flex:0 1 auto;min-width:0;height:100%;box-sizing:border-box;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:10px 2px 10px 0;scroll-padding-left:48px}
+.bt-ptabs-in[data-overflow-right]{mask-image:linear-gradient(to right,#000,#000 calc(100% - 14px),transparent)}
+.bt-ptabs-in>.bt-ptab-bot{position:sticky;left:0;z-index:2;background:var(--bt-main);box-shadow:-4px 0 0 6px var(--bt-main),6px 0 8px -2px var(--bt-main)}
+.bt-ptabs-in>.bt-ptab-bot[aria-selected=true]{background:color-mix(in srgb,var(--bt-ink) 6%,var(--bt-main));box-shadow:-4px 0 0 6px var(--bt-main),6px 0 8px -2px var(--bt-main)}
 .bt-ptabs-in::-webkit-scrollbar{display:none}
-.bt-ptab{position:relative;z-index:1;display:inline-flex;align-items:center;gap:6px;height:32px;max-width:180px;padding:0 8px;flex:none;border:0;border-radius:9px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap;transition:color .12s ease}
-.bt-ptab:hover{color:var(--bt-ink)}
+.bt-ptab-wrap{position:relative;z-index:1;display:inline-flex;align-items:center;height:32px;max-width:180px;flex:none;border-radius:8px;padding-right:4px}
+.bt-ptab-fixed{padding-right:0}
+.bt-ptab{position:relative;z-index:1;display:inline-flex;align-items:center;gap:6px;height:32px;max-width:180px;padding:0 8px;flex:none;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;transition:color .12s ease}
+.bt-ptab-btn{max-width:none;min-width:0;flex:1 1 auto;padding:0 4px 0 8px}
+.bt-ptab-fixed .bt-ptab-btn{padding:0 8px}
+.bt-ptab:hover,.bt-ptab-wrap:hover .bt-ptab{color:var(--bt-ink)}
 .bt-ptab[aria-selected=true]{color:var(--bt-ink)}
+.bt-ptab:focus-visible,.bt-ptab-x:focus-visible,.bt-ptab-new:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-ptab-bot{padding:0 7px}
 .bt-ptab-bot .bt-mark{flex:none}
 .bt-ptab-name{max-width:96px;overflow:hidden;text-overflow:ellipsis;font-weight:500;animation:bt-ptab-label .18s ease}
-@keyframes bt-ptab-label{from{opacity:0;filter:blur(4px)}}
+@keyframes bt-ptab-label{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px))}}
 .bt-ptab-fav{width:14px;height:14px;flex:none;border-radius:3px;object-fit:cover;color:var(--bt-ink-3)}
 .bt-ptab-globe{display:inline-flex}
 .bt-ptab-globe svg{width:14px;height:14px}
 .bt-ptab-title{max-width:140px;overflow:hidden;text-overflow:ellipsis}
-.bt-ptab-x{flex:none;width:16px;height:16px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;line-height:1;color:var(--bt-ink-3);opacity:0;pointer-events:none;transition:opacity .12s ease,background-color .12s ease}
-.bt-ptab:hover .bt-ptab-x,.bt-ptab[aria-selected=true] .bt-ptab-x{opacity:1;pointer-events:auto}
+.bt-ptab-x{position:relative;flex:none;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:none;display:inline-flex;align-items:center;justify-content:center;font:inherit;font-size:14px;line-height:1;color:var(--bt-ink-3);cursor:pointer;opacity:0;pointer-events:none;transition:opacity .12s ease,background-color .12s ease,color .12s ease}
+.bt-ptab-x::after{content:"";position:absolute;inset:-3px}
+.bt-ptab-wrap:hover .bt-ptab-x,.bt-ptab-wrap:focus-within .bt-ptab-x,.bt-ptab-wrap[data-selected] .bt-ptab-x{opacity:1;pointer-events:auto}
 .bt-ptab-x:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:32px;border:0;border-radius:9px;background:none;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-.bt-ptab-new:hover{color:var(--bt-ink)}
+.bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,transform .1s ease}
+.bt-ptab-new:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-ptab-new:active{transform:scale(.94)}
 .bt-ptab-new svg{width:15px;height:15px}
-.bt-ptab-ind{position:absolute;top:4px;bottom:4px;border-radius:9px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
-.bt-ptab-close{flex:none;margin-left:2px}
-.bt-panel-ghost{position:absolute;top:calc(44px + var(--bt-caption-band,0px));right:0;bottom:0;overflow:hidden;pointer-events:none;z-index:2}
+.bt-ptab-ind{position:absolute;top:50%;height:var(--bt-ptab-h,32px);transform:translateY(-50%);border-radius:8px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
+.bt-ptab-close{flex:none;margin-left:auto}
+.bt-panel-ghost{position:absolute;right:0;overflow:hidden;pointer-events:none;z-index:2}
 .bt-panel-ghost>.bt-panel-view{position:absolute;inset:0}
 .bt-panel-view{flex:1;min-height:0;display:flex;flex-direction:column;animation:bt-panel-view-in .22s cubic-bezier(.16,1,.3,1)}
+.bt-panel-view[hidden]{display:none}
+.bt-panel-workspace{overflow:hidden}
 @keyframes bt-panel-view-in{from{opacity:0}}
 /* While the panel changes width its views keep their final width on the right edge, so
    only the panel edge moves and nothing inside reflows frame by frame. */
 .bt-panel[data-settling]{overflow:hidden}
-.bt-panel[data-settling]>.bt-ptabs,.bt-panel[data-settling]>.bt-panel-view{flex-shrink:0;align-self:flex-end;box-sizing:border-box;width:calc(var(--bt-panel-w,320px) - .5px)}
+.bt-panel[data-settling]:not([data-overlay])>.bt-ptabs,.bt-panel[data-settling]:not([data-overlay])>.bt-panel-view{flex-shrink:0;align-self:flex-end;box-sizing:border-box;width:calc(var(--bt-panel-w,320px) - .5px)}
+.bt-panel[data-flying=tab] .bt-ptab-bot .bt-mark,.bt-panel[data-flying=drawer] .bt-drawer-id .bt-mark{visibility:hidden}
+.bt-mark-fly{position:absolute;left:0;top:0;margin:0;transform-origin:0 0;z-index:5;pointer-events:none;will-change:transform}
 .bt-panel-browser{position:relative}
 .bt-browser-bar{position:relative;display:flex;align-items:center;gap:2px;height:52px;padding:0 10px 0 12px;flex:none;border-bottom:.5px solid var(--bt-line)}
 .bt-browser-takeover{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;background:var(--bt-hover);border-bottom:.5px solid var(--bt-line);font-size:12px;color:var(--bt-ink-2)}
+.bt-browser-takeover>span{min-width:0;overflow-wrap:anywhere}
 .bt-browser-takeover[data-held]{background:var(--bt-active)}
-.bt-browser-takeover-actions{display:flex;gap:6px}
-.bt-browser-takeover button{border:1px solid var(--bt-line-2);border-radius:8px;padding:5px 9px;background:var(--bt-main);color:var(--bt-ink);font:inherit;cursor:pointer}
+.bt-browser-takeover-actions{display:flex;gap:6px;flex:none}
+.bt-browser-takeover button{flex:none;white-space:nowrap;min-height:28px;border:1px solid var(--bt-line-2);border-radius:8px;padding:4px 10px;background:var(--bt-main);color:var(--bt-ink);font:inherit;cursor:pointer;transition:background-color .12s ease}
+.bt-browser-takeover button:hover{background:var(--bt-hover)}
+.bt-browser-takeover button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-browser-bar .bt-icon-btn:disabled{opacity:.35;cursor:default;background:none}
 .bt-browser-address{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:32px;margin:0 4px;padding:0 12px;border-radius:999px;background:var(--bt-hover);border:.5px solid transparent;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
 .bt-browser-address:hover{background:var(--bt-active)}
@@ -794,10 +1521,67 @@ export const BROWSER_CSS = `
 .bt-browser-address input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0;text-overflow:ellipsis}
 .bt-browser-address input::placeholder{color:var(--bt-ink-3)}
 .bt-browser-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none}
-.bt-browser-progress::after{content:"";position:absolute;inset:0;width:40%;background:var(--bt-accent,#4D6BFE);border-radius:2px;animation:bt-browser-load 1.1s cubic-bezier(.4,0,.2,1) infinite}
+.bt-browser-progress::after{content:"";position:absolute;inset:0;width:40%;background:var(--bt-accent);border-radius:2px;animation:bt-browser-load 1.1s cubic-bezier(.4,0,.2,1) infinite}
 @keyframes bt-browser-load{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
-.bt-browser-frame{position:relative;flex:1;min-height:0;background:var(--bt-main)}
+.bt-browser-frame{position:relative;flex:1;min-height:0;background:var(--bt-main);display:flex;justify-content:center}
 .bt-browser-frame[data-guest]{background:#fff}
+.bt-browser-frame[data-viewport]{background:var(--bt-hover)}
+.bt-browser-viewport{position:relative;width:100%;height:100%;min-width:0;flex:none;background:transparent}
+.bt-browser-frame[data-viewport] .bt-browser-viewport{background:var(--bt-main);box-shadow:0 0 0 .5px var(--bt-line-2)}
+.bt-browser-local-dot{width:7px;height:7px;border-radius:50%;corner-shape:round;flex:none;background:color-mix(in srgb,var(--bt-green) 78%,var(--bt-ink));box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-green) 18%,transparent)}
+.bt-browser-pick-btn[data-picking]{background:var(--bt-accent-soft);color:var(--bt-accent)}
+.bt-browser-preview-toggle{position:relative}
+.bt-browser-preview-toggle[data-open]{background:var(--bt-active);color:var(--bt-ink)}
+.bt-browser-preview-toggle[data-has-errors]::after{content:"";position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:50%;background:var(--bt-danger)}
+.bt-browser-preview-bar{display:flex;align-items:center;gap:6px;min-height:36px;padding:4px 10px 4px 12px;flex:none;border-bottom:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 55%,var(--bt-main));overflow-x:auto;scrollbar-width:none}
+.bt-browser-preview-bar::-webkit-scrollbar{display:none}
+.bt-preview-pick{flex:none;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:.5px solid var(--bt-line-2);border-radius:6px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,border-color .12s ease,color .12s ease}
+.bt-preview-pick svg{width:14px;height:14px;flex:none}
+.bt-preview-pick:hover{background:var(--bt-hover)}
+.bt-preview-pick[data-picking]{border-color:var(--bt-accent);background:var(--bt-accent-soft);color:var(--bt-accent)}
+.bt-preview-pick:focus-visible,.bt-preview-seg-btn:focus-visible,.bt-preview-btn:focus-visible,.bt-preview-err-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-1px}
+.bt-preview-controls{display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex:none}
+.bt-preview-seg{display:inline-flex;align-items:center;gap:1px;padding:2px;border-radius:6px;background:var(--bt-hover);border:.5px solid var(--bt-line)}
+.bt-preview-seg-btn{width:24px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-preview-seg-btn svg{width:13px;height:13px}
+.bt-preview-seg-btn:hover{color:var(--bt-ink)}
+.bt-preview-seg-btn[data-active]{background:var(--bt-main);color:var(--bt-ink);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.bt-preview-btn{height:26px;min-width:26px;padding:0 6px;border:.5px solid var(--bt-line);border-radius:6px;background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease}
+.bt-preview-btn svg{width:14px;height:14px}
+.bt-preview-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-preview-btn[data-active]{border-color:color-mix(in srgb,var(--bt-accent) 45%,var(--bt-line-2));color:var(--bt-accent)}
+.bt-preview-zoom{min-width:42px;padding:0 7px}
+.bt-preview-err-btn{height:26px;padding:0 8px;border:.5px solid color-mix(in srgb,var(--bt-danger) 36%,transparent);border-radius:6px;background:var(--bt-danger-soft);color:var(--bt-danger);font:inherit;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:5px;cursor:pointer;transition:background-color .12s ease}
+.bt-preview-err-btn:hover,.bt-preview-err-btn[data-open]{background:color-mix(in srgb,var(--bt-danger) 18%,transparent)}
+.bt-preview-err-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.bt-browser-picked{display:flex;flex-direction:column;gap:7px;padding:8px 10px 9px 12px;flex:none;border-bottom:.5px solid var(--bt-line);background:var(--bt-main);animation:bt-fade .14s ease-out}
+.bt-picked-head{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-picked-chip{flex:1;min-width:0;display:inline-flex;align-items:center;gap:6px;font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;white-space:nowrap}
+.bt-picked-comp{flex:none;padding:1px 6px;border-radius:4px;background:var(--bt-accent-soft);color:var(--bt-accent);font-weight:600}
+.bt-picked-tag{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--bt-ink);font-weight:500}
+.bt-picked-dim{flex:none;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-picked-head-actions{flex:none;display:inline-flex;align-items:center;gap:6px}
+.bt-picked-link{border:0;background:none;padding:2px 5px;border-radius:4px;color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-picked-link:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-picked-link-accent{color:var(--bt-accent)}
+.bt-picked-close{width:22px;height:22px;padding:0;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.bt-picked-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-picked-form{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-picked-input{flex:1;min-width:0;height:30px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;outline:none;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
+.bt-picked-input:focus{background:var(--bt-main);border-color:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-accent-soft)}
+.bt-picked-input::placeholder{color:var(--bt-ink-3)}
+.bt-picked-btn{flex:none;height:30px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,filter .12s ease}
+.bt-picked-btn:hover{background:var(--bt-hover)}
+.bt-picked-send{border-color:transparent;background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-picked-send:hover{background:var(--bt-accent);filter:brightness(1.06)}
+.bt-browser-errors{display:flex;flex-direction:column;gap:6px;padding:8px 10px 8px 12px;flex:none;border-bottom:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-danger) 5%,var(--bt-main));animation:bt-fade .14s ease-out}
+.bt-errors-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-errors-title{font-size:11px;font-weight:600;color:var(--bt-danger)}
+.bt-errors-actions{display:inline-flex;align-items:center;gap:4px}
+.bt-errors-list{margin:0;padding:0;list-style:none;max-height:132px;overflow:auto;display:flex;flex-direction:column;gap:5px}
+.bt-error-item{display:flex;flex-direction:column;gap:1px;font-family:var(--bt-mono);font-size:11px;line-height:15px;min-width:0}
+.bt-error-msg{color:var(--bt-ink);overflow-wrap:anywhere;white-space:pre-wrap}
+.bt-error-src{color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-browser-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:32px;text-align:center;animation:bt-foot-in .3s ease}
 .bt-browser-empty-title{font-size:15px;line-height:22px;font-weight:500;margin-top:6px}
 .bt-browser-empty-text{max-width:300px;font-size:13px;line-height:19px;color:var(--bt-ink-2);overflow-wrap:anywhere}
@@ -805,8 +1589,8 @@ export const BROWSER_CSS = `
 .bt-browser-retry:hover{background:var(--bt-hover)}
 .bt-bcards{display:flex;flex-direction:column;gap:12px}
 .bt-bcard{position:relative;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-main);animation:bt-bcard-in .24s cubic-bezier(.16,1,.3,1) both;transition:border-color .12s ease,box-shadow .12s ease}
-@keyframes bt-bcard-in{from{opacity:0;filter:blur(4px);transform:translateY(4px)}}
-.bt-bcard[data-active]{border-color:var(--bt-accent,#4D6BFE);box-shadow:0 0 0 1px var(--bt-accent,#4D6BFE)}
+@keyframes bt-bcard-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px));transform:translateY(4px)}}
+.bt-bcard[data-active]{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-bcard-shot{position:relative;display:block;width:100%;aspect-ratio:16/10;border:0;border-radius:12px 12px 0 0;background:var(--bt-hover);padding:0;cursor:pointer}
 .bt-bcard-shot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-bcard-blank{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--bt-ink-3);font-size:12px}
@@ -817,44 +1601,151 @@ export const BROWSER_CSS = `
 .bt-bcard-row{display:flex;align-items:center;gap:7px;padding:8px 10px;min-width:0}
 .bt-bcard-fav{width:14px;height:14px;flex:none;border-radius:3px;color:var(--bt-ink-3)}
 .bt-bcard-row svg.bt-bcard-fav{width:14px;height:14px}
-.bt-bcard-title{flex:1;min-width:0;font-size:12.5px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink)}
+.bt-bcard-title{flex:1;min-width:0;font-size:12px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink)}
 .bt-bcard-host{flex:none;font-size:11px;line-height:15px;color:var(--bt-ink-3);max-width:38%;overflow:hidden;text-overflow:ellipsis}
-.bt-bcard-x{position:absolute;top:6px;right:6px;width:22px;height:22px;border:0;border-radius:7px;background:color-mix(in srgb,var(--bt-main) 88%,transparent);color:var(--bt-ink-2);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .12s ease;backdrop-filter:blur(4px)}
-.bt-bcard:hover .bt-bcard-x{opacity:1;pointer-events:auto}
-.bt-bcard-new{display:flex;align-items:center;justify-content:center;gap:6px;height:40px;border:.5px dashed var(--bt-line-2);border-radius:12px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12.5px;cursor:pointer}
+.bt-bcard-x{position:absolute;top:6px;right:6px;width:22px;height:22px;border:0;border-radius:6px;background:color-mix(in srgb,var(--bt-main) 88%,transparent);color:var(--bt-ink-2);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .12s ease;backdrop-filter:blur(4px)}
+.bt-bcard:hover .bt-bcard-x,.bt-bcard:focus-within .bt-bcard-x{opacity:1;pointer-events:auto}
+.bt-bcard-new{display:flex;align-items:center;justify-content:center;gap:6px;height:40px;border:.5px dashed var(--bt-line-2);border-radius:12px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;cursor:pointer}
 .bt-bcard-new:hover{color:var(--bt-ink);border-color:var(--bt-ink-3)}
 .bt-bcard-new svg{width:14px;height:14px}
 .bt-browser-empty-mark{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
 /* Cookie imports */
-.bt-import-menu{position:absolute;top:6px;right:6px;z-index:6;width:236px;padding:6px;border-radius:16px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 32px -8px rgba(0,0,0,.14),0 2px 8px rgba(0,0,0,.06);animation:bt-bcard-in .18s cubic-bezier(.16,1,.3,1) both}
-.bt-import-menu-title{padding:6px 10px 8px;font-size:11px;font-weight:500;letter-spacing:.02em;color:var(--bt-ink-3)}
-.bt-import-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
+.bt-import-btn[data-open]{background:var(--bt-active);color:var(--bt-ink)}
+.bt-import-card{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;padding:28px 24px;background:var(--bt-main);overflow:auto;animation:bt-fade .14s ease-out}
+.bt-import-box{width:100%;max-width:384px;margin:auto;box-sizing:border-box;overflow:visible}
+.bt-import-box[data-morph]{overflow:hidden}
+.bt-import-stage{display:flex;flex-direction:column;gap:14px;animation:bt-veil-in .18s ease-out}
+.bt-import-head{display:flex;align-items:center;gap:10px;min-width:0}
+.bt-import-head-mark{flex:none;display:inline-flex;align-items:center;justify-content:center;filter:drop-shadow(0 1px 2px rgba(0,0,0,.12))}
+.bt-import-head-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-import-head-btn{flex:none;margin-right:-6px}
+.bt-import-head-btn:first-child{margin-left:-6px;margin-right:0}
+.bt-import-title{font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.015em;color:var(--bt-ink);font-variant-numeric:tabular-nums}
+.bt-import-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-import-text{font-size:13px;line-height:20px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-import-section{display:flex;flex-direction:column;gap:4px}
+.bt-import-label{padding:0 0 2px;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
+.bt-import-rows{display:flex;flex-direction:column;gap:2px}
+.bt-import-item{position:relative;display:flex;align-items:center;gap:12px;width:calc(100% + 20px);margin:0 -10px;min-width:0;min-height:48px;padding:8px 10px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-import-item:hover{background:var(--bt-hover)}
-.bt-import-item:disabled{opacity:.5;cursor:default}
-.bt-import-item-icon{flex:none;color:var(--bt-ink-3)}
-.bt-import-item-icon svg,.bt-import-item svg{width:15px;height:15px}
-.bt-import-item-name{flex:none;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-import-item-sub{flex:1;min-width:0;text-align:right;font-size:11px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-import-menu-note{padding:8px 10px 10px;font-size:12px;color:var(--bt-ink-3)}
-.bt-import-card{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--bt-main);overflow:auto;animation:bt-foot-in .2s ease}
-.bt-import-box{width:100%;max-width:340px;max-height:100%;display:flex;flex-direction:column;gap:10px;padding:20px;border:.5px solid var(--bt-line-2);border-radius:16px;background:var(--bt-main);box-shadow:0 12px 36px -12px rgba(0,0,0,.14);overflow:auto}
-.bt-import-title{font-size:15px;line-height:21px;font-weight:600}
-.bt-import-sub{font-size:12px;line-height:17px;color:var(--bt-ink-3);margin-top:-6px}
-.bt-import-text{font-size:13px;line-height:19px;color:var(--bt-ink-2);overflow-wrap:anywhere}
-.bt-import-list{max-height:180px;overflow:auto;border:.5px solid var(--bt-line);border-radius:10px;padding:4px 10px}
-.bt-import-line{display:flex;align-items:baseline;gap:8px;padding:4px 0;min-width:0}
-.bt-import-line-name{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--bt-ink)}
-.bt-import-line-count{flex:1;min-width:0;text-align:right;font-size:11.5px;color:var(--bt-ink-3);white-space:nowrap}
-.bt-import-line-reason{flex:1;min-width:0;font-size:11.5px;line-height:16px;color:var(--bt-ink-3);overflow-wrap:anywhere}
-.bt-import-note{font-size:12px;line-height:17px;color:var(--bt-ink-3)}
-.bt-import-warns{font-size:12px;color:var(--bt-ink-3)}
-.bt-import-warns summary{cursor:pointer;padding:2px 0}
-.bt-import-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
-.bt-import-primary{height:32px;padding:0 16px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;cursor:pointer}
-.bt-import-primary:disabled{opacity:.55;cursor:default}
-.bt-import-plain{height:32px;padding:0 14px;border:.5px solid var(--bt-line-2);border-radius:999px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer}
-.bt-import-plain:hover{background:var(--bt-hover)}
-.bt-import-plain:disabled{opacity:.55;cursor:default}
+.bt-import-item:active:not(:disabled){background:var(--bt-active);scale:.99}
+.bt-import-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-import-item:disabled{opacity:.45;cursor:default}
+.bt-import-mark{flex:none;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;filter:drop-shadow(0 1px 2px rgba(0,0,0,.14))}
+.bt-import-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-import-item-subrow{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-import-item-name{min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-import-item-email{min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-import-item-meta{flex:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.bt-import-item-tag{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:0 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink)}
+.bt-import-item-sub{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-import-item-sub[data-ready],.bt-import-item-sub[data-missing]{color:var(--bt-ink-2)}
+.bt-import-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-import-item-sub[data-ready] .bt-import-dot{background:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
+.bt-import-item-sub[data-missing] .bt-import-dot{background:var(--bt-danger)}
+.bt-import-chev{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;width:0;margin-left:-12px;overflow:hidden;color:var(--bt-ink-3);opacity:0;transform:translateX(-4px);transition:${spring(SPRING_SHAPE, 'width', 'margin-left', 'transform')},opacity .14s ease}
+.bt-import-chev svg{flex:none;width:14px;height:14px}
+.bt-import-item:hover .bt-import-chev,.bt-import-item:focus-visible .bt-import-chev{width:14px;margin-left:0;opacity:.7;transform:none}
+.bt-import-sep{height:1px;background:var(--bt-line);margin:2px 0}
+.bt-import-item-alt{min-height:40px;padding:7px 10px;border-radius:10px;gap:10px}
+.bt-import-item-alt .bt-import-item-name{font-size:13px;line-height:18px;font-weight:400;flex:none}
+.bt-import-alt-ico{flex:none;width:28px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2);transition:color .12s ease}
+.bt-import-alt-ico svg{width:16px;height:16px}
+.bt-import-item-alt:hover .bt-import-alt-ico{color:var(--bt-ink)}
+.bt-import-alt-hint{flex:1;min-width:0;text-align:right;font-size:11px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-import-menu-note{padding:16px 0;font-size:13px;line-height:18px;color:var(--bt-ink-3)}
+.bt-import-skel-row{display:flex;align-items:center;gap:12px;padding:10px 0}
+.bt-import-skel-ico{flex:none;width:26px;height:26px;border-radius:50%;corner-shape:round;background:var(--bt-hover);animation:bt-import-pulse 1.4s ease-in-out infinite}
+.bt-import-skel-lines{flex:1;display:flex;flex-direction:column;gap:6px}
+.bt-import-skel-bar{height:10px;border-radius:4px;background:var(--bt-hover);animation:bt-import-pulse 1.4s ease-in-out infinite}
+.bt-import-skel-w1{width:54%}
+.bt-import-skel-w2{width:34%;height:8px}
+.bt-import-skel-w3{width:46%}
+@keyframes bt-import-pulse{0%,100%{opacity:.45}50%{opacity:.9}}
+.bt-import-steps{display:flex;flex-direction:column;gap:10px;padding:14px 16px;border-radius:12px;background:var(--bt-hover)}
+.bt-import-step{font-size:13px;line-height:19px;color:var(--bt-ink-2)}
+.bt-import-copy-row{display:flex;align-items:center;gap:8px;padding:5px 5px 5px 12px;border-radius:8px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);min-width:0}
+.bt-import-code{flex:1;min-width:0;color:var(--bt-ink);font-family:var(--bt-mono);font-size:12px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
+.bt-import-mini{flex:none;display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-import-mini svg{width:13px;height:13px;color:var(--bt-ink-2)}
+.bt-import-mini:hover{background:var(--bt-active)}
+.bt-import-mini:active{scale:.96}
+.bt-import-mini:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-import-ready-note{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;background:color-mix(in srgb,var(--bt-green) 10%,transparent);font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-import-ready-note svg{flex:none;width:15px;height:15px;color:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
+.bt-import-textarea{width:100%;box-sizing:border-box;min-height:120px;max-height:220px;resize:vertical;padding:12px 14px;border:1px solid transparent;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink);font-family:var(--bt-mono);font-size:12px;line-height:18px;outline:none;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
+.bt-import-input{width:100%;box-sizing:border-box;height:36px;padding:0 12px;border:1px solid transparent;border-radius:10px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;outline:none;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
+.bt-import-textarea:focus,.bt-import-input:focus{background:var(--bt-card);border-color:var(--bt-accent);box-shadow:0 0 0 3px var(--bt-accent-soft)}
+.bt-import-input::placeholder,.bt-import-textarea::placeholder,.bt-import-search-in::placeholder{color:var(--bt-ink-3)}
+.bt-import-scope{width:100%;box-sizing:border-box}
+.bt-import-scope button{min-width:0;padding:0 10px;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-import-scope button[aria-pressed=true]{background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow)}
+.bt-import-scope>.bt-thumb{background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow)}
+.bt-import-scope[data-glide] button[aria-pressed=true]{background:transparent;box-shadow:none}
+.bt-import-scope>.bt-thumb[data-hidden]{opacity:0}
+.bt-import-search{display:flex;align-items:center;gap:6px;height:34px;padding:0 4px 0 11px;border-radius:10px;background:var(--bt-hover);border:1px solid transparent;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
+.bt-import-search:focus-within{background:var(--bt-card);border-color:var(--bt-accent);box-shadow:0 0 0 3px var(--bt-accent-soft)}
+.bt-import-search-ico{flex:none;display:inline-flex;color:var(--bt-ink-3)}
+.bt-import-search-ico svg{width:14px;height:14px}
+.bt-import-search-in{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0}
+.bt-import-search-btn{flex:none;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-import-search-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-import-search-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-import-list{max-height:220px;overflow:auto;margin:0 -8px;padding:2px 0;display:flex;flex-direction:column;gap:1px}
+.bt-import-list-empty{padding:20px 12px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
+.bt-import-line{position:relative;display:flex;align-items:center;gap:10px;min-height:36px;padding:6px 8px;border-radius:8px;min-width:0;box-sizing:border-box;transition:background-color .12s ease}
+.bt-import-check-row{cursor:pointer;user-select:none}
+.bt-import-check-row:hover{background:var(--bt-hover)}
+.bt-import-cb-input{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
+.bt-import-cb{flex:none;width:16px;height:16px;border-radius:4px;border:1.5px solid var(--bt-line-2);background:transparent;color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;transition:background-color .12s ease,border-color .12s ease}
+.bt-import-cb svg{width:11px;height:11px;stroke-width:2.2;animation:bt-import-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+@keyframes bt-import-pop{from{scale:.5;opacity:0}}
+.bt-import-check-row[data-checked] .bt-import-cb{border-color:var(--bt-accent);background:var(--bt-accent)}
+.bt-import-check-row:has(.bt-import-cb-input:focus-visible) .bt-import-cb{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-import-line-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px;color:var(--bt-ink-3);transition:color .12s ease}
+.bt-import-check-row[data-checked] .bt-import-line-name{color:var(--bt-ink)}
+.bt-import-line-count{flex:none;text-align:right;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-import-line-reason{flex:1;min-width:0;font-size:11px;line-height:16px;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-import-opt-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:1px solid var(--bt-line)}
+.bt-import-opt-label{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-import-meta-group{display:flex;flex-direction:column;gap:2px}
+.bt-import-disclosure{font-size:12px;color:var(--bt-ink-3)}
+.bt-import-disclosure summary{display:flex;align-items:center;gap:4px;padding:3px 0;list-style:none;cursor:pointer;color:var(--bt-ink-3);user-select:none;transition:color .12s ease}
+.bt-import-disclosure summary::-webkit-details-marker{display:none}
+.bt-import-disclosure summary:hover{color:var(--bt-ink-2)}
+.bt-import-disc-chev{display:inline-flex;color:var(--bt-ink-3);transition:${spring(SPRING_SHAPE, 'transform')}}
+.bt-import-disc-chev svg{width:13px;height:13px}
+.bt-import-disclosure[open] .bt-import-disc-chev{transform:rotate(90deg)}
+.bt-import-disc-body{display:flex;flex-direction:column;gap:2px;margin-top:4px;padding:8px 12px;border-radius:10px;background:var(--bt-hover);max-height:112px;overflow:auto}
+.bt-import-detail-line{display:flex;align-items:baseline;gap:8px;padding:2px 0;min-width:0}
+.bt-import-detail-name{flex:none;max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-import-callout{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-import-callout svg{flex:none;width:14px;height:14px;margin-top:1px;color:var(--bt-ink-3)}
+.bt-import-status{align-items:center;text-align:center}
+.bt-import-status .bt-import-actions{width:100%;justify-content:center;margin-top:6px}
+.bt-import-status-orbit{position:relative;width:54px;height:54px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:4px}
+.bt-import-orbit-ring{position:absolute;inset:0;border-radius:50%;corner-shape:round;border:1.5px solid var(--bt-line);border-top-color:var(--bt-accent);box-sizing:border-box;animation:bt-import-spin .85s linear infinite}
+.bt-import-status-badge{width:44px;height:44px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;margin-bottom:4px;animation:bt-import-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-import-status-badge svg{width:20px;height:20px}
+.bt-import-status-ok{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
+.bt-import-status-err{background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-import-status-muted{background:var(--bt-hover);color:var(--bt-ink-2)}
+@keyframes bt-import-spin{to{transform:rotate(360deg)}}
+.bt-import-problems{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--bt-hover);text-align:left;max-height:140px;overflow:auto}
+.bt-import-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:4px}
+.bt-import-primary{height:36px;padding:0 18px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,filter .12s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-import-primary:hover:not(:disabled){filter:brightness(1.06)}
+.bt-import-primary:active:not(:disabled){scale:.96}
+.bt-import-primary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-import-primary:disabled{opacity:.4;cursor:default}
+.bt-import-plain{height:36px;padding:0 16px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color .12s ease,opacity .12s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-import-plain:hover:not(:disabled){background:var(--bt-active)}
+.bt-import-plain:active:not(:disabled){scale:.96}
+.bt-import-plain:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-import-plain:disabled{opacity:.4;cursor:default}
+@media (prefers-reduced-motion:reduce){.bt-import-card,.bt-import-stage,.bt-import-cb svg,.bt-import-status-badge,.bt-import-skel-ico,.bt-import-skel-bar{animation:none!important}.bt-import-item,.bt-import-mini,.bt-import-primary,.bt-import-plain,.bt-import-chev,.bt-import-disc-chev{transition:none!important}}
+.bt-browser-empty-icon{width:44px;height:44px;border-radius:12px;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center}
+.bt-browser-empty-icon svg{width:22px;height:22px}
 /* A viewport too narrow to leave the conversation its room: the panel covers it,
    and its close controls get a touch-sized target. */
 .bt-panel[data-overlay]{width:100vw}
@@ -862,8 +1753,11 @@ export const BROWSER_CSS = `
 /* Touch: the hidden-but-tappable tab and card close buttons stay visible at a
    finger-sized target instead. */
 @media (hover:none){
+  .bt-ptabs{height:52px;--bt-ptab-h:44px}
+  .bt-ptab-wrap,.bt-ptab{height:44px}
   .bt-ptab-x,.bt-bcard-x{opacity:1;pointer-events:auto;width:44px;height:44px}
+  .bt-ptab-x::after{inset:0}
   .bt-ptab-close{width:44px;height:44px}
 }
-@media (prefers-reduced-motion:reduce){.bt-ptabs,.bt-panel-view,.bt-bcard,.bt-ptab-name{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-ptabs,.bt-panel-view,.bt-bcard,.bt-ptab-name,.bt-browser-progress::after{animation:none}}
 `

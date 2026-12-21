@@ -1,14 +1,19 @@
 // The first-run import: a copy of the Bot team in the user's own DSH home. It only reads there.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
-import { parse, stringify } from 'yaml'
-import { copyTree, within } from './copy-tree.mjs'
+import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { pidAlive, processStartDefault } from 'ds-bot/process-identity'
+import { dump, load } from 'js-yaml'
+import { parse } from 'yaml'
+import { copyTree, disk, within } from './copy-tree.mjs'
 
 export { within }
+export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from 'ds-bot/process-identity'
+
+const { existsSync, readdirSync, readFileSync, statSync } = disk
+const { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = disk.promises
 
 // The rows of a profile patch that hold model settings: DeepSeek's API and account, other
 // providers, the default model and the agent presets. Rows of other plugins may name plugins
@@ -31,14 +36,26 @@ export function userDshHome(env = process.env) {
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
-/** Every Session the team names: each Bot's and group's parts, the group conversations and each group's own Session. */
+/** Every Session the team names: each Bot's chat and tasks' parts, the group conversations and each group's own Session. */
 export function sessionIdsOf(team) {
   const ids = segments => segments.map(part => part?.sessionId)
   return [...new Set([
-    ...Object.values(team.bots ?? {}).flatMap(bot => [bot.id, bot.sessionId, ...ids(bot.segments ?? [])]),
-    // A group keeps the earlier parts per member: { [botId]: segments }. The group's own
-    // Session, the one it relays in, has the group's id.
-    ...Object.values(team.rooms ?? {}).flatMap(room => [room.id, ...Object.values(room.sessions ?? {}), ...ids(Object.values(room.segments ?? {}).flat())]),
+    ...Object.values(team.bots ?? {}).flatMap(bot => [bot.id, bot.sessionId, ...ids(bot.segments ?? []),
+      ...(Array.isArray(bot.tasks) ? bot.tasks : []).flatMap(task => [
+        task?.sessionId,
+        ...ids(Array.isArray(task?.segments) ? task.segments : []),
+        ...ids(Array.isArray(task?.inheritedSegments) ? task.inheritedSegments : []),
+      ]),
+    ]),
+    // A group keeps earlier relay parts in `room.parts` (with active relay `room.sessionId`),
+    // and per-member earlier parts in `room.segments[botId]`.
+    ...Object.values(team.rooms ?? {}).flatMap(room => [
+      room.id,
+      room.sessionId,
+      ...ids(Array.isArray(room.parts) ? room.parts : []),
+      ...Object.values(room.sessions ?? {}),
+      ...ids(Object.values(room.segments ?? {}).flat()),
+    ]),
   ].filter(id => typeof id === 'string' && id !== ''))]
 }
 
@@ -63,7 +80,7 @@ function modelProfiles(from) {
     if (!existsSync(file)) return []
     let patch
     try {
-      patch = parse(readFileSync(file, 'utf8'))
+      patch = load(readFileSync(file, 'utf8'), { schema: entryListSchema })
     } catch (error) {
       // An unreadable profile has no model settings to copy; the team is still there.
       console.warn(`DS Bot: skipped the model settings in ${file}: ${error instanceof Error ? error.message : String(error)}`)
@@ -76,45 +93,115 @@ function modelProfiles(from) {
 
 /**
  * Whether a running DSH holds the team, by the rule of ds-bot's own lock (src/host/home-lock.js):
- * the holder bumps the lock's mtime, so a stale lock is a holder that is gone, even when its pid
- * now belongs to another process.
+ * the holder bumps the lock's mtime, so a stale lock is a holder that is gone. One exception keeps
+ * a stalled holder safe: a same-host lock that records the kernel identity of its holder's process
+ * (`pidStart`) is still in use when the pid is alive and the identity matches — the heartbeat only
+ * stopped because the process cannot run (heavy load, a machine just woken), and the import must
+ * not copy a team its owner still writes. An identity that does not match means the pid was reused
+ * after the holder died, and the lock is free. And an identity that cannot be read at all — a machine
+ * so loaded that ps or PowerShell times out, restricted permissions — is no evidence of death either,
+ * so the team counts as in use: a truly dead holder fails the pid check itself, which frees the lock
+ * at once. A lock without an identity (written before they existed) keeps the old rule: stale means gone.
  */
-export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive = pidAlive } = {}) {
+export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive = pidAlive, platform = process.platform, processStart = processStartDefault } = {}) {
   const path = join(from, 'bot', 'state.lock')
   const lock = statSync(path, { throwIfNoEntry: false })
-  if (lock === undefined || now - lock.mtimeMs >= LOCK_STALE_MS) return false
+  if (lock === undefined) return false
+  const fresh = now - lock.mtimeMs < LOCK_STALE_MS
+  if (fresh) {
+    let holder
+    try {
+      holder = JSON.parse(readFileSync(path, 'utf8'))
+    } catch {
+      // Being written right now.
+      return true
+    }
+    return holder?.host !== host || isAlive(holder.pid)
+  }
+  // The heartbeat stopped. On this machine a recorded process identity can still prove the
+  // holder is only stalled; without one the old rule applies and no process is asked at all.
   let holder
   try {
     holder = JSON.parse(readFileSync(path, 'utf8'))
   } catch {
-    // Being written right now.
-    return true
+    return false
   }
-  return holder?.host !== host || isAlive(holder.pid)
-}
-
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    // EPERM: the process exists but belongs to someone else.
-    return error?.code === 'EPERM'
+  if (holder?.host !== host || typeof holder.pid !== 'number') return false
+  const startOf = (pid) => {
+    try {
+      const start = processStart(platform, pid)
+      if (start === null) return null
+      return typeof start === 'string' && start !== '' ? start : undefined
+    } catch {
+      return undefined
+    }
   }
+  if (typeof holder.pidStart === 'string' && holder.pidStart !== '') {
+    if (!isAlive(holder.pid)) return false
+    // null means the kernel confirmed exit (an unreaped zombie) or a foreign elevated
+    // service on Windows; a match is the stalled holder, still writing; a mismatch is a
+    // reused pid, and the lock is free. An unreadable probe (undefined) rechecks isAlive
+    // to close exit-during-probe races, then stays conservative while the pid still lives.
+    const start = startOf(holder.pid)
+    if (start === null) return false
+    if (start === undefined) return isAlive(holder.pid)
+    return start === holder.pidStart
+  }
+  return false
 }
 
 // sessions/<group>/<id>/: the group is the folder the Session works in.
-function sessionDirs(from, ids) {
+export function sessionDirs(from, ids) {
   const root = join(from, 'sessions')
   const groups = existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name) : []
+  const minIndexIds = 32
+  const findGroup = process.platform !== 'win32' && ids.length >= minIndexIds && ids.length * groups.length >= 512
+    ? sessionFinder(root, groups, ids.length === minIndexIds)
+    : id => groups.find(name => existsSync(join(root, name, id)))
   const found = []
   const missing = []
   for (const id of ids) {
-    const group = groups.find(name => existsSync(join(root, name, id)))
+    const group = findGroup(id)
     if (group === undefined) missing.push(id)
     else found.push({ id, group })
   }
   return { found, missing }
+}
+
+function sessionFinder(root, groups, probeFirst) {
+  const indexes = []
+  const paths = []
+  // At the indexing threshold, a single group's native probes can be cheaper than a listing.
+  const first = probeFirst ? join(root, groups[0]) : undefined
+  const start = probeFirst ? 1 : 0
+  return (id) => {
+    if (first !== undefined && existsSync(join(first, id))) return groups[0]
+    const key = id !== '' && id !== '.' && id !== '..' && !/[^\x01-\x7f]|[/\\]/u.test(id) ? id.toLowerCase() : undefined
+    for (let i = start; i < groups.length; i++) {
+      const path = paths[i] ??= join(root, groups[i])
+      if (key !== undefined) {
+        if (indexes[i] === undefined) indexes[i] = sessionIndex(path)
+        if (indexes[i] !== null && !indexes[i].has(key)) continue
+      }
+      if (existsSync(join(path, id))) return groups[i]
+    }
+  }
+}
+
+function sessionIndex(path) {
+  let names
+  try {
+    names = readdirSync(path)
+  } catch {
+    return null
+  }
+  const index = new Set()
+  for (const name of names) {
+    // Native lookup can fold non-ASCII names differently on each filesystem.
+    if (/[^\x00-\x7f]/u.test(name)) return null
+    index.add(name.toLowerCase())
+  }
+  return index
 }
 
 // fs.cp that tells `seen` the size of each file it is about to copy.
@@ -133,11 +220,38 @@ function cpSeen(source, target, { filter = () => true, seen, ...options }) {
 }
 
 async function copySessionDirs(from, to, sessions, signal, seen, each = () => {}) {
-  for (const [index, { id, group }] of sessions.entries()) {
-    signal?.throwIfAborted()
-    await cpSeen(join(from, 'sessions', group, id), join(to, 'sessions', group, id), { recursive: true, seen })
-    each(index + 1, sessions.length)
+  // Keep the original order if two IDs could address the same path or nest inside each other.
+  const names = new Set()
+  const distinct = sessions.every(({ id }) => {
+    const name = id.toLowerCase()
+    if (!/^[A-Za-z0-9_-]+$/u.test(id) || names.has(name)) return false
+    names.add(name)
+    return true
+  })
+  let next = 0
+  let done = 0
+  let failure
+  const reportBytes = seen === undefined || signal === undefined ? seen : (size) => {
+    if (!signal.aborted) seen(size)
   }
+  const worker = async () => {
+    while (failure === undefined && next < sessions.length) {
+      const index = next++
+      const { id, group } = sessions[index]
+      try {
+        signal?.throwIfAborted()
+        await cpSeen(join(from, 'sessions', group, id), join(to, 'sessions', group, id), { recursive: true, seen: reportBytes })
+        if (signal?.aborted) return
+        each(++done, sessions.length)
+      } catch (error) {
+        if (failure === undefined || index < failure.index) failure = { index, error }
+      }
+    }
+  }
+  // The caller can remove the destination as soon as this returns or throws.
+  await Promise.all(Array.from({ length: Math.min(distinct ? 4 : 1, sessions.length) }, worker))
+  if (failure !== undefined) throw failure.error
+  signal?.throwIfAborted()
 }
 
 async function moveSessionDirs(stage, to, sessions, signal) {
@@ -151,7 +265,7 @@ async function moveSessionDirs(stage, to, sessions, signal) {
 }
 
 /**
- * Copy the team's Sessions into the DSH home `to`, as they lie in `from`; an abort stops it between Sessions.
+ * Copy the team's Sessions into the DSH home `to`, as they lie in `from`; an abort lets active copies finish before rejecting.
  * @param {string} from @param {any} team @param {string} to @param {AbortSignal} [signal]
  * @param {(done: number, total: number) => void} [onProgress] after each Session
  * @returns {Promise<string[]>} their ids
@@ -168,15 +282,28 @@ const OVER = Symbol('over budget')
 // The bytes under `path` into `tally`, links counted as themselves and what cannot be read as
 // nothing; `tally.regen` takes the bytes inside the folders that REGENERABLE names.
 async function measure(path, clock, tally, regen = false) {
-  if (clock.now() > clock.until) throw OVER
-  const entry = await lstat(path).catch(() => undefined)
-  if (entry === undefined) return
-  if (!entry.isDirectory()) {
-    tally.bytes += entry.size
-    if (regen) tally.regen += entry.size
-    return
+  const pending = [{ path, regen }]
+  while (pending.length) {
+    const batch = pending.splice(-16)
+    // Settle the whole batch before propagating expiry; siblings may still be using the disk.
+    const results = await Promise.allSettled(batch.map(async ({ path, regen }) => {
+      if (clock.now() > clock.until) throw OVER
+      const entry = await lstat(path).catch(() => undefined)
+      if (entry === undefined) return
+      if (!entry.isDirectory()) {
+        tally.bytes += entry.size
+        if (regen) tally.regen += entry.size
+        return
+      }
+      if (clock.now() > clock.until) throw OVER
+      for (const name of await readdir(path).catch(() => [])) {
+        pending.push({ path: join(path, name), regen: regen || REGENERABLE.has(name) })
+      }
+    }))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+    if (clock.now() > clock.until) throw OVER
   }
-  for (const name of await readdir(path).catch(() => [])) await measure(join(path, name), clock, tally, regen || REGENERABLE.has(name))
 }
 
 /**
@@ -188,8 +315,9 @@ async function measure(path, clock, tally, regen = false) {
  * @returns {Promise<{ sessions: number, chats?: number, work?: number, regen?: number }>}
  */
 export async function teamSizes(from, team, { budget = 2000, now = Date.now } = {}) {
-  const { found } = sessionDirs(from, sessionIdsOf(team))
   const clock = { until: now() + budget, now }
+  const { found } = sessionDirs(from, sessionIdsOf(team))
+  if (clock.now() > clock.until) return { sessions: found.length }
   const chats = { bytes: 0, regen: 0 }
   const work = { bytes: 0, regen: 0 }
   try {
@@ -210,12 +338,6 @@ export async function teamSizes(from, team, { budget = 2000, now = Date.now } = 
 const logVersion = name => parseSessionFormatLogFilename(name.replace(/\.(zstd|zst|gz|br)$/u, ''))
 const isNewer = (from, { id, group }) => readdirSync(join(from, 'sessions', group, id))
   .some(name => (logVersion(name) ?? 0) > sessionFormatCatalog.currentVersion)
-
-/** The Sessions whose log is in a newer format than the pinned DSH reads. */
-export function newerSessions(from, team) {
-  const { found } = sessionDirs(from, sessionIdsOf(team))
-  return found.filter(session => isNewer(from, session)).map(({ id }) => id)
-}
 
 /**
  * Copy into the data location `to` the Sessions its team names that are not there, from the DSH
@@ -286,11 +408,11 @@ async function copyKey(from, to, name) {
 
 async function writeModelRows(to, rows) {
   const file = join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')
-  const current = existsSync(file) ? parse(await readFile(file, 'utf8')) : undefined
+  const current = existsSync(file) ? load(await readFile(file, 'utf8'), { schema: entryListSchema }) : undefined
   const ids = new Set(rows.map(row => row.id))
   const kept = Array.isArray(current) ? current.filter(row => !ids.has(row?.id)) : []
   await mkdir(join(to, 'profiles', 'ds-bot'), { recursive: true })
-  await writeFile(file, stringify([...kept, ...rows]))
+  await writeFile(file, dump([...kept, ...rows], { schema: entryListSchema }))
 }
 
 /**
@@ -303,10 +425,10 @@ async function writeModelRows(to, rows) {
  * Everything but the keys, the model settings and the workspace files is put together in a
  * folder beside the data and moved in at the end. A copy that stops or fails removes that
  * folder; one that was killed leaves it behind, and the next copy removes it.
- * @param {{ from: string, to: string, workspace: string, profile?: string, dsh?: string, signal?: AbortSignal,
+ * @param {{ from: string, to: string, workspace: string, profile?: string, dsh?: string, currentVersion?: string, signal?: AbortSignal,
  *   leaveRegenerable?: boolean, skipWork?: boolean, onProgress?: (bytes: number) => void }} options
  */
-export async function importTeam({ from, to, workspace, profile, dsh, signal, leaveRegenerable = false, skipWork = false, onProgress }) {
+export async function importTeam({ from, to, workspace, profile, dsh, currentVersion, signal, leaveRegenerable = false, skipWork = false, onProgress }) {
   const found = findTeam(from)
   if (found === undefined) throw new Error(`There is no Bot team in ${from}`)
   const present = existsSync(join(to, 'bot', 'state.json')) ? readJson(join(to, 'bot', 'state.json')) : undefined
@@ -318,13 +440,13 @@ export async function importTeam({ from, to, workspace, profile, dsh, signal, le
   try {
     let bytes = 0
     const seen = (size) => { bytes += size; onProgress?.(bytes) }
-    return await copyThroughStage({ found, from, to, workspace, profile, dsh, signal, stage, leaveRegenerable, skipWork, seen })
+    return await copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen })
   } finally {
     await rm(stage, { recursive: true, force: true, maxRetries: 5 }).catch((error) => { console.error(error) })
   }
 }
 
-async function copyThroughStage({ found, from, to, workspace, profile, dsh, signal, stage, leaveRegenerable, skipWork, seen }) {
+async function copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen }) {
   const oldBot = join(from, 'bot')
   signal?.throwIfAborted()
   await cpSeen(oldBot, join(stage, 'bot'), { recursive: true, seen, filter: path => !LEFT_BEHIND.has(relative(oldBot, path).split(/[\\/]/u)[0]) })
@@ -333,6 +455,11 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, sign
   // to a fresh part, so they would go on working in the old team folder in the user's DSH home.
   delete team.workspaceId
   team.agents = {}
+  // First-time import into the desktop app is not an in-place upgrade; seed the current app
+  // version on the staged copy so the first launch does not pop an unexpected "What's new" dialog.
+  if (typeof currentVersion === 'string' && currentVersion.trim() !== '') {
+    team.lastSeenVersion = currentVersion.trim()
+  }
   await writeFile(join(stage, 'bot', 'state.json'), JSON.stringify(team, null, 2))
   const { found: sessions, missing } = sessionDirs(from, sessionIdsOf(found.team))
   signal?.throwIfAborted()

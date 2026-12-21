@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { fakeContext } from './fake-ctx.js'
 
 // Some routes (OpenCode Go among them) turn down every model request that names no
@@ -120,7 +121,7 @@ for (const sessionId of ['b2', 'g3']) {
     const result = await preStep({ agent: { id: sessionId, session }, messages: [], step: 2, signal: new AbortController().signal }, () => next)
     assert.equal(result, next)
     assert.equal(bench.compacted, 1)
-    assert.deepEqual(bench.requests.map(request => [request.sessionId, request.purpose]), [[sessionId, 'compaction']])
+    assert.deepEqual(bench.requests.map(request => [request.sessionId, request.purpose]), [[stableCacheKey('compact', sessionId), 'steward']])
   })
 }
 
@@ -131,7 +132,7 @@ test('an image in a Bot chat is read for that chat, and the chat gets the readin
   const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment }, { type: 'text', text: 'What is this?' }] }
   const chunks = await drain(ctx.llm.stream({ provider: 'deepseek', model: 'v4', sessionId: 'b2', messages: [message] }))
   assert.equal(chunks.at(-1).reason.kind, 'stop')
-  assert.deepEqual(bench.requests.map(request => [request.model, request.sessionId]), [['vision', 'b2'], ['v4', 'b2']])
+  assert.deepEqual(bench.requests.map(request => [request.model, request.sessionId]), [['vision', 'b2'], ['v4', stableCacheKey('session', 'b2')]])
   assert.equal(bench.requests[0].messages[0].content[0].type, 'image')
   assert.match(bench.requests[1].messages[0].content[0].text, /A red triangle\./)
 })
@@ -147,6 +148,28 @@ test('an image in a group is read for the group, and the group still relays its 
   const chunks = await drain(ctx.llm.stream({ provider: 'deepseek', model: 'v4', sessionId: 'r1', messages: [userText('Discuss the picture')], tools: [{ name: 'group_relay' }] }))
   assert.ok(chunks.some(chunk => chunk.type === 'tool-call-delta' && chunk.name === 'group_relay'))
   assert.equal(bench.requests.length, 1)
+})
+
+test('image readings skip providers without a key and include the read-only path when available', async (t) => {
+  const { ctx, rt, bench, stop } = start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'unkeyed', name: 'Unkeyed' }, { id: 'deepseek', name: 'DeepSeek' }]
+  ctx.llm.listModels = async provider => (provider === 'unkeyed'
+    ? [{ id: 'unkeyed-vision', inputModalities: ['text', 'image'] }]
+    : [{ id: 'v4' }, { id: 'vision', inputModalities: ['text', 'image'] }])
+  rt.missingKeys = async () => new Set(['unkeyed'])
+  rt.dropCatalog()
+  const baseGet = ctx.get
+  ctx.get = name => (name === 'attachments'
+    ? { imageHostPath: () => '/host/attachments/v1/objects/aa/bb' }
+    : name === 'fs'
+        ? { processPathFromHostPath: p => p.replace('/host/', '/world/') }
+        : baseGet?.(name))
+  bench.respond = () => 'A blue circle.'
+  const [reading] = await rt.imagesForGroup([attachment], 'r1')
+  assert.match(reading, /read-only copy saved at "\/world\/attachments\/v1\/objects\/aa\/bb"/)
+  assert.match(reading, /read by vision:\]\nA blue circle\./)
+  assert.deepEqual(bench.requests.map(request => [request.provider, request.model, request.sessionId]), [['deepseek', 'vision', 'r1']])
 })
 
 test('the Session hooks pass DS Bot\'s own requests through, and still act on a Session\'s own rounds', async (t) => {

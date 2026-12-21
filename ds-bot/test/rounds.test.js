@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { afterRound } from './relay-rows.js'
 import { createRuntime } from '../index.js'
 import { lineText } from '../src/host/groups.js'
+import { bookFile } from '../src/host/ledger.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 
 // A fake team of two Bots in one group; member answers are played back through the
@@ -37,6 +39,8 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
     return inboxes.get(sessionId)
   }
   let sessions = 0
+  const liveSessions = new Map()
+  const sessionEvents = new Map()
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
@@ -59,13 +63,27 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
       selectModel: async () => {},
       prompt: async (request) => {
         const inbox = inboxOf(request.sessionId)
-        inbox[request.mode === 'steer' ? 'nextStep' : 'nextTurn'].push({ id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId }, content: request.content })
+        const target = request.mode === 'steer' ? 'next-step' : 'next-turn'
+        const list = inbox[request.mode === 'steer' ? 'nextStep' : 'nextTurn']
+        const start = list.length
+        const msg = { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId }, content: request.content }
+        list.push(msg)
+        const events = sessionEvents.get(request.sessionId) ?? []
+        events.push({
+          type: 'agent/inbox/spliced',
+          seq: events.length + 1,
+          data: { target, start, removedCount: 0, inserted: [msg] },
+        })
+        sessionEvents.set(request.sessionId, events)
+        if (!liveSessions.has(request.sessionId)) {
+          liveSessions.set(request.sessionId, { id: request.sessionId, snapshotEvents: () => [...(sessionEvents.get(request.sessionId) ?? [])] })
+        }
         return { accepted: true }
       },
       page: async () => ({ events: [] }),
     },
     sessionTitle: { rename: async () => {} },
-    sessions: { flush: async () => {} },
+    sessions: { get: id => liveSessions.get(id), flush: async () => true },
   })
   let route
   const register = ctx.connection.fetch.register
@@ -92,10 +110,17 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-rounds-')) } = {}) {
   })
   const relay = (roomId, callId, signal = new AbortController().signal) => rt.teamTools.find(d => d.name === 'group_relay')
     .execute({}, { agent: { id: roomId, inbox: inboxOf(roomId) }, callId, signal })
+    .then(async value => JSON.stringify(await afterRound(rt, roomId, value)))
   // The Bot's answer to its group turn: a delivery source plus the reply text.
-  const answer = async (sessionId, exchangeId, text, turn) => {
+  const answer = async (sessionId, exchangeId, text, turn, { workTool, during } = {}) => {
     await emit(sessionId, { type: 'turn/start', data: { turn } })
-    await emit(sessionId, { type: 'user/message', data: { source: { kind: 'bot', role: 'room', exchangeId }, content: [{ type: 'text', text: 'your turn' }] } })
+    const message = sent.find(entry => entry.message.source?.exchangeId === exchangeId)?.message
+    await emit(sessionId, { type: 'user/message', data: message ?? { source: { kind: 'bot', role: 'room', exchangeId }, content: [{ type: 'text', text: 'your turn' }] } })
+    if (workTool !== undefined) {
+      await emit(sessionId, { type: 'tool/call', data: { callId: `tc-${turn}`, name: workTool, arguments: '{}' } })
+      await emit(sessionId, { type: 'tool/result', data: { turn, step: 1, message: { role: 'tool', toolCallId: `tc-${turn}`, content: [{ type: 'text', text: 'ok' }], isError: false } } })
+    }
+    await during?.()
     await emit(sessionId, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
     await emit(sessionId, { type: 'turn/end', data: { reason: { kind: 'stop' } } })
   }
@@ -116,6 +141,35 @@ const waitFor = async (check) => {
   return undefined
 }
 const turnFor = (sent, ...earlier) => waitFor(() => sent.find(entry => !earlier.includes(entry) && entry.message.source.role === 'room'))
+
+for (const card of ['question', 'view']) test(`an IM group ${card} leaves its member waiting for the user while the round continues`, async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  rt.roomHasImOrigin = () => true
+  await emit(room.id, userMessage('Choose a route'))
+  const running = relay(room.id, 'question-round')
+  const first = await turnFor(sent)
+  assert.ok(first)
+  await emit(first.sessionId, { type: 'turn/start', data: { turn: 1 } })
+  await emit(first.sessionId, { type: 'user/message', data: first.message })
+  await emit(first.sessionId, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'I checked both routes before asking.' }] } } })
+  let concluded = false
+  const ask = rt.teamTools.find(tool => tool.name === (card === 'question' ? 'ask_user' : 'show_view'))
+  await ask.execute(card === 'question' ? { question: 'Choose?', options: [{ label: 'A' }, { label: 'B' }] } : { title: 'Choose?', view: { type: 'confirm', id: 'go' } }, { agent: { id: first.sessionId }, concludeTurn() { concluded = true } })
+  assert.equal(concluded, true)
+  await emit(first.sessionId, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  const second = await turnFor(sent, first)
+  assert.ok(second, 'the other member is not blocked on the question')
+  assert.match(second.message.content[0].text, /waiting for the user's answer/)
+  await answer(second.sessionId, second.message.source.exchangeId, 'I will wait for the choice.', 2)
+  await running
+  assert.ok((card === 'question' ? rt.state.questions : rt.state.views)[first.sessionId])
+  assert.ok(rt.roomOf(room.id).log.some(line => line.text?.includes('Choose?')))
+  assert.equal(rt.roomOf(room.id).log.filter(line => line.text?.includes('I checked both routes before asking.')).length, 1)
+  assert.ok(!rt.roomOf(room.id).log.some(line => line.kind === 'failed'))
+  assert.equal(sent.filter(entry => entry.message.source.role === 'post').length, 0, 'asking does not post a second empty late reply')
+})
 
 test('a new group Session waits for capabilities before its first member prompt', async (t) => {
   const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
@@ -240,9 +294,11 @@ test('in admin mode a plain mid-round message goes to the admin', async (t) => {
 
   await emit(room.id, userMessage('Start'))
   const running = relay(room.id, 'relay')
-  // The admin answers alone and calls the Writer.
+  // The admin answers alone and delegates to the Writer.
   const first = await turnFor(sent)
-  await answer(first.sessionId, first.message.source.exchangeId, '@Writer your call', 1)
+  await answer(first.sessionId, first.message.source.exchangeId, '[PASS]', 1, {
+    during: () => rt.teamTools.find(d => d.name === 'delegate_work').execute({ to: 'Writer', goal: 'your call' }, { agent: { id: first.sessionId } }),
+  })
   const second = await turnFor(sent, first)
   assert.notEqual(second.sessionId, first.sessionId)
   await compose(room.id, 'what do you think?')
@@ -301,7 +357,7 @@ test('a stopped round leaves a waiting message for the next round', async (t) =>
   const running = relay(room.id, 'relay', controller.signal)
   await turnFor(sent)
   await compose(room.id, 'still there?')
-  controller.abort()
+  rt.stopRoomRound(room.id)
   const result = JSON.parse(await running)
   assert.equal(result.replies.some(reply => reply.kind === 'user'), false)
   assert.equal(inboxOf(room.id).nextTurn.length, 1)
@@ -427,7 +483,7 @@ test('a relative file link a member writes reaches the group, and another Bot, a
   const chief = rt.state.mainBotIds[0]
   const writer = rt.state.rooms[room.id].members.find(id => id !== chief)
   sent.length = 0
-  await rt.teamTools.find(d => d.name === 'message_bot').execute({ to: rt.botOf(writer).name, message: 'Read [notes](notes.md#L3)', when: 'queue' }, {
+  await rt.teamTools.find(d => d.name === 'delegate_work').execute({ to: rt.botOf(writer).name, goal: 'Read [notes](notes.md#L3)', when: 'queue' }, {
     agent: { id: first.sessionId, session: { id: first.sessionId, header: { cwd: folder } }, inbox: { nextStep: [], nextTurn: [] } }, callId: 'c1',
   })
   const delivered = await waitFor(() => sent.find(entry => entry.sessionId === room.id && entry.message.source?.role === 'post'))
@@ -451,6 +507,28 @@ test('a member turn that fails before it takes the call fails that member in the
   await answer(second.sessionId, second.message.source.exchangeId, 'Writer here.', 1)
   const result = JSON.parse(await running)
   assert.deepEqual(result.replies.map(reply => [reply.kind ?? 'reply', reply.name]), [['failed', 'Chief'], ['reply', 'Writer']])
+})
+
+// #974: a turn that ends on a quota error stops the work it was doing. The round's red row
+// goes with the round, so the group log keeps a line that the admin and the members read.
+test('a member turn that runs out of quota leaves a lasting line in the group log', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('Deploy it'))
+  const running = relay(room.id, 'relay')
+  const first = await turnFor(sent)
+  await emit(first.sessionId, { type: 'turn/start', data: { turn: 1 } })
+  await emit(first.sessionId, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'coding plan quota used up', code: 'QUOTA', status: 402 } } } })
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, 'Writer here.', 1)
+  await running
+  const failed = rt.roomOf(room.id).log.filter(line => line.kind === 'notice' && line.reason === 'failed')
+  assert.equal(failed.length, 1)
+  assert.deepEqual(failed[0].names, ['Chief'])
+  assert.match(failed[0].detail, /^QUOTA/)
+  const { lineText } = await import('../src/host/groups.js')
+  assert.match(lineText(failed[0]), /^\[Chief stopped: its model call failed \(QUOTA.*\)\. What it was doing here is not finished; the user can switch its model in its settings or ask it to go on\.\]$/)
 })
 
 // A member deleted while its group Session is made sits the round out; the Session it was
@@ -489,10 +567,15 @@ test('a member deleted while its group Session is made is left out, and the Sess
 })
 
 // #206: state.json is written whole on every save, so a long group line keeps its start
-// there and its whole text in a file of its own. Members still read it whole.
+// there; the group's book has it whole. Members still read it whole.
 test('a long group line keeps its start in state.json, and members and read_group_chat read it whole', async (t) => {
   const { call, emit, userMessage, relay, answer, stop, sent, home, rt } = start()
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  let again
+  t.after(async () => {
+    await again?.stop({ keep: true })
+    await stop({ keep: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
   const room = await team(call, sent)
   const long = `${'长'.repeat(9000)}结尾`
   await emit(room.id, userMessage('Write it all out'))
@@ -508,7 +591,7 @@ test('a long group line keeps its start in state.json, and members and read_grou
   const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id].log.find(line => line.length !== undefined)
   assert.equal(saved.text.length, 2000)
   assert.equal(saved.length, long.length)
-  assert.equal(readFileSync(join(home, 'group-lines', room.id, `${saved.seq}.txt`), 'utf8'), long)
+  assert.equal(rt.ledger.record(`group-${room.id}`, saved.seq).text, long)
   const read = rt.teamTools.find(d => d.name === 'read_group_chat')
   const exec = { agent: { id: first.sessionId } }
   assert.match(await read.execute({ group: 'R1' }, exec), new RegExp(`cut; ${long.length} characters in all; read_group_chat with seq ${saved.seq} reads it whole`))
@@ -524,14 +607,13 @@ test('a long group line keeps its start in state.json, and members and read_grou
   kept.seq += fillers.length
   writeFileSync(file, JSON.stringify(onDisk))
 
-  // After a restart the whole line is read back from its file.
-  const again = start({ home })
-  t.after(() => again.stop({ keep: true }))
+  // After a restart the whole line is read back from the group's book.
+  again = start({ home })
   await again.call('state', {})
   const whole = await again.rt.teamTools.find(d => d.name === 'read_group_chat').execute({ group: 'R1', seq: saved.seq }, exec)
   assert.ok(whole.endsWith(long))
 
-  // The file goes with the line once the log moves past it, and with the group.
+  // The book keeps the line once the log moves past it, and goes with the group.
   await again.emit(room.id, again.userMessage('Next'))
   const next = again.relay(room.id, 'relay-2')
   const one = await turnFor(again.sent)
@@ -539,14 +621,16 @@ test('a long group line keeps its start in state.json, and members and read_grou
   const two = await turnFor(again.sent, one)
   await again.answer(two.sessionId, two.message.source.exchangeId, 'Two.', 4)
   await next
-  await waitFor(() => (existsSync(join(home, 'group-lines', room.id, `${saved.seq}.txt`)) ? undefined : true))
-  assert.equal(existsSync(join(home, 'group-lines', room.id, `${saved.seq}.txt`)), false)
+  assert.equal(again.rt.state.rooms[room.id].log.some(entry => entry.seq === saved.seq), false)
+  assert.ok((await again.rt.teamTools.find(d => d.name === 'read_group_chat').execute({ group: 'R1', seq: saved.seq }, exec)).endsWith(long))
+  const book = join(home, 'ledger', `group-${room.id}.jsonl`)
+  assert.equal(existsSync(book), true)
   await again.call('delete-room', { id: room.id })
-  await waitFor(() => (existsSync(join(home, 'group-lines', room.id)) ? undefined : true))
-  assert.equal(existsSync(join(home, 'group-lines', room.id)), false)
+  await waitFor(() => (existsSync(book) ? undefined : true))
+  assert.equal(existsSync(book), false)
 })
 
-test('a group line longer than a member reads is cut in its prompt, with its length, and its file keeps only that', async (t) => {
+test('a group line longer than a member reads is cut in its prompt, with its length, and its book keeps it whole', async (t) => {
   const { call, emit, userMessage, relay, answer, stop, sent, home, rt } = start()
   t.after(stop)
   const room = await team(call, sent)
@@ -561,7 +645,8 @@ test('a group line longer than a member reads is cut in its prompt, with its len
   await answer(second.sessionId, second.message.source.exchangeId, 'Ok.', 2)
   await running
   const line = rt.state.rooms[room.id].log.find(entry => entry.length === 25_000)
-  assert.equal(readFileSync(join(home, 'group-lines', room.id, `${line.seq}.txt`), 'utf8').length, 20_000)
+  assert.equal(rt.ledger.record(`group-${room.id}`, line.seq).text.length, 25_000)
+  assert.equal(existsSync(join(home, 'group-lines')), false)
 })
 
 // 公开#176: a PDF the user sent in a group reached neither the log nor any member, so
@@ -595,6 +680,40 @@ test('a file the user sends in a group reaches each member the line is shown to,
   await running
 })
 
+// #955: an image the user sends in a group reaches each member the line is shown to as
+// an image block once, and the log line keeps its read-only copy path even when no
+// vision model can read it.
+test('an image the user sends in a group reaches each member the line is shown to, once, with its read-only path', async (t) => {
+  const { call, emit, relay, answer, stop, sent, ctx, rt } = start()
+  t.after(stop)
+  const savedPath = '/tmp/dsh-attachments/objects/ab/cd'
+  ctx.get = name => (name === 'attachments' ? { imageHostPath: () => savedPath } : undefined)
+  const room = await team(call, sent)
+  const png = { attachmentId: 'sha256:abcd1234', name: 'image.png', mediaType: 'image/png', bytes: 67_000, width: 800, height: 600 }
+  await emit(room.id, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'What is in this screenshot?' }, { type: 'image', attachment: png }] } })
+  let running = relay(room.id, 'r1')
+  const first = await turnFor(sent)
+  const images = message => message.content.filter(block => block.type === 'image').map(block => block.attachment)
+  assert.deepEqual(images(first.message), [png])
+  assert.match(first.message.content[0].text, /read-only copy saved at "\/tmp\/dsh-attachments\/objects\/ab\/cd"/)
+  await answer(first.sessionId, first.message.source.exchangeId, 'I see it.', 1)
+  const second = await turnFor(sent, first)
+  assert.deepEqual(images(second.message), [png])
+  await answer(second.sessionId, second.message.source.exchangeId, 'Me too.', 2)
+  await running
+  assert.deepEqual(rt.roomOf(room.id).log.find(line => line.who === 'User').images, [png])
+
+  sent.length = 0
+  await emit(room.id, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Thanks' }] } })
+  running = relay(room.id, 'r2')
+  const next = await turnFor(sent)
+  assert.deepEqual(images(next.message), [])
+  await answer(next.sessionId, next.message.source.exchangeId, 'OK.', 3)
+  const after = await turnFor(sent, next)
+  await answer(after.sessionId, after.message.source.exchangeId, 'OK.', 4)
+  await running
+})
+
 // #206: a Bot's post past 20,000 characters goes as a file; the line keeps the file and
 // each member it is shown to gets it with its prompt.
 test('a long post goes to the group as a file, and reaches the member with its prompt', async (t) => {
@@ -605,7 +724,7 @@ test('a long post goes to the group as a file, and reaches the member with its p
   const room = await team(call, sent)
   const chief = rt.state.mainBotIds[0]
   const long = `${Array.from({ length: 400 }, (_, at) => `第 ${at + 1} 行：${'报告内容。'.repeat(10)}`).join('\n')}\n结尾`
-  const posted = await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message: long }, { agent: { id: rt.chatOf(chief) } })
+  const posted = await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', intent: 'request', message: long }, { agent: { id: rt.chatOf(chief) } })
   assert.match(posted, /^Posted in "R1"/)
   const post = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
   const file = post.message.content.find(block => block.type === 'file')?.attachment
@@ -643,12 +762,19 @@ test('members call each other for as long as they call, and a user @ mid-round s
   await emit(room.id, userMessage('Start'))
   const running = relay(room.id, 'relay')
 
-  // Twenty calls back and forth, far past the old default of three per member.
+  // Twenty working calls back and forth, far past the old default of three per member.
   const spoken = []
   let turn = await turnFor(sent)
   for (let step = 0; step < 20; step += 1) {
     spoken.push(turn)
-    await answer(turn.sessionId, turn.message.source.exchangeId, `${step % 2 === 0 ? '@Writer' : '@Chief'} volley ${step + 1}`, step + 1)
+    const followUp = turn.message.source.resultRef
+    const isChiefTurn = step % 2 === 0
+    const during = isChiefTurn ? () => rt.teamTools.find(d => d.name === 'delegate_work').execute({
+      to: 'Writer',
+      goal: `check item ${step + 1}`,
+      ...(followUp ? { follow_up_to: followUp } : {}),
+    }, { agent: { id: turn.sessionId } }) : undefined
+    await answer(turn.sessionId, turn.message.source.exchangeId, isChiefTurn ? '[PASS]' : `volley ${step + 1}`, step + 1, { workTool: 'read', during })
     turn = await turnFor(sent, ...spoken)
   }
   const writerSession = rt.state.rooms[room.id].sessions[writer.id]
@@ -667,46 +793,47 @@ test('members call each other for as long as they call, and a user @ mid-round s
   assert.equal(result.replies.filter(reply => reply.kind === 'paused').length, 0)
   const state = rt.state.rooms[room.id]
   assert.equal(state.log.filter(line => line.kind === 'notice').length, 0, 'no pause notice')
-  assert.equal(state.paused, undefined)
-  assert.equal(state.relays, undefined, 'nothing counts the calls')
+  assert.equal(rt.roomBatchPending(room.id), false)
 })
 
-// LEGACY: calls the old relay limit parked are not dropped: the group's next round
-// runs them after its own speakers.
-test('calls parked under the old relay limit run in the group\'s next round', async (t) => {
-  const { call, emit, userMessage, relay, answer, stop, sent, rt, home } = start()
+// A room call paused in SQLite waits until the user writes, then resumes alongside
+// the round's own speakers.
+test('paused SQLite room calls resume in the group\'s next user round', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
   t.after(stop)
   const room = await team(call, sent)
   await call('update-room', { id: room.id, mode: 'admin' })
   const chief = rt.state.mainBotIds[0]
   const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
   const state = () => rt.state.rooms[room.id]
-  state().paused = [{ id: writer.id, name: 'Writer', note: 'Chief mentioned you', by: chief }]
-  await rt.save()
+  const opened = rt.openRoomCall(state(), chief, [rt.botOf(writer.id)])
+  const callWorkId = opened.children[0].work.workId
+  rt.coordDb.pauseWork(callWorkId, { status: 'paused', reason: 'no_progress' })
 
   // The user's next message opens the round: its own speaker, the admin, and the
-  // parked call start together.
+  // resumed call start together.
   sent.length = 0
   await emit(room.id, userMessage('Status, please'))
-  assert.equal(state().paused.length, 1, 'still parked until a round runs')
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'paused', 'still paused until a round runs')
   const running = relay(room.id, 'relay')
   const first = await turnFor(sent)
   const second = await turnFor(sent, first)
   const [own, parked] = first.sessionId === state().sessions[chief] ? [first, second] : [second, first]
   assert.equal(own.sessionId, state().sessions[chief])
-  assert.equal(parked.sessionId, state().sessions[writer.id], 'the parked call runs')
-  assert.match(parked.message.content[0].text, /Chief mentioned you/)
+  assert.equal(parked.sessionId, state().sessions[writer.id], 'the paused call resumes')
+  assert.match(parked.message.content[0].text, /the user continued after a pause/)
   await answer(own.sessionId, own.message.source.exchangeId, 'All fine.', 1)
   await answer(parked.sessionId, parked.message.source.exchangeId, 'On it.', 2)
+  // Writer finishing its resumed call wakes Chief with the result.
+  const wake = await turnFor(sent, first, second)
+  await answer(wake.sessionId, wake.message.source.exchangeId, '[PASS]', 3)
   await running
-  assert.equal(state().paused, undefined)
-  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id]
-  assert.equal(saved.paused, undefined)
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'done')
 })
 
-// #872: calls the idle guard parked wait for the user. A round a Bot's post opens
-// leaves them; the user's message that joins that round brings them in.
-test('calls the idle guard parked wait for the user\'s message, also one that joins a running round', async (t) => {
+// Calls paused by stagnation wait for the user: a Bot's post leaves them paused,
+// and a user's message joining that running round resumes them.
+test('stagnation-paused calls wait for the user\'s message, also one that joins a running round', async (t) => {
   const { call, emit, compose, relay, answer, stop, sent, rt } = start()
   t.after(stop)
   const room = await team(call, sent)
@@ -714,23 +841,26 @@ test('calls the idle guard parked wait for the user\'s message, also one that jo
   const chief = rt.state.mainBotIds[0]
   const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
   const state = () => rt.state.rooms[room.id]
-  state().paused = [{ id: writer.id, name: 'Writer', note: 'Chief mentioned you', by: chief, idle: true }]
-  await rt.save()
+  const opened = rt.openRoomCall(state(), chief, [rt.botOf(writer.id)])
+  const callWorkId = opened.children[0].work.workId
+  rt.coordDb.pauseWork(callWorkId, { status: 'paused', reason: 'no_progress' })
 
-  await emit(room.id, { type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: 'p1', senderSessionId: writer.id, senderName: 'Writer', roomId: room.id }, content: [{ type: 'text', text: '[Group post from Writer]\n@Chief the draft is up' }] } })
+  await emit(room.id, { type: 'user/message', data: { source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: 'p1', senderSessionId: writer.id, senderName: 'Writer', roomId: room.id, externalPost: true, mentions: { ids: [chief], all: false } }, content: [{ type: 'text', text: '[Group post from Writer]\n@Chief the draft is up' }] } })
   const running = relay(room.id, 'relay')
   const first = await turnFor(sent)
   assert.equal(first.sessionId, state().sessions[chief])
-  assert.equal(state().paused.length, 1, 'a Bot\'s post does not bring the parked call in')
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'paused', 'a Bot\'s post does not bring the paused call in')
 
   await compose(room.id, 'Go on, both of you')
   await answer(first.sessionId, first.message.source.exchangeId, 'Thanks.', 1)
-  const parked = await waitFor(() => sent.find(entry => entry !== first && entry.message.source.role === 'room' && /Chief mentioned you/.test(entry.message.content[0].text)))
-  assert.ok(parked, 'the user\'s message brings the parked call in')
-  assert.equal(state().paused, undefined)
+  const parked = await waitFor(() => sent.find(entry => entry !== first && entry.message.source.role === 'room' && /the user continued after a pause/.test(entry.message.content[0].text)))
+  assert.ok(parked, 'the user\'s message brings the paused call in')
+  assert.notEqual(rt.coordDb.getWork(callWorkId).status, 'paused')
   const again = await waitFor(() => sent.find(entry => entry !== first && entry !== parked && entry.message.source.role === 'room'))
   await answer(parked.sessionId, parked.message.source.exchangeId, 'On it.', 1)
   await answer(again.sessionId, again.message.source.exchangeId, 'Fine.', 2)
+  const wake = await turnFor(sent, first, parked, again)
+  if (wake) await answer(wake.sessionId, wake.message.source.exchangeId, '[PASS]', 3)
   await running
 })
 
@@ -785,16 +915,50 @@ test('in admin mode a sole admin that passes leaves the group a notice', async (
   assert.equal(notices.length, 1, 'the group is told once')
   assert.deepEqual({ reason: notices[0].reason, names: notices[0].names },
     { reason: 'admin-passed', names: ['Chief'] })
-  assert.match(lineText(notices[0]), /did not answer or call anyone/)
-  assert.match(lineText(notices[0]), /@Name/)
+  const notice = /Chief did not answer or delegate to anyone\. The user can address a member with @Name\./
+  assert.match(lineText(notices[0]), notice)
 
   // The notice is in the group: the next member to speak reads it.
   await emit(room.id, userMessage('Anyone there?'))
   const next = relay(room.id, 'relay-2')
   const turn = await turnFor(sent, first)
-  assert.match(turn.message.content[0].text, /did not answer or call anyone/)
+  assert.match(turn.message.content[0].text, notice)
   await answer(turn.sessionId, turn.message.source.exchangeId, 'Here.', 2)
   await next
+})
+
+test('in admin mode a private secret handoff does not leave a no-answer notice', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const chief = (await call('state', {})).value.mainBotId
+  await call('update-room', { id: room.id, mode: 'admin' })
+
+  await emit(room.id, userMessage('Check the service.'))
+  const running = relay(room.id, 'secret-round')
+  const first = await turnFor(sent)
+  assert.ok(first)
+  await answer(first.sessionId, first.message.source.exchangeId, '', 1, { during: async () => {
+    let concluded = false
+    const request = rt.teamTools.find(tool => tool.name === 'request_secret')
+    assert.match(await request.execute({ name: 'SERVICE_KEY', purpose: 'Check the service' }, {
+      agent: { id: first.sessionId }, concludeTurn() { concluded = true },
+    }), /waiting/i)
+    assert.equal(concluded, true)
+  } })
+  const result = JSON.parse(await running)
+  assert.equal(rt.state.secretRequests[chief][0].status, 'pending')
+  const log = rt.roomOf(room.id).log
+  assert.ok(log.some(line => line.text === 'Waiting for the user to answer a private request.'))
+  assert.equal(result.replies.some(reply => reply.kind === 'admin-passed'), false)
+  assert.equal(log.some(line => line.reason === 'admin-passed'), false)
+
+  await emit(room.id, userMessage('Anything else?'))
+  const next = relay(room.id, 'silent-round')
+  const second = await turnFor(sent, first)
+  assert.ok(second)
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 2)
+  assert.ok(JSON.parse(await next).replies.some(reply => reply.kind === 'admin-passed'))
 })
 
 test('in admin mode an admin that answers leaves the group no notice', async (t) => {
@@ -902,13 +1066,11 @@ test('members called in one message start together, each told who else answers',
   const { call, emit, userMessage, relay, answer, stop, sent } = start()
   t.after(stop)
   const room = await trio(call, sent)
-  await emit(room.id, userMessage('Search it, all of you'))
+  await emit(room.id, userMessage('@Writer @Tester search it'))
   const running = relay(room.id, 'relay')
-  const admin = await turnFor(sent)
-  await answer(admin.sessionId, admin.message.source.exchangeId, '@Writer @Tester search it', 1)
   // Both prompts go out before either member answers.
-  const first = await turnFor(sent, admin)
-  const second = await turnFor(sent, admin, first)
+  const first = await turnFor(sent)
+  const second = await turnFor(sent, first)
   assert.ok(first && second, 'both members got their turn at once')
   const prompts = [first, second].map(entry => entry.message.content[0].text)
   assert.ok(prompts.some(prompt => /Called together with you: Tester\./.test(prompt)))
@@ -917,7 +1079,7 @@ test('members called in one message start together, each told who else answers',
   await answer(second.sessionId, second.message.source.exchangeId, 'Second found it.', 2)
   await answer(first.sessionId, first.message.source.exchangeId, 'First found it too.', 3)
   const result = JSON.parse(await running)
-  assert.deepEqual(result.replies.map(reply => reply.text), ['@Writer @Tester search it', 'Second found it.', 'First found it too.'])
+  assert.deepEqual(result.replies.map(reply => reply.text), ['Second found it.', 'First found it too.'])
 })
 
 test('a user message mid-round reaches the admin at once while a member still answers', async (t) => {
@@ -928,7 +1090,9 @@ test('a user message mid-round reaches the admin at once while a member still an
   await emit(room.id, userMessage('Start'))
   const running = relay(room.id, 'relay')
   const admin = await turnFor(sent)
-  await answer(admin.sessionId, admin.message.source.exchangeId, '@Writer go', 1)
+  await answer(admin.sessionId, admin.message.source.exchangeId, '[PASS]', 1, {
+    during: () => rt.teamTools.find(d => d.name === 'delegate_work').execute({ to: 'Writer', goal: 'go' }, { agent: { id: admin.sessionId } }),
+  })
   const writer = await turnFor(sent, admin)
   // The Writer is still answering when the user writes; DSH reports the inbox change.
   await compose(room.id, 'why is the Tester idle?')
@@ -939,6 +1103,9 @@ test('a user message mid-round reaches the admin at once while a member still an
   assert.match(again.message.content[0].text, /Writer \(answering now\)/)
   await answer(again.sessionId, again.message.source.exchangeId, 'It was not called.', 2)
   await answer(writer.sessionId, writer.message.source.exchangeId, 'Done.', 3)
+  // Writer's completed delegation wakes Chief with the result.
+  const wake = await turnFor(sent, admin, writer, again)
+  if (wake) await answer(wake.sessionId, wake.message.source.exchangeId, '[PASS]', 4)
   const result = JSON.parse(await running)
   assert.deepEqual(result.replies.map(reply => reply.name ?? 'User'), ['Chief', 'User', 'Chief', 'Writer'])
 })
@@ -963,4 +1130,1116 @@ test('a plain message in a group where everyone answers still goes one member at
   await answer(third.sessionId, third.message.source.exchangeId, 'three', 3)
   const result = JSON.parse(await running)
   assert.deepEqual(result.replies.map(reply => reply.text), ['one', 'two', 'three'])
+})
+
+test('a notice has no audience to wake, including for a Main Bot in everyone mode', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const chief = rt.state.mainBotIds[0]
+  const state = () => rt.state.rooms[room.id]
+  const posted = async (message, callId, intent) => {
+    sent.length = 0
+    await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message, ...(intent ? { intent } : {}) }, { agent: { id: rt.chatOf(chief) } })
+    const post = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+    if (post === undefined) return { round: Promise.resolve() }
+    await emit(room.id, { type: 'user/message', data: { source: post.message.source, content: post.message.content } })
+    return { round: relay(room.id, callId) }
+  }
+
+  await call('update-room', { id: room.id, mode: 'everyone' })
+  for (const [body, intent] of [['Unrecognized prose', undefined], ['@all @Writer keep this for tomorrow', 'notice']]) {
+    const { round } = await posted(body, body, intent)
+    await round
+    assert.equal(sent.filter(entry => entry.message.source.role === 'room').length, 0)
+    assert.ok(['note', 'visible'].includes(state().log.find(line => line.text === body)?.route.kind))
+  }
+  await emit(room.id, userMessage('@Chief 我们接着做'))
+  const resumed = relay(room.id, 'relay-8')
+  const answered = []
+  for (let n = 0; n < 3; n += 1) {
+    const turn = await turnFor(sent, ...answered)
+    if (turn === undefined) break
+    answered.push(turn)
+    await answer(turn.sessionId, turn.message.source.exchangeId, `好，先从第 ${n + 1} 段日志看起`, 9 + n)
+    await settle()
+  }
+  const sessions = answered.map(turn => turn.sessionId)
+  assert.ok(sessions.includes(state().sessions[chief]), 'the user reaches the admin')
+  assert.equal(sessions.length, 1, 'no notice left a parked call')
+  assert.equal(state().idlePaused, undefined)
+  assert.equal(state().idleRelays, undefined)
+  await resumed
+})
+
+// Zero-echo: Bot body `@Name` / `@all` never wakes another member, while explicit `delegate_work` does.
+test('zero-echo: Bot reply body @Name never wakes another member without delegate_work', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await trio(call, sent)
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+  const tester = Object.values(rt.state.bots).find(bot => bot.name === 'Tester')
+
+  await emit(room.id, userMessage('Just checking in'))
+  const running = relay(room.id, 'relay-zero-echo')
+  const admin = await turnFor(sent)
+  await answer(admin.sessionId, admin.message.source.exchangeId, '@Writer @Tester @all FYI, no delegation here.', 1)
+  const result = JSON.parse(await running)
+  assert.deepEqual(result.replies.map(reply => reply.name), ['Chief'])
+  assert.equal(rt.state.rooms[room.id].sessions?.[writer.id], undefined, 'Writer was never woken by body @Writer')
+  assert.equal(rt.state.rooms[room.id].sessions?.[tester.id], undefined, 'Tester was never woken by body @Tester/@all')
+})
+
+// Hard-signal stagnation pause: repeated identical outputs with no file changes pause the
+// room_work in SQLite and post a `no_progress` notice; Bot posts do not lift the pause,
+// new external work still runs, and only the user lifts the pause.
+test('hard-signal stagnation pauses a stalled room call, lets new work through, and only the user lifts it', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const chief = rt.state.mainBotIds[0]
+  const state = () => rt.state.rooms[room.id]
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+
+  const opened = rt.openRoomCall(state(), chief, [rt.botOf(writer.id)])
+  const callWorkId = opened.children[0].work.workId
+  let check
+  for (let i = 0; i < 3; i += 1) {
+    check = rt.checkRoomProgressStagnation(state(), callWorkId, { callerId: chief, calleeId: writer.id, text: '待命，无新进展' })
+  }
+  assert.equal(check.paused, true)
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'paused')
+  assert.ok(state().log.some(line => line.kind === 'notice' && line.reason === 'paused' && line.cause === 'no_progress'))
+
+  // New external post_to_group work still runs while another chain is paused, without lifting the pause.
+  sent.length = 0
+  await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message: '@Writer 把这批报错贴出来' }, { agent: { id: rt.chatOf(chief) } })
+  const post = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+  await emit(room.id, { type: 'user/message', data: { source: post.message.source, content: post.message.content } })
+  const calling = relay(room.id, 'relay-1')
+  const turn = await turnFor(sent)
+  assert.ok(turn, 'a post with work in it is not held back')
+  rt.workRoomTurn(turn.sessionId, 'bash')
+  await answer(turn.sessionId, turn.message.source.exchangeId, '贴在这里了：两个 502，一个超时', 1)
+  await calling
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'paused', 'external work does not lift a stagnation pause')
+
+  // Distinct output / file changes do not trigger stagnation pause on a fresh call.
+  const fresh = rt.openRoomCall(state(), chief, [rt.botOf(writer.id)])
+  const freshId = fresh.children[0].work.workId
+  const c1 = rt.checkRoomProgressStagnation(state(), freshId, { callerId: chief, calleeId: writer.id, text: 'step 1 output' })
+  const c2 = rt.checkRoomProgressStagnation(state(), freshId, { callerId: chief, calleeId: writer.id, text: 'step 2 output' })
+  const c3 = rt.checkRoomProgressStagnation(state(), freshId, { callerId: chief, calleeId: writer.id, text: 'step 2 output', changes: { total: 1, files: [{ path: 'a.js' }] } })
+  assert.deepEqual([c1.paused, c2.paused, c3.paused], [false, false, false])
+  rt.coordDb.stopWork(freshId, { reason: 'test cleanup' })
+
+  // The user's message lifts the stagnation pause and resumes the paused call.
+  sent.length = 0
+  await emit(room.id, userMessage('@Writer 继续'))
+  const resumed = relay(room.id, 'relay-3')
+  const first = await turnFor(sent)
+  assert.ok(first, "the user's message reaches Writer")
+  await answer(first.sessionId, first.message.source.exchangeId, '继续核对日志', 2)
+  const next = await turnFor(sent, first)
+  if (next) await answer(next.sessionId, next.message.source.exchangeId, '[PASS]', 3)
+  await resumed
+  assert.notEqual(rt.coordDb.getWork(callWorkId).status, 'paused')
+})
+
+// A post that lands in a running round is answered in that round even while another call is paused.
+test('a post with new work that lands in a running round is answered in that round', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const chief = rt.state.mainBotIds[0]
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+  const state = () => rt.state.rooms[room.id]
+  const opened = rt.openRoomCall(state(), chief, [rt.botOf(writer.id)])
+  rt.coordDb.pauseWork(opened.children[0].work.workId, { status: 'paused', reason: 'no_progress' })
+
+  await emit(room.id, userMessage('@Writer 开始吧'))
+  const running = relay(room.id, 'relay-1')
+  const first = await turnFor(sent)
+  assert.ok(first, 'the member the user called starts')
+  // While it works, the admin posts more work into the running round.
+  sent.length = 0
+  const posted = await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message: '@Writer 这段日志也看一下' }, { agent: { id: rt.chatOf(chief) } })
+  assert.match(posted, /^Posted in "R1"/)
+  await answer(first.sessionId, first.message.source.exchangeId, '先看第一部分', 1)
+  const second = await turnFor(sent, first)
+  assert.ok(second, 'the new work is queued into the running round')
+  assert.match(second.message.content[0].text, /这段日志也看一下/)
+  await answer(second.sessionId, second.message.source.exchangeId, '第二部分也看完了', 2)
+  const third = await turnFor(sent, first, second)
+  if (third) await answer(third.sessionId, third.message.source.exchangeId, '[PASS]', 3)
+  await running
+})
+
+// The stagnation pause is persisted in SQLite, so a restart keeps it paused until the user writes.
+test('the stagnation pause survives a restart and the user lifts it', async (t) => {
+  const first = start()
+  const room = await team(first.call, first.sent)
+  const chief = first.rt.state.mainBotIds[0]
+  const writer = Object.values(first.rt.state.bots).find(bot => bot.name === 'Writer')
+  const opened = first.rt.openRoomCall(first.rt.state.rooms[room.id], chief, [first.rt.botOf(writer.id)])
+  const callWorkId = opened.children[0].work.workId
+  for (let i = 0; i < 3; i += 1) {
+    first.rt.checkRoomProgressStagnation(first.rt.state.rooms[room.id], callWorkId, { callerId: chief, calleeId: writer.id, text: 'same stalled line' })
+  }
+  assert.equal(first.rt.coordDb.getWork(callWorkId).status, 'paused')
+  await first.rt.save()
+  await first.stop({ keep: true })
+
+  const second = start({ home: first.home })
+  t.after(() => second.stop())
+  const { rt, sent, emit, relay, answer } = second
+  await second.call('state', {})
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'paused', 'the pause is still in SQLite after the restart')
+  sent.length = 0
+  await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message: '暂无待办', intent: 'notice' }, { agent: { id: rt.chatOf(chief) } })
+  const post = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+  if (post) {
+    await emit(room.id, { type: 'user/message', data: { source: post.message.source, content: post.message.content } })
+    await relay(room.id, 'relay-1')
+  }
+  assert.equal(sent.filter(entry => entry.message.source.role === 'room').length, 0, 'no round starts on its own after a restart')
+  assert.equal(rt.coordDb.getWork(callWorkId).status, 'paused')
+
+  await emit(room.id, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '@Writer 继续' }] } })
+  const resumed = relay(room.id, 'relay-2')
+  const turn = await turnFor(sent)
+  assert.ok(turn, "the user's message opens a round again")
+  await answer(turn.sessionId, turn.message.source.exchangeId, '继续核对', 1)
+  const follow = await turnFor(sent, turn)
+  if (follow) await answer(follow.sessionId, follow.message.source.exchangeId, '[PASS]', 2)
+  await resumed
+  assert.notEqual(rt.coordDb.getWork(callWorkId).status, 'paused')
+})
+
+//让步 C12: DSH cuts a long tool result, so a round that held its replies lost them on a
+// refresh. The result names where its rows are in the group's book; they read back
+// whole, also after a restart.
+test("a long round's result stays small, and its rows read back whole after a restart", async (t) => {
+  const { call, emit, userMessage, inboxOf, answer, stop, sent, home, rt } = start()
+  let again
+  t.after(async () => {
+    await again?.stop({ keep: true })
+    await stop({ keep: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const room = await team(call, sent)
+  const long = `${'回'.repeat(60_000)}完`
+  await emit(room.id, userMessage('Write a long report'))
+  const raw = rt.teamTools.find(d => d.name === 'group_relay').execute({}, { agent: { id: room.id, inbox: inboxOf(room.id) }, callId: 'long', signal: new AbortController().signal })
+  const first = await turnFor(sent)
+  await answer(first.sessionId, first.message.source.exchangeId, long, 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 2)
+  const result = await raw
+  assert.ok(result.length < 200, result)
+  const { from } = JSON.parse(result)
+  await afterRound(rt, room.id, result)
+  const to = undefined
+  assert.equal((await call('group-rows', { roomId: room.id, from, to })).value.rows.find(row => row.botId !== undefined).text, long)
+  await rt.save()
+  await stop({ keep: true })
+
+  again = start({ home })
+  await again.call('state', {})
+  const rows = (await again.call('group-rows', { roomId: room.id, from, to })).value.rows
+  assert.deepEqual(rows.map(row => [row.kind ?? 'message', row.text?.length]), [['message', long.length]])
+})
+
+// A member's turn that changed files carries the review coordinates on the row the group
+// shows, so the chat can open DSH's review for that turn; a turn that changed nothing adds
+// no row (changes.test.js), and a summary that is gone reports itself gone.
+test("a member's group row carries the change line of its turn", async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const changes = {
+    sessionId: 'member-session', seq: 12, turn: 4, total: 2, added: 9, deleted: 3,
+    files: [{ path: 'src/a.js', added: 6, deleted: 3 }, { path: 'docs/b.md', added: 3, deleted: 0 }],
+  }
+  rt.turnChanges = async () => changes
+  await emit(room.id, userMessage('First'))
+  const running = relay(room.id, 'one')
+  const first = await turnFor(sent)
+  await answer(first.sessionId, first.message.source.exchangeId, 'Done.', 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 2)
+  const from = JSON.parse(await running).from
+  const rows = rt.groupRows(room.id, from)
+  const done = rows.find(row => row.text === 'Done.')
+  assert.deepEqual(done.changes, changes)
+  // The review coordinates reach the window with the row, and the check names the summary.
+  const check = await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })
+  assert.equal(check.value, false)
+})
+
+// A member's turn that finishes after its round closed posts a textless completion
+// notice. That notice must keep the turn's change line: the queued post carries
+// source.changes and the round's log line keeps it.
+test('a late completion notice keeps the change line of its turn', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('First'))
+  const running = relay(room.id, 'one')
+  const first = await turnFor(sent)
+  await answer(first.sessionId, first.message.source.exchangeId, 'Done.', 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 2)
+  const { from } = JSON.parse(await running)
+
+  const changes = {
+    sessionId: 'member-session', seq: 31, turn: 8, total: 1, added: 3, deleted: 1,
+    files: [{ path: 'late.js', added: 3, deleted: 1 }],
+  }
+  const member = rt.botOf(room.members.find(id => id !== rt.state.mainBotIds[0]))
+  await rt.postToRoom(room, member, '', { late: true, done: true, changes })
+  const post = sent.findLast(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+  assert.deepEqual(post.message.source.changes, changes, 'the queued post carries the change line')
+  await emit(room.id, { type: 'user/message', data: { source: post.message.source, content: post.message.content } })
+  await relay(room.id, 'late')
+
+  // Past the next round's anchor: the notice is the last line of the round it ends.
+  const rows = rt.groupRows(room.id, from, Number.MAX_SAFE_INTEGER)
+  const notice = rows.find(row => row.kind === 'done')
+  assert.deepEqual(notice?.changes, changes)
+})
+
+// Codex on the change line: a member that changed files and ended its turn with
+// [PASS] still has a review to open. The turn's last row carries it — the completion
+// line when the turn wrote no text.
+test('a member that changed files and ended with [PASS] still gets its change line', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const changes = {
+    sessionId: 'pass-session', seq: 44, turn: 6, total: 1, added: 5, deleted: 2,
+    files: [{ path: 'work.js', added: 5, deleted: 2 }],
+  }
+  let writerSession
+  rt.turnChanges = async sessionId => (sessionId === writerSession ? changes : undefined)
+  await emit(room.id, userMessage('Do the work'))
+  const running = relay(room.id, 'pass')
+  const first = await turnFor(sent)
+  await answer(first.sessionId, first.message.source.exchangeId, 'On it.', 1)
+  const second = await turnFor(sent, first)
+  writerSession = second.sessionId
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 2)
+  const { from } = JSON.parse(await running)
+  const rows = rt.groupRows(room.id, from)
+  const done = rows.find(row => row.kind === 'done')
+  assert.deepEqual(done?.changes, changes)
+  assert.equal(done?.botId, room.members.find(id => id !== rt.state.mainBotIds[0]))
+})
+
+// The other side of it: a [PASS] turn that changed nothing adds no empty completion line.
+test('a [PASS] turn that changed nothing adds no completion line', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  rt.turnChanges = async () => undefined
+  await emit(room.id, userMessage('Do the work'))
+  const running = relay(room.id, 'pass-none')
+  const first = await turnFor(sent)
+  await answer(first.sessionId, first.message.source.exchangeId, 'On it.', 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 2)
+  const { from } = JSON.parse(await running)
+  const rows = rt.groupRows(room.id, from)
+  assert.equal(rows.some(row => row.kind === 'done'), false)
+})
+
+// The opening message is the one the group's own Session shows; what is said between
+// rounds shows once, above the message that opens the next round.
+test('the rows of a round leave out its opening message and show once what came between rounds', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('First'))
+  const first = relay(room.id, 'one')
+  const a = await turnFor(sent)
+  await answer(a.sessionId, a.message.source.exchangeId, 'Done one.', 1)
+  const b = await turnFor(sent, a)
+  await answer(b.sessionId, b.message.source.exchangeId, '[PASS]', 2)
+  assert.deepEqual(JSON.parse(await first).replies.map(row => row.text), ['Done one.'])
+  // A member looks up its own chat while no round runs.
+  await rt.teamTools.find(d => d.name === 'read_own_chat').execute({ query: 'plan' }, { agent: { id: a.sessionId } })
+  await emit(room.id, userMessage('Second'))
+  const second = relay(room.id, 'two')
+  const c = await turnFor(sent, a, b)
+  await answer(c.sessionId, c.message.source.exchangeId, 'Done two.', 3)
+  const d = await turnFor(sent, a, b, c)
+  await answer(d.sessionId, d.message.source.exchangeId, '[PASS]', 4)
+  const secondRows = JSON.parse(await second)
+  assert.deepEqual(secondRows.replies.map(row => [row.kind ?? 'message', row.text]), [['message', 'Done two.']])
+  // The first call's rows run up to the second call: its reply, then the look-up.
+  const firstFrom = rt.ledger.records(`group-${room.id}`).find(record => record.event === 'anchor').from
+  assert.deepEqual(rt.groupRows(room.id, firstFrom).map(row => [row.kind ?? 'message', row.text]), [['message', 'Done one.'], ['lookup', 'plan']])
+})
+
+// The book is written before the state that counts its lines. A record the state was not
+// saved after keeps its number: the next line takes the one after it.
+test('a group whose state was not saved after its last line goes on numbering after the book', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, home, rt } = start()
+  let again
+  t.after(async () => {
+    await again?.stop({ keep: true })
+    await stop({ keep: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('One'))
+  const running = relay(room.id, 'one')
+  const a = await turnFor(sent)
+  await answer(a.sessionId, a.message.source.exchangeId, 'Reply one.', 1)
+  const b = await turnFor(sent, a)
+  await answer(b.sessionId, b.message.source.exchangeId, '[PASS]', 2)
+  await running
+  await rt.save()
+  const seq = rt.state.rooms[room.id].seq
+  await rt.ledger.flush()
+  await stop({ keep: true })
+  const book = join(home, 'ledger', `group-${room.id}.jsonl`)
+  writeFileSync(book, `${readFileSync(book, 'utf8')}${JSON.stringify({ who: 'User', text: 'said, not saved', seq: seq + 1, time: Date.now() })}\n`)
+
+  again = start({ home })
+  await again.call('state', {})
+  await again.emit(room.id, again.userMessage('Two'))
+  const next = again.relay(room.id, 'two')
+  const c = await turnFor(again.sent)
+  assert.match(c.message.content[0].text, /said, not saved/)
+  await again.answer(c.sessionId, c.message.source.exchangeId, 'Reply two.', 3)
+  const d = await turnFor(again.sent, c)
+  await again.answer(d.sessionId, d.message.source.exchangeId, '[PASS]', 4)
+  await next
+  await again.rt.ledger.flush()
+  const seqs = readFileSync(book, 'utf8').trim().split('\n').map(row => JSON.parse(row).seq).filter(seq => seq !== undefined)
+  assert.equal(new Set(seqs).size, seqs.length)
+  assert.ok(again.rt.ledger.records(`group-${room.id}`).some(record => record.text === 'Two' && record.seq === seq + 2))
+})
+
+// #1549: a message that arrives while an empty round is starting or closing is queued for
+// the next round instead of joining the exiting round and being dropped.
+async function startEmptyNoticeRound(t) {
+  const ctx = start()
+  t.after(ctx.stop)
+  const { call, emit, relay, sent, rt } = ctx
+  const room = await team(call, sent)
+  const chief = rt.state.mainBotIds[0]
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+  const state = () => rt.state.rooms[room.id]
+
+  let releaseSave
+  let markSaving
+  const saveGate = new Promise((resolve) => { releaseSave = resolve })
+  const saving = new Promise((resolve) => { markSaving = resolve })
+  const origSave = rt.save
+  rt.save = async (...args) => {
+    if ([...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting)) {
+      rt.save = origSave
+      markSaving()
+      await saveGate
+    }
+    return origSave(...args)
+  }
+
+  await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message: '暂无待办', intent: 'notice' }, { agent: { id: rt.chatOf(chief) } })
+  const idlePost = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+  await emit(room.id, { type: 'user/message', data: { source: idlePost.message.source, content: idlePost.message.content } })
+  const quiet = relay(room.id, 'relay-1')
+  await saving
+  return { ...ctx, room, chief, writer, state, quiet, releaseSave }
+}
+
+test('a user message arriving while an empty notice round starts still opens a round of its own', async (t) => {
+  const { emit, userMessage, relay, answer, sent, room, quiet, releaseSave } = await startEmptyNoticeRound(t)
+  sent.length = 0
+  await emit(room.id, userMessage('@Writer 继续'))
+  const resumed = relay(room.id, 'relay-2')
+  releaseSave()
+
+  const turn = await turnFor(sent)
+  assert.ok(turn, "the user's message opens a round again")
+  await answer(turn.sessionId, turn.message.source.exchangeId, '继续核对', 1)
+  await resumed
+  await quiet
+})
+
+test('a Bot message arriving while an empty notice round starts still opens a round of its own', async (t) => {
+  const { emit, relay, answer, sent, rt, room, chief, quiet, releaseSave } = await startEmptyNoticeRound(t)
+  sent.length = 0
+  await rt.teamTools.find(d => d.name === 'post_to_group').execute({ group: 'R1', message: '@Writer 看一下新报错' }, { agent: { id: rt.chatOf(chief) } })
+  const workPost = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+  await emit(room.id, { type: 'user/message', data: { source: workPost.message.source, content: workPost.message.content } })
+  const work = relay(room.id, 'relay-2')
+  releaseSave()
+
+  const turn = await turnFor(sent)
+  assert.ok(turn, "the Bot's message opens a round again")
+  await answer(turn.sessionId, turn.message.source.exchangeId, '我看过了', 1)
+  await work
+  await quiet
+})
+
+test('a Bot post during an empty round closing drain takes the group Session path to the next round', async (t) => {
+  const { emit, relay, answer, sent, rt, room, chief, writer, quiet, releaseSave } = await startEmptyNoticeRound(t)
+  const holder = [...rt.roomProgress.values()].find(round => round.roomId === room.id && round.starting)
+  assert.ok(holder)
+  sent.length = 0
+  // Runs in the microtask right after holder.settle(round), while runRound has exited its loop
+  // and sits at Promise.allSettled([...turns]) before delete round.nudge.
+  const postedDuringClose = holder.ready.then(() => rt.postToRoom(rt.roomOf(room.id), rt.botOf(chief), '@Writer 收尾时发的帖', { mentions: { ids: [writer.id], all: false }, externalPost: true }))
+  releaseSave()
+  await postedDuringClose
+
+  const queuedPost = sent.find(entry => entry.sessionId === room.id && entry.message.source.role === 'post')
+  assert.ok(queuedPost, 'the closing round leaves the Bot post in the group Session')
+  await emit(room.id, { type: 'user/message', data: { source: queuedPost.message.source, content: queuedPost.message.content } })
+  const next = relay(room.id, 'relay-2')
+
+  const turn = await turnFor(sent)
+  assert.ok(turn, 'the next round calls the member named in the Bot post')
+  await answer(turn.sessionId, turn.message.source.exchangeId, '收到了', 1)
+  await next
+  await quiet
+})
+
+test('a message arriving while a closing round saves an admin-passed notice still opens the next round', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await call('update-room', { id: room.id, mode: 'admin' })
+
+  let releaseSave
+  let markSaving
+  const saveGate = new Promise((resolve) => { releaseSave = resolve })
+  const saving = new Promise((resolve) => { markSaving = resolve })
+  const origSave = rt.save
+  rt.save = async (...args) => {
+    if (rt.roomOf(room.id).log.some(line => line.kind === 'notice' && line.reason === 'admin-passed')) {
+      rt.save = origSave
+      markSaving()
+      await saveGate
+    }
+    return origSave(...args)
+  }
+
+  await emit(room.id, userMessage('Anyone?'))
+  const first = relay(room.id, 'relay-1')
+  const chiefTurn = await turnFor(sent)
+  await answer(chiefTurn.sessionId, chiefTurn.message.source.exchangeId, '[PASS]', 1)
+  await saving
+
+  sent.length = 0
+  await emit(room.id, userMessage('@Writer 看一下'))
+  const second = relay(room.id, 'relay-2')
+  releaseSave()
+
+  const writerTurn = await turnFor(sent)
+  assert.ok(writerTurn, 'the message sent while admin-passed saves still opens the next round')
+  await answer(writerTurn.sessionId, writerTurn.message.source.exchangeId, '好的', 2)
+  await second
+  await first
+})
+
+test('a stopped notice during a round closing drain still logs into the draining round', async (t) => {
+  const { call, emit, userMessage, relay, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+
+  await emit(room.id, userMessage('@Writer 看看日志'))
+  const running = relay(room.id, 'relay-1')
+  const turn = await turnFor(sent)
+  assert.ok(turn)
+
+  // Abort the round so runRound exits its loop and enters Promise.allSettled before deleting round.nudge.
+  rt.stopRoomRound(room.id)
+  await rt.postToRoom(rt.roomOf(room.id), rt.botOf(writer.id), '', { quiet: true, stopped: true })
+  await running
+
+  const stoppedRows = rt.roomOf(room.id).log.filter(line => line.kind === 'stopped' && line.botId === writer.id)
+  assert.equal(stoppedRows.length, 1, 'stopped notice logs into the draining round without waiting for another message')
+  assert.equal(sent.filter(entry => entry.sessionId === room.id && entry.message.source.role === 'post').length, 0)
+})
+
+for (const pausedMethod of ['createSession', 'resolveAgent']) test(`a local input refusal preserves new group lines while recovery waits for ${pausedMethod}`, async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, ctx, rt } = start()
+  t.after(stop)
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false, events: [] })
+  const room = await team(call, sent)
+  const live = rt.roomOf(room.id)
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+  const oldText = 'earlier group input marker'
+  await emit(room.id, userMessage(`@Writer ${oldText}`))
+  const initial = relay(room.id, 'refused-round')
+  const first = await turnFor(sent)
+  assert.ok(first)
+  assert.match(first.message.content[0].text, new RegExp(oldText))
+  const failure = { code: 'LOCAL_AGENT_ERROR', message: 'Your prompt was blocked by the safety system.' }
+  const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: failure } } }
+  await emit(first.sessionId, { type: 'turn/start', data: { turn: 1 } })
+  await emit(first.sessionId, { type: 'user/message', data: first.message })
+  await emit(first.sessionId, end)
+  await initial
+  assert.equal(writer.blocked, undefined)
+  assert.equal(writer.failures[first.sessionId]?.code, 'INPUT_CONTENT_BLOCKED')
+  assert.equal(writer.failures[first.sessionId]?.consecutive, 1)
+  assert.ok(live.memoryReviewBlockedThrough >= live.log.find(line => line.text?.includes(oldText)).seq)
+
+  const resolveAgent = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async id => {
+    const result = await resolveAgent(id)
+    if (id === first.sessionId) {
+      Object.assign(result.agent, { id, status: 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal), inbox: { nextStep: [], nextTurn: [] } })
+      Object.assign(result.agent.session, { header: {}, seq: 2, eventAt: seq => (seq === 1 ? end : undefined), deriveMessages: () => [], snapshotEvents: () => [end] })
+    }
+    return result
+  }
+  live.seen[writer.id] = 0
+  const save = rt.save
+  let stagedSeen
+  rt.save = async opts => {
+    if (!opts?.stage) return save(opts)
+    return save({ ...opts, stage() {
+      const undo = opts.stage()
+      stagedSeen = live.seen[writer.id]
+      undo?.()
+      throw new Error('Injected group move save failure')
+    } })
+  }
+  await assert.rejects(rt.recoverNewPart(writer.id, first.sessionId), /Could not start a new part/)
+  rt.save = save
+  assert.equal(stagedSeen, live.seq)
+  assert.equal(live.seen[writer.id], 0)
+  assert.equal(live.sessions[writer.id], first.sessionId)
+
+  delete live.seen[writer.id]
+  const beforeRecovery = live.seq
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const paused = rt[pausedMethod]
+  rt[pausedMethod] = async (...args) => {
+    if (pausedMethod === 'createSession' || args[0] === first.sessionId) {
+      rt[pausedMethod] = paused
+      entered.resolve()
+      await release.promise
+    }
+    return paused(...args)
+  }
+  const recovery = rt.recoverNewPart(writer.id, first.sessionId)
+  const peer = Object.values(rt.state.bots).find(bot => bot.id !== writer.id)
+  try {
+    await Promise.race([entered.promise, recovery.then(() => assert.fail(`recovery did not wait for ${pausedMethod}`))])
+    await rt.postToRoom(live, peer, 'clean message during recovery', { quiet: true })
+    assert.ok(live.seq > beforeRecovery)
+  } finally {
+    release.resolve()
+    rt[pausedMethod] = paused
+  }
+  const recovered = await recovery
+  assert.notEqual(recovered.sessionId, first.sessionId)
+  assert.equal(live.seen[writer.id], beforeRecovery)
+  await emit(room.id, userMessage('@Writer new group input marker'))
+  const nextRound = relay(room.id, 'clean-round')
+  const next = await turnFor(sent, first)
+  assert.ok(next)
+  assert.equal(next.sessionId, recovered.sessionId)
+  assert.match(next.message.content[0].text, /new group input marker/)
+  assert.match(next.message.content[0].text, /clean message during recovery/)
+  assert.doesNotMatch(next.message.content[0].text, /earlier group input marker/)
+  await answer(next.sessionId, next.message.source.exchangeId, 'Done.', 1)
+  await nextRound
+})
+
+test('a delivery that flushes after a clean group switch cannot rewind the cursor', async (t) => {
+  const { call, emit, userMessage, relay, stop, sent, ctx, rt } = start()
+  t.after(stop)
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false, events: [] })
+  const room = await team(call, sent)
+  const live = rt.roomOf(room.id)
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+  const peer = Object.values(rt.state.bots).find(bot => bot.id !== writer.id)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const deliver = rt.deliver
+  rt.deliver = async args => {
+    const result = await deliver(args)
+    if (args.role === 'room' && args.toId === writer.id) {
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  }
+
+  await emit(room.id, userMessage('@Writer earlier group request'))
+  const round = relay(room.id, 'late-delivery-round')
+  try {
+    await Promise.race([entered.promise, round.then(() => assert.fail('group delivery did not wait to flush'))])
+    const first = await turnFor(sent)
+    assert.ok(first)
+    const deliverySeq = live.seq
+    const failure = { code: 'INPUT_CONTENT_BLOCKED', message: 'Request declined' }
+    const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: failure } } }
+    await emit(first.sessionId, { type: 'turn/start', data: { turn: 1 } })
+    await emit(first.sessionId, { type: 'user/message', data: first.message })
+    await emit(first.sessionId, end)
+    await rt.postToRoom(live, peer, 'group message before the recovery boundary', { quiet: true })
+    const boundary = live.seq
+    assert.ok(boundary > deliverySeq)
+
+    const resolveAgent = ctx.sessionController.resolveAgent
+    ctx.sessionController.resolveAgent = async id => {
+      const result = await resolveAgent(id)
+      if (id === first.sessionId) {
+        Object.assign(result.agent, { id, status: 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal), inbox: { nextStep: [], nextTurn: [] } })
+        Object.assign(result.agent.session, { header: {}, seq: 2, eventAt: seq => (seq === 1 ? end : undefined), deriveMessages: () => [], snapshotEvents: () => [end] })
+      }
+      return result
+    }
+    const recovered = await rt.recoverNewPart(writer.id, first.sessionId)
+    assert.notEqual(recovered.sessionId, first.sessionId)
+    assert.equal(live.seen[writer.id], boundary)
+    release.resolve()
+    await round
+    assert.equal(live.seen[writer.id], boundary)
+  } finally {
+    release.resolve()
+  }
+})
+
+test('roomPrompt explicitly tells a member how many earlier unread group messages were omitted', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const live = rt.roomOf(room.id)
+  const writer = Object.values(rt.state.bots).find(bot => bot.name === 'Writer')
+
+  // Seed 30 unseen earlier messages for Writer before the current round.
+  ;(live.seen ??= {})[writer.id] = 0
+  live.log = Array.from({ length: 30 }, (_, index) => ({
+    seq: index + 1,
+    who: 'User',
+    text: `Earlier group note ${index + 1}`,
+    time: 1000 + index,
+  }))
+  live.seq = 30
+
+  sent.length = 0
+  await emit(room.id, userMessage('@Writer summarize everything we missed'))
+  const running = relay(room.id, 'relay-omitted')
+  const turn = await turnFor(sent)
+  assert.ok(turn)
+  const promptText = turn.message.content[0].text
+  // 30 earlier unread + 1 current = 31 total unseen; ROOM_DELTA_MAX=24 drops 7, then ROOM_EARLIER_MAX=8 drops 15 more -> 22 omitted!
+  assert.match(promptText, /\(22 earlier unread group messages not shown here; use read_group_chat to read them\.\)/)
+  await answer(turn.sessionId, turn.message.source.exchangeId, 'Got it, checking read_group_chat.', 1)
+  await running
+
+  // First-look member (`seen[id] === undefined`) uses ROOM_FIRST_LOOK (12) consistently with unseenLines/unreadCount.
+  delete live.seen[writer.id]
+  live.log = Array.from({ length: 20 }, (_, index) => ({
+    seq: index + 1,
+    who: 'User',
+    text: `First look msg ${index + 1}`,
+    time: 2000 + index,
+  }))
+  live.seq = 20
+  sent.length = 0
+  await emit(room.id, userMessage('@Writer check first look'))
+  const running2 = relay(room.id, 'relay-first-look')
+  const turn2 = await turnFor(sent)
+  assert.ok(turn2)
+  // 20 earlier + 1 current = 21 total; ROOM_FIRST_LOOK=12 drops 9, then ROOM_EARLIER_MAX=8 drops 3 of the 11 earlier -> 12 omitted!
+  assert.match(turn2.message.content[0].text, /\(12 earlier unread group messages not shown here; use read_group_chat to read them\.\)/)
+  await answer(turn2.sessionId, turn2.message.source.exchangeId, 'Checked.', 2)
+  await running2
+})
+
+test('waitingLines preserves strict FIFO across nextStep, nextTurn, images, and non-user posts', async (t) => {
+  const { call, emit, userMessage, compose, relay, inboxOf, answer, stop, sent } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+
+  await emit(room.id, userMessage('Start'))
+  const running = relay(room.id, 'relay-fifo')
+  const first = await turnFor(sent)
+  assert.ok(first)
+
+  // 1) A steered image in nextStep must block draining a plain-text message queued in nextTurn.
+  await compose(room.id, [{ type: 'text', text: 'image in steer' }, { type: 'image', data: 'AAAA', mediaType: 'image/png' }], 'steer')
+  await compose(room.id, 'plain text in nextTurn', 'queue')
+  await answer(first.sessionId, first.message.source.exchangeId, 'chief done', 1)
+
+  const second = await turnFor(sent, first)
+  assert.ok(second)
+  assert.doesNotMatch(second.message.content[0].text, /plain text in nextTurn/, 'nextTurn text must not jump ahead of nextStep image')
+  assert.equal(inboxOf(room.id).nextStep.length, 1)
+  assert.equal(inboxOf(room.id).nextTurn.length, 1)
+
+  // 2) Clear nextStep image, place a non-user post ahead of a plain-text user message in nextTurn -> user message must not jump ahead.
+  inboxOf(room.id).nextStep.length = 0
+  inboxOf(room.id).nextTurn.unshift({ id: randomUUID(), role: 'user', source: { kind: 'bot', role: 'post', senderName: 'Chief' }, content: [{ type: 'text', text: '[Group post from Chief]\nqueued bot post' }] })
+  await answer(second.sessionId, second.message.source.exchangeId, 'writer done', 2)
+  const result = JSON.parse(await running)
+  assert.equal(result.replies.some(reply => reply.text?.includes('plain text in nextTurn')), false, 'user message behind a non-user post must wait in FIFO order')
+  assert.equal(inboxOf(room.id).nextTurn.length, 2)
+})
+
+test('a queued API message waits for its own group turn', async (t) => {
+  const { call, ctx, emit, userMessage, relay, inboxOf, answer, stop, sent } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+
+  await emit(room.id, userMessage('Start'))
+  const running = relay(room.id, 'current-round')
+  const first = await turnFor(sent)
+  assert.ok(first)
+
+  await ctx.sessionController.prompt({
+    requestId: 'api:fixture:run_later',
+    sessionId: room.id,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'Separate API request' }],
+  })
+  await answer(first.sessionId, first.message.source.exchangeId, 'chief done', 1)
+  const second = await turnFor(sent, first)
+  assert.ok(second)
+  assert.doesNotMatch(second.message.content[0].text, /Separate API request/)
+  await answer(second.sessionId, second.message.source.exchangeId, 'writer done', 2)
+  await running
+  assert.deepEqual(inboxOf(room.id).nextTurn.map(message => message.source.rpcId), ['api:fixture:run_later'])
+})
+
+test('removing or deleting a speaking member immediately resolves its round waiter, cleans cards, and lets the round continue', async (t) => {
+  for (const action of ['remove', 'delete']) {
+    const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+    t.after(stop)
+    const chief = (await call('state', {})).value.mainBotId
+    const writer = (await call('create-bot', { name: 'Writer' })).value
+    const tester = (await call('create-bot', { name: 'Tester' })).value
+    const room = (await call('create-room', { name: `R-${action}`, members: [chief, writer.id, tester.id] })).value
+    await call('update-room', { id: room.id, mode: 'everyone' })
+    sent.length = 0
+
+    await emit(room.id, userMessage('Count off'))
+    const running = relay(room.id, `relay-${action}`)
+    const chiefTurn = await turnFor(sent)
+    assert.ok(chiefTurn)
+    await answer(chiefTurn.sessionId, chiefTurn.message.source.exchangeId, 'Chief 1', 1)
+
+    // Writer is now speaking in ordered everyone mode (Tester is blocked behind Writer).
+    const writerTurn = await turnFor(sent, chiefTurn)
+    assert.ok(writerTurn)
+    const writerSid = writerTurn.sessionId
+    rt.state.questions[writerSid] = { id: 'q-stale', question: 'Stale?' }
+    ;(rt.state.views ??= {})[writerSid] = { id: 'v-stale', title: 'Stale' }
+    ;(rt.state.closedCards ??= {})[writerSid] = [{ id: 'c-stale' }]
+
+    // Remove or delete Writer mid-turn: waiter must settle immediately without 4-minute timeout!
+    if (action === 'remove') await rt.updateRoom(room.id, { members: [chief, tester.id] })
+    else await rt.deleteBot(writer.id)
+
+    assert.equal(rt.state.questions[writerSid], undefined, 'stale question card must be cleaned on dropGroupSession')
+    assert.equal(rt.state.views[writerSid], undefined, 'stale view card must be cleaned on dropGroupSession')
+    assert.equal(rt.state.closedCards[writerSid], undefined, 'stale closedCards must be cleaned on dropGroupSession')
+
+    // Tester must immediately get its turn right after Writer leaves, with no bogus 'missed' notice!
+    const testerTurn = await turnFor(sent, chiefTurn, writerTurn)
+    assert.ok(testerTurn, `Tester must immediately proceed after Writer is ${action}d`)
+    assert.match(testerTurn.message.content[0].text, /Writer \(left the group\)/)
+    await answer(testerTurn.sessionId, testerTurn.message.source.exchangeId, 'Tester 3', 2)
+
+    const result = JSON.parse(await running)
+    assert.equal(result.replies.some(reply => reply.kind === 'missed'), false, 'left member must never emit a missed timeout notice')
+    assert.equal(rt.roomBatchPending(room.id), false)
+    assert.equal(rt.roomWaiters.size, 0)
+  }
+})
+
+// #975: DSH's present tool records a member's files in its own group Session, which the
+// group chat does not show. They ride as structured `presented` entries on the ledger row
+// (keeping bubble text clean), reach other members' prompts and report-back via lineText,
+// survive member part switches, and support files-only [PASS] replies.
+test('files a member presents in its group turn ride the ledger cleanly and survive part switches', async (t) => {
+  const { call, emit, userMessage, relay, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const present = (sessionId, seq, turn, files) => emit(sessionId, { seq, type: 'deliverables/presented', data: { turn, callId: `present-${turn}`, files } })
+  const turnWith = async (sessionId, exchangeId, text, turn, files, { seq = 10 + turn, switchTo } = {}) => {
+    await emit(sessionId, { type: 'turn/start', data: { turn } })
+    await emit(sessionId, { type: 'user/message', data: { source: { kind: 'bot', role: 'room', exchangeId }, content: [{ type: 'text', text: 'your turn' }] } })
+    if (files.length > 0) {
+      await emit(sessionId, { type: 'tool/call', data: { callId: `present-${turn}`, name: 'present', arguments: '{}' } })
+      await present(sessionId, seq, turn, files)
+      await emit(sessionId, { type: 'tool/result', data: { callId: `present-${turn}` } })
+    }
+    const endSid = switchTo ?? sessionId
+    if (switchTo !== undefined) {
+      const owner = rt.groupOwners.get(sessionId)
+      rt.groupOwners.set(switchTo, owner)
+      rt.roomOf(room.id).sessions[owner.botId] = switchTo
+      await emit(switchTo, { type: 'turn/start', data: { turn } })
+      await emit(switchTo, { type: 'user/message', data: { source: { kind: 'bot', role: 'room', exchangeId }, content: [{ type: 'text', text: 'continued' }] } })
+    }
+    await emit(endSid, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+    await emit(endSid, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  }
+
+  await emit(room.id, userMessage('Write the report'))
+  const running = relay(room.id, 'relay-present')
+  const first = await turnFor(sent)
+  const switchedSid = `${first.sessionId}-part2`
+  await turnWith(first.sessionId, first.message.source.exchangeId, 'The report is ready.', 1, [
+    { path: '/work/report.docx', description: 'First draft' },
+    { path: '/work/report.docx', description: 'Final report' },
+    { path: '' },
+  ], { seq: 11, switchTo: switchedSid })
+  const second = await turnFor(sent, first)
+  // Other members read the presented file in the prompt via lineText.
+  assert.match(second.message.content[0].text, /The report is ready\.\n\[Presented file \/work\/report\.docx: Final report\]/)
+  await turnWith(second.sessionId, second.message.source.exchangeId, '[PASS]', 2, [{ path: '/work/notes.md' }], { seq: 22 })
+  const result = JSON.parse(await running)
+  assert.deepEqual(result.replies.map(reply => [reply.text, reply.presented]), [
+    ['The report is ready.', [{ path: '/work/report.docx', description: 'Final report', sessionId: first.sessionId, seq: 11, index: 1 }]],
+    ['', [{ path: '/work/notes.md', sessionId: second.sessionId, seq: 22, index: 0 }]],
+  ])
+  // Ledger record keeps bubble text clean (never concatenates [Presented file ...] into record.text).
+  const ledgerLines = rt.roomOf(room.id).log.filter(line => line.botId !== undefined)
+  assert.equal(ledgerLines[0].text, 'The report is ready.')
+  assert.equal(ledgerLines[1].text, '')
+  assert.equal(lineText(ledgerLines[1]), `${ledgerLines[1].who}: [Presented file /work/notes.md]`)
+  // Sidebar room preview falls back to presented filename(s) instead of trailing colon on files-only replies.
+  const stateView = await call('state')
+  assert.equal(stateView.value.rooms.find(entry => entry.id === room.id)?.preview, `${ledgerLines[1].who}：notes.md`)
+
+  // Consumed once: the member's next turn carries none.
+  sent.length = 0
+  await emit(room.id, userMessage('Thanks'))
+  const again = relay(room.id, 'relay-present-2')
+  const next = await turnFor(sent)
+  await turnWith(next.sessionId, next.message.source.exchangeId, 'You are welcome.', 3, [])
+  const last = await turnFor(sent, next)
+  await turnWith(last.sessionId, last.message.source.exchangeId, 'Sure.', 4, [])
+  const later = JSON.parse(await again)
+  assert.deepEqual(later.replies.map(reply => reply.presented), [undefined, undefined])
+})
+
+test('pending presented files are cleared on failed, aborted, stopped, removed-member, and deleted-group paths', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+
+  // Round 1: first member presents a file, then its turn fails.
+  await emit(room.id, userMessage('Try first'))
+  const r1 = relay(room.id, 'relay-fail')
+  const first = await turnFor(sent)
+  await emit(first.sessionId, { type: 'turn/start', data: { turn: 1 } })
+  await emit(first.sessionId, { type: 'user/message', data: { source: { kind: 'bot', role: 'room', exchangeId: first.message.source.exchangeId }, content: [{ type: 'text', text: 'your turn' }] } })
+  await emit(first.sessionId, { seq: 5, type: 'deliverables/presented', data: { turn: 1, callId: 'p1', files: [{ path: '/work/stale-fail.pdf' }] } })
+  await emit(first.sessionId, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'NETWORK', message: 'boom' } } } })
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, 'Got it.', 1)
+  await r1
+
+  // Round 2: first member replies normally — must NOT leak stale-fail.pdf.
+  sent.length = 0
+  await emit(room.id, userMessage('Next message'))
+  const r2 = relay(room.id, 'relay-clean')
+  const first2 = await turnFor(sent)
+  await answer(first2.sessionId, first2.message.source.exchangeId, 'Clean reply.', 2)
+  const second2 = await turnFor(sent, first2)
+  // Second member presents a file then is aborted.
+  await emit(second2.sessionId, { type: 'turn/start', data: { turn: 2 } })
+  await emit(second2.sessionId, { type: 'user/message', data: { source: { kind: 'bot', role: 'room', exchangeId: second2.message.source.exchangeId }, content: [{ type: 'text', text: 'your turn' }] } })
+  await emit(second2.sessionId, { seq: 6, type: 'deliverables/presented', data: { turn: 2, callId: 'p2', files: [{ path: '/work/stale-abort.pdf' }] } })
+  await emit(second2.sessionId, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  const res2 = JSON.parse(await r2)
+  assert.deepEqual(res2.replies.map(reply => [reply.text, reply.presented]), [['Clean reply.', undefined]])
+
+  // Round 3: second member replies normally — must NOT leak stale-abort.pdf.
+  sent.length = 0
+  await emit(room.id, userMessage('After abort'))
+  const r3 = relay(room.id, 'relay-clean-2')
+  const first3 = await turnFor(sent)
+  await answer(first3.sessionId, first3.message.source.exchangeId, 'Ok 1', 3)
+  const second3 = await turnFor(sent, first3)
+  await answer(second3.sessionId, second3.message.source.exchangeId, 'Ok 2', 3)
+  const res3 = JSON.parse(await r3)
+  assert.deepEqual(res3.replies.map(reply => reply.presented), [undefined, undefined])
+
+  // dropGroupLines clears pending presented files for the whole room.
+  await emit(first.sessionId, { seq: 9, type: 'deliverables/presented', data: { turn: 4, callId: 'p3', files: [{ path: '/work/dropped.pdf' }] } })
+  rt.dropGroupLines(room.id)
+  sent.length = 0
+  await rt.lateRoomReply(first.sessionId, { role: 'room', roomId: room.id }, '[PASS]')
+  assert.equal(sent.some(entry => entry.sessionId === room.id && entry.message.source?.role === 'post'), false)
+})
+
+test('lateRoomReply attaches presented files once and never duplicates on pass-with-files when done=true', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('Start'))
+  const running = relay(room.id, 'relay-late')
+  const first = await turnFor(sent)
+  await answer(first.sessionId, first.message.source.exchangeId, 'On it.', 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, 'Me too.', 2)
+  await running
+
+  // 1) Normal late reply with presented file.
+  sent.length = 0
+  await emit(first.sessionId, { seq: 30, type: 'deliverables/presented', data: { turn: 3, callId: 'c1', files: [{ path: '/work/plan.pdf', description: 'Plan' }] } })
+  await rt.lateRoomReply(first.sessionId, { role: 'room', roomId: room.id }, 'Here is the plan.')
+  const posts1 = sent.filter(entry => entry.sessionId === room.id && entry.message.source?.role === 'post')
+  assert.equal(posts1.length, 1)
+  assert.deepEqual(posts1[0].message.source.presented, [{ path: '/work/plan.pdf', description: 'Plan', sessionId: first.sessionId, seq: 30, index: 0 }])
+
+  // 2) Pass with presented files AND shown=true + askedBy (where done would be true):
+  // must emit strictly ONE post carrying the file cards and askedBy, never two!
+  const callerId = rt.groupOwners.get(second.sessionId).botId
+  sent.length = 0
+  await emit(first.sessionId, { seq: 31, type: 'deliverables/presented', data: { turn: 4, callId: 'c2', files: [{ path: '/work/deck.pptx' }] } })
+  await rt.lateRoomReply(first.sessionId, { role: 'room', roomId: room.id, askedBy: callerId }, '[PASS]', { shown: true })
+  const posts2 = sent.filter(entry => entry.sessionId === room.id && entry.message.source?.role === 'post')
+  assert.equal(posts2.length, 1, 'pass-with-files when done=true must not post twice')
+  assert.equal(posts2[0].message.source.done, undefined)
+  assert.equal(posts2[0].message.source.askedBy, callerId)
+  assert.deepEqual(posts2[0].message.source.presented, [{ path: '/work/deck.pptx', sessionId: first.sessionId, seq: 31, index: 0 }])
+})
+
+test('group presented files filter out protected data directory paths', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('Check'))
+  const running = relay(room.id, 'relay-guard')
+  const first = await turnFor(sent)
+  const secretPath = join(rt.home, 'state.json')
+  await emit(first.sessionId, { seq: 40, type: 'deliverables/presented', data: { turn: 1, callId: 'p-sec', files: [{ path: secretPath }, { path: '/work/ok.pdf' }] } })
+  await answer(first.sessionId, first.message.source.exchangeId, 'Done.', 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 1)
+  const result = JSON.parse(await running)
+  assert.deepEqual(result.replies[0].presented, [{ path: '/work/ok.pdf', sessionId: first.sessionId, seq: 40, index: 1 }])
+})
+
+test('in-round pass-with-files reports admin goal tasks and late [PASS] with @mention does not wake another member', async (t) => {
+  const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const [adminId, memberId] = room.members
+  rt.state.rooms[room.id].admin = adminId
+  rt.state.rooms[room.id].mode = 'admin'
+  const reported = []
+  rt.goalTaskReported = (roomId, botId) => reported.push([roomId, botId])
+
+  await emit(room.id, userMessage('Deliver the file'))
+  const running = relay(room.id, 'relay-goal-pass')
+  const first = await turnFor(sent)
+  const memberName = rt.botOf(memberId).name
+  await answer(first.sessionId, first.message.source.exchangeId, `[PASS]`, 1, {
+    during: () => rt.teamTools.find(d => d.name === 'delegate_work').execute({ to: memberName, goal: 'please send the report.' }, { agent: { id: first.sessionId } }),
+  })
+  const second = await turnFor(sent, first)
+  await emit(second.sessionId, { seq: 50, type: 'deliverables/presented', data: { turn: 1, callId: 'p-goal', files: [{ path: '/work/report.pdf', description: 'Report' }] } })
+  await answer(second.sessionId, second.message.source.exchangeId, '[PASS]', 1)
+  const third = await turnFor(sent, first, second)
+  await answer(third.sessionId, third.message.source.exchangeId, 'Thanks, received.', 2)
+  await running
+  assert.deepEqual(reported, [[room.id, memberId]], 'in-round pass with presented files must call goalTaskReported')
+
+  // Late reply with `[PASS] @<other>` + files must NOT parse `@<other>` as a request route.
+  const adminName = rt.botOf(adminId).name
+  sent.length = 0
+  await emit(second.sessionId, { seq: 51, type: 'deliverables/presented', data: { turn: 2, callId: 'p-late-pass', files: [{ path: '/work/final.pdf' }] } })
+  await rt.lateRoomReply(second.sessionId, { role: 'room', roomId: room.id, askedBy: adminId }, `[PASS] @${memberName} @${adminName}`)
+  const posts = sent.filter(entry => entry.sessionId === room.id && entry.message.source?.role === 'post')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].message.source.route?.kind, 'result', 'late pass-with-files routes back to askedBy, not as a request')
+  assert.deepEqual(posts[0].message.source.route?.to, [adminId])
+  assert.deepEqual(posts[0].message.source.presented, [{ path: '/work/final.pdf', sessionId: second.sessionId, seq: 51, index: 0 }])
+})
+
+test('a visible line the book cannot keep is not drawn in the rows', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const { call, sent, rt, stop } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  const chief = rt.state.mainBotIds[0]
+  const book = `group-${room.id}`
+  rt.ledger.append(book, { event: 'anchor', id: 'a1', from: 1, time: Date.now() })
+  const ledgerDir = join(rt.home, 'ledger')
+  mkdirSync(ledgerDir, { recursive: true })
+  chmodSync(ledgerDir, 0o555)
+  try {
+    await rt.postToRoom(rt.roomOf(room.id), rt.botOf(chief), 'a line the book cannot keep', { route: { kind: 'visible' } })
+  } finally {
+    try { chmodSync(ledgerDir, 0o755) } catch {}
+  }
+  await new Promise(resolve => setTimeout(resolve, 60))
+  // dev8 keeps the line in room.log even after the book refused it; a client only
+  // cannot see it yet because there is no tail merge. Assert the log itself.
+  const live = rt.roomOf(room.id)
+  const refused = live.log.filter(line => line.kind === undefined && line.text === 'a line the book cannot keep')
+  assert.equal(refused.length, 0, 'a line the book refused must not stay in the room log')
+  const notices = live.log.filter(line => line.kind === 'notice' && line.reason === 'unsaved')
+  assert.equal(notices.length, 1, 'the room is told once that the line was not saved')
+  // After the tail merge lands, the refused line must stay invisible to clients too.
+  const rows = rt.groupRows(room.id, 0)
+  assert.equal(rows.filter(row => row.text === 'a line the book cannot keep').length, 0, 'a refused line must not be drawn')
+})
+
+// #2066 review (Devin at 63f83141): the active-round Bot post is drawn as a normal
+// message before its own write lands, and rowsView's tail merge then shows a post the
+// book refused in the rows clients fetch. A refused post is drawn nowhere, the warning
+// keeps its own line, and a retry that lands draws the post exactly once.
+test('a Bot post the book refused in a running round is not drawn in the rows', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const { call, emit, userMessage, relay, stop, sent, rt, home } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  await emit(room.id, userMessage('Kick off'))
+  const running = relay(room.id, 'relay-refused-post-rows').catch(() => undefined)
+  const first = await turnFor(sent)
+  assert.ok(first)
+  const live = await waitFor(() => {
+    const round = [...rt.roomProgress.values()].find(entry => entry.roomId === room.id && entry.nudge !== undefined)
+    return round === undefined ? undefined : rt.roomOf(room.id)
+  })
+  assert.ok(live)
+  const sender = rt.botOf(room.members[0])
+  const wrote = 'a Bot post the book refuses'
+  const ledgerDir = join(home, 'ledger')
+  const book = join(ledgerDir, bookFile(`group-${room.id}`))
+  mkdirSync(ledgerDir, { recursive: true })
+  if (!existsSync(book)) writeFileSync(book, '')
+  // The rows from here on: the refused post and its warning are the first lines after
+  // this seq, so the assertions do not depend on where the relay anchor sits.
+  const from = rt.roomOf(room.id).seq + 1
+  let refusal
+  chmodSync(book, 0o444)
+  try {
+    // The caller holds the promise: the round harness swallows a rejection from a post
+    // it drove, so only a directly awaited call can assert it.
+    await rt.postToRoom(live, sender, wrote, { progress: true }).catch((error) => { refusal = error })
+    assert.ok(refusal instanceof Error, 'the caller of a refused post hears the refusal')
+    const refused = rt.groupRows(room.id, from)
+    assert.equal(refused.filter(row => row.text === wrote).length, 0,
+      'a post the book refused is not drawn as a normal message')
+    assert.equal(refused.filter(row => row.text?.includes('may not have been saved')).length, 1,
+      'the warning still shows on its own line')
+  } finally {
+    chmodSync(book, 0o644)
+  }
+  // A retry that lands must not add a second copy of a post that was never drawn.
+  await rt.postToRoom(live, sender, wrote, { progress: true })
+  const retried = rt.groupRows(room.id, from).filter(row => row.text === wrote)
+  assert.equal(retried.length, 1, 'the retry that lands is drawn exactly once')
+  rt.stopRoomRound?.(room.id)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  await running
 })

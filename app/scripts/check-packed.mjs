@@ -1,4 +1,4 @@
-// Check a packaged app: process an image with its sharp, convert a Word document with its LibreOffice engine, then start it on throwaway folders with the ds-bot mock model, choose a model,
+// Check a packaged app: copy files that end in .asar with its copy of a user's folders, process an image with its sharp, convert a Word document with its LibreOffice engine, then start it on throwaway folders with the ds-bot mock model, choose a model,
 // send a message, wait for the reply, then close the window the way a user does: the window hides
 // and the app goes on. The window comes back when the app is started again, and the app ends the
 // way the tray's Quit ends it. Fails on a page error or a non-zero exit.
@@ -6,13 +6,44 @@
 // The executable defaults to the one that `npm run pack` or `npm run dist` writes into dist-pack/.
 import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
 import { hostExecutable } from '../src/host-process.mjs'
+import { APP_ID, mockKeychainArgs } from '../src/legacy.mjs'
+import { collectMacAppExecutables, deriveMachOUuid, formatUuid, readMachOUuids } from './macho-uuid.mjs'
+
+const EXPECTED_MAC_HELPER_SUFFIXES = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
+
+function verifyMacMachOUuids(executablePath) {
+  const productFilename = basename(executablePath)
+  const appPath = resolve(executablePath, '..', '..', '..')
+  const targets = collectMacAppExecutables(appPath, productFilename)
+  const foundIds = new Set(targets.map(target => target.binaryId))
+  const expectedIds = [
+    `Contents/MacOS/${productFilename}`,
+    ...EXPECTED_MAC_HELPER_SUFFIXES.map(suffix => `Contents/Frameworks/${productFilename}${suffix}.app/Contents/MacOS/${productFilename}${suffix}`),
+  ]
+  const missingHelpers = expectedIds.filter(id => !foundIds.has(id))
+  if (missingHelpers.length > 0) {
+    throw new Error(`missing expected macOS executables: ${missingHelpers.join(', ')}`)
+  }
+  const verified = []
+  for (const { filePath, binaryId } of targets) {
+    const slices = readMachOUuids(readFileSync(filePath))
+    for (const slice of slices) {
+      const expected = formatUuid(deriveMachOUuid({ appId: APP_ID, binaryId, cpuType: slice.cpuType, cpuSubType: slice.cpuSubType }))
+      if (slice.uuidString !== expected) {
+        throw new Error(`${binaryId} LC_UUID is ${slice.uuidString}, expected ${expected}`)
+      }
+      verified.push(`${binaryId}=${slice.uuidString}`)
+    }
+  }
+  return verified
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const [given, shotFile] = process.argv.slice(2)
@@ -47,27 +78,162 @@ if (!existsSync(executable)) {
     join(unpacked, 'node_modules', 'ds-bot', 'office.js'),
   ]
   const missing = required.filter((entry) => !existsSync(join(resources, entry)))
+  // macOS carries the signed "DSH Computer Use" helper outside the asar, in a
+  // hash-named folder; find it by its name rather than the changing hash.
+  if (process.platform === 'darwin') {
+    const rootDir = join(resources, unpacked, 'node_modules', '@deepseek-ai', 'dsh-experimental-cua-macos', 'native', 'bin')
+    const dirs = existsSync(rootDir) ? readdirSync(rootDir) : []
+    const helper = dirs.flatMap(dir => {
+      const here = join(rootDir, dir)
+      return existsSync(here) ? readdirSync(here).map(hash => join(here, hash, 'DSH Computer Use.app')) : []
+    }).find(entry => existsSync(entry))
+    if (helper === undefined) missing.push(join(unpacked, 'node_modules', '@deepseek-ai', 'dsh-experimental-cua-macos', 'native', 'bin', '<arch>', '<hash>', 'DSH Computer Use.app'))
+  }
   if (missing.length > 0) {
     console.error(`check-packed: FAILED: missing from ${resources}:\n  ${missing.join('\n  ')}`)
     process.exit(1)
   }
+  if (process.platform === 'darwin') {
+    try {
+      const verified = verifyMacMachOUuids(executable)
+      console.log(`check-packed: macOS LC_UUID verified on ${String(verified.length)} slice(s) (${verified.join(', ')})`)
+    } catch (error) {
+      console.error(`check-packed: FAILED: ${error instanceof Error ? error.message : String(error)}`)
+      process.exit(1)
+    }
+  }
 }
 
 const work = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), 'ds-bot-packed-')))
-mkdirSync(join(work, 'home'))
-mkdirSync(join(work, 'shell'))
-// CDP cannot answer the native first-close dialog. The notice has its own tests; this check
-// exercises hiding and reopening a window after the user has acknowledged it.
-writeFileSync(join(work, 'shell', 'tray-close-acknowledged'), '')
+function resetAppWorkDirs() {
+  rmSync(join(work, 'home'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  rmSync(join(work, 'shell'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  mkdirSync(join(work, 'home'), { recursive: true })
+  mkdirSync(join(work, 'shell'), { recursive: true })
+  // CDP cannot answer the native first-close dialog. The notice has its own tests; this check
+  // exercises hiding and reopening a window after the user has acknowledged it.
+  writeFileSync(join(work, 'shell', 'tray-close-acknowledged'), '')
+}
+resetAppWorkDirs()
 const children = []
+const detachedChildren = new Set()
+
+function stopChild(child, signal = 'SIGTERM') {
+  if (child === undefined || child === null || child.exitCode !== null || child.signalCode !== null) return
+  // On Windows a plain kill ends only the main process; /T takes the Host and Electron's helpers along.
+  if (process.platform === 'win32') {
+    if (Number.isInteger(child.pid) && child.pid > 0) {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    }
+    return
+  }
+  // Non-Windows app children are spawned detached so signaling -pid terminates the whole
+  // process group (Electron helpers + HostProcess), falling back to child.kill on ESRCH.
+  if (Number.isInteger(child.pid) && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      // Child is not a process group leader (e.g. mock) or group already exited; fall back below.
+    }
+  }
+  try { child.kill(signal) } catch {}
+}
+
+function isProcessGroupAlive(pid) {
+  if (process.platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
 
 function stopChildren() {
   for (const child of children) {
-    if (child.exitCode !== null || child.signalCode !== null) continue
-    // On Windows a plain kill ends only the main process; /T takes the Host and Electron's helpers along.
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    else child.kill()
+    if (child === undefined || child === null) continue
+    if (child.exitCode === null && child.signalCode === null) {
+      stopChild(child)
+    }
+    if (
+      process.platform !== 'win32'
+      && detachedChildren.has(child)
+      && (child.exitCode !== null || child.signalCode !== null)
+      && isProcessGroupAlive(child.pid)
+    ) {
+      try { process.kill(-child.pid, 'SIGTERM') } catch {}
+    }
   }
+}
+
+async function drainProcessGroup(pid, graceMs = 2000, pollMs = 100) {
+  if (process.platform === 'win32' || !isProcessGroupAlive(pid)) return
+  try { process.kill(-pid, 'SIGTERM') } catch {}
+  const drainDeadline = Date.now() + graceMs
+  while (Date.now() < drainDeadline && isProcessGroupAlive(pid)) await sleep(pollMs)
+  if (isProcessGroupAlive(pid)) {
+    try { process.kill(-pid, 'SIGKILL') } catch {}
+    await sleep(200)
+  }
+}
+
+async function drainDetachedGroups(graceMs = 2000, pollMs = 100) {
+  if (process.platform === 'win32') return
+  await Promise.all([...detachedChildren].map(child => drainProcessGroup(child?.pid, graceMs, pollMs)))
+}
+
+const SIGNAL_EXIT_CODES = {
+  SIGHUP: 129,
+  SIGINT: 130,
+  SIGTERM: 143,
+}
+
+function installSignalCleanup({
+  target = process,
+  signals = Object.keys(SIGNAL_EXIT_CODES),
+  stop = stopChildren,
+  drain = drainDetachedGroups,
+  cleanupWork = () => {
+    try { rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch {}
+  },
+  exit = code => process.exit(code),
+  log = message => console.error(message),
+} = {}) {
+  let handling = false
+  const handlers = new Map()
+  const remove = () => {
+    for (const [signal, handler] of handlers) {
+      if (typeof target.off === 'function') target.off(signal, handler)
+      else target.removeListener?.(signal, handler)
+    }
+    handlers.clear()
+  }
+  const onSignal = (signal) => {
+    if (handling) return
+    handling = true
+    const exitCode = SIGNAL_EXIT_CODES[signal] ?? 1
+    log(`check-packed: caught ${signal}, cleaning up child processes`)
+    try {
+      stop()
+    } catch {}
+    const finish = () => {
+      try { cleanupWork() } catch {}
+      remove()
+      exit(exitCode)
+    }
+    Promise.resolve()
+      .then(() => drain())
+      .catch(() => {})
+      .finally(finish)
+  }
+  for (const signal of signals) {
+    if (target.platform === 'win32' && signal === 'SIGHUP') continue
+    const handler = () => onSignal(signal)
+    handlers.set(signal, handler)
+    target.on(signal, handler)
+  }
+  return remove
 }
 
 // An app that hangs, for example behind its error box, must not hold up CI.
@@ -87,6 +253,41 @@ function outsideCheckout(file) {
   cpSync(appDir, copy, { recursive: true, verbatimSymlinks: true })
   console.log(`check-packed: runs a copy of ${appDir} in ${work}`)
   return join(copy, relative(appDir, file))
+}
+
+// The copy that the import and the data move share, in Electron's own fs, which plain Node and so
+// the tests do not have: a user's files that end in .asar arrive as they are and can be removed.
+function checkAsarCopy(app) {
+  const resources = process.platform === 'darwin' ? resolve(app, '..', '..', 'Resources') : join(dirname(app), 'resources')
+  const tree = join(resources, process.platform === 'linux' ? 'app' : 'app.asar', 'src', 'copy-tree.mjs')
+  const result = spawnSync(app, ['-e', `
+    const assert = require('node:assert/strict')
+    const { join } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    const work = ${JSON.stringify(join(work, 'asar-copy'))}
+    // asar's own format: two size headers, the length of the JSON, the JSON padded to 4 bytes, the files.
+    const json = Buffer.from(JSON.stringify({ files: { 'f.txt': { size: 2, offset: '0' } } }))
+    const padded = Math.ceil(json.length / 4) * 4
+    const archive = Buffer.alloc(16 + padded + 2)
+    for (const [at, size] of [[0, 4], [4, 8 + padded], [8, 4 + padded], [12, json.length]]) archive.writeUInt32LE(size, at)
+    json.copy(archive, 16)
+    archive.write('hi', 16 + padded)
+    import(pathToFileURL(${JSON.stringify(tree)}).href).then(async ({ copyTree, disk }) => {
+      assert.ok(process.versions.electron, 'this check needs Electron')
+      const files = { 'valid.asar': archive, 'junk.asar': Buffer.from('no archive'), 'folder.asar/in.txt': Buffer.from('in') }
+      for (const [name, content] of Object.entries(files)) {
+        disk.mkdirSync(join(work, 'from', name, '..'), { recursive: true })
+        disk.writeFileSync(join(work, 'from', name), content)
+      }
+      assert.deepEqual(await copyTree(join(work, 'from'), join(work, 'to'), { skip: true }), [])
+      for (const [name, content] of Object.entries(files)) assert.ok(disk.readFileSync(join(work, 'to', name)).equals(content), name)
+      await disk.promises.rm(join(work, 'to'), { recursive: true })
+      assert.equal(disk.existsSync(join(work, 'to')), false)
+      console.log('check-packed: files that end in .asar are copied as they are')
+    }).catch((error) => { console.error(error); process.exit(1) })
+  `], { cwd: work, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: '' }, encoding: 'utf8', timeout: 60_000 })
+  if (result.error || result.status !== 0) throw new Error(`the .asar copy check failed (exit ${String(result.status)}): ${result.error?.message ?? result.stderr}`)
+  console.log(result.stdout.trim())
 }
 
 // Run a script with the Host's runtime and the app's dependencies as the Host loads them,
@@ -193,6 +394,162 @@ function checkOffice(app) {
   `, 180_000)
 }
 
+// The browser plugins drive the app's own browser through Playwright; without it in the package
+// every browser tool failed before it did anything.
+function checkPlaywright(app) {
+  runInHost(app, 'Playwright', `
+    const { chromium } = createRequire(appRequire.resolve('ds-bot/package.json'))('playwright-core')
+    assert.equal(typeof chromium.connectOverCDP, 'function')
+    console.log('check-packed: the browser plugins find Playwright')
+  `, 30_000)
+}
+
+// Computer use on Windows loads the Cua Driver SDK's DLL by a path that the SDK derives from its
+// own module; a module inside the asar gives a path that Windows' loader cannot open (#1025).
+// The SDK is found the way the provider's import finds it, then asked for its tools.
+function checkComputerUse(app) {
+  runInHost(app, 'computer use driver', `
+    const { existsSync } = require('node:fs')
+    const { join } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    ;(async () => {
+      const provider = appRequire.resolve('@deepseek-ai/dsh-experimental-computer-use-cua-driver-native')
+      const sdk = createRequire(provider).resolve.paths('@trycua/cua-driver')
+        .map(dir => join(dir, '@trycua', 'cua-driver')).find(dir => existsSync(join(dir, 'package.json')))
+      assert.ok(sdk !== undefined, 'the provider finds no @trycua/cua-driver')
+      assert.ok(!/[\\\\/]app\\.asar[\\\\/]/u.test(sdk), 'the Cua Driver SDK is inside the asar: ' + sdk)
+      const { CuaDriver } = await import(pathToFileURL(join(sdk, 'dist', 'index.js')).href)
+      const driver = CuaDriver.create(undefined)
+      const { tools } = JSON.parse(await driver.listToolsJson())
+      assert.ok(tools.length > 0, 'the Cua Driver lists no tools')
+      await driver.shutdown?.()
+      console.log('check-packed: the Cua Driver loads from ' + sdk + ' and lists ' + tools.length + ' tools')
+    })().then(() => process.exit(process.exitCode ?? 0), error => { console.error(error); process.exit(1) })
+  `, 60_000)
+}
+
+const PRIMARY_RUNTIME_SEAL_IMPORTS = [
+  'import os, sys',
+  'expected_root = os.path.realpath(sys.argv[1])',
+  'actual_prefix = os.path.realpath(sys.prefix)',
+  'if not (actual_prefix == expected_root or actual_prefix.startswith(expected_root + os.sep)):',
+  '  raise RuntimeError(f"unexpected sys.prefix={actual_prefix} outside {expected_root}")',
+  'import json, csv, hashlib, docx, pptx, openpyxl, pandas, lxml, PIL, xlsxwriter, dateutil, six, et_xmlfile, typing_extensions',
+].join('\n')
+
+function snapshotPrimaryRuntime(rootDir) {
+  const entries = new Map()
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = join(directory, entry.name)
+      const stat = lstatSync(full, { bigint: true })
+      const kind = stat.isDirectory() ? 'd' : stat.isSymbolicLink() ? 'l' : 'f'
+      entries.set(relative(rootDir, full), `${kind}:${String(stat.size)}:${String(stat.mtimeNs)}:${String(stat.ino)}`)
+      if (stat.isDirectory()) walk(full)
+    }
+  }
+  walk(rootDir)
+  return entries
+}
+
+// Importing stdlib and Office packages with the bundled Python (without -B or
+// PYTHONDONTWRITEBYTECODE) must neither create nor modify anything inside primary-runtime,
+// otherwise macOS codesign reports "a sealed resource is missing or invalid" (#2352).
+function verifyPrimaryRuntimeSeal(app, options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    cwd = tmpdir(),
+    imports = PRIMARY_RUNTIME_SEAL_IMPORTS,
+    allowMissing = false,
+    spawnSyncImpl = spawnSync,
+    log = console.log,
+  } = options
+  const resources = platform === 'darwin' ? resolve(app, '..', '..', 'Resources') : join(dirname(app), 'resources')
+  const runtimeRoot = join(resources, 'primary-runtime')
+  const pythonRel = join('dependencies', 'python', ...(platform === 'win32' ? ['python.exe'] : ['bin', 'python3']))
+  const pythonPath = join(runtimeRoot, pythonRel)
+  if (!existsSync(runtimeRoot) || !existsSync(pythonPath)) {
+    if (allowMissing) return { skipped: true, checkedEntries: 0, codesignVerified: false }
+    const missing = !existsSync(runtimeRoot) ? runtimeRoot : pythonPath
+    throw new Error(`primary-runtime seal check failed: missing ${missing}`)
+  }
+  if (lstatSync(runtimeRoot).isSymbolicLink()) {
+    throw new Error(`primary-runtime seal check failed: runtime root must not be a symlink (${runtimeRoot})`)
+  }
+  // Run the write-enabled Python probe against a disposable copy of primary-runtime
+  // so a failing check never mutates an installed signed app bundle in place.
+  const probeTmp = mkdtempSync(join(tmpdir(), 'ds-bot-runtime-seal-'))
+  const probeRoot = join(probeTmp, 'primary-runtime')
+  const probePython = join(probeRoot, pythonRel)
+  let checkedEntries = 0
+  try {
+    cpSync(runtimeRoot, probeRoot, { recursive: true, verbatimSymlinks: true })
+    // Verify BOTH the disposable root (inside probeTmp) and the probe interpreter
+    // (inside probeRoot) stay strictly contained so symlinks can never escape to
+    // mutate the signed bundle or probe host Python.
+    const realProbeTmp = realpathSync(probeTmp)
+    const realProbeRoot = realpathSync(probeRoot)
+    const relRoot = relative(realProbeTmp, realProbeRoot)
+    if (relRoot === '' || relRoot.startsWith('..') || isAbsolute(relRoot)) {
+      throw new Error(`primary-runtime seal check failed: disposable copy resolves outside temp dir (${realProbeRoot})`)
+    }
+    const realProbePython = realpathSync(probePython)
+    const relPython = relative(realProbeRoot, realProbePython)
+    if (relPython === '' || relPython.startsWith('..') || isAbsolute(relPython)) {
+      throw new Error(`primary-runtime seal check failed: bundled Python resolves outside disposable copy (${realProbePython})`)
+    }
+    const before = snapshotPrimaryRuntime(probeRoot)
+    checkedEntries = before.size
+    const cleanEnv = Object.fromEntries(
+      Object.entries(env).filter(([key]) => !/^(?:PYTHONDONTWRITEBYTECODE|PYTHONPYCACHEPREFIX|PYTHONHOME|PYTHONPATH)$/iu.test(key)),
+    )
+    // Pass `-I` (isolated mode: ignores user site-packages and PYTHON* env vars)
+    // WITHOUT `-B` across optimization levels 0, 1 (-O), and 2 (-OO), so Python
+    // still tries to write `.pyc` / `.opt-1.pyc` / `.opt-2.pyc` if any bundled
+    // bytecode is missing or stale and cannot be masked by host user-site packages.
+    for (const flags of [['-I'], ['-I', '-O'], ['-I', '-OO']]) {
+      const pythonResult = spawnSyncImpl(probePython, [...flags, '-c', imports, realProbeRoot], {
+        cwd,
+        env: cleanEnv,
+        encoding: 'utf8',
+        timeout: 120_000,
+      })
+      if (pythonResult.error || pythonResult.status !== 0) {
+        throw new Error(`bundled Python import check (${flags.join(' ')}) failed (exit ${String(pythonResult.status)}, signal ${String(pythonResult.signal)}): ${pythonResult.error?.message ?? ''}\n${pythonResult.stderr ?? ''}`)
+      }
+    }
+    const after = snapshotPrimaryRuntime(probeRoot)
+    const added = [...after.keys()].filter(path => !before.has(path)).sort()
+    const removed = [...before.keys()].filter(path => !after.has(path)).sort()
+    const modified = [...after.keys()].filter(path => before.has(path) && before.get(path) !== after.get(path)).sort()
+    if (added.length > 0 || removed.length > 0 || modified.length > 0) {
+      const sample = (label, list) => (list.length === 0 ? null : `${label} (${String(list.length)}): ${list.slice(0, 10).join(', ')}`)
+      const summary = [sample('added', added), sample('removed', removed), sample('modified', modified)].filter(Boolean).join('; ')
+      throw new Error(`primary-runtime mutated during bundled Python imports (ensure prepare-runtime precompiled .pyc on the target platform/arch): ${summary}`)
+    }
+  } finally {
+    rmSync(probeTmp, { recursive: true, force: true, maxRetries: 5 })
+  }
+  let codesignVerified = false
+  if (platform === 'darwin') {
+    const appPath = resolve(app, '..', '..', '..')
+    const codesignResult = spawnSyncImpl('codesign', ['--verify', '--deep', '--strict', appPath], {
+      encoding: 'utf8',
+      timeout: 120_000,
+    })
+    if (codesignResult.error?.code === 'ENOENT') {
+      codesignVerified = false
+    } else if (codesignResult.error || codesignResult.status !== 0) {
+      throw new Error(`macOS codesign verification failed after bundled Python imports (exit ${String(codesignResult.status)}): ${codesignResult.error?.message ?? codesignResult.stderr ?? ''}`)
+    } else {
+      codesignVerified = true
+    }
+  }
+  log(`check-packed: primary-runtime stayed immutable across ${String(checkedEntries)} entries after Python imports${codesignVerified ? ' and macOS codesign passed' : ''}`)
+  return { skipped: false, checkedEntries, codesignVerified }
+}
+
 function startMock() {
   const mock = spawn(process.execPath, [join(root, '..', 'ds-bot', 'dev', 'mock-llm.mjs')], {
     env: { ...process.env, MOCK_PORT: '0', MOCK_LOG: join(work, 'mock.log') }, stdio: ['ignore', 'pipe', 'inherit'],
@@ -210,28 +567,84 @@ function startMock() {
   })
 }
 
-// Let the OS avoid occupied and reserved ports instead of guessing a fixed range.
-async function freePort() {
-  const server = createServer()
-  await new Promise((done, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', done)
-  })
-  const { port } = server.address()
-  await new Promise((done, reject) => { server.close(error => error ? reject(error) : done()) })
-  return port
+// Hold every probe socket open until all ports are chosen so adjacent calls never collide.
+async function freePorts(count = 1) {
+  const servers = []
+  const ports = []
+  try {
+    for (let i = 0; i < count; i++) {
+      const server = createServer()
+      await new Promise((done, reject) => {
+        server.once('error', reject)
+        server.listen(0, '127.0.0.1', done)
+      })
+      servers.push(server)
+      ports.push(server.address().port)
+    }
+    return ports
+  } finally {
+    await Promise.all(servers.map(server => new Promise(done => { server.close(() => done()) })))
+  }
 }
 
-async function appPage(port, deadline, main = false) {
+async function freePort() {
+  return (await freePorts(1))[0]
+}
+
+const DEBUG_PORT_BIND_FAILURE = /Cannot start http server for devtools\.|Starting inspector on 127\.0\.0\.1:\d+ failed: address already in use/iu
+
+function createBindFailureWatcher() {
+  let tail = ''
+  let matched = null
+  let onFailure = null
+  const promise = new Promise((done) => { onFailure = done })
+  return {
+    promise,
+    matched: () => matched,
+    push(chunk) {
+      if (matched !== null) return
+      const text = tail + chunk
+      const hit = DEBUG_PORT_BIND_FAILURE.exec(text)
+      if (hit) {
+        matched = hit[0]
+        onFailure(matched)
+        return
+      }
+      tail = text.slice(-256)
+    },
+  }
+}
+
+const hasDebuggerUrl = target => typeof target?.webSocketDebuggerUrl === 'string' && target.webSocketDebuggerUrl.trim() !== ''
+
+async function appPage(port, deadline, main = false, signal = undefined) {
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw signal.reason ?? new Error('aborted waiting for the app window')
     try {
-      const targets = await (await fetch(`http://127.0.0.1:${String(port)}/json/list`)).json()
-      const page = targets.find(target => main ? target.type === 'node' : target.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(target.url))
-      if (page) return page
-    } catch {
+      const targets = await (await fetch(`http://127.0.0.1:${String(port)}/json/list`, { signal })).json()
+      if (Array.isArray(targets)) {
+        if (main) {
+          const nodeTargets = targets.filter(target => target?.type === 'node')
+          const page = nodeTargets.find(hasDebuggerUrl)
+          if (page) return page
+          if (nodeTargets.length > 0) {
+            throw createCollisionError('main inspector target is already attached by another client')
+          }
+        } else {
+          const page = targets.find(target => target?.type === 'page' && typeof target.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(target.url) && hasDebuggerUrl(target))
+          if (page) return page
+        }
+      }
+    } catch (error) {
+      if (error?.retryableCollision === true) throw error
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted waiting for the app window')
       // The debugging port is not listening yet.
     }
-    await sleep(500)
+    try {
+      await sleep(500, undefined, { signal })
+    } catch {
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted waiting for the app window')
+    }
   }
   throw new Error('the app window did not appear')
 }
@@ -263,7 +676,13 @@ function devtools(url, problems) {
   const socket = new WebSocket(url)
   const pending = new Map()
   let next = 1
-  socket.addEventListener('message', (event) => {
+  let closed = false
+  const rejectPending = (reason) => {
+    for (const entry of pending.values()) entry.reject(reason)
+    pending.clear()
+  }
+  const onMessage = (event) => {
+    if (closed) return
     const message = JSON.parse(String(event.data))
     if (message.method === 'Runtime.exceptionThrown') problems.push(`exception: ${message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text}`)
     if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') problems.push(`console.error: ${message.params.args.map(arg => arg.value ?? arg.description).join(' ')}`)
@@ -273,12 +692,21 @@ function devtools(url, problems) {
     pending.delete(message.id)
     if (message.error) entry.reject(new Error(message.error.message))
     else entry.resolve(message.result)
-  })
+  }
+  socket.addEventListener('message', onMessage)
+  socket.addEventListener('close', () => {
+    closed = true
+    rejectPending(new Error('devtools socket closed'))
+  }, { once: true })
   const opened = new Promise((done, reject) => {
     socket.addEventListener('open', done, { once: true })
     socket.addEventListener('error', reject, { once: true })
   })
   const call = (method, params = {}) => new Promise((done, reject) => {
+    if (closed) {
+      reject(new Error(`devtools socket closed before ${method}`))
+      return
+    }
     const id = next++
     const timer = setTimeout(() => {
       pending.delete(id)
@@ -286,19 +714,205 @@ function devtools(url, problems) {
     }, 30_000)
     const settle = action => (value) => { clearTimeout(timer); action(value) }
     pending.set(id, { resolve: settle(done), reject: settle(reject) })
-    socket.send(JSON.stringify({ id, method, params }))
+    try {
+      socket.send(JSON.stringify({ id, method, params }))
+    } catch (error) {
+      const entry = pending.get(id)
+      if (entry !== undefined) {
+        pending.delete(id)
+        entry.reject(error)
+      }
+    }
   })
-  return { opened, call, close: () => { socket.close() } }
+  return {
+    opened,
+    call,
+    close: () => {
+      closed = true
+      socket.removeEventListener('message', onMessage)
+      rejectPending(new Error('devtools socket closed'))
+      socket.close()
+    },
+  }
 }
 
-// mica.css styles DSH's own page, which can change with a DSH upgrade; every rule must still
-// find an element, on every platform, so the change shows here and not as a broken window.
-function micaRules() {
-  const css = readFileSync(join(root, 'src', 'mica.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '')
-  return [...css.matchAll(/([^{}]+)\{/gu)].map(([, selectors]) => selectors.split(',')
-    .map(selector => selector.trim().replace(/::(?:before|after)$/u, ''))
-    .filter(selector => selector !== '' && selector !== 'body'))
-    .filter(rule => rule.length > 0)
+function createCollisionError(message) {
+  const error = new Error(message)
+  error.retryableCollision = true
+  return error
+}
+
+async function classifyEarlyMainAttachError({
+  error,
+  getBindFailure,
+  bindFailurePromise,
+  closedPromise,
+  isChildAlive,
+  isChildClosed = () => !isChildAlive(),
+  graceMs = 1_500,
+}) {
+  if (error?.retryableCollision === true) return error
+  const existingBindFailure = getBindFailure?.() ?? null
+  if (existingBindFailure !== null) return createCollisionError(`debug port bind failed: ${existingBindFailure}`)
+  if (!isChildClosed()) {
+    let timer = null
+    try {
+      await Promise.race([
+        bindFailurePromise,
+        closedPromise,
+        new Promise((done) => { timer = setTimeout(done, graceMs) }),
+      ])
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }
+  const lateBindFailure = getBindFailure?.() ?? null
+  if (lateBindFailure !== null) return createCollisionError(`debug port bind failed: ${lateBindFailure}`)
+  if (!isChildAlive()) return error
+  const detail = error instanceof Error ? error.message : (error?.message ?? error?.type ?? String(error))
+  return createCollisionError(`main inspector attach failed while app is running: ${detail}`)
+}
+
+function originOf(url) {
+  try {
+    return new URL(url).origin
+  } catch {
+    return null
+  }
+}
+
+function readHostPortFile(file) {
+  try {
+    const { port } = JSON.parse(readFileSync(file, 'utf8'))
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
+  } catch {
+    return null
+  }
+}
+
+async function evaluateInspectorPid(inspector) {
+  const answer = await inspector.call('Runtime.evaluate', {
+    expression: 'process.pid',
+    returnByValue: true,
+  })
+  if (answer?.exceptionDetails) {
+    throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text ?? 'failed to evaluate process.pid')
+  }
+  return answer?.result?.value
+}
+
+async function readMainWindowUrls(inspector) {
+  const answer = await inspector.call('Runtime.evaluate', {
+    expression: `(() => {
+      const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.execPath)('electron');
+      return BrowserWindow.getAllWindows()
+        .filter(win => !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed())
+        .map(win => win.webContents.getURL());
+    })()`,
+    returnByValue: true,
+  })
+  if (answer?.exceptionDetails) {
+    throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text ?? 'failed to read BrowserWindow URLs')
+  }
+  return Array.isArray(answer?.result?.value) ? answer.result.value : []
+}
+
+async function verifyEndpointOwnership({
+  expectedPid,
+  pageUrl,
+  hostPortFile,
+  readPid,
+  readWindowUrls,
+  getBindFailure,
+  signal = undefined,
+  windowMatchTimeoutMs = 5_000,
+  pollIntervalMs = 100,
+}) {
+  const checkBindFailure = () => {
+    const bindFailure = getBindFailure?.() ?? null
+    if (bindFailure !== null) throw createCollisionError(`debug port bind failed: ${bindFailure}`)
+  }
+  let onAbort = null
+  const abortError = new Promise((_, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('aborted verifying debug endpoint ownership'))
+      return
+    }
+    if (signal !== undefined) {
+      onAbort = () => { reject(signal.reason ?? new Error('aborted verifying debug endpoint ownership')) }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+  abortError.catch(() => {})
+  const raceAbort = workPromise => (signal === undefined ? workPromise : Promise.race([workPromise, abortError]))
+
+  try {
+    checkBindFailure()
+    if (!Number.isInteger(expectedPid) || expectedPid <= 0) {
+      throw new Error(`invalid child pid: ${String(expectedPid)}`)
+    }
+    const remotePid = await raceAbort(readPid())
+    checkBindFailure()
+    if (remotePid !== expectedPid) {
+      throw createCollisionError(`main inspector pid mismatch (expected ${String(expectedPid)}, got ${String(remotePid)})`)
+    }
+
+    const pageOrigin = originOf(pageUrl)
+    const expectedHostPort = readHostPortFile(hostPortFile)
+    if (expectedHostPort === null) {
+      throw createCollisionError(`renderer target ${String(pageUrl)} appeared before this attempt wrote host-port.json`)
+    }
+    const expectedOrigin = `http://127.0.0.1:${String(expectedHostPort)}`
+    if (pageOrigin !== expectedOrigin) {
+      throw createCollisionError(`renderer target origin mismatch (expected ${expectedOrigin}, got ${String(pageOrigin ?? pageUrl)})`)
+    }
+
+    const deadline = Date.now() + windowMatchTimeoutMs
+    for (;;) {
+      checkBindFailure()
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted verifying debug endpoint ownership')
+      const urls = await raceAbort(readWindowUrls())
+      checkBindFailure()
+      if (Array.isArray(urls) && urls.some(url => originOf(url) === expectedOrigin)) return
+      if (Date.now() >= deadline) {
+        throw createCollisionError(`main process windows (${JSON.stringify(urls)}) did not match renderer origin ${expectedOrigin}`)
+      }
+      try {
+        await sleep(pollIntervalMs, undefined, { signal })
+      } catch {
+        checkBindFailure()
+        if (signal?.aborted) throw signal.reason ?? new Error('aborted verifying debug endpoint ownership')
+      }
+    }
+  } finally {
+    if (signal !== undefined && onAbort !== null) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+// material.css and macos.css style the app's own frame; every rule must still match an element
+// on every platform so selector drift shows here rather than as a broken window. The page is
+// not in fullscreen here, so html:not([data-fullscreen]) is stripped before checking.
+const frameSheets = ['material.css', 'macos.css']
+// A rule that only ever matches a view the team first screen does not show cannot be judged
+// here: the Classic Agent bar mounts lazily (#2953), so a rule styling it would read as stale
+// drift. Such a rule says so in a comment right above it; the marker survives into the prelude
+// as a sentinel, which keeps the position intact for the rule splitting below.
+const FRAME_SKIP_MARKER = 'check-packed: skip-frame-check'
+const FRAME_SKIP_SENTINEL = '\u0000skip\u0000'
+function frameRules(file) {
+  const css = readFileSync(join(root, 'src', file), 'utf8').replace(/\/\*([\s\S]*?)\*\//gu, (all, body) => (body.includes(FRAME_SKIP_MARKER) ? FRAME_SKIP_SENTINEL : ''))
+  const rules = []
+  const skipped = []
+  for (const [, prelude] of css.matchAll(/([^{}]+)\{/gu)) {
+    const marked = prelude.includes(FRAME_SKIP_SENTINEL)
+    const selectors = prelude.split(',')
+      .map(selector => selector.replaceAll(FRAME_SKIP_SENTINEL, '').trim().replace(/::(?:before|after)$/u, '').replace(/^html(?::not\(\[data-fullscreen\]\))?\s*/u, ''))
+      .filter(selector => selector !== '' && selector !== 'body')
+    if (selectors.length === 0) continue
+    if (marked) skipped.push(selectors)
+    else rules.push(selectors)
+  }
+  return { rules, skipped }
 }
 
 async function chat(cdp) {
@@ -306,31 +920,46 @@ async function chat(cdp) {
   const until = async (expression, label, ms = 120_000) => {
     const end = Date.now() + ms
     while (Date.now() < end) {
-      if (await evaluate(`Boolean(${expression})`)) return
+      if (await evaluate(`(async () => Boolean(await (${expression})))()`)) return
       await sleep(250)
     }
     throw new Error(`timed out waiting for ${label}`)
   }
-  // DSH shows a preview notice once per profile; it would keep the focus away from the composer.
-  const dismissNotice = () => evaluate("[...document.querySelectorAll('[role=dialog] button')].find(node => /^(Continue|继续)$/u.test(node.textContent.trim()))?.click()")
   const text = needle => `document.body.innerText.includes(${JSON.stringify(needle)})`
   await cdp.call('Runtime.enable')
   await cdp.call('Log.enable')
   await until("document.querySelector('.bt-tile, .bt-row')", 'the team')
-  const stale = await evaluate(`${JSON.stringify(micaRules())}.filter(rule => !rule.some(selector => document.querySelector(selector) !== null)).map(rule => rule.join(', '))`)
-  if (stale.length > 0) throw new Error(`src/mica.css no longer matches DSH's page: ${stale.join(' | ')}`)
-  await dismissNotice()
+  for (const file of frameSheets) {
+    const { rules, skipped } = frameRules(file)
+    for (const rule of skipped) console.log(`check-packed: src/${file}: not judged here (needs another view): ${rule.join(', ')}`)
+    const stale = await evaluate(`${JSON.stringify(rules)}.filter(rule => !rule.some(selector => document.querySelector(selector) !== null)).map(rule => rule.join(', '))`)
+    if (stale.length > 0) throw new Error(`src/${file} no longer matches the page: ${stale.join(' | ')}`)
+  }
   const main = await evaluate("fetch('api/bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'state', payload: {} }) }).then(r => r.json()).then(r => r.value.mainBotId)")
   await evaluate(`document.querySelector(${JSON.stringify(`[data-bot-id="${main}"]`)}).click()`)
-  await until("document.querySelector('.bt-model-chip:not(.bt-model-chip-quiet)')", 'the model choice')
-  await evaluate("document.querySelector('.bt-model-chip:not(.bt-model-chip-quiet)').click()")
-  // The mock model's greeting for a new team.
-  await until(text('先让团队帮你做哪块'), 'the greeting')
-  await dismissNotice()
+  await until("document.querySelector('.bt-model-choice .bt-q-opt[aria-label]')", 'the model choice')
+  // Wait for a real model option inside the DeepView model-choice card: setup actions and
+  // Manage models share `.bt-q-opt` while the catalog is loading, but only real model options
+  // carry an aria-label. The card rebinds while the first team state arrives, so retry while
+  // the unchosen option is still there.
+  const greeting = text('先让团队帮你做哪块')
+  const greetingDeadline = Date.now() + 120_000
+  let modelClicks = 0
+  let nextModelClick = 0
+  for (;;) {
+    if (await evaluate(`(async () => Boolean(await (${greeting})))()`)) break
+    if (Date.now() >= greetingDeadline) throw new Error(`timed out waiting for the greeting after ${modelClicks} model-choice click(s)`)
+    if (Date.now() >= nextModelClick && await evaluate("(() => { const option = document.querySelector('.bt-model-choice .bt-q-opt[aria-label]:not(:disabled)'); if (option === null || option.disabled) return false; option.click(); return true })()")) {
+      modelClicks += 1
+      nextModelClick = Date.now() + 5_000
+    }
+    await sleep(250)
+  }
   // Click the composer through the input pipeline. A bare focus() is not enough where no window
   // manager gives the window focus (xvfb in CI): the text and the Enter would go nowhere.
   const box = "[...document.querySelectorAll('[role=textbox][contenteditable=true], textarea')].at(-1)"
-  const focusCheck = "(document.activeElement?.isContentEditable ?? false) || document.activeElement?.tagName === 'TEXTAREA'"
+  const readDraft = `String((() => { const el = ${box}; return el?.tagName === 'TEXTAREA' ? el.value : (el?.innerText ?? '') })())`
+  const focusCheck = "document.hasFocus() && ((document.activeElement?.isContentEditable ?? false) || document.activeElement?.tagName === 'TEXTAREA')"
   // A greeting that just arrived leaves the composer rebinding: for a moment the field is
   // not editable, so a click lands on it but does not focus it. The probe and the click are
   // separate round trips, so keep probing and click only where the field itself is on top
@@ -347,13 +976,17 @@ async function chat(cdp) {
     return null
   })()`
   let shot = null
+  let clicked = false
   const deadline = Date.now() + 30_000
-  while (Date.now() < deadline && !(await evaluate(`Boolean(${focusCheck})`))) {
+  // Even if the page's own JS focus() already flipped activeElement and document.hasFocus(), click
+  // at least once through CDP's input pipeline so Xvfb / Aura routes keyboard focus to the widget.
+  while (Date.now() < deadline && (!clicked || !(await evaluate(`Boolean(${focusCheck})`)))) {
     const point = await evaluate(probe)
     if (point !== null && point !== undefined) {
       shot = point
       await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 })
       await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+      clicked = true
       await sleep(300)
     } else await sleep(250)
   }
@@ -377,49 +1010,283 @@ async function chat(cdp) {
     throw new Error(`timed out waiting for the focused composer; page state: ${state}`)
   }
   await cdp.call('Input.insertText', { text: 'packaged app check' })
-  await until(text('packaged app check'), 'the typed message', 10_000)
-  for (const type of ['keyDown', 'keyUp']) await cdp.call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  await until(`${readDraft}.includes('packaged app check')`, 'the typed message', 10_000)
+  // Wait until the composer's send button is enabled before pressing Enter.
+  const send = `(() => {
+    let node = ${box}
+    while (node && !node.querySelector?.('button.dsb-send, button[aria-busy]')) node = node.parentElement
+    return node?.querySelector('button.dsb-send, button[aria-busy]') ?? null
+  })()`
+  const snapshot = `(() => {
+    const el = ${box}
+    const button = ${send}
+    return {
+      at: performance.now(), focused: document.hasFocus(), visibility: document.visibilityState,
+      active: document.activeElement?.tagName ?? null,
+      editable: (document.activeElement?.isContentEditable ?? false) || document.activeElement?.tagName === 'TEXTAREA',
+      editorComposing: el?.hasAttribute('data-composer-composing') ?? false, popup: document.querySelector('[role=listbox]') !== null,
+      draft: el === undefined ? null : (el.tagName === 'TEXTAREA' ? el.value : (el.innerText ?? null)),
+      send: button === null ? null : { label: button.getAttribute('aria-label'), disabled: button.disabled },
+    }
+  })()`
+  const composerState = () => evaluate(`JSON.stringify({ ...${snapshot}, enter: window.__packedEnter ?? null, tail: document.body.innerText.slice(-300) })`)
+  try {
+    // Capture readiness in the existing probe: an extra CDP round trip before Enter can hide a race.
+    await until(`(() => {
+      const button = ${send}
+      if (button === null || button.disabled) return false
+      if (window.__packedEnter === undefined) {
+        const trace = window.__packedEnter = { events: [] }
+        // Every press is recorded, not just the first: a run that needed the second one has to
+        // say so.
+        for (const type of ['keydown', 'keyup']) window.addEventListener(type, event => {
+          const entry = { ...${snapshot}, type, key: event.key, code: event.code, keyCode: event.keyCode,
+            target: event.target?.tagName ?? null, composing: event.isComposing, repeat: event.repeat,
+            shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey }
+          trace.events.push(entry)
+          // A later task sees preventDefault from every capture and bubble handler.
+          setTimeout(() => { entry.prevented = event.defaultPrevented }, 0)
+        }, { capture: true })
+      }
+      return true
+    })()`, 'the send button', 30_000)
+  } catch (error) {
+    throw new Error(`${error.message}; composer: ${await composerState()}`)
+  }
+  const message = 'packaged app check'
+  const draft = readDraft
+  let previousDraft = null
+  let sent = false
+  for (let press = 1; press <= 3 && !sent; press += 1) {
+    if (press > 1) {
+      await sleep(1000)
+      const state = JSON.parse(await evaluate(`JSON.stringify({ ...${snapshot}, enterCount: window.__packedEnter?.events?.length ?? 0 })`))
+      const shown = String(state.draft ?? '')
+      if (!shown.includes(message)) break
+      if (shown !== previousDraft) break
+      if (state.send === null || state.send.disabled) break
+      if (!state.editable) break
+      // When the previous press never reached the page at all under Xvfb, re-prime focus through
+      // Page.bringToFront and a real click on the composer before pressing Enter again.
+      if (state.enterCount === 0) {
+        await cdp.call('Page.bringToFront').catch(() => {})
+        const point = await evaluate(probe)
+        if (point !== null && point !== undefined) {
+          await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+          await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+          await sleep(200)
+        }
+      }
+    }
+    previousDraft = await evaluate(draft)
+    for (const type of ['keyDown', 'keyUp']) await cdp.call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+    try {
+      await until(`!${draft}.includes(${JSON.stringify(message)})`, 'Enter to send the message', 10_000)
+      sent = true
+    } catch {
+      // The field still holds the text; the next pass reads the state before deciding to press again.
+    }
+  }
+  if (!sent) throw new Error(`timed out waiting for Enter to send the message; composer: ${await composerState()}`)
   // The mock model starts its reply with 收到： and the message.
   try {
     await until(text('收到：packaged app check'), 'the reply')
   } catch (error) {
-    const state = await evaluate("JSON.stringify({ active: document.activeElement?.tagName ?? null, editable: document.activeElement?.isContentEditable ?? null, tail: document.body.innerText.slice(-300) })")
-    throw new Error(`${error.message}; page state: ${state}`)
+    throw new Error(`${error.message}; composer: ${await composerState()}`)
   }
   await sleep(1000)
   console.log(`check-packed: chat ${JSON.stringify(await evaluate('document.body.innerText.slice(-200)'))}`)
+  if (process.platform === 'darwin') await checkComputerHelper(evaluate, until)
 }
 
+async function checkComputerHelper(evaluate, until) {
+  const helperHome = join(work, 'shell', 'computer-use')
+  const call = (endpoint, payload = {}) => `fetch('api/bot', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: ${JSON.stringify(JSON.stringify({ endpoint, payload }))},
+  }).then(r => r.json()).then(r => r.value)`
+  const provider = `${call('state')}.then(state => state.computer.provider)`
+
+  // A file at the copy location forces a real filesystem error without touching the bundle.
+  writeFileSync(helperHome, '')
+  await evaluate(call('computer-set-enabled', { enabled: true }))
+  await until(`${provider}.then(provider => provider.state !== 'loading')`, 'the computer-use provider error')
+  const failure = await evaluate(provider)
+  if (failure.state !== 'error' || !failure.message.startsWith('Could not prepare the macOS computer-use helper:')) {
+    throw new Error(`expected the helper preparation error: ${JSON.stringify(failure)}`)
+  }
+  rmSync(helperHome)
+  const retry = await evaluate(call('computer-provider-retry'))
+  if (retry?.provider?.state !== 'ready') {
+    throw new Error(`the computer-use provider could not retry: ${JSON.stringify(retry?.provider)}`)
+  }
+  console.log('check-packed: retry prepared the computer-use helper outside the app')
+
+  // The hosted macOS 26 Intel runner hangs in IconServices when the DSH helper starts.
+  if (process.arch === 'x64' && process.env.GITHUB_ACTIONS === 'true') {
+    console.log('check-packed: skipping the native permission query on the hosted Intel runner')
+  } else {
+    const status = await evaluate(call('computer-system-status'))
+    if (typeof status?.accessibility !== 'boolean' || !status?.helper?.path?.startsWith(helperHome + '/')) {
+      throw new Error(`the computer-use helper did not answer from outside the app: ${JSON.stringify(status)}`)
+    }
+    console.log(`check-packed: the computer-use helper answers from ${status.helper.path}`)
+  }
+  await evaluate(call('computer-set-enabled', { enabled: false }))
+}
+
+const removeSignalCleanup = installSignalCleanup()
 let failed = false
-const problems = []
+let problems = []
 try {
   const packedApp = outsideCheckout(resolve(executable))
+  checkAsarCopy(packedApp)
   checkSharp(packedApp)
   checkOffice(packedApp)
+  checkPlaywright(packedApp)
+  verifyPrimaryRuntimeSeal(packedApp, { cwd: work })
+  if (process.platform === 'win32') checkComputerUse(packedApp)
   const modelUrl = await startMock()
-  const port = await freePort()
-  const mainPort = await freePort()
   // A terminal inside an Electron-based editor may set ELECTRON_RUN_AS_NODE, which turns the app into plain Node.
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env
   Object.assign(env, {
     DS_BOT_HOME: join(work, 'home'), DS_BOT_SHELL_DATA: join(work, 'shell'),
     DEEPSEEK_BASE_URL: modelUrl, DEEPSEEK_API_KEY: 'mock-key',
+    DS_BOT_TELEMETRY_DISABLED: '1',
   })
-  const app = spawn(packedApp, [`--remote-debugging-port=${String(port)}`, `--inspect=127.0.0.1:${String(mainPort)}`], { stdio: 'inherit', env })
-  children.push(app)
-  const exited = new Promise((done) => { app.once('exit', (code, signal) => { done({ code, signal }) }) })
-  const cdp = devtools((await appPage(port, Date.now() + 120_000)).webSocketDebuggerUrl, problems)
-  await cdp.opened
-  const main = devtools((await appPage(mainPort, Date.now() + 30_000, true)).webSocketDebuggerUrl, problems)
-  await main.opened
+  // Never touch the host macOS login keychain with an ad-hoc temporary copy of DS Bot.app.
+  const macArgs = mockKeychainArgs()
+  const MAX_LAUNCH_ATTEMPTS = 3
+  let port, mainPort, app, exited, cdp, main
+  for (let attempt = 1; attempt <= MAX_LAUNCH_ATTEMPTS; attempt++) {
+    ;[port, mainPort] = await freePorts(2)
+    const attemptProblems = []
+    const attachAbort = new AbortController()
+    const bindWatcher = createBindFailureWatcher()
+    let retryReason = null
+    let verified = false
+    const attachError = new Promise((_, reject) => {
+      attachAbort.signal.addEventListener('abort', () => {
+        reject(attachAbort.signal.reason ?? new Error('aborted waiting for debug port'))
+      }, { once: true })
+    })
+    attachError.catch(() => {})
+    bindWatcher.promise.then((reason) => {
+      retryReason = reason
+      if (!verified) attachAbort.abort(createCollisionError(`debug port bind failed: ${reason}`))
+    })
+    app = spawn(packedApp, [...macArgs, `--remote-debugging-port=${String(port)}`, `--inspect=127.0.0.1:${String(mainPort)}`], {
+      stdio: ['ignore', 'inherit', 'pipe'],
+      env,
+      detached: process.platform !== 'win32',
+    })
+    app.stderr.on('data', (chunk) => {
+      process.stderr.write(chunk)
+      bindWatcher.push(chunk.toString('utf8'))
+    })
+    app.once('error', (error) => {
+      if (!verified && !attachAbort.signal.aborted) attachAbort.abort(error)
+    })
+    let appClosed = false
+    const closed = new Promise((done) => {
+      app.once('close', (code, signal) => {
+        appClosed = true
+        done({ code, signal })
+        if (!verified && !attachAbort.signal.aborted) {
+          attachAbort.abort(new Error(`the app exited before attaching (code ${String(code)}, signal ${String(signal)})`))
+        }
+      })
+    })
+    children.push(app)
+    if (process.platform !== 'win32') detachedChildren.add(app)
+    exited = new Promise((done) => { app.once('exit', (code, signal) => { done({ code, signal }) }) })
+    try {
+      const launchDeadline = Date.now() + 120_000
+      const mainTarget = await appPage(mainPort, launchDeadline, true, attachAbort.signal)
+      let remotePid
+      try {
+        main = devtools(mainTarget.webSocketDebuggerUrl, attemptProblems)
+        main.opened.catch(() => {})
+        await Promise.race([main.opened, attachError])
+        remotePid = await Promise.race([evaluateInspectorPid(main), attachError])
+      } catch (error) {
+        throw await classifyEarlyMainAttachError({
+          error,
+          getBindFailure: () => retryReason ?? bindWatcher.matched(),
+          bindFailurePromise: bindWatcher.promise,
+          closedPromise: closed,
+          isChildAlive: () => app.exitCode === null && app.signalCode === null,
+          isChildClosed: () => appClosed,
+        })
+      }
+      const earlyBindFailure = retryReason ?? bindWatcher.matched()
+      if (earlyBindFailure !== null) throw createCollisionError(`debug port bind failed: ${earlyBindFailure}`)
+      if (!Number.isInteger(app.pid) || app.pid <= 0) {
+        throw new Error(`invalid app child pid: ${String(app.pid)}`)
+      }
+      if (remotePid !== app.pid) {
+        throw createCollisionError(`main inspector pid mismatch (expected ${String(app.pid)}, got ${String(remotePid)})`)
+      }
+      const pageTarget = await appPage(port, launchDeadline, false, attachAbort.signal)
+      await verifyEndpointOwnership({
+        expectedPid: app.pid,
+        pageUrl: pageTarget.url,
+        hostPortFile: join(work, 'shell', 'host-port.json'),
+        readPid: () => evaluateInspectorPid(main),
+        readWindowUrls: () => readMainWindowUrls(main),
+        getBindFailure: () => retryReason ?? bindWatcher.matched(),
+        signal: attachAbort.signal,
+      })
+      cdp = devtools(pageTarget.webSocketDebuggerUrl, attemptProblems)
+      cdp.opened.catch(() => {})
+      await Promise.race([cdp.opened, attachError])
+      const finalBindFailure = retryReason ?? bindWatcher.matched()
+      if (finalBindFailure !== null) throw createCollisionError(`debug port bind failed: ${finalBindFailure}`)
+      verified = true
+      problems = attemptProblems
+      break
+    } catch (error) {
+      try { cdp?.close() } catch {}
+      try { main?.close() } catch {}
+      cdp = undefined
+      main = undefined
+      const collision = retryReason ?? bindWatcher.matched() ?? (error?.retryableCollision === true ? error.message : null)
+      if (collision === null || attempt >= MAX_LAUNCH_ATTEMPTS) throw error
+      console.warn(`check-packed: retrying launch (${String(attempt)}/${String(MAX_LAUNCH_ATTEMPTS)}) after debug port collision: ${collision}`)
+      stopChild(app)
+      const stopped = await Promise.race([exited, sleep(5000).then(() => undefined)])
+      if (stopped === undefined && process.platform !== 'win32') {
+        stopChild(app, 'SIGKILL')
+        await Promise.race([exited, sleep(2000)])
+      }
+      await drainProcessGroup(app.pid)
+      resetAppWorkDirs()
+    }
+  }
   const windowState = async expression => {
     const answer = await main.call('Runtime.evaluate', {
-      expression: `(() => { const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.execPath)('electron'); const win = BrowserWindow.getAllWindows()[0]; return ${expression} })()`,
+      expression: `(() => { const { app, BrowserWindow } = process.getBuiltinModule('module').createRequire(process.execPath)('electron'); const win = BrowserWindow.getAllWindows()[0]; return ${expression} })()`,
       returnByValue: true, awaitPromise: true,
     })
     if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text)
     return answer.result?.value
   }
+  const mockKeychain = await windowState("app.commandLine.hasSwitch('use-mock-keychain')")
+  if (mockKeychain !== (process.platform === 'darwin')) {
+    throw new Error(`expected mock keychain=${String(process.platform === 'darwin')}, got ${String(mockKeychain)}`)
+  }
+  // Wait until the start window finishes its cross-fade and closes before driving the team window;
+  // otherwise the splash teardown on Xvfb drops window focus after the composer was clicked.
+  const revealEnd = Date.now() + 120_000
+  while (Date.now() < revealEnd) {
+    if (await windowState('BrowserWindow.getAllWindows().length === 1 && win !== undefined && !win.isDestroyed() && win.isVisible()') === true) break
+    await sleep(200)
+  }
+  if (await windowState('BrowserWindow.getAllWindows().length === 1 && win !== undefined && !win.isDestroyed() && win.isVisible()') !== true) {
+    throw new Error('timed out waiting for the start window to hand off to the team window')
+  }
+  await windowState('win.focus(), win.webContents.focus(), true')
+  await cdp.call('Page.bringToFront').catch(() => {})
   const chatError = await chat(cdp).then(() => undefined, error => error)
   if (shotFile) {
     const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' })
@@ -437,8 +1304,13 @@ try {
   console.log('check-packed: the window is hidden and the Host goes on')
   // Starting the app again brings the window back; the second copy ends at once, because the
   // first one holds the lock.
-  const second = spawn(packedApp, [`--remote-debugging-port=${String(await freePort())}`], { stdio: 'ignore', env })
+  const second = spawn(packedApp, [...macArgs, `--remote-debugging-port=${String(await freePort())}`], {
+    stdio: 'ignore',
+    env,
+    detached: process.platform !== 'win32',
+  })
   children.push(second)
+  if (process.platform !== 'win32') detachedChildren.add(second)
   const secondExit = await Promise.race([new Promise((done) => { second.once('exit', (code) => { done(code) }) }), sleep(30_000).then(() => undefined)])
   if (secondExit === undefined) throw new Error('the second copy of the app did not end')
   if (app.exitCode !== null) throw new Error('the app ended when it was started again')
@@ -458,9 +1330,18 @@ try {
   console.log('check-packed: passed')
 } catch (error) {
   failed = true
-  console.error(`check-packed: FAILED: ${error instanceof Error ? error.message : String(error)}`)
+  let detail = error instanceof Error ? error.message : String(error)
+  try {
+    if (existsSync(join(work, 'mock.log'))) {
+      const log = readFileSync(join(work, 'mock.log'), 'utf8')
+      detail += `; mock model log tail: ${log.length === 0 ? '<empty>' : log.slice(-4000)}`
+    } else detail += '; mock model log: <missing>'
+  } catch {}
+  console.error(`check-packed: FAILED: ${detail}`)
 }
 stopChildren()
 await sleep(500)
+await drainDetachedGroups()
 rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+removeSignalCleanup()
 process.exit(failed ? 1 : 0)

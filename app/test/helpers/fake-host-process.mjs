@@ -15,14 +15,22 @@ const port = () => {
 
 let gate
 let open
+let lastOptions
+let lastHost
 
 export const state = {
   starts: 0,
+  // The env of every Host that was started, in order.
+  envs: [],
+  sent: [],
+  onSend: null,
   stops: 0,
   fail: false,
   // The Host waits for the test to let it answer.
   held: false,
   release: () => { if (open !== undefined) { open(); open = undefined } },
+  crash: (error) => { lastOptions?.onFailure?.(error) },
+  emitFromHost: (message) => { lastHost?.emitMessage(message) },
 }
 
 /** Keep the Host waiting until the test lets it answer. */
@@ -35,10 +43,15 @@ export class HostProcess {
   #options
   #messageListeners = new Set()
 
-  constructor(options) { this.#options = options }
+  constructor(options) { this.#options = options; lastOptions = options; lastHost = this }
+
+  emitMessage(message) {
+    for (const listener of [...this.#messageListeners]) listener(message)
+  }
 
   async start() {
     state.starts += 1
+    state.envs.push(this.#options.env)
     if (state.held) await gate
     if (state.fail) throw new Error('the Host did not start')
     // The check of an import's chats (DS_BOT_CHECK) reads them all.
@@ -48,7 +61,16 @@ export class HostProcess {
 
   onMessage(listener) { this.#messageListeners.add(listener); return () => this.#messageListeners.delete(listener) }
 
-  send() {}
+  send(message) {
+    state.sent.push(message)
+    if (typeof state.onSend === 'function') {
+      state.onSend(message, (reply) => {
+        setImmediate(() => {
+          for (const listener of [...this.#messageListeners]) listener(reply)
+        })
+      })
+    }
+  }
 
   async stop() { state.stops += 1 }
 }

@@ -3,22 +3,47 @@
 // and "Ask or update", one model call that answers from the entries or changes them.
 // Modeled on ChatGPT's memory summary.
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { useEscape } from './overlay-hooks.js'
-import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, TrashIcon } from './icons.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
+import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, MoveIcon, PinIcon, TrashIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { summaryBlocks } from './text.js'
-import { useLinger } from './motion.js'
+import { stepMenuFocus, useLinger } from './motion.js'
+import { lruSet } from './memo.js'
 
 const POLL_MS = 1500
 const MENU_EXIT_MS = 120
+const MOVE_MENU_GAP = 12
+const MAX_COUNTS = 200
 
 // Entry counts per Bot or group, for the details pane; the dialog updates them as it loads.
-const counts = new Map()
+export const counts = new Map()
 const countListeners = new Set()
 function noteCount(id, count) {
   if (counts.get(id) === count) return
-  counts.set(id, count)
+  lruSet(counts, id, count, MAX_COUNTS)
   for (const listener of countListeners) listener()
+}
+
+// A menu closes on a press outside it or on Escape, without closing the dialog under it.
+function useMenuDismiss(open, menuRef, triggerRef, close) {
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (event) => {
+      if (menuRef.current?.contains(event.target) || triggerRef.current?.contains(event.target)) return
+      close()
+    }
+    const onKey = (event) => {
+      stepMenuFocus(menuRef.current, event, triggerRef.current)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [open])
+  useEscape(() => { close(); triggerRef.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
 }
 
 export function useMemoryCount(id, actions) {
@@ -95,7 +120,7 @@ const groupEntries = entries => entries.reduce((groups, entry) => {
   return groups
 }, [])
 
-function EntryRow({ entry, remove }) {
+function EntryRow({ entry, remove, pin, layer, openMove }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -104,7 +129,8 @@ function EntryRow({ entry, remove }) {
     return () => clearTimeout(timer)
   }, [confirming])
   const by = entry.source === 'memory panel' ? t('by you') : entry.by ? t('by {name}', { name: entry.by }) : null
-  const meta = [entry.added, by].filter(Boolean).join(' · ')
+  const until = entry.until ? t(entry.expired ? 'ended {day}' : 'until {day}', { day: entry.until }) : null
+  const meta = [entry.added, by, until].filter(Boolean).join(' · ')
   const click = async () => {
     if (!confirming) { setConfirming(true); return }
     setBusy(true)
@@ -115,12 +141,47 @@ function EntryRow({ entry, remove }) {
       h('span', { className: 'bt-mem-entry-text' }, entry.text),
       meta ? h('span', { className: 'bt-mem-entry-meta' }, meta) : null),
     h('button', {
+      type: 'button', className: 'bt-mem-remove bt-mem-pin', 'data-on': entry.pinned || undefined, disabled: busy, 'aria-pressed': entry.pinned,
+      'aria-label': entry.pinned ? t('Unpin') : t('Pin'), title: entry.pinned ? t('Unpin') : t('Pin'), onClick: () => pin(entry, !entry.pinned),
+    }, h(PinIcon)),
+    entry.scope === 'team' ? h('button', {
+      type: 'button', className: 'bt-mem-place', disabled: busy, onClick: () => layer(entry, entry.topic !== null),
+    }, entry.topic === null ? t('Only when needed') : t('Every conversation')) : null,
+    h('button', {
+      type: 'button', className: 'bt-mem-remove', disabled: busy, 'aria-haspopup': 'menu',
+      'aria-label': t('Move to…'), title: t('Move to…'), onClick: event => openMove(entry, event.currentTarget),
+    }, h(MoveIcon)),
+    h('button', {
       type: 'button', className: 'bt-mem-remove', 'data-confirm': confirming || undefined, disabled: busy,
       'aria-label': confirming ? t('Click again to remove') : t('Remove from memory'), title: confirming ? undefined : t('Remove from memory'), onClick: click,
     }, confirming ? t('Remove') : h(TrashIcon)))
 }
 
-function Entries({ owner, view, remove }) {
+// Where an entry can go: the team's memory, a Bot's, or a group chat's.
+function MoveMenu({ menuRef, moving, view, move, leaving }) {
+  const { entry, box } = moving
+  const here = view.keys[entry.scope]
+  const item = (key, label) => h('button', { key, type: 'button', role: 'menuitem', onClick: () => move(entry, key) }, h('span', { className: 'bt-menu-label' }, label))
+  const list = (kind, head) => {
+    const places = view.places.filter(place => place.kind === kind && place.key !== here)
+    return places.length === 0 ? null : h(Fragment, { key: kind }, h('div', { className: 'bt-menu-sub-head' }, head), places.map(place => item(place.key, place.name)))
+  }
+  return h('div', { ref: menuRef, className: 'bt-menu bt-mem-move', role: 'menu', 'aria-label': t('Move to…'), style: box, 'data-leaving': leaving || undefined },
+    here === 'team' ? null : item('team', t('Team memory')),
+    list('bot', t('Bots')),
+    list('group', t('Group chats')))
+}
+
+function TidyNote({ tidy, undo }) {
+  const [busy, setBusy] = useState(false)
+  const line = t('Tidied: {merged} merged, {moved} moved, {retired} archived', { merged: tidy.merged, moved: tidy.moved, retired: tidy.retired })
+  return h('details', { className: 'bt-mem-tidy' },
+    h('summary', null, h('span', null, line),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: async (event) => { event.preventDefault(); setBusy(true); await undo(tidy); setBusy(false) } }, t('Undo'))),
+    h('ul', null, tidy.items.map((item, at) => h('li', { key: at }, item.text))))
+}
+
+function Entries({ owner, view, remove, pin, layer, openMove, undoTidy }) {
   const groups = groupEntries(view.entries)
   const sections = owner.group
     ? [{ scope: 'group', title: t('Group memory'), hint: t('Only its members read it'), size: view.sizes.group }]
@@ -129,15 +190,16 @@ function Entries({ owner, view, remove }) {
         { scope: 'team', title: t('Team memory'), hint: t('Every Bot reads it'), size: view.sizes.team },
       ]
   return h('div', { className: 'bt-mem-entries' },
+    view.tidy ? h(TidyNote, { tidy: view.tidy, undo: undoTidy }) : null,
     sections.map(section => h('section', { key: section.scope, className: 'bt-mem-section' },
       h('div', { className: 'bt-mem-section-head' },
         h('h3', null, section.title),
         section.hint ? h('span', null, section.hint) : null,
-        h('span', { className: 'bt-mem-size', title: t('MEMORY.md, which every conversation reads') }, t('{used} of {limit} characters', { used: section.size.toLocaleString(dateLocale()), limit: view.limits.main.toLocaleString(dateLocale()) }))),
+        h('span', { className: 'bt-mem-size', title: t('MEMORY.md, which every conversation reads') }, t('{used} of {limit} characters', { used: section.size.toLocaleString(dateLocale()), limit: view.limits[section.scope].toLocaleString(dateLocale()) }))),
       groups.some(group => group.scope === section.scope)
         ? groups.filter(group => group.scope === section.scope).map(group => h(Fragment, { key: group.key },
             group.topic ? h('div', { className: 'bt-mem-topic' }, group.topic) : null,
-            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: `${entry.topic ?? ''}:${entry.text}`, entry, remove })))))
+            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: `${entry.topic ?? ''}:${entry.text}`, entry, remove, pin, layer, openMove })))))
         : h('div', { className: 'bt-mem-none' }, t('Nothing saved yet')))))
 }
 
@@ -187,19 +249,52 @@ export function History({ owner, actions, undo, now }) {
   const [rows, setRows] = useState(null)
   const [more, setMore] = useState(null)
   const [paging, setPaging] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const latest = useRef(0)
+  const alive = useRef(true)
   const load = useCallback(async (before) => {
-    const page = await actions.memoryHistory(owner.id, before)
-    setRows(before === undefined ? page.rows : [...(rows ?? []), ...page.rows])
-    setMore(page.more)
-  }, [owner.id, rows])
-  useEffect(() => { void load() }, [owner.id])
-  const reload = async () => { setRows(null); setMore(null); await load() }
+    const ticket = ++latest.current
+    try {
+      setLoadError('')
+      const page = await actions.memoryHistory(owner.id, before)
+      if (!alive.current || ticket !== latest.current) return ticket
+      setRows(prev => (before === undefined ? page.rows : [...(prev ?? []), ...page.rows]))
+      setMore(page.more)
+    } catch (failure) {
+      if (!alive.current || ticket !== latest.current) return ticket
+      setLoadError(failure?.message ?? String(failure))
+      setRows(prev => prev ?? [])
+    }
+    return ticket
+  }, [owner.id])
+  useEffect(() => {
+    alive.current = true
+    setRows(null)
+    setMore(null)
+    setPaging(false)
+    void load()
+    return () => { alive.current = false; latest.current += 1 }
+  }, [owner.id])
+  const reload = async () => {
+    if (!alive.current) return
+    latest.current += 1
+    setPaging(false)
+    setRows(null)
+    setMore(null)
+    await load()
+  }
   const undoRow = async row => (await undo(row) ? reload() : false)
   const moreClick = async () => {
     setPaging(true)
-    try { await load(more) } finally { setPaging(false) }
+    let ticket
+    try {
+      ticket = await load(more)
+    } finally {
+      if (alive.current && ticket === latest.current) setPaging(false)
+    }
   }
   if (rows === null) return h(Skeleton)
+  if (loadError) return h('div', { className: 'bt-error', role: 'alert' }, hostText(loadError))
   if (rows.length === 0) return h('div', { className: 'bt-mem-none' }, t('No changes yet'))
   return h('div', { className: 'bt-mem-entries' },
     h('ul', { className: 'bt-mem-list' }, rows.map(row => h(HistoryRow, { key: row.id, row, undo: undoRow, now }))),
@@ -268,6 +363,11 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
   const [page, setPage] = useState('summary')
   const [menu, setMenu] = useState(false)
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS)
+  const [moving, setMoving] = useState(null)
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [moveShown, moveLeaving] = useLinger(moveOpen, MENU_EXIT_MS)
+  const moveRef = useRef(null)
+  const moveAnchor = useRef(null)
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState(null)
   const menuRef = useRef(null)
@@ -275,21 +375,29 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
   const inputRef = useRef(null)
   const now = useNow(30_000)
   const close = useCallback(() => actions.closeMemory(), [])
-  useEscape(close)
+  useMenuDismiss(menu, menuRef, dotsRef, () => setMenu(false))
+  useMenuDismiss(moveOpen, moveRef, moveAnchor, () => setMoveOpen(false))
   useEffect(() => {
-    if (!menu) return undefined
-    const onDown = (event) => {
-      if (menuRef.current?.contains(event.target) || dotsRef.current?.contains(event.target)) return
-      setMenu(false)
-    }
-    const onKey = (event) => { if (event.key === 'Escape') { event.stopPropagation(); setMenu(false); dotsRef.current?.focus() } }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey, true)
-    }
-  }, [menu])
+    if (!moveOpen) return undefined
+    const onScroll = (event) => { if (!moveRef.current?.contains(event.target)) setMoveOpen(false) }
+    window.addEventListener('scroll', onScroll, true)
+    return () => window.removeEventListener('scroll', onScroll, true)
+  }, [moveOpen])
+  const openMove = (entry, button) => {
+    if (moveOpen && moveAnchor.current === button) { setMoveOpen(false); return }
+    moveAnchor.current = button
+    const rect = button.getBoundingClientRect()
+    const below = window.innerHeight - rect.bottom - MOVE_MENU_GAP
+    const above = rect.top - MOVE_MENU_GAP
+    const right = Math.max(MOVE_MENU_GAP, window.innerWidth - rect.right)
+    setMoving({
+      entry,
+      box: above > below
+        ? { right, bottom: window.innerHeight - rect.top + 4, maxHeight: above, '--bt-origin': 'bottom right' }
+        : { right, top: rect.bottom + 4, maxHeight: below, '--bt-origin': 'top right' },
+    })
+    setMoveOpen(true)
+  }
   const regenerate = () => { setMenu(false); setPage('summary'); void load({ regenerate: true }) }
   const openEntries = () => { setMenu(false); setPage('entries') }
   const openHistory = () => { setMenu(false); setPage('history') }
@@ -301,6 +409,35 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
     } catch (failure) {
       setAnswer({ asked: entry.text, error: failure?.message ?? String(failure) })
       return false
+    }
+  }
+  const undoTidy = async (tidy) => {
+    try {
+      show(await actions.memoryTidyUndo(owner.id, tidy.scope, tidy.batch))
+    } catch (failure) {
+      setAnswer({ asked: t('Undo'), error: failure?.message ?? String(failure) })
+    }
+  }
+  const move = async (entry, to) => {
+    setMoveOpen(false)
+    try {
+      show(await actions.memoryMove(owner.id, entry, to))
+    } catch (failure) {
+      setAnswer({ asked: entry.text, error: failure?.message ?? String(failure) })
+    }
+  }
+  const layer = async (entry, always) => {
+    try {
+      show(await actions.memoryLayer(owner.id, entry, always))
+    } catch (failure) {
+      setAnswer({ asked: entry.text, error: failure?.message ?? String(failure) })
+    }
+  }
+  const pin = async (entry, on) => {
+    try {
+      show(await actions.memoryPin(owner.id, entry, on))
+    } catch (failure) {
+      setAnswer({ asked: entry.text, error: failure?.message ?? String(failure) })
     }
   }
   const undo = async (row) => {
@@ -337,9 +474,16 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
         : view.summary && view.fresh ? (when ? t('Updated {time}', { time: when }) : t('Updated just now'))
           : ''
   const busy = answer?.pending === true
-  return h('div', { className: 'bt-mem-layer', 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-scrim bt-mem-scrim', onMouseDown: close }),
-    h('div', { className: 'bt-mem', role: 'dialog', 'aria-modal': true, 'aria-label': t("{name}'s memory", { name: owner.name }) },
+  return h(Fragment, null,
+    h(Dialog, {
+      variant: 'console',
+      layer: 'CONSOLE_CHILD',
+      size: 'lg',
+      leaving,
+      label: t("{name}'s memory", { name: owner.name }),
+      onClose: close,
+      className: 'bt-mem',
+    },
       h('div', { className: 'bt-mem-head' },
         page === 'summary' ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to the summary'), onClick: backToSummary }, h(ChevronLeftIcon)),
         h('h2', null, page === 'entries' ? t('All entries') : page === 'history' ? t('Change history') : t('Memory summary')),
@@ -357,7 +501,7 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
       h('div', { className: 'bt-mem-body' },
         error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, hostText(error)) : null,
         view === null ? (error ? null : h(Skeleton))
-          : page === 'entries' ? h(Entries, { owner, view, remove })
+          : page === 'entries' ? h(Entries, { owner, view, remove, pin, layer, openMove, undoTidy })
             : page === 'history' ? h(History, { owner, actions, undo, now })
               : h(Summary, { owner, view, regenerate })),
       h('div', { className: 'bt-mem-foot' },
@@ -369,5 +513,6 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
             onChange: event => setText(event.target.value),
           }),
           h('button', { type: 'submit', className: 'bt-mem-send', disabled: busy || text.trim() === '', 'aria-label': t('Send') },
-            busy ? h('span', { className: 'bt-mem-spin', 'aria-hidden': true }) : h(ArrowUpIcon))))))
+            busy ? h('span', { className: 'bt-mem-spin', 'aria-hidden': true }) : h(ArrowUpIcon))))),
+    moveShown && moving !== null && view !== null ? h(MoveMenu, { menuRef: moveRef, moving, view, move, leaving: moveLeaving }) : null)
 }

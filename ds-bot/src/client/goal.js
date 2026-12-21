@@ -1,10 +1,12 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { BotAvatar, BotMark, colorOf } from './mark.js'
-import { inkText } from './inks.js'
+import { inkText } from '../shared/inks.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
-import { useEscape } from './overlay-hooks.js'
-import { SPRING_SHAPE, spring, useMorph } from './motion.js'
+import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
+import { DynamicIsland, useIslandExit } from './ui/island.js'
 import { t } from './i18n.js'
+import { canSetGoal, goalEventText, goalView, hasGoalAdmin, isGoalRunning, isTaskReported } from './goal-model.js'
+export { canSetGoal, goalEventText, goalView, hasGoalAdmin }
 
 // -------------------------------------------------------------------------
 // Group goal: the header island is the goal's status screen. One surface wraps
@@ -12,104 +14,7 @@ import { t } from './i18n.js'
 // a status bar while closed, the full plan while open, a draft form while the
 // user writes the brief. `goalView` derives everything shown as plain data.
 
-const REPORTED = new Set(['reported', 'done'])
-const RUNNING = new Set(['active', 'paused'])
 const FACES_MAX = 4
-
-// The admin runs a goal, so a goal needs one among the members.
-export const hasGoalAdmin = (room, roster) => room !== undefined
-  && room.members?.includes(room.admin) === true && roster.byId?.[room.admin] !== undefined
-
-// A draft is allowed while no goal is in flight; a finished one is archived away.
-export const canSetGoal = (room, roster) => hasGoalAdmin(room, roster)
-  && room.goal?.status !== 'active' && room.goal?.status !== 'paused'
-
-// What the island and panel draw, as plain data: goal + live room work in, the
-// capsule number, the bar's label, the stage segments, the faces and the
-// panel's stage rows out.
-export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
-  if (goal === null || goal === undefined) return null
-  const stages = goal.stages ?? []
-  const count = stages.length
-  const at = goal.current
-  const current = RUNNING.has(goal.status) ? stages[at] : undefined
-  const checking = current !== undefined && (current.tasks ?? []).every(task => REPORTED.has(task.status))
-  // The capsule counts the stage the goal is at, not the stages done.
-  const number = goal.status === 'drafting' ? undefined
-    : goal.status === 'stopped' ? stages.filter(stage => stage.status === 'passed').length
-      : current !== undefined ? at + 1
-        : count
-  const barLabel =
-    goal.status === 'drafting' ? t('Aligning the goal with you')
-      : goal.status === 'stopped' ? t('Stopped')
-        : goal.status === 'complete' ? t('Goal reached')
-          : goal.status === 'paused' ? (current ? t('Paused · {title}', { title: current.title }) : t('Paused'))
-            : goal.idle === true ? (current ? t('Waiting for you · {title}', { title: current.title }) : t('Waiting for you'))
-              : current === undefined ? t('Final check')
-                : checking ? t('Checking · {title}', { title: current.title })
-                  : current.title
-  const segments = stages.map((stage, i) => (stage.status === 'passed' ? 'done'
-    : i === at && goal.status === 'paused' ? 'paused'
-      : i === at && goal.status === 'active' ? (checking ? 'checking' : 'current')
-        : 'todo'))
-  // A member at work in this room shows as working even before its task does.
-  const working = new Set((roomWork ?? []).map(entry => entry.botId))
-  const seen = new Set()
-  const faces = (current?.tasks ?? [])
-    .filter((task) => {
-      if (seen.has(task.botId) || roster.byId?.[task.botId] === undefined) return false
-      seen.add(task.botId)
-      return true
-    })
-    .map(task => ({ bot: roster.byId[task.botId], working: working.has(task.botId) || task.status === 'working' }))
-  const stageViews = stages.map((stage, i) => ({
-    n: i + 1,
-    title: stage.title,
-    acceptance: stage.acceptance,
-    status: stage.status,
-    kind: stage.status === 'passed' ? 'passed'
-      : i === at && RUNNING.has(goal.status) ? 'current'
-        : 'upcoming',
-    tasks: (stage.tasks ?? []).map(task => ({ bot: roster.byId?.[task.botId], task: task.task, status: task.status })),
-    evidence: stage.evidence,
-    reworks: stage.reworks ?? 0,
-    feedback: stage.feedback,
-  }))
-  return {
-    status: goal.status, idle: goal.idle === true, title: goal.title ?? '',
-    number, count, segments, barLabel, faces, stages: stageViews,
-  }
-}
-
-// The transcript's one event line per goal change.
-export function goalEventText(reply) {
-  switch (reply?.event) {
-    case 'draft': return t('Setting a goal')
-    case 'start': return t('Goal set: {title} · {count} stages', { title: reply.title, count: reply.count })
-    case 'pass': return reply.next === undefined
-      ? t('All {count} stages passed', { count: reply.count })
-      : t('Stage {n} passed · now stage {m}: {next}', { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next })
-    case 'rework': return t('Stage {n} sent back for rework', { n: reply.stage })
-    case 'revise': return t('Goal updated')
-    case 'pause': return t('Goal paused')
-    case 'resume': return t('Goal resumed')
-    case 'complete': return t('Goal reached: {title}', { title: reply.title })
-    case 'stop': return t('Goal stopped')
-    default: return reply?.title ?? ''
-  }
-}
-
-// Escape and outside clicks close the open panel; mounted only while it is open
-// so the shared Escape stack sees it as the newest layer.
-function GoalOutside({ island, close }) {
-  useEscape(close)
-  useEffect(() => {
-    const onDown = (event) => { if (island.current && !island.current.contains(event.target)) close() }
-    window.addEventListener('mousedown', onDown, true)
-    return () => window.removeEventListener('mousedown', onDown, true)
-  }, [close])
-  return null
-}
 
 // The pod's closed face: state dot or check, the bar label, one segment per
 // stage, the faces of the members the current stage is for, and the chevron.
@@ -132,7 +37,7 @@ function GoalBar({ view, open, room, actions }) {
 // works, a small check once reported or done, dimmed before it starts).
 function TaskRow({ task, working }) {
   const live = working.has(task.bot?.id) || task.status === 'working'
-  const returned = REPORTED.has(task.status)
+  const returned = isTaskReported(task.status)
   return h('div', { className: 'bt-goal-task', 'data-task': task.status === 'pending' ? 'pending' : undefined },
     h('span', { className: 'bt-goal-tav' },
       task.bot ? h(BotAvatar, { bot: task.bot, size: 20, state: live ? 'working' : 'idle' }) : null,
@@ -147,12 +52,12 @@ const STOP_ARM_MS = 3000
 // The open pod focuses one stage: a stepper across the top, the selected
 // stage's checks and tasks under it, and a bottom row with the rest.
 function GoalPanel({ goal, view, room, roster, actions, working }) {
-  const at = RUNNING.has(view.status) && goal.current < view.stages.length ? goal.current : -1
+  const at = isGoalRunning(view.status) && goal.current < view.stages.length ? goal.current : -1
   const [selected, setSelected] = useState(at)
   const [checks, setChecks] = useState(false)
   const [armed, setArmed] = useState(false)
   // The selected stage follows the goal's current one as stages pass.
-  useEffect(() => setSelected(RUNNING.has(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current])
+  useEffect(() => setSelected(isGoalRunning(view.status) && goal.current < view.stages.length ? goal.current : -1), [view.status, goal.current])
   useEffect(() => {
     if (!armed) return undefined
     const timer = setTimeout(() => setArmed(false), STOP_ARM_MS)
@@ -258,8 +163,8 @@ function GoalCompose({ room, roster, actions }) {
         box.style.height = `${box.scrollHeight}px`
       },
       onKeyDown: (event) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit() }
-        if (event.key === 'Escape') { event.stopPropagation(); close() }
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit() }
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.stopPropagation(); close() }
       },
       // eslint-disable-next-line jsx-a11y/no-autofocus
       autoFocus: true,
@@ -270,37 +175,84 @@ function GoalCompose({ room, roster, actions }) {
       h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: text.trim() === '' || sending, onClick: submit }, t('Start'))))
 }
 
-// The surface that wraps the pill: pod with the bar (or the draft form) while
-// closed, the panel while open. The pod hangs off the header over the transcript.
-export function GoalIsland({ room, goal, view, open, composing, roomWork, roster, actions, pill }) {
-  const island = useRef(null)
-  useMorph(island, open)
+// Goal pod rendered inside DynamicIsland: either the compose form or the status bar + panel.
+export function GoalIslandPod({ room, goal, view, open, composing, roomWork, roster, actions }) {
   const working = new Set((roomWork ?? []).map(entry => entry.botId))
-  // While the draft form is up, Escape and outside clicks cancel it like Cancel.
-  const close = composing ? () => { actions.closeGoalCompose(); actions.closeGoal() } : () => actions.closeGoal()
-  return h('div', {
-    ref: island, className: 'bt-island',
-    'data-goal': view?.status ?? (composing ? 'compose' : undefined),
-    'data-idle': view?.idle || undefined, 'data-open': open || undefined,
-  },
-  open || composing ? h(GoalOutside, { island, close }) : null,
-  pill,
-  h('div', { className: 'bt-goal-pod' },
-    composing ? h(GoalCompose, { room, roster, actions })
-      : view === null ? null
-        : h(Fragment, null,
-          h(GoalBar, { view, open, room, actions }),
-          open ? h(GoalPanel, { goal, view, room, roster, actions, working }) : null)))
+  const panelSlot = useIslandExit(!composing && view !== null && open, view !== null ? h(GoalPanel, { goal, view, room, roster, actions, working }) : null)
+  if (composing) return h(GoalCompose, { room, roster, actions })
+  if (view === null) return null
+  return h(Fragment, null,
+    h(GoalBar, { view, open, room, actions }),
+    panelSlot)
+}
+
+// Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
+export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill }) {
+  const hasApprovals = approvalPod !== null
+  const hasTasks = taskPod !== null
+  const apvExpanded = approvalOpen && hasApprovals && !extraOpen
+  const taskExpanded = taskOpen && hasTasks && !apvExpanded && !extraOpen
+  const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen
+  const hasGoalRow = composing || view !== null
+  const pods = [
+    ...extraPods.filter(p => p && p.placement !== 'after'),
+    hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
+    hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
+    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
+    ...extraPods.filter(p => p && p.placement === 'after'),
+  ].filter(Boolean)
+  const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
+  const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
+  const close = () => {
+    if (composing) actions.closeGoalCompose?.()
+    if (open) actions.closeGoal?.()
+    if (approvalOpen) actions.closeApproval?.()
+    if (taskOpen) actions.closeTaskDeck?.()
+    onCloseExtra?.()
+  }
+  return h(DynamicIsland, {
+    pill,
+    pods,
+    compactBadge: taskBadge,
+    hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
+    expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,
+    dismissible: composing,
+    morphKey,
+    onClose: close,
+    dataAttrs: {
+      'data-goal': view?.status ?? (composing ? 'compose' : undefined),
+      'data-idle': view?.idle || undefined,
+      'data-approval': hasApprovals || undefined,
+      'data-tasks-open': taskExpanded || undefined,
+    },
+  })
 }
 
 export const GOAL_CSS = `
-/* One surface: the pill's own background, border and shadow. The pill row is
-   40px, the pod bar 30px; the surface reshapes on SPRING_SHAPE. */
-.bt-island{position:relative;z-index:6;align-self:flex-start;display:flex;flex-direction:column;pointer-events:auto;width:min(380px,calc(100% - 120px));background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);border-radius:20px;box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;box-sizing:border-box;transition:${spring(SPRING_SHAPE, 'width', 'border-radius')}}
-.bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:18px}
+/* One Liquid Glass surface: luminous frosted crystal glass with high text
+   legibility over scrolling chat content, crisp specular top bevel, and soft
+   atmospheric depth. Reshapes smoothly on SPRING_SHAPE. */
+.bt-island{position:relative;z-index:6;align-self:flex-start;display:flex;flex-direction:column;overflow:hidden;pointer-events:auto;width:min(380px,calc(100% - 120px));background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 93%,transparent) 0%,color-mix(in srgb,var(--bt-main) 86%,transparent) 54%,color-mix(in srgb,var(--bt-card) 90%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.02);backdrop-filter:blur(40px) saturate(185%) brightness(1.02);border:1px solid var(--bt-island-rim);border-radius:20px;box-shadow:var(--bt-island-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;box-sizing:border-box;transition:${spring(SPRING_SHAPE, 'border-radius')}}
+.bt-island::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:var(--bt-island-sheen);z-index:0}
+.bt-island>*{position:relative;z-index:1}
+body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
+.bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
+.bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
+.bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
+.bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
 .bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
-.bt-island[data-open] .bt-pill{border-radius:18px 18px 0 0}
+.bt-island[data-compact] .bt-pill{width:auto;border-radius:20px;padding-right:10px}
+.bt-island[data-compact] .bt-pill-go{display:none}
+.bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-island-chip:active{scale:.94}
+.bt-island-chip[data-approval]{background:color-mix(in srgb,var(--bt-star) 16%,transparent);color:var(--bt-warn)}
+.bt-island-chip[data-approval]:hover{background:color-mix(in srgb,var(--bt-star) 25%,transparent)}
+.bt-island-chip-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.bt-island[data-open] .bt-pill{border-radius:22px 22px 0 0}
 .bt-island .bt-pill:hover{background:var(--bt-hover)}
 .bt-island .bt-pill:active{transform:none}
 /* The swap area holds the goal title and the group name in one cell, so hover
@@ -317,9 +269,22 @@ export const GOAL_CSS = `
 .bt-pill-count{flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
 .bt-goal-pod::before{content:"";flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
-.bt-goal-bar{display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;text-align:left;transition:background-color .12s ease}
+.bt-island[data-no-pill] .bt-goal-pod::before{display:none}
+.bt-island[data-no-pill] .bt-goal-pod>*:first-child{border-radius:20px 20px 0 0}
+.bt-island[data-no-pill] .bt-goal-pod>*:only-child{border-radius:20px}
+.bt-goal-bar{position:relative;z-index:1;display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;text-align:left;transition:background-color .12s ease}
 .bt-goal-bar:hover{background:var(--bt-hover)}
-.bt-island:not([data-open]) .bt-goal-bar{border-radius:0 0 20px 20px}
+.bt-goal-bar:focus-visible,.bt-apv-bar:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:color-mix(in srgb,var(--bt-star) 7%,transparent);color:var(--bt-warn);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;text-align:left;transition:background-color .12s ease}
+.bt-apv-bar:hover{background:color-mix(in srgb,var(--bt-star) 13%,transparent)}
+.bt-apv-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-star)}
+.bt-apv-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-apv-count{flex:none;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--bt-star) 18%,transparent);font-size:11px;line-height:16px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
+.bt-apv-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
+.bt-apv-panel{display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;max-height:min(62vh,520px);overflow-y:auto;overflow-x:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
+.bt-island-sep{flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
+.bt-island:not([data-open]):not([data-morph]) .bt-goal-pod>*:last-child{border-radius:0 0 20px 20px}
+.bt-island[data-open] .bt-goal-pod>*:last-child{border-radius:0 0 18px 18px}
 .bt-goal-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .bt-island[data-goal=drafting] .bt-goal-dot{background:var(--bt-accent)}
 .bt-island[data-goal=paused] .bt-goal-dot,.bt-island[data-idle] .bt-goal-dot{background:var(--bt-star)}
@@ -343,8 +308,8 @@ export const GOAL_CSS = `
 .bt-goal-chev svg{width:14px;height:14px;transition:${spring(SPRING_SHAPE, 'transform')}}
 .bt-goal-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
 /* The bar's extras hand off to the open panel and give their room to the label. */
-.bt-island[data-open] .bt-goal-segs,.bt-island[data-open] .bt-goal-faces{display:none}
-.bt-island[data-open] .bt-goal-chev{margin-left:auto}
+.bt-goal-bar[aria-expanded=true] .bt-goal-segs,.bt-goal-bar[aria-expanded=true] .bt-goal-faces,.bt-apv-bar[aria-expanded=true] .bt-goal-faces{display:none}
+.bt-goal-bar[aria-expanded=true] .bt-goal-chev,.bt-apv-bar[aria-expanded=true] .bt-goal-chev{margin-left:auto}
 .bt-goal-panel{display:flex;flex-direction:column;max-height:min(62vh,520px);overflow:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-goal-body{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden}
 /* The stepper: one shrinking node per stage on a hairline. */
@@ -353,7 +318,7 @@ export const GOAL_CSS = `
 .bt-goal-step::before{content:"";position:absolute;left:-3px;right:-3px;top:50%;height:1px;background:var(--bt-line-2)}
 .bt-goal-step:first-child::before{left:50%}
 .bt-goal-step:last-child::before{right:50%}
-.bt-goal-node{position:relative;z-index:1;box-sizing:border-box;width:min(20px,100%);aspect-ratio:1;border-radius:50%;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--bt-main);border:1.5px solid var(--bt-line-2);color:var(--bt-ink-3);font-size:10px;line-height:1;font-variant-numeric:tabular-nums}
+.bt-goal-node{position:relative;z-index:1;box-sizing:border-box;width:min(20px,100%);aspect-ratio:1;border-radius:50%;corner-shape:round;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--bt-main);border:1.5px solid var(--bt-line-2);color:var(--bt-ink-3);font-size:10px;line-height:1;font-variant-numeric:tabular-nums}
 .bt-goal-node>svg{flex:none;width:min(12px,70%);height:auto}
 .bt-goal-step[data-step=passed]>.bt-goal-node{background:var(--bt-green);border-color:var(--bt-green);color:var(--bt-main)}
 .bt-goal-step[data-step=current]>.bt-goal-node{border-color:var(--bt-accent);color:var(--bt-accent);font-weight:600}
@@ -378,19 +343,19 @@ export const GOAL_CSS = `
 .bt-goal-task{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-goal-task[data-task=pending]{opacity:.55}
 .bt-goal-tav{position:relative;flex:none;display:inline-flex;margin-top:1px}
-.bt-goal-tdone{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;background:var(--bt-green);color:var(--bt-main);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--bt-main)}
+.bt-goal-tdone{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--bt-green);color:var(--bt-main);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--bt-main)}
 .bt-goal-tdone svg{width:9px;height:9px}
 .bt-goal-ttext{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
 .bt-goal-tname{font-weight:500}
 .bt-goal-ckbody{display:flex;flex-direction:column;gap:10px;padding:0 14px 10px;font-size:13px;line-height:18px;text-align:left}
 /* The bottom row: disclosure on the left, controls on the right. */
-.bt-goal-foot{display:flex;align-items:center;gap:8px;height:40px;flex:none;padding:0 8px 0 14px;border-top:.5px solid var(--bt-line)}
+.bt-goal-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-height:40px;flex:none;padding:6px 8px 6px 14px;box-sizing:border-box;border-top:.5px solid var(--bt-line)}
 .bt-goal-checks{display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:4px 6px;margin-left:-6px;border-radius:6px;font:inherit;font-size:12px;line-height:16px;color:var(--bt-ink-2);cursor:pointer}
 .bt-goal-checks:hover{background:var(--bt-hover)}
 .bt-goal-mchev{display:inline-flex;width:14px;height:14px;color:var(--bt-ink-3)}
 .bt-goal-mchev svg{width:14px;height:14px;transition:${spring(SPRING_SHAPE, 'transform')}}
 .bt-goal-checks[aria-expanded=true] .bt-goal-mchev svg{transform:rotate(180deg)}
-.bt-goal-facts{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.bt-goal-facts{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:0 1 auto;margin-left:auto}
 .bt-goal-danger{color:var(--bt-danger)}
 .bt-goal-danger[data-armed]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-goal-compose{display:flex;flex-direction:column;gap:8px;padding:12px 14px}
@@ -399,5 +364,5 @@ export const GOAL_CSS = `
 .bt-goal-chint{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-goal-cbtns{display:flex;justify-content:flex-end;gap:6px}
 .bt-event .bt-event-ico{display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `

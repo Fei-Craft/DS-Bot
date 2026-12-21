@@ -27,6 +27,48 @@ async function refused(roster, session, line, envelope) {
   assert.deepEqual(session.sent, [])
 }
 
+const btwBundle = await build({
+  stdin: {
+    contents: [
+      "export { BtwTail, BtwCardView } from './src/client/btw.js'",
+      "export { makeTailContext } from './src/client/request-registry.js'",
+    ].join('\n'),
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+  },
+  bundle: true, format: 'cjs', platform: 'node', write: false,
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+const btwModule = { exports: {} }
+runInNewContext(btwBundle.outputFiles[0].text, {
+  module: btwModule, exports: btwModule.exports, URL, URLSearchParams, setTimeout, clearTimeout,
+  window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280 },
+  require: (name) => {
+    const platform = {
+      react: { createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx }, useContext: ctx => ctx.value, useId: () => 'dv-id', 
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+        useState: init => [typeof init === 'function' ? init() : init, () => {}],
+        useEffect: () => {}, useRef: () => ({ current: null }),
+        useLayoutEffect: () => {}, useMemo: make => make(), useCallback: fn => fn,
+        useSyncExternalStore: (_subscribe, get) => get(), Fragment: 'fragment',
+      },
+      'react-dom': { createPortal: node => node },
+      '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: () => null },
+    }
+    if (!(name in platform)) throw new Error(`no platform module ${name}`)
+    return platform[name]
+  },
+})
+const { BtwTail, makeTailContext } = btwModule.exports
+
+const findIn = (node, match, out = []) => {
+  if (Array.isArray(node)) node.forEach(child => findIn(child, match, out))
+  else if (node !== null && typeof node === 'object') {
+    if (match(node)) out.push(node)
+    for (const child of node.children ?? []) findIn(child, match, out)
+  }
+  return out
+}
+
 test('a group, an attachment, and an empty /side claim-and-refuse', async () => {
   const group = sessionFor('g')
   await assert.rejects(enter(groupRoster, group, '/side what happened'), /private chat/)
@@ -266,50 +308,15 @@ test('a card whose turn is not loaded stays in the trailing block', () => {
   ])
 })
 
-// BtwDock, bundled and rendered with a minimal React stand-in: the dock is the
-// composer slot for cards whose turn is still open or matches nothing closed.
+// BtwTail, bundled and rendered with a minimal React stand-in: the tail renders
+// cards whose turn is still open or matches nothing closed.
 // Old cards have no Cancel, but their delete action removes the saved aside.
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
-const btwBundle = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/btw.js', import.meta.url))],
-  bundle: true, format: 'cjs', platform: 'node', write: false,
-  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-})
-const btwModule = { exports: {} }
-runInNewContext(btwBundle.outputFiles[0].text, {
-  module: btwModule, exports: btwModule.exports, URL, URLSearchParams, setTimeout, clearTimeout,
-  window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280 },
-  require: (name) => {
-    const platform = {
-      react: { createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx }, useContext: ctx => ctx.value, useId: () => 'dv-id', 
-        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
-        useState: init => [typeof init === 'function' ? init() : init, () => {}],
-        useEffect: () => {}, useRef: () => ({ current: null }),
-        useLayoutEffect: () => {}, useMemo: make => make(), useCallback: fn => fn,
-        useSyncExternalStore: (_subscribe, get) => get(), Fragment: 'fragment',
-      },
-      'react-dom': { createPortal: node => node },
-      '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: () => null },
-    }
-    if (!(name in platform)) throw new Error(`no platform module ${name}`)
-    return platform[name]
-  },
-})
-const { BtwDock } = btwModule.exports
 
-const findIn = (node, match, out = []) => {
-  if (Array.isArray(node)) node.forEach(child => findIn(child, match, out))
-  else if (node !== null && typeof node === 'object') {
-    if (match(node)) out.push(node)
-    for (const child of node.children ?? []) findIn(child, match, out)
-  }
-  return out
-}
-
-test('an open-turn card renders a delete action in the dock', async () => {
+test('an open-turn card renders a delete action in the tail', async () => {
   const card = { id: 'c1', partId: 's', status: 'done', question: 'q?', answer: 'a.', atSeq: null, createdAt: 1, finishedAt: 2 }
   const roster = { ready: true, btwCards: { bot: [card] }, byId: { s: { id: 'bot', sessionId: 's' } }, roomsById: {} }
   const sent = []
@@ -320,15 +327,15 @@ test('an open-turn card renders a delete action in the dock', async () => {
     deleteBtw: (sessionId, cardId) => { sent.push([sessionId, cardId]); return Promise.resolve({ deleted: true }) },
     reportError: error => { throw error },
   }
-  const tree = BtwDock({ sessionId: 's', useRoster: select => select(roster), actions })
-  assert.equal(findIn(tree, node => node.props?.className === 'bt-btw-dock').length, 1)
+  const tree = BtwTail({ ctx: makeTailContext({ sessionId: 's', hooks: { useRoster: select => select(roster) }, actions }) })
+  assert.equal(findIn(tree, node => node.props?.className === 'bt-q-inline').length, 1)
   // The card component sits in the tree as a vnode; render it to see the card.
   const [cardNode] = findIn(tree, node => typeof node.type === 'function' && node.props?.card?.id === 'c1')
   const view = cardNode.type({ ...cardNode.props, onDeleted: id => removed.push(id) })
   assert.equal(view.props.className, 'bt-btw bt-btw-compact')
-  assert.equal(view.props['aria-label'], 'Side chat')
+  assert.equal(view.props.ariaLabel, 'Side chat')
   assert.equal(findIn(view, node => node.props?.className === 'bt-btw-cancel').length, 0)
-  const [button] = findIn(view, node => node.props?.className === 'bt-icon-btn bt-btw-delete')
+  const [button] = findIn(view.props.headerAction, node => node.props?.className === 'bt-icon-btn bt-btw-delete')
   assert.ok(button)
   assert.equal(button.props['aria-label'], 'Delete side chat')
   button.props.onClick()
@@ -338,7 +345,7 @@ test('an open-turn card renders a delete action in the dock', async () => {
 
   actions.deleteBtw = () => Promise.resolve({ deleted: false })
   const staleView = cardNode.type({ ...cardNode.props, onDeleted: id => removed.push(id) })
-  const [staleButton] = findIn(staleView, node => node.props?.className === 'bt-icon-btn bt-btw-delete')
+  const [staleButton] = findIn(staleView.props.headerAction, node => node.props?.className === 'bt-icon-btn bt-btw-delete')
   staleButton.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(removed, ['c1'])
