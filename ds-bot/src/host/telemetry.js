@@ -1222,6 +1222,9 @@ export function install(rt) {
     noteError,
     noteFeature,
     maybeSendDaily,
+    // Wait for snapshots already queued by this instance. This neither
+    // schedules a new ping nor changes what the public status exposes.
+    whenSaved: () => saving,
     buildDailyPayload,
     shouldPromptNotice,
     isPrivateSession,
