@@ -251,7 +251,10 @@ export function fallbacksFor(provider, draft, roster) {
       // key-only edits, compare the before/after desired routes because appliedModel
       // is the last route, not necessarily the route currently selected by the host.
       const beforeTarget = nextModel(bot, beforeEntries, roster)
-      const current = removed.has(bot.appliedModel)
+      const appliedBefore = bot.appliedModel === undefined
+        ? undefined
+        : beforeEntries.find(entry => entry.ref === bot.appliedModel && entry.needsKey !== true && !isLocalRoute(entry.ref))
+      const current = removed.has(bot.appliedModel) || appliedBefore !== undefined
         ? bot.appliedModel
         : beforeTarget?.ref ?? bot.appliedModel ?? bot.model
       if (target.ref !== current) {
