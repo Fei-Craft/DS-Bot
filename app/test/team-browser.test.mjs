@@ -1007,7 +1007,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
     'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
-    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
+    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const hasCloseLayer = () => false; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
     'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
     'side-app-window-state.js': 'export const useSideAppWindow = () => false; export const sideAppWindowOpen = () => false; export const setSideAppWindowOpen = () => {}',
     'styles.js': 'export const installStyles = () => {}',

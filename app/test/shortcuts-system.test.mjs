@@ -636,6 +636,22 @@ test('useCloseLayer closes Lightbox -> Child Modal -> Shortcuts -> Palette -> Se
   }
 })
 
+test('a detached close never dismisses team layers or settings', () => {
+  const { closeActiveSurface } = loadUi().exports
+  const calls = []
+  const uiSnap = { details: 'bot-1', view: 'workspace', rightPanel: { tab: 'files' } }
+  const request = {
+    fromSideApp: true, uiSnap,
+    actions: { closeSettings: () => calls.push('settings'), closeWorkspaceTab: tab => calls.push(tab) },
+    closeTopOverlay: () => { calls.push('drawer'); return true },
+  }
+  assert.equal(closeActiveSurface({ ...request, uiSnap: { ...uiSnap, settings: {} } }), false)
+  assert.equal(closeActiveSurface({ ...request, hasTeamLayer: true }), false)
+  assert.deepEqual(calls, [])
+  assert.equal(closeActiveSurface(request), true)
+  assert.deepEqual(calls, ['files'])
+})
+
 test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, browser tabs, side chat, and details before allowing window close', () => {
   const { exports } = loadUi()
   const { closeActiveSurface, reloadActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent } = exports

@@ -129,6 +129,7 @@ test('macOS Side App menu asks the team page first and falls back only on the si
       const [channel, request] = team.sender.sent.at(-1)
       assert.equal(channel, `ds-bot:${action}-active`)
       assert.equal(request.fromBrowserView, true)
+      assert.equal(request.fromSideApp, true)
       state.ipc.get(`${channel}-reply`)(team, { id: request.id, handled })
       assert.equal(action === 'reload' ? side.webContents.reloads : closes, handled ? 0 : 1)
     }

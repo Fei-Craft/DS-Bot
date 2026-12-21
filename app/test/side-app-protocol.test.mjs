@@ -400,6 +400,26 @@ test('a snapshot carries the panel, its subject\'s sessions, and the workspace b
   assert.ok(snapshot.names.includes('closePanel'))
 })
 
+test('workspace refresh reaches the detached renderer on the same generation', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team({ ui: { details: 'b1', view: 'workspace', rightPanel: { tab: 'files' } } })
+    const props = { team: now, actions: now.actions }
+    await view.render(props)
+    const first = main.sent.at(-1)
+    await view.render({ ...props, refreshNonce: 1 })
+    assert.equal(main.sent.at(-1).generation, first.generation)
+    assert.equal(first.payload.refreshNonce, 0)
+    assert.equal(main.sent.at(-1).payload.refreshNonce, 1)
+    assert.equal(main.opened.length, 1)
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
 test('a Classic session keeps the browser strip the team window gives it', () => {
   installMiniDom()
   const now = team({ ui: { details: 'classic', view: 'workspace' }, roster: { byId: {}, roomsById: {}, prefs: {}, browser: true } })
