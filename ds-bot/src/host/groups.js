@@ -2186,7 +2186,7 @@ export function install(rt) {
       return true
     }
     const nativePersisted = await confirmRoomNativeUserMessagePersisted(room, record, options)
-    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
       clearUnpersistedRoomSupersede(room.id, record.seq)
       return false
     }

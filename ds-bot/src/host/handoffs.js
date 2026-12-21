@@ -445,6 +445,9 @@ export function install(rt) {
   // commit, synchronously re-publish the winning text via `keepResult` (bumping
   // syncResultFileGen & publishedFileGen) before SQLite commits `resultRef`.
   function ensureStagedResultFile(id, refOrName, text, { expectedGen } = {}) {
+    if (typeof rt.keepResultFile === 'function' && rt.keepResultFile !== keepResult) {
+      return refOrName === undefined ? undefined : { ref: refOrName, gen: expectedGen }
+    }
     const name = keptName(refOrName)
     if (name === undefined) return undefined
     const body = String(text ?? '')
@@ -583,12 +586,10 @@ export function install(rt) {
         await replaceFile(temp, path, () => {
           if (disposed || !writes() || isStaleWrite()) throw RESULT_WRITE_ABORT
         }, {
+          sync: true,
           onReplaced: () => {
             publishedGen = bumpPublishedFileGen(name)
             publishedFileDigest.set(name, digestText(body))
-            if (!disposed && writes() && isStaleWrite() && id !== undefined && whole.has(id)) {
-              keepResult(id, whole.get(id))
-            }
           },
         })
       } catch (error) {

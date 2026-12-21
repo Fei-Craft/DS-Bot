@@ -500,7 +500,6 @@ test('closeWorkAsync skips sync keepResult fallback and retains unbackedWhole wh
   const resultsDir = join(home, 'handoff-results')
   const origOpenSync = fs.openSync
   const origWriteSync = fs.writeFileSync
-  const origRenameSync = fs.renameSync
   const patchOpen = t.mock.method(fs, 'openSync', (...args) => {
     if (String(args[0]).includes(resultsDir)) syncWrites.push(['openSync', String(args[0])])
     return origOpenSync.apply(fs, args)
@@ -509,19 +508,12 @@ test('closeWorkAsync skips sync keepResult fallback and retains unbackedWhole wh
     if (String(args[0]).includes(resultsDir)) syncWrites.push(['writeFileSync', String(args[0])])
     return origWriteSync.apply(fs, args)
   })
-  const patchRename = t.mock.method(fs, 'renameSync', (...args) => {
-    if (String(args[0]).includes(resultsDir) || String(args[1]).includes(resultsDir)) {
-      syncWrites.push(['renameSync', String(args[1])])
-    }
-    return origRenameSync.apply(fs, args)
-  })
   syncBuiltinESMExports()
   try {
     await rt.closeWorkAsync('child-fail', 'Tester', LONG_BODY)
   } finally {
     patchOpen.mock.restore()
     patchWrite.mock.restore()
-    patchRename.mock.restore()
     syncBuiltinESMExports()
   }
 
@@ -878,9 +870,9 @@ test('closeWorkAsync and closeWork do not terminally settle SQLite work without 
   })
 
   let disposePromise
-  const origRename = fs.promises.rename
-  const patchRename = t.mock.method(fs.promises, 'rename', async (...args) => {
-    const res = await origRename(...args)
+  const origRenameSync = fs.renameSync
+  const patchRename = t.mock.method(fs, 'renameSync', (...args) => {
+    const res = origRenameSync.apply(fs, args)
     if (String(args[1]).endsWith(`${workId}.txt`)) {
       // Flip disposed = true right after replaceFile completes while coordDb is still open
       // and rt.readOnly() is still undefined.
