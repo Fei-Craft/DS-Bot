@@ -10325,6 +10325,15 @@ export function install(rt) {
         const length = line.length ?? line.text.length
         return length <= TEXT_KEPT ? line.text : `${headOf(line.text, TEXT_KEPT)}… (cut; ${length} characters in all; read_group_chat with seq ${line.seq} reads it whole)`
       }
+      const isReadableLedgerRecord = (record, superseded, legacySkippedAll, legacyUserEvents) => (
+        Number.isInteger(record?.seq)
+        && record.seq >= 1
+        // Structured goal notices carry both `kind: 'notice'` and `event`; control/lifecycle records do not.
+        && (record.event === undefined || record.kind === 'notice')
+        && memberLine(record)
+        && !superseded?.has(record.seq)
+        && !isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
+      )
       if (after !== undefined) {
         const readGroupSnapshot = () => {
           const book = bookOf(room.id)
@@ -10342,12 +10351,7 @@ export function install(rt) {
             if (!Number.isInteger(record?.seq) || record.seq < 1) continue
             if (bySeq !== undefined && bySeq.get(record.seq) !== record) continue
             if (record.seq > watermark) watermark = record.seq
-            // Structured goal notices carry both `kind: 'notice'` and `event`; control/lifecycle records do not.
-            const isReadable = (record.event === undefined || record.kind === 'notice')
-              && memberLine(record)
-              && !superseded?.has(record.seq)
-              && !isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
-            if (!isReadable) {
+            if (!isReadableLedgerRecord(record, superseded, legacySkippedAll, legacyUserEvents)) {
               nonMemberSeqs.add(record.seq)
               continue
             }
@@ -10436,21 +10440,27 @@ export function install(rt) {
         if (!Number.isInteger(before) || before < 1) return 'before_seq must be a positive integer.'
         const collectBefore = () => {
           const book = bookOf(room.id)
-          const all = rt.ledger.records(book)
+          const { records: all, bySeq } = rt.ledger.open(book)
+          const superseded = supersededSeqsOf(all)
           const { legacySkippedAll } = dispatchedStateOf(all)
           const legacyUserEvents = collectLegacyUserEventSeqs(book, all)
           const collected = []
           for (let i = all.length - 1; i >= 0; i -= 1) {
             const record = all[i]
-            if (!memberLine(record) || !Number.isInteger(record.seq) || record.seq >= before) continue
-            if (isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) continue
+            if (!Number.isInteger(record?.seq) || record.seq < 1 || record.seq >= before) continue
+            if (bySeq !== undefined && bySeq.get(record.seq) !== record) continue
+            if (!isReadableLedgerRecord(record, superseded, legacySkippedAll, legacyUserEvents)) continue
             collected.push(record)
             if (collected.length > ROOM_READ_MAX) break
           }
           return collected
         }
         let collected = collectBefore()
-        if (collected.length <= ROOM_READ_MAX && before > 1) {
+        const needsBackfill = collected.length <= ROOM_READ_MAX
+          && before > 1
+          && !backfilled.has(room.id)
+          && typeof ctx.sessionController?.page === 'function'
+        if (needsBackfill) {
           try {
             await backfillGroupLog(room.id, 0)
           } catch (error) {
@@ -10480,11 +10490,12 @@ export function install(rt) {
         if (oldestLedgerSeq !== undefined && oldestLedgerSeq > 1) {
           hasEarlier = true
         } else if (oldestLedgerSeq !== undefined && oldestLedgerSeq < lines[0].seq) {
+          const superseded = supersededSeqsOf(allRecords)
           const { legacySkippedAll } = dispatchedStateOf(allRecords)
           const legacyUserEvents = collectLegacyUserEventSeqs(book, allRecords)
           for (let seq = lines[0].seq - 1; seq >= oldestLedgerSeq; seq -= 1) {
             const record = bySeq.get(seq)
-            if (record !== undefined && memberLine(record) && !isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) {
+            if (isReadableLedgerRecord(record, superseded, legacySkippedAll, legacyUserEvents)) {
               hasEarlier = true
               break
             }

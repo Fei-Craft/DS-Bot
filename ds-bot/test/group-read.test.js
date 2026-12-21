@@ -270,6 +270,62 @@ test('after_seq filters transient and control ledger records without false gaps 
   })
 })
 
+test('before_seq and after_seq agree on superseded messages, control events, and goal notices', async (t) => {
+  const host = await start(t)
+  const book = 'group-r1'
+  host.rt.ledger.append(book, { seq: 1, who: 'User', text: 'opening line.' })
+  host.rt.ledger.append(book, { seq: 2, kind: 'notice', reason: 'goal', event: 'start', title: 'Ship', count: 2, next: 'Build' })
+  host.rt.ledger.append(book, { seq: 3, kind: 'working', who: 'b', botId: 'b', text: 'working-3' })
+  host.rt.ledger.append(book, { seq: 4, event: 'dispatched', messageId: 'm-4' })
+  host.rt.ledger.append(book, { seq: 5, who: 'User', text: 'claimed user message' })
+  host.rt.ledger.append(book, { event: 'supersede', targetSeq: 5 })
+  host.rt.ledger.append(book, { seq: 6, who: 'User', text: 'claimed user message', session: true })
+  await host.rt.ledger.flush(book)
+  host.rt.state.rooms.r1.seq = 6
+
+  let openCalls = 0
+  let recordCalls = 0
+  const origOpen = host.rt.ledger.open
+  const origRecord = host.rt.ledger.record
+  host.rt.ledger.open = (name) => { openCalls += 1; return origOpen(name) }
+  host.rt.ledger.record = (name, seq) => { recordCalls += 1; return origRecord(name, seq) }
+
+  const forward = await host.read({ after_seq: 0 })
+  assert.equal(openCalls, 1, `expected single ledger.open for after_seq, got ${openCalls}`)
+  assert.equal(recordCalls, 0, `expected zero ledger.record for after_seq, got ${recordCalls}`)
+
+  openCalls = 0
+  recordCalls = 0
+  const backward = await host.read({ before_seq: 7 })
+  assert.equal(openCalls, 1, `expected single ledger.open for before_seq, got ${openCalls}`)
+  assert.equal(recordCalls, 0, `expected zero ledger.record for before_seq, got ${recordCalls}`)
+
+  const bodyLines = (text) => text.split('\n').filter(line => line.startsWith('#'))
+  assert.deepEqual(bodyLines(backward), bodyLines(forward))
+  assert.deepEqual(bodyLines(forward), [
+    '#1 User: opening line.',
+    '#2 [Goal "Ship" started with 2 stages; stage 1 "Build" is current.]',
+    '#6 User: claimed user message',
+  ])
+})
+
+test('default read omits before_seq when the only earlier ledger row is superseded', async (t) => {
+  const host = await start(t)
+  const book = 'group-r1'
+  host.rt.ledger.append(book, { seq: 1, who: 'User', text: 'superseded opening' })
+  host.rt.ledger.append(book, { event: 'supersede', targetSeq: 1 })
+  host.rt.ledger.append(book, { seq: 2, who: 'User', text: 'claimed opening', session: true })
+  await host.rt.ledger.flush(book)
+  const room = host.rt.state.rooms.r1
+  room.seq = 2
+  room.log = [{ seq: 2, who: 'User', text: 'claimed opening', session: true }]
+
+  const latest = await host.read()
+  assert.doesNotMatch(latest, /before_seq:/)
+  assert.equal(cursorOf(latest), 2)
+  assert.match(await host.read({ before_seq: 2 }), /^No earlier messages in "Ops" before #2\.$/)
+})
+
 test('after_seq opens the ledger exactly once without calling ledger.record', async (t) => {
   const host = await start(t, { log: messages(1, 35), seq: 35 })
   let openCalls = 0
