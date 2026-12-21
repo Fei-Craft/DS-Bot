@@ -949,6 +949,136 @@ test('force stops a member that is mid-turn without any room activity flags', as
   assert.match(forced.value.switched[0].sessionId, /^fresh-/)
 })
 
+test('force does not sweep jobs or approvals of a newer turn after stopMemberWork returns', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'running'
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+
+  const origStop = host.rt.stopMemberWork
+  const origJobs = host.rt.stopSessionJobs
+  const origApprovals = host.rt.cancelApprovals
+  const forcedJobStops = []
+  const unscopedApprovalCancels = []
+  host.rt.stopMemberWork = async () => {
+    host.rt.live.delete('g-b2-1')
+    agent.status = 'idle'
+    return true
+  }
+  host.rt.stopSessionJobs = async (sessionId, reason, options) => {
+    if (reason === 'forced new part') forcedJobStops.push({ sessionId, options })
+    return origJobs?.(sessionId, reason, options)
+  }
+  host.rt.cancelApprovals = (sessionId, extra) => {
+    if (sessionId === 'g-b2-1' && extra === undefined) unscopedApprovalCancels.push(true)
+    return origApprovals?.(sessionId, extra)
+  }
+  t.after(() => {
+    host.rt.stopMemberWork = origStop
+    host.rt.stopSessionJobs = origJobs
+    host.rt.cancelApprovals = origApprovals
+  })
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.deepEqual(forcedJobStops, [], 'a successful scoped stop must not sweep the whole session again')
+  assert.equal(unscopedApprovalCancels.length, 0, 'a successful scoped stop must not unscoped-cancel approvals')
+  assert.equal(forced.ok, true)
+  assert.equal(forced.value.switched.length, 1)
+  assert.equal(forced.value.switched[0].botId, 'b2')
+})
+
+test('force does not sweep leftovers when stopMemberWork fails closed on a live turn', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'running'
+
+  const origJobs = host.rt.stopSessionJobs
+  const origApprovals = host.rt.cancelApprovals
+  const forcedJobStops = []
+  host.rt.stopMemberWork = async () => {
+    host.rt.live.set('g-b2-1', { turn: 8, since: Date.now() })
+    agent.status = 'running'
+    return false
+  }
+  host.rt.stopSessionJobs = async (sessionId, reason, options) => {
+    if (reason === 'forced new part') forcedJobStops.push({ sessionId, options })
+    return origJobs?.(sessionId, reason, options)
+  }
+  host.rt.cancelApprovals = (sessionId, extra) => origApprovals?.(sessionId, extra)
+  t.after(() => {
+    host.rt.stopSessionJobs = origJobs
+    host.rt.cancelApprovals = origApprovals
+  })
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.deepEqual(forcedJobStops, [], 'stop-failed must not cancel the live turn\'s jobs first')
+  assert.equal(forced.ok, true)
+  assert.deepEqual(forced.value.switched, [])
+  assert.deepEqual(forced.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-failed' }])
+  assert.equal(host.rt.roomOf('r1').sessions.b2, 'g-b2-1')
+})
+
+test('force new part does not park the group goal when stopping one member', async (t) => {
+  const team = baseTeam()
+  team.rooms.r1.goal = {
+    id: 'goal-1',
+    revision: 1,
+    status: 'active',
+    title: 'Ship it',
+    objective: 'Ship',
+    acceptance: 'done',
+    stages: [],
+    current: 0,
+    nudges: 0,
+  }
+  const host = openGroupHost(t, team)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'running'
+  agent.cancel = ({ kind } = {}) => {
+    assert.equal(kind, 'user')
+    agent.status = 'idle'
+  }
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(forced.ok, true)
+  assert.equal(forced.value.switched.length, 1)
+  assert.notEqual(host.rt.roomOf('r1').goal.idle, true, 'rotating one failed member must not idle the group goal')
+})
+
+test('stopMemberWork still parks the group goal on a direct member stop', async (t) => {
+  const team = baseTeam()
+  team.rooms.r1.goal = {
+    id: 'goal-1',
+    revision: 1,
+    status: 'active',
+    title: 'Ship it',
+    objective: 'Ship',
+    acceptance: 'done',
+    stages: [],
+    current: 0,
+    nudges: 0,
+  }
+  const host = openGroupHost(t, team)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'running'
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+  agent.cancel = () => {
+    agent.status = 'idle'
+    host.rt.live.delete('g-b2-1')
+  }
+
+  assert.equal(await host.rt.stopMemberWork('r1', 'b2'), true)
+  assert.equal(host.rt.roomOf('r1').goal.idle, true, 'an explicit member stop still parks the active goal')
+})
+
 test('recoverNewPart force cancels a running group member when real stopMemberWork returns false', async (t) => {
   const host = openGroupHost(t)
   const { rt, agents } = host

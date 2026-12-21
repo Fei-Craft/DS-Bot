@@ -156,7 +156,7 @@ async function collectStream(stream) {
   }
 }
 
-function makeAdapterHarness(t, { promptMessage = 'Session already has an active Turn', promptCode = -32603, caps = {} } = {}) {
+function makeAdapterHarness(t, { promptMessage = 'Session already has an active Turn', promptCode = -32603, caps = {}, promptOk = 0 } = {}) {
   const cwd = process.cwd()
   const calls = { newSession: 0, prompts: [], loads: [] }
   const peer = {
@@ -171,6 +171,7 @@ function makeAdapterHarness(t, { promptMessage = 'Session already has an active 
       }
       if (method === 'session/prompt') {
         calls.prompts.push(params?.sessionId)
+        if (calls.prompts.length <= promptOk) return { stopReason: 'end_turn' }
         throw Object.assign(new Error(promptMessage), { code: promptCode })
       }
       return {}
@@ -289,4 +290,35 @@ test('a tombstoned id is never resumed even without session/close and with a sta
   assert.equal(calls.loads.includes('acp-1'), false, 'session/load must never carry a tombstoned id')
   assert.equal(calls.newSession, 2)
   assert.deepEqual(calls.prompts, ['acp-1', 'acp-2'])
+})
+
+test('a compact prompt refusal clears the persisted CLI binding through the shared path', async (t) => {
+  const { engine, adapter, records, saved, calls, options, user } = makeAdapterHarness(t, { promptOk: 1 })
+  const first = await collectStream(adapter.stream(options([user('m1', 'hello')])))
+  assert.equal(first.error, undefined, 'the opening prompt must succeed so compact has a live CLI session')
+  assert.equal(records.get('s-refused')?.cliSessionId, 'acp-1')
+
+  engine.catalog.commands = ['compact']
+  engine.commands.set('acp-1', ['compact'])
+  await assert.rejects(adapter.compact('s-refused', AbortSignal.timeout(15_000)), /active turn/i)
+
+  assert.equal(engine.isRefusedSession('acp-1'), true, 'engine.prompt must still tombstone the refused id')
+  assert.equal(records.get('s-refused')?.cliSessionId, undefined, 'compact refusals must clear the persisted binding')
+  assert.equal(saved.filter(entry => entry.id === 's-refused').at(-1)?.record?.cliSessionId, undefined)
+  assert.ok(calls.prompts.includes('acp-1'))
+})
+
+test('a compact prompt refusal does not erase a replacement CLI binding', async (t) => {
+  const { engine, adapter, records, options, user } = makeAdapterHarness(t, { promptOk: 1 })
+  const first = await collectStream(adapter.stream(options([user('m1', 'hello')])))
+  assert.equal(first.error, undefined)
+  assert.equal(records.get('s-refused')?.cliSessionId, 'acp-1')
+
+  records.set('s-refused', { ...records.get('s-refused'), cliSessionId: 'acp-replacement' })
+  engine.catalog.commands = ['compact']
+  engine.commands.set('acp-1', ['compact'])
+  await assert.rejects(adapter.compact('s-refused', AbortSignal.timeout(15_000)), /active turn/i)
+
+  assert.equal(engine.isRefusedSession('acp-1'), true)
+  assert.equal(records.get('s-refused')?.cliSessionId, 'acp-replacement', 'an isolated refusal must not overwrite a replacement binding')
 })

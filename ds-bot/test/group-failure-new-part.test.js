@@ -5,6 +5,7 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 const code = await loadClientBundle(`
   import './src/client/locales/all.js'
   export { ChatRows } from './src/client/cells.js'
+  export { GroupReplies } from './src/client/transcript-grouping.js'
 `)
 const harness = makeStatefulReact()
 const mod = { exports: {} }
@@ -20,7 +21,7 @@ new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
       : id === '@deepseek-ai/dsh-util-values' ? { PartialArguments: class { static EMPTY = {}; static fromText() { return {} } static fromObject() { return {} } append() {} } }
         : id === 'react-dom' ? { createPortal: el => el } : harness.React
 ))
-const { ChatRows } = mod.exports
+const { ChatRows, GroupReplies } = mod.exports
 
 const findAll = (node, pred, out = []) => {
   if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
@@ -132,4 +133,56 @@ test('group failure force path requires a confirmation dialog and surfaces coded
   assert.match(textOf(alert), /did not stop in time/)
   assert.match(textOf(alert), /\(bot\/stop-unconfirmed\)/)
   assert.equal(alert.props['data-error-code'], 'bot/stop-unconfirmed')
+})
+
+test('ChatRows keeps recovery on a current-part failure after later replies from other members', async () => {
+  const later = setup({
+    items: [
+      failedItem('f1', 100),
+      {
+        id: 'ok',
+        sessionId: 'r1',
+        kind: 'relay',
+        time: 200,
+        reply: { botId: 'b1', name: 'Alpha', color: 'blue', text: 'Reviewer answered a different question' },
+      },
+    ],
+  })
+  const tree = later.render()
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1)
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1)
+})
+
+test('GroupReplies keeps failure recovery after another member closes the round', async () => {
+  harness.unmount()
+  const roster = rosterWith()
+  const actions = {
+    groupNewPart: async () => ({ switched: [] }),
+    groupRows: async () => ({
+      rows: [{ kind: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'LOCAL_AGENT_ERROR', text: 'boom', time: 100 }],
+      open: false,
+    }),
+    roomProgress: async () => [],
+    groupRelayReplies: async () => [],
+  }
+  const parts = {
+    GroupMessage: () => null,
+    EarlierUser: () => null,
+    Shimmer: ({ children }) => children,
+    workPhrase: () => '',
+  }
+  const render = () => harness.render(harness.React.createElement(GroupReplies, {
+    sessionId: 'r1',
+    callId: 'c-closed-round',
+    done: true,
+    content: [{ type: 'text', text: '{"from":401,"to":409}' }],
+    roster,
+    actions,
+    parts,
+  }))
+  render()
+  await tick()
+  const tree = render()
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'a closed relay range must still offer Start a new part while the member stays failed')
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1, 'a closed relay range must still offer Force a new part while the member stays failed')
 })

@@ -11322,7 +11322,7 @@ export function install(rt) {
     }
   }
 
-  async function stopMemberWork(roomId, botId, { wake = true, scope } = {}) {
+  async function stopMemberWork(roomId, botId, { wake = true, scope, parkGoal = wake } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)
     const member = rt.botOf(botId)
@@ -11330,7 +11330,9 @@ export function install(rt) {
     const target = scope ?? snapshotMemberStopScope(room, botId)
     // Direct member stop parks any active goal synchronously at stop entry (matching
     // `stopRoomWork`), so partial failures still park it while post-stop messages wake it.
-    const goalParkSave = wake ? rt.goalUserStopped?.(room.id) : undefined
+    // Force new-part recovery passes parkGoal: false so cancelling one member does not
+    // idle the whole group's goal.
+    const goalParkSave = parkGoal ? rt.goalUserStopped?.(room.id) : undefined
     const sessionId = target.sessionId ?? rt.own(room?.sessions, botId)
     const {
       entryRoomRoundSeq,

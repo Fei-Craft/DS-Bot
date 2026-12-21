@@ -80932,11 +80932,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     }
   }
   const lastFailureByBot = /* @__PURE__ */ new Map();
-  if (latestRound) {
-    for (let at3 = 0; at3 < compacted.length; at3 += 1) {
-      const reply = compacted[at3].reply;
-      if (reply?.kind === "failed" && reply.botId) lastFailureByBot.set(reply.botId, at3);
-    }
+  for (let at3 = 0; at3 < compacted.length; at3 += 1) {
+    const reply = compacted[at3].reply;
+    if (reply?.kind === "failed" && reply.botId) lastFailureByBot.set(reply.botId, at3);
   }
   const renderRelayEntry = (entry, at3) => {
     const { reply, index } = entry;
@@ -80949,7 +80947,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         goalEventText(reply)
       );
     }
-    return (0, import_react64.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, actions, latestPaused: at3 === lastPausedIndex, latestFailure: at3 >= 0 && latestRound && lastFailureByBot.get(reply.botId) === at3 });
+    return (0, import_react64.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, actions, latestPaused: at3 === lastPausedIndex, latestFailure: at3 >= 0 && lastFailureByBot.get(reply.botId) === at3 });
   };
   return (0, import_react64.createElement)(
     "div",

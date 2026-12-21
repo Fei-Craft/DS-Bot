@@ -432,12 +432,14 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       if (compacted[at].reply?.kind === 'paused') { lastPausedIndex = at; break }
     }
   }
+  // Recovery follows the member's current session and recorded failure, not
+  // whether this relay range is still the open round. Another member answering
+  // later closes this GroupReplies; the failed member's Start/Force new-part
+  // actions must stay on its last failure row while that failure still applies.
   const lastFailureByBot = new Map()
-  if (latestRound) {
-    for (let at = 0; at < compacted.length; at += 1) {
-      const reply = compacted[at].reply
-      if (reply?.kind === 'failed' && reply.botId) lastFailureByBot.set(reply.botId, at)
-    }
+  for (let at = 0; at < compacted.length; at += 1) {
+    const reply = compacted[at].reply
+    if (reply?.kind === 'failed' && reply.botId) lastFailureByBot.set(reply.botId, at)
   }
   const renderRelayEntry = (entry, at) => {
     const { reply, index } = entry
@@ -446,7 +448,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       return h('div', { key: `goal-${index}`, className: 'bt-event', title: reply.text || undefined },
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex, latestFailure: at >= 0 && latestRound && lastFailureByBot.get(reply.botId) === at })
+    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex, latestFailure: at >= 0 && lastFailureByBot.get(reply.botId) === at })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {

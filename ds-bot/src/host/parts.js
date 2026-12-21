@@ -9546,7 +9546,9 @@ export function install(rt) {
     const message = 'The member could not be stopped before a forced new part'
     let stopped = false
     try {
-      stopped = await rt.stopMemberWork?.(roomId, botId) === true
+      // Force recovery stops one member. Parking the group goal belongs to an
+      // explicit group stop, not to rotating a failed member onto a new part.
+      stopped = await rt.stopMemberWork?.(roomId, botId, { parkGoal: false }) === true
     } catch {
       throw forceStopFailed(message)
     }
@@ -9554,8 +9556,13 @@ export function install(rt) {
     // agent it never saw (no rt.live entry) is cancelled here, so a turn that
     // started after the snapshot is not torn down on the way to stop-failed.
     const liveTurn = typeof sessionId === 'string' && rt.live?.get(sessionId)?.turn !== undefined
-    if (agent !== undefined && agent.status !== 'idle' && !liveTurn) agent.cancel?.({ kind: 'user' })
-    await clearForcedLeftovers(sessionId, message)
+    const untrackedRunning = agent !== undefined && agent.status !== 'idle' && !liveTurn
+    if (untrackedRunning) agent.cancel?.({ kind: 'user' })
+    // stopMemberWork already fences jobs and approvals to its snapshot. An
+    // unscoped leftover sweep after that would cancel work a newer turn started,
+    // including when the stop failed closed. Sweep only the no-rt.live running
+    // agent fallback, which the scoped stop never saw.
+    if (!stopped && untrackedRunning) await clearForcedLeftovers(sessionId, message)
     if (!stopped && forceTargetStillBlocking(sessionId, roomId, botId)) throw forceStopFailed(message)
   }
 
