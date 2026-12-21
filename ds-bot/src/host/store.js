@@ -1963,9 +1963,9 @@ export function install(rt) {
     const segIds = segments.map(segment => segment?.sessionId).filter(Boolean)
     rt.cancelGroupSecretRequests?.(room.id, botId, sessionId === undefined ? segIds : [...segIds, sessionId])
     for (const segId of segIds) {
-      delete state.switching[segId]
       rt.renewMemory?.(segId)
       rt.forgetSessionParts?.(segId, { deferOrphans })
+      delete state.switching[segId]
       rt.forgetSessionTurn?.(segId)
       rt.forgetHeldSteps?.(segId)
       rt.forgetSessionModel?.(segId)
@@ -1980,16 +1980,16 @@ export function install(rt) {
       return notesDeleted
     }
     if (sessionId === undefined) return cleanup()
-    delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
     if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
-    groupOwners.delete(sessionId)
     rt.cancelApprovals?.(sessionId)
     rt.renewMemory?.(sessionId)
     rt.forgetSessionParts?.(sessionId, { deferOrphans })
+    delete state.switching[sessionId]
+    groupOwners.delete(sessionId)
     rt.forgetSessionTurn?.(sessionId)
     rt.forgetHeldSteps?.(sessionId)
     rt.forgetSessionModel?.(sessionId)

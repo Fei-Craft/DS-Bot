@@ -4422,6 +4422,7 @@ export function install(rt) {
               }
               switchFailures.delete(sessionId)
               delete state.switching[sessionId]
+              clearPrecommitFailure(owner.botId, sessionId)
               clearPartSwitchBlock(owner)
               await rt.save()
             } else {
@@ -4439,6 +4440,7 @@ export function install(rt) {
             rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
             switchFailures.delete(sessionId)
             delete state.switching[sessionId]
+            clearPrecommitFailure(owner.botId, sessionId)
             await rt.save()
           }
         } catch (error) {
@@ -4463,6 +4465,7 @@ export function install(rt) {
         insertionIndex += 1
         continue
       }
+      if (owner.precommitPause !== undefined) continue
       if (unit?.kind === 'same') continue
       if (unit?.kind === 'target' && target !== unit.target) continue
       // Non-stalled sources follow `unit.key`; stalled non-cleanup sources targeting the
@@ -4549,6 +4552,7 @@ export function install(rt) {
           }
           switchFailures.delete(sessionId)
           delete state.switching[sessionId]
+          clearPrecommitFailure(owner.botId, sessionId)
           clearPartSwitchBlock(owner)
           await rt.save()
         } else {
@@ -4960,6 +4964,7 @@ export function install(rt) {
             rt.releaseSession?.(sessionId, { reason: 'part-switched' })
             switchFailures.delete(sessionId)
             delete state.switching[sessionId]
+            clearPrecommitFailure(owner.botId, sessionId)
             clearPartSwitchBlock(owner)
             await rt.save()
             continue
@@ -4998,6 +5003,7 @@ export function install(rt) {
           }
           switchFailures.delete(sessionId)
           delete state.switching[sessionId]
+          clearPrecommitFailure(owner.botId, sessionId)
           clearPartSwitchBlock(owner)
           await rt.save()
         } catch (error) {
@@ -5146,16 +5152,29 @@ export function install(rt) {
 
   function partSwitchFailureMessage(error) {
     const line = typeof error?.message === 'string' ? error.message.split(/[\r\n]/, 1)[0] : ''
-    const summary = cleanText(line, { redact: rt.redactSecrets, maxLength: 180 }).trim()
+    const summary = cleanText(line, { redact: rt.redactSecrets, maxLength: 600 }).trim()
     return summary || 'Could not start a new part right now'
   }
 
   async function pauseFailedSwitch(agent, job) {
     const owner = state.switching[agent.id]
     // Already claimed input normally lives in the durable old inbox. Restore any
-    // carry from the fallback path without firing the driver.
+    // carry from the fallback path without firing the driver, and flush it before
+    // committing precommitPause so a restart cannot persist the pause without input.
     restore(agent, job.carry.splice(0))
     const kept = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    try {
+      await ctx.sessions.flush(agent.session)
+    } catch (flushError) {
+      rt.warn('ds-bot: could not flush restored input before pausing part switch for %s: %s', agent.id, flushError)
+      if (state.switching[agent.id] === owner) {
+        recordSwitchingFailure(agent.id, owner, flushError, { surfaceOnStall: true, currentSessionId: agent.id })
+      }
+      return false
+    } finally {
+      rt.dropImOrigin?.(job.resumeOrigin)
+    }
+    if (state.switching[agent.id] !== owner) return true
     owner.precommitPause = {
       ...job.precommitPause,
       keys: kept.map(precommitInputKeyOf).filter(key => key !== undefined),
@@ -5168,14 +5187,10 @@ export function install(rt) {
       const turn = lastTurnEnd(agent)?.data?.turn ?? rt.liveOf(agent.id)?.turn
       ;(bot.failures ??= {})[agent.id] = { code: TURN_PAUSED_PART_SWITCH, message: job.precommitPause.message, turn, at: Date.now() }
     }
-    try {
-      await ctx.sessions.flush(agent.session)
-    } finally {
-      rt.dropImOrigin?.(job.resumeOrigin)
-      await rt.save()
-      ctx.emit?.('api-session/error', agent.id, job.precommitPause.message)
-      if (owner.freshId !== undefined) scheduleHeldBackRetry()
-    }
+    await rt.save()
+    ctx.emit?.('api-session/error', agent.id, job.precommitPause.message)
+    if (owner.freshId !== undefined) scheduleHeldBackRetry()
+    return true
   }
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
@@ -5215,7 +5230,7 @@ export function install(rt) {
           // Group member rollovers use the bounded stalled-switch recovery (#3770);
           // keep the generic pre-commit breaker for own-chat moves. An unusable preset
           // pauses immediately everywhere.
-          if (unusablePreset || (job.roomId === undefined && count >= AUTO_SWITCH_RESUME_LIMIT)) {
+          if (job.botId !== undefined && (unusablePreset || (job.roomId === undefined && count >= AUTO_SWITCH_RESUME_LIMIT))) {
             job.precommitPause = {
               reason: unusablePreset ? AGENT_PRESET_UNUSABLE : 'generic',
               message: partSwitchFailureMessage(error),
@@ -5227,10 +5242,15 @@ export function install(rt) {
       .finally(async () => {
         if (job.precommitPause !== undefined && state.switching[agent.id] !== undefined
           && threadTargetOf(agent.id, job) === agent.id) {
+          let paused = false
           try {
-            await pauseFailedSwitch(agent, job)
+            paused = await pauseFailedSwitch(agent, job)
           } finally {
             switches.delete(agent.id)
+          }
+          if (!paused) {
+            job.kept = true
+            scheduleHeldBackRetry()
           }
           return
         }
@@ -5245,6 +5265,7 @@ export function install(rt) {
           // A move that had to put input back keeps the part marked for the restart/retry pass.
           if (job.kept !== true) {
             delete state.switching[agent.id]
+            clearPrecommitFailure(job.botId, agent.id)
             clearPartSwitchBlock(job)
             await rt.save()
           } else {
@@ -5320,6 +5341,7 @@ export function install(rt) {
             scheduleHeldBackRetry()
           } else {
             delete state.switching[agent.id]
+            clearPrecommitFailure(job.botId, agent.id)
           }
         }
         const rollbackTarget = threadTargetOf(agent.id, job)
@@ -9608,7 +9630,7 @@ export function install(rt) {
     engineWakes.delete(sessionId)
     autoSwitchChains.delete(sessionId)
     precommitFailures.delete(sessionId)
-    const ownId = rt.selfOf?.(sessionId)
+    const ownId = rt.selfOf?.(sessionId) ?? state.switching?.[sessionId]?.botId
     if (ownId !== undefined) clearPrecommitFailure(ownId, sessionId)
     switchFailures.delete(sessionId)
     if (!deferOrphans && Object.values(state.partSwitchOrphans ?? {}).includes(sessionId)) {

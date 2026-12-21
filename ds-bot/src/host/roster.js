@@ -6,6 +6,7 @@ import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
 import { AGENT_PRESET_UNUSABLE, ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
+import { TURN_PAUSED_PART_SWITCH } from '../shared/failure-recovery.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -1954,6 +1955,12 @@ export function install(rt) {
       delete state.rooms[room.id]
       for (const bot of Object.values(state.bots)) {
         if (bot.blocked?.roomId === room.id) delete bot.blocked
+        if (bot.failures !== undefined) {
+          for (const sid of sids) {
+            if (bot.failures[sid]?.code === TURN_PAUSED_PART_SWITCH) delete bot.failures[sid]
+          }
+          if (Object.keys(bot.failures).length === 0) delete bot.failures
+        }
       }
       for (const map of sessionStateMaps()) {
         for (const sid of sids) delete map[sid]
@@ -1963,6 +1970,13 @@ export function install(rt) {
       committedSids = currentSids
       const savedRoom = Object.hasOwn(state.rooms, room.id) ? state.rooms[room.id] : undefined
       const savedBlocks = Object.values(state.bots).filter(bot => bot.blocked?.roomId === room.id).map(bot => [bot, bot.blocked])
+      const savedFailures = []
+      for (const bot of Object.values(state.bots)) {
+        if (bot.failures === undefined) continue
+        for (const sid of committedSids) {
+          if (bot.failures[sid]?.code === TURN_PAUSED_PART_SWITCH) savedFailures.push([bot, sid, bot.failures[sid]])
+        }
+      }
       const savedEntries = []
       for (const map of sessionStateMaps()) {
         for (const sid of committedSids) {
@@ -1993,6 +2007,9 @@ export function install(rt) {
         if (savedRoom !== undefined) state.rooms[room.id] = savedRoom
         for (const [bot, blocked] of savedBlocks) {
           if (bot.blocked === undefined) bot.blocked = blocked
+        }
+        for (const [bot, sid, failure] of savedFailures) {
+          ;(bot.failures ??= {})[sid] = failure
         }
         for (const [map, sid, value] of savedEntries) map[sid] = value
         for (const [request, status, settledAt, hadAnswerPending, answerPending] of savedRequests) {

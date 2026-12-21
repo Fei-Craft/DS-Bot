@@ -114720,13 +114720,14 @@ function PartSwitchPauseIslandPod({ pauses, readOnly, open, onToggle, actions })
   const [first] = pauses;
   if (!first) return null;
   const label = [first.owner.name, hostText(first.failure.message)].filter(Boolean).join(" · ");
+  const ariaLabel = pauses.length > 1 ? `${label} +${pauses.length - 1}` : label;
   return (0, import_react121.createElement)(IslandPod, {
     dotTone: "star",
     label,
     count: pauses.length > 1 ? pauses.length : null,
     open,
     onClick: onToggle,
-    barAttrs: { "aria-label": label },
+    barAttrs: { "aria-label": ariaLabel },
     panel: (0, import_react121.createElement)(
       IslandPanel,
       { label },

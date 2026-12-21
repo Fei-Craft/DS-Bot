@@ -13,6 +13,7 @@ import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
+import { HOST_ERRORS } from '../src/client/locales/zh.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { output } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
@@ -1616,6 +1617,161 @@ test('#3259: settings re-arm only the paused group member after a 413', async (t
     const saved = host.state()
     return saved.switching?.[groupId]?.precommitPause === undefined && saved.bots.b.failures?.[groupId] === undefined
   }))
+})
+
+test('#3259 Margo-1: heldBack byTarget skips a retired precommitPause session and keeps its pause intact', async (t) => {
+  const host = makeSwitchFixture({
+    seed: {
+      rooms: {
+        r: {
+          id: 'r', name: 'Group', members: ['a', 'b'], sessionId: 'room-chat',
+          sessions: { b: 'new-part' },
+          segments: { b: [{ sessionId: 'old-part' }] },
+        },
+      },
+      switching: {
+        'old-part': { botId: 'b', roomId: 'r', precommitPause: { reason: 'ds-bot/agent-preset-unusable', message: 'bad preset', keys: ['k1'] } },
+      },
+    },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  host.rt.state.bots.b.failures = { 'old-part': { code: 'TURN_PAUSED_PART_SWITCH', message: 'bad preset', at: 1 } }
+  await host.rt.save()
+  const oldAgent = host.agentOf('old-part')
+  const newAgent = host.agentOf('new-part')
+  const pausedInput = createUserMessage({ content: [{ type: 'text', text: 'Paused input' }], source: { kind: 'user' } })
+  oldAgent.inbox.prepend('next-turn', pausedInput)
+  await host.rt.heldBack()
+  assert.ok(host.rt.state.switching['old-part']?.precommitPause, 'byTarget must not bypass precommitPause')
+  assert.equal(host.rt.botOf('b').failures?.['old-part']?.code, 'TURN_PAUSED_PART_SWITCH')
+  assert.ok(oldAgent.inbox.nextTurn.some(msg => msg.id === pausedInput.id))
+  assert.equal(newAgent.inbox.nextTurn.length, 0)
+})
+
+test('#3259 Margo-2: pauseFailedSwitch does not commit pause state when session flush fails', async (t) => {
+  let failFlush = false
+  const host = makeSwitchFixture({
+    fail: {
+      onFlush: (session) => {
+        if (failFlush && session?.id === 'b') throw new Error('disk full')
+      },
+    },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const emitted = []
+  const emit = host.ctx.emit
+  host.ctx.emit = (name, ...args) => {
+    if (name === 'api-session/error') emitted.push(args)
+    return emit(name, ...args)
+  }
+  const first = host.agentOf('b')
+  first.status = 'running'
+  const input = createUserMessage({ id: 'margo-2-input', content: [{ type: 'text', text: 'Keep on flush fail' }], source: { kind: 'user' } })
+  host.rt.createSession = async () => {
+    failFlush = true
+    throw Object.assign(new Error('Pick another preset in the Bot settings.'), { code: 'ds-bot/agent-preset-unusable' })
+  }
+  await host.preStep('b', [input])
+  assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  assert.equal(host.rt.state.switching.b?.precommitPause, undefined)
+  assert.equal(host.state().switching?.b?.precommitPause, undefined)
+  assert.equal(host.state().bots.b.failures?.b, undefined)
+  assert.deepEqual(emitted, [])
+  assert.ok(host.rt.state.switching.b, 'switching entry must remain so retry can recover restored input')
+  assert.ok(first.inbox.nextTurn.some(msg => msg.id === input.id))
+})
+
+test('#3259 Margo-3: group-own session without botId never enters precommitPause', async (t) => {
+  const host = makeSwitchFixture({
+    seed: {
+      rooms: {
+        r: { id: 'r', name: 'Group', members: ['a', 'b'], sessions: { b: 'group-b' }, sessionId: 'room-chat' },
+      },
+    },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const roomAgent = host.agentOf('room-chat')
+  roomAgent.status = 'running'
+  host.rt.createSession = async () => {
+    throw Object.assign(new Error('Pick another preset in the Bot settings.'), { code: 'ds-bot/agent-preset-unusable' })
+  }
+  await host.preStep('room-chat', [createUserMessage({ id: 'room-own-1', content: [{ type: 'text', text: 'Room input' }], source: { kind: 'user' } })])
+  assert.ok(await waitFor(() => !host.rt.isSwitchingPart('room-chat')))
+  assert.equal(host.rt.state.switching['room-chat']?.precommitPause, undefined)
+  assert.equal(host.rt.isPrecommitPaused('room-chat'), false)
+})
+
+test('#3259 Margo-5: partSwitchFailureMessage keeps long custom preset IDs intact for zh hostText regex', async (t) => {
+  const host = makeSwitchFixture()
+  t.after(host.stop)
+  await host.rt.load()
+  const longPresetId = `custom-preset-${'a'.repeat(160)}`
+  const fullMessage = `The agent preset "${longPresetId}" of Writer cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with. Pick another preset in the Bot's settings.`
+  assert.ok(fullMessage.length > 300)
+  const first = host.agentOf('b')
+  first.status = 'running'
+  host.rt.createSession = async () => {
+    throw Object.assign(new Error(fullMessage), { code: 'ds-bot/agent-preset-unusable' })
+  }
+  await host.preStep('b', [createUserMessage({ id: 'margo-5-input', content: [{ type: 'text', text: 'Long preset test' }], source: { kind: 'user' } })])
+  assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  const savedMessage = host.state().bots.b.failures.b.message
+  assert.equal(savedMessage, fullMessage)
+  assert.ok(HOST_ERRORS.some(([pattern]) => pattern.test(savedMessage)), 'zh HOST_ERRORS regex must match full preset refusal message')
+})
+
+test('#3259 Margo-6: removing a member and deleteRoom clear TURN_PAUSED_PART_SWITCH for live session and retired segment', async (t) => {
+  const host = makeSwitchFixture({
+    seed: {
+      bots: {
+        a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
+        b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
+        c: { id: 'c', name: 'Helper', role: 'Help', sessionId: 'c', createdAt: 3 },
+      },
+      rooms: {
+        r: {
+          id: 'r', name: 'Group', members: ['a', 'b', 'c'], sessionId: 'room-chat',
+          sessions: { b: 'group-b' },
+          segments: { b: [{ sessionId: 'seg-old' }] },
+        },
+        r2: {
+          id: 'r2', name: 'Group 2', members: ['a', 'b'], sessionId: 'room-chat-2',
+          sessions: { b: 'group-b-2' },
+          segments: { b: [{ sessionId: 'seg-old-2' }] },
+        },
+      },
+      switching: {
+        'group-b': { botId: 'b', roomId: 'r', precommitPause: { reason: 'ds-bot/agent-preset-unusable', message: 'bad preset', keys: [] } },
+        'seg-old': { botId: 'b', roomId: 'r', precommitPause: { reason: 'ds-bot/agent-preset-unusable', message: 'bad preset', keys: [] } },
+        'group-b-2': { botId: 'b', roomId: 'r2', precommitPause: { reason: 'ds-bot/agent-preset-unusable', message: 'bad preset', keys: [] } },
+        'seg-old-2': { botId: 'b', roomId: 'r2', precommitPause: { reason: 'ds-bot/agent-preset-unusable', message: 'bad preset', keys: [] } },
+      },
+    },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  host.rt.state.bots.b.failures = {
+    'group-b': { code: 'TURN_PAUSED_PART_SWITCH', message: 'bad preset', at: 1 },
+    'seg-old': { code: 'TURN_PAUSED_PART_SWITCH', message: 'bad preset', at: 2 },
+    'group-b-2': { code: 'TURN_PAUSED_PART_SWITCH', message: 'bad preset', at: 3 },
+    'seg-old-2': { code: 'TURN_PAUSED_PART_SWITCH', message: 'bad preset', at: 4 },
+  }
+  await host.rt.save()
+  await host.rt.updateRoom('r', { remove: ['b'] })
+  const afterRemove = host.state()
+  assert.equal(afterRemove.switching?.['group-b'], undefined)
+  assert.equal(afterRemove.switching?.['seg-old'], undefined)
+  assert.equal(afterRemove.bots.b.failures?.['group-b'], undefined)
+  assert.equal(afterRemove.bots.b.failures?.['seg-old'], undefined)
+  await host.rt.deleteRoom('r2')
+  const afterDelete = host.state()
+  assert.equal(afterDelete.switching?.['group-b-2'], undefined)
+  assert.equal(afterDelete.switching?.['seg-old-2'], undefined)
+  assert.equal(afterDelete.bots.b.failures?.['group-b-2'], undefined)
+  assert.equal(afterDelete.bots.b.failures?.['seg-old-2'], undefined)
 })
 
 test('#3259: orphan journal is normalized on load and retired during deletion', async (t) => {

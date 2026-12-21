@@ -173,13 +173,14 @@ export function PartSwitchPauseIslandPod({ pauses, readOnly, open, onToggle, act
   const [first] = pauses
   if (!first) return null
   const label = [first.owner.name, hostText(first.failure.message)].filter(Boolean).join(' · ')
+  const ariaLabel = pauses.length > 1 ? `${label} +${pauses.length - 1}` : label
   return h(IslandPod, {
     dotTone: 'star',
     label,
     count: pauses.length > 1 ? pauses.length : null,
     open,
     onClick: onToggle,
-    barAttrs: { 'aria-label': label },
+    barAttrs: { 'aria-label': ariaLabel },
     panel: h(IslandPanel, { label },
       pauses.map(({ owner, partId, failure }) =>
         h(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly, actions }))),

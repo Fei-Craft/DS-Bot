@@ -1641,6 +1641,20 @@ test('#3259: the Dynamic Island shows only the selected private part pause', asy
   effects = []
 })
 
+test('#3259 Margo-4: PartSwitchPauseIslandPod includes remaining pause count in aria-label', () => {
+  const mk = (id, name, message, at) => ({
+    owner: { id, name },
+    partId: `${id}-part`,
+    failure: { code: 'TURN_PAUSED_PART_SWITCH', message, at },
+  })
+  const render = pauses => expand(PartSwitchPauseIslandPod({ pauses, open: false, readOnly: false, actions: { resume() {} } }))
+  const single = find(render([mk('b', 'Writer', 'disk full', 1)]), entry => typeof entry.props?.['aria-label'] === 'string')
+  assert.equal(single.props['aria-label'], 'Writer · disk full')
+  const multi = find(render([mk('b', 'Writer', 'disk full', 1), mk('c', 'Chief', 'bad preset', 2)]), entry => typeof entry.props?.['aria-label'] === 'string')
+  assert.equal(multi.props['aria-label'], 'Writer · disk full +1')
+  effects = []
+})
+
 test('#3204: only a profile update gets a visible event in the passive context cell', () => {
   const render = role => expand(ProfileUpdateCell({
     node: { data: { source: { kind: 'bot', role, silent: true }, content: text$('Private instructions') } },
