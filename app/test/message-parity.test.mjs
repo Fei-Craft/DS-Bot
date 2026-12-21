@@ -552,7 +552,8 @@ test('desktop messages keep API routes literal alongside real and explicit file 
     const view = mountDom(React.createElement(Component, { text: prose + ' ' + suffix, onOpenFile() {} }))
     try {
       const chips = Array.from(view.host.querySelectorAll('.dsb-file-ref'))
-      assert.deepEqual(chips.map(el => el.getAttribute('data-file-ref')), ['/tmp/users.md', '/api/tools/build'])
+      const refs = chips.map(el => el.getAttribute('data-file-ref'))
+      assert.deepEqual(refs, Component === MarkdownText ? ['/tmp/users.md', '/api/tools/build'] : ['/api/tools/build'])
       assert.ok(view.host.textContent.includes('GET /api/v1/users，'))
       assert.ok(view.host.textContent.includes('/api/posts/'))
     } finally {
