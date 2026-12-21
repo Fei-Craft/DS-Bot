@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { SOURCE_KIND, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
@@ -39,7 +40,8 @@ export function install(rt) {
   const { ctx } = rt
   const owners = new Map()
   const launching = new Set()
-  const publishing = new Map()
+  const settlementRetries = new Map()
+  const roomRetries = new Map()
   const posting = new Set()
   const journal = () => rt.coordDb?.workers
   const roomIdOf = id => rt.groupOwners?.get(id)?.roomId
@@ -70,8 +72,10 @@ export function install(rt) {
     disposed = true
     off?.()
     owners.clear()
-    for (const timer of publishing.values()) clearTimeout(timer)
-    publishing.clear()
+    for (const retries of [settlementRetries, roomRetries]) {
+      for (const timer of retries.values()) clearTimeout(timer)
+      retries.clear()
+    }
   }, 'ds-bot: worker sessions')
 
   function current(w) {
@@ -104,29 +108,39 @@ export function install(rt) {
     return next()
   })
 
-  async function postRoom(w) {
-    if (disposed || posting.has(w.runId) || rt.readOnly() !== undefined) return
-    posting.add(w.runId)
+  // Drain in commit order per Worker. A stop can arrive while the preceding
+  // question is still being written, or while its delivery is awaiting retry.
+  async function postRoom(workerId) {
+    if (disposed || posting.has(workerId) || rt.readOnly() !== undefined) return
+    clearTimeout(roomRetries.get(workerId))
+    roomRetries.delete(workerId)
+    posting.add(workerId)
     try {
-      const room = rt.roomOf(w.roomId)
-      const bot = rt.botOf(w.botId)
-      if (room?.members.includes(w.botId) && bot && !rt.deletingRooms?.has(w.roomId) && !rt.deletingBots?.has(w.botId)) {
-        await rt.postWorkerReceipt(room, bot, w.runId, receiptText(w))
-        await rt.save()
+      const outbox = journal()
+      while (!disposed && rt.readOnly() === undefined && journal() === outbox) {
+        const w = outbox.nextRoom(workerId)
+        if (!w) return
+        const room = rt.roomOf(w.roomId)
+        const bot = rt.botOf(w.botId)
+        if (room?.members.includes(w.botId) && bot && !rt.deletingRooms?.has(w.roomId) && !rt.deletingBots?.has(w.botId)) {
+          await rt.postWorkerReceipt(room, bot, w.runId, receiptText(w))
+          await rt.save()
+        }
+        if (disposed || rt.readOnly() !== undefined || journal() !== outbox) return
+        outbox.ackRoom(w.runId)
       }
-      if (!disposed && rt.readOnly() === undefined) journal().ackRoom(w.runId)
     } catch (error) {
       rt.warn('ds-bot: pending Worker group receipt: %s', error.message)
       if (!disposed) {
         const timer = setTimeout(() => {
-          publishing.delete(w.runId)
-          if (journal()?.get(w.id)) void postRoom(w)
+          roomRetries.delete(workerId)
+          void postRoom(workerId)
         }, 5000)
         timer.unref?.()
-        publishing.set(w.runId, timer)
+        roomRetries.set(workerId, timer)
       }
     } finally {
-      posting.delete(w.runId)
+      posting.delete(workerId)
     }
   }
   function publish(w, batch) {
@@ -163,21 +177,21 @@ export function install(rt) {
       settled = journal().settle(w, report, publish, anchor)
     } catch (error) {
       // A storage outage must only retry the atomic receipt, never the execution.
-      if (!current(w) || publishing.has(w.runId)) return
+      if (!current(w) || settlementRetries.has(w.runId)) return
       rt.warn('ds-bot: retrying worker receipt: %s', error.message)
       const timer = setTimeout(() => {
-        publishing.delete(w.runId)
+        settlementRetries.delete(w.runId)
         finish(w, report, attempt + 1)
       }, Math.min(30_000, 1000 * 2 ** attempt))
       timer.unref?.()
-      publishing.set(w.runId, timer)
+      settlementRetries.set(w.runId, timer)
       return
     }
     if (!settled) return
     changed(settled)
     if (settled.status === 'queued') schedule(settled)
     else {
-      if (settled.roomId) void postRoom(settled)
+      if (settled.roomId) void postRoom(settled.id)
       else if (settled.batchClosed || settled.report.askRouter || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
       if (!settled.roomId && settled.imOrigin && settled.generation === rt.botOf(settled.botId)?.foregroundNoteGeneration
         && !settled.report.askRouter && (!settled.delivery || settled.delivery === 'direct' || waitingWorker(settled))) {
@@ -284,9 +298,13 @@ export function install(rt) {
   async function recoverWorkers() {
     index()
     if (disposed || rt.readOnly() !== undefined) return
-    for (const w of journal()?.pendingRooms() ?? []) await postRoom(w)
+    for (const id of new Set(journal()?.pendingRooms().map(w => w.id))) await postRoom(id)
     for (const w of journal()?.list() ?? []) {
       if (!activeWorker(w) || !current(w) || launching.has(w.runId)) continue
+      if (w.status === 'stopping' && waitingWorker(w.report)) {
+        await stopWorker(w.botId, w.id, w.roomId)
+        continue
+      }
       if (w.status === 'queued' || w.status === 'starting') {
         // A running lease is committed *before* followup; starting never sent anything.
         const queued = journal().change(w, [w.status], { status: 'queued' })
@@ -337,10 +355,14 @@ export function install(rt) {
     const work = access(botId, id, roomId)
     if (revision !== undefined && work.revision !== revision) throw new Error('Worker changed; check its status first')
     if (!activeWorker(work) && !waitingWorker(work)) return briefOf(work)
-    const w = journal().change(work, [work.status], { status: 'stopping' })
+    // Waiting runs already own a receipt. The stop is a new event, not
+    // another completion of that run. Also repair pre-fix stranded stops.
+    const waiting = waitingWorker(work) || (work.status === 'stopping' && waitingWorker(work.report))
+    const w = journal().change(work, [work.status], { status: 'stopping', ...(waiting ? { runId: randomUUID() } : {}) })
+    if (!w) throw new Error('Worker changed; check its status first')
     changed(w)
     try {
-      if (w.sessionId && ['running', 'stopping'].includes(work.status)) {
+      if (!waiting && w.sessionId && ['running', 'stopping'].includes(work.status)) {
         const agent = await rt.resolveAgent(w.sessionId)
         rt.cancelApprovals?.(w.sessionId)
         agent.cancel({ kind: 'user' })

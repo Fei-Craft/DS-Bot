@@ -25,10 +25,21 @@ export const WORKER_SCHEMA = `
 export const activeWorker = w => ['queued', 'starting', 'running', 'stopping'].includes(w?.status)
 export const waitingWorker = w => w?.status === 'needs_input' || w?.status === 'blocked'
 
+function retainUnapplied(w) {
+  if (w.edits?.length) w.unapplied = [...w.unapplied ?? [], ...w.edits]
+  delete w.edits
+}
+
 export function workerJournal(db, transaction) {
   // A read-only window can precede the first writer that installs the additive tables.
   const available = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_sessions'").get()
-  const read = row => row && JSON.parse(row.body)
+  const read = row => {
+    if (!row) return undefined
+    const w = JSON.parse(row.body)
+    // Older failed rows can still contain edits. Do not let amend() inherit them.
+    if (w.edits && !activeWorker(w)) retainUnapplied(w)
+    return w
+  }
   const get = id => available ? read(db.prepare('SELECT body FROM worker_sessions WHERE id=?').get(id)) : undefined
   const list = botId => !available ? [] : (botId === undefined
     ? db.prepare('SELECT body FROM worker_sessions ORDER BY rowid DESC').all()
@@ -150,7 +161,7 @@ export function workerJournal(db, transaction) {
       delete w.attachments
       w.finishedAt = Date.now()
       delete w.input
-      if (w.status === 'stopped') delete w.edits
+      retainUnapplied(w)
       put(w)
       // The last finisher publishes exactly once, in the same transaction as
       // all member seals. Requests for input do not close the batch.
@@ -176,6 +187,7 @@ export function workerJournal(db, transaction) {
     })
   }
   const pendingRooms = () => db.prepare('SELECT body FROM worker_room_receipts ORDER BY rowid').all().map(read)
+  const nextRoom = id => read(db.prepare('SELECT body FROM worker_room_receipts WHERE worker_id=? ORDER BY rowid LIMIT 1').get(id))
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, accept, acceptBatch, amend, change, settle, forget, pendingRooms, ackRoom }
+  return { get, list, page, hasPending, accept, acceptBatch, amend, change, settle, forget, pendingRooms, nextRoom, ackRoom }
 }

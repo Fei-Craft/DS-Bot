@@ -7,12 +7,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { workerEnvelope, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
+import { fakeContext } from './fake-ctx.js'
 
 const bot = { id: 'b', sessionId: 'dm', workMode: 'router', name: 'Tester', model: 'test/model', workerModel: 'local-acp-fake/default' }
 const brief = { botId: bot.id, title: 'Draft', input: ['Draft only'], model: bot.model }
@@ -105,6 +107,82 @@ test('a group receipt can only be inspected and answered in the originating room
     await rt.recoverWorkers()
     assert.deepEqual(posts, [[room.id, bot.id, worker.runId]])
     assert.equal(db.getForegroundWork(bot.id), undefined)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('stopping a waiting group Worker commits a distinct receipt even before the question is acknowledged', async () => {
+  for (const status of ['needs_input', 'blocked']) {
+    const db = openCoordinationDb({ path: ':memory:' })
+    const ctx = new Context()
+    const posts = []
+    const firstPost = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    try {
+      const room = { id: 'r', members: [bot.id] }
+      const rt = runtime(ctx, db, {
+        roomOf: () => room,
+        postWorkerReceipt: async (_room, _bot, id, text) => {
+          posts.push({ id, text })
+          if (posts.length === 1) {
+            firstPost.resolve()
+            await release.promise
+          }
+        },
+      })
+      const { worker } = db.workers.accept({ ...brief, roomId: room.id }, 'start')
+      db.workers.settle(worker, { status, summary: 'Pick a file?' }, assert.fail)
+      const recovery = rt.recoverWorkers()
+      await firstPost.promise
+      const stopped = await rt.stopWorker(bot.id, worker.id, room.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.notEqual(db.workers.get(worker.id).runId, worker.runId)
+      release.resolve()
+      await recovery
+      await rt.stopWorker(bot.id, worker.id, room.id)
+      await rt.recoverWorkers()
+      assert.equal(posts.length, 2)
+      assert.notEqual(posts[0].id, posts[1].id)
+      assert.match(posts[0].text, /Pick a file/)
+      assert.match(posts[1].text, /Stopped/)
+      assert.deepEqual(db.workers.pendingRooms(), [])
+    } finally {
+      release.resolve()
+      await ctx.fiber.dispose()
+      db.close()
+    }
+  }
+})
+
+test('a failed room delivery cannot suppress a stop or replay the question after the stop', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const room = { id: 'r', members: [bot.id] }
+    const posts = []
+    let offline = true
+    const rt = runtime(ctx, db, {
+      roomOf: () => room,
+      postWorkerReceipt: async (_room, _bot, id) => {
+        if (offline) throw new Error('Room ledger temporarily unavailable')
+        posts.push(id)
+      },
+    })
+    const { worker } = db.workers.accept({ ...brief, roomId: room.id }, 'question')
+    db.workers.settle(worker, { status: 'blocked', summary: 'Which one?' }, assert.fail)
+    await rt.recoverWorkers()
+    assert.equal(db.workers.pendingRooms().length, 1)
+    await rt.stopWorker(bot.id, worker.id, room.id)
+    const stop = db.workers.get(worker.id)
+    assert.equal(stop.status, 'stopped')
+    assert.equal(db.workers.pendingRooms().length, 2)
+    offline = false
+    await rt.recoverWorkers()
+    await rt.recoverWorkers()
+    assert.deepEqual(posts, [worker.runId, stop.runId])
+    assert.deepEqual(db.workers.pendingRooms(), [])
   } finally {
     await ctx.fiber.dispose()
     db.close()
@@ -334,6 +412,72 @@ test('accept once; stale completions and a failed publication must not lose or d
     assert.equal(db.workers.get(current.id).status, 'stopped')
   } finally {
     db.close()
+  }
+})
+
+test('failed and uncertain runs keep abandoned edits inspectable but never execute them on a later follow-up', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const rt = runtime(ctx, db, { readSessionEvidence: async () => ({ status: 'ok', events: [] }) })
+    for (const status of ['failed', 'needs_verification']) {
+      const run = begin(db, status, `worker-${status}`)
+      db.workers.amend(run, 'abandoned change', `${status}-edit`)
+      db.workers.amend(run, 'also abandoned', `${status}-edit-2`)
+      db.workers.settle(run, { status, summary: 'Interrupted.' }, () => {})
+      const row = rt.publicWorkersOf(bot.id).find(w => w.id === run.id)
+      assert.equal(row.pending, 0)
+      assert.deepEqual((await rt.inspectWorker(bot.id, run.id)).map(line => line.text), [
+        'Not executed: abandoned change', 'Not executed: also abandoned',
+      ])
+      const next = db.workers.amend(run, 'only check status', `${status}-resume`).worker
+      assert.equal(next.input.at(-1), 'only check status')
+      assert.doesNotMatch(next.input.join(' '), /abandoned/)
+    }
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('production startup reconciles a cold Worker journal and flushes its group outbox without manual recovery', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-startup-'))
+  const home = dir.path
+  const room = { id: 'r', name: 'Ops', members: [bot.id, 'peer'], admin: bot.id, mode: 'admin', sessions: {}, seq: 0, log: [], seen: {} }
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1, revision: 1, mainBotIds: [bot.id], bots: { b: bot, peer: { id: 'peer', sessionId: 'peer', name: 'Peer' } },
+    rooms: { r: room }, prefs: {}, exchanges: [], exchangeTurns: {}, questions: {},
+  }))
+  const db = openCoordinationDb({ home })
+  const completed = begin(db, 'done', 'finished')
+  const uncertain = begin(db, 'unknown', 'interrupted')
+  const queued = db.workers.accept({ ...brief, workDir: join(home, 'missing-folder') }, 'queued').worker
+  const group = db.workers.accept({ ...brief, roomId: room.id }, 'group').worker
+  db.workers.settle(group, done, assert.fail)
+  db.close()
+  for (let restart = 0; restart < 2; restart++) {
+    const ctx = fakeContext({ services: { sessionQuery: {
+      observeSession: async id => ({ source: 'prepared', events: id === completed.sessionId ? [
+        { type: 'user/message', data: { source: { idempotencyKey: completed.runId } } },
+        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Persisted answer' }] } } },
+        { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ] : [] }),
+    } } })
+    try {
+      const rt = createRuntime(ctx, { home })
+      await rt.load()
+      const workers = rt.coordDb.workers
+      for (let i = 0; i < 300 && (workers.hasPending(bot.id) || workers.pendingRooms().length); i++) await delay(10)
+      assert.equal(workers.get(completed.id).report?.summary, 'Persisted answer')
+      assert.equal(workers.get(uncertain.id).status, 'needs_verification')
+      assert.equal(workers.get(queued.id).status, 'failed', 'an undispatched job reaches folder validation')
+      assert.match(workers.get(queued.id).report.summary, /folder/i)
+      assert.deepEqual(workers.pendingRooms(), [])
+      assert.equal(rt.roomOf(room.id).log.filter(line => line.workerRun === group.runId).length, 1)
+      assert.equal(rt.coordDb.listInbox('fg:b', { includeNotes: true }).length, 3)
+    } finally {
+      await ctx.dispose()
+    }
   }
 })
 
