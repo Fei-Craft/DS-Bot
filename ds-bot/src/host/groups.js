@@ -643,6 +643,7 @@ export function install(rt) {
     reconstructingRoomLedger.delete(roomId)
     inFlightPreStepRoomMessages.delete(roomId)
     clearPendingRoomLedgerRetry(roomId)
+    deferredRoomLedgerRetryGen.delete(roomId)
     activeRoomLedgerRecoveries.delete(roomId)
     const handle = existingWritableDb()
     if (handle !== null) {
@@ -1073,6 +1074,8 @@ export function install(rt) {
   const ROOM_LEDGER_RETRY_DELAYS_MS = [200, 400, 800, 1_600, 3_000, 5_000, 10_000, 30_000]
   const ROOM_LEDGER_MAX_RETRIES = 16
   const pendingRoomLedgerRetries = new Map()
+  /** @type {Map<string, number>} */
+  const deferredRoomLedgerRetryGen = new Map()
   const activeRoomLedgerRecoveries = new Map()
 
   const hasPendingRoomLedgerWork = (room) => (
@@ -1090,7 +1093,7 @@ export function install(rt) {
     pendingRoomLedgerRetries.delete(roomId)
   }
 
-  const schedulePendingRoomLedgerRetry = (roomId, { resetBackoff = false } = {}) => {
+  const schedulePendingRoomLedgerRetry = (roomId, { resetBackoff = false, stopGen, isStale } = {}) => {
     if (
       typeof roomId !== 'string'
       || roomId === ''
@@ -1098,14 +1101,27 @@ export function install(rt) {
       || rt.deletingRooms?.has(roomId)
       || rt.readOnly?.() !== undefined
       || rt.roomOf(roomId) === undefined
-      || isStoppingRoom(roomId)
     ) {
+      deferredRoomLedgerRetryGen.delete(roomId)
+      clearPendingRoomLedgerRetry(roomId)
+      return
+    }
+    if (isStale?.() === true || (Number.isInteger(stopGen) && (roomStopGen.get(roomId) ?? 0) !== stopGen)) {
+      return
+    }
+    if (isStoppingRoom(roomId)) {
+      // Defer retries requested by post-stop work (matching the post-bump stopGen)
+      // until stopRoomWork exits while immediately clearing any pre-stop timer.
+      const currentGen = roomStopGen.get(roomId) ?? 0
+      if (Number.isInteger(stopGen) && stopGen === currentGen) {
+        deferredRoomLedgerRetryGen.set(roomId, currentGen)
+      }
       clearPendingRoomLedgerRetry(roomId)
       return
     }
     let entry = pendingRoomLedgerRetries.get(roomId)
     if (entry === undefined) {
-      entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false, exhausted: false }
+      entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false, exhausted: false, deferredWhileActive: false }
       pendingRoomLedgerRetries.set(roomId, entry)
     }
     if (resetBackoff) {
@@ -1124,9 +1140,11 @@ export function install(rt) {
     }
     if (entry.attempts >= ROOM_LEDGER_MAX_RETRIES) {
       entry.exhausted = true
+      entry.deferredWhileActive = false
       rt.warn?.('ds-bot: pausing pending room ledger recovery retries for %s after %d retries until new activity or explicit recovery', roomId, entry.attempts)
       return
     }
+    entry.deferredWhileActive = false
     const delayMs = ROOM_LEDGER_RETRY_DELAYS_MS[Math.min(entry.attempts, ROOM_LEDGER_RETRY_DELAYS_MS.length - 1)]
     entry.attempts += 1
     if (entry.attempts === 5 || (entry.attempts > 5 && entry.attempts % 10 === 0)) {
@@ -1141,15 +1159,20 @@ export function install(rt) {
         return
       }
       if ((activeRoomLedgerRecoveries.get(roomId) ?? 0) > 0) {
-        schedulePendingRoomLedgerRetry(roomId)
+        // Defer without consuming an attempt while an explicit recovery is in flight;
+        // recoverPendingRoomLedgerDispatches re-arms once active recoveries drain to 0.
+        current.deferredWhileActive = true
         return
       }
       current.inFlight = true
       current.pendingReschedule = false
-      void recoverPendingRoomLedgerDispatches(roomId, undefined, { fromRetryTimer: true })
+      const timerStopGen = roomStopGen.get(roomId) ?? 0
+      void recoverPendingRoomLedgerDispatches(roomId, undefined, { fromRetryTimer: true, stopGen: timerStopGen })
         .catch((error) => {
           rt.warn?.('ds-bot: scheduled room ledger recovery retry for %s failed: %s', roomId, error?.message ?? error)
-          if (pendingRoomLedgerRetries.get(roomId) === current) current.pendingReschedule = true
+          if (pendingRoomLedgerRetries.get(roomId) === current && (roomStopGen.get(roomId) ?? 0) === timerStopGen) {
+            current.pendingReschedule = true
+          }
         })
         .finally(() => {
           if (pendingRoomLedgerRetries.get(roomId) !== current) return
@@ -1160,7 +1183,9 @@ export function install(rt) {
           }
           if (current.pendingReschedule) {
             current.pendingReschedule = false
-            schedulePendingRoomLedgerRetry(roomId)
+            if ((roomStopGen.get(roomId) ?? 0) === timerStopGen) {
+              schedulePendingRoomLedgerRetry(roomId, { stopGen: timerStopGen })
+            }
           } else {
             const room = rt.roomOf(roomId)
             if (room === undefined || (!hasPendingRoomLedgerWork(room) && !inFlightRecoveredDispatches.has(roomId))) {
@@ -2166,6 +2191,10 @@ export function install(rt) {
   }
   const supersedeRoomLedgerLine = async (room, record, reason = 'session-claimed', options = {}) => {
     if (room === undefined || record === undefined || !Number.isInteger(record.seq)) return false
+    const entryStopGen = Number.isInteger(options.stopGen) ? options.stopGen : (roomStopGen.get(room.id) ?? 0)
+    const supersededByStop = () => options.isStale?.() === true || (roomStopGen.get(room.id) ?? 0) !== entryStopGen
+    const stale = () => supersededByStop() || isStoppingRoom(room.id)
+    if (supersededByStop()) return false
     noteSessionClaimedSeq(room.id, record.seq)
     const book = bookOf(room.id)
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
@@ -2184,12 +2213,14 @@ export function install(rt) {
       clearUnpersistedRoomSupersede(room.id, record.seq)
       return false
     }
+    if (supersededByStop()) return false
     if (!nativePersisted) {
       noteUnpersistedRoomSupersede(room.id, record.seq)
-      schedulePendingRoomLedgerRetry(room.id)
+      schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
       return false
     }
     if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+    if (supersededByStop()) return false
     const stillUnsuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) !== true
     if (stillUnsuperseded) {
       rt.ledger.append(book, {
@@ -2208,17 +2239,25 @@ export function install(rt) {
         !disposed
         && !rt.deletingRooms?.has(room.id)
         && rt.readOnly?.() === undefined
+        && !stale()
         && ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))?.status !== 'running'
       ) {
-        handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: rt.sessionOfRoom(room), agent: ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)) })
+        handoffOrphanedRoomInboxLedgerPosts(room, {
+          ownerSessionId: rt.sessionOfRoom(room),
+          agent: ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)),
+          stopGen: entryStopGen,
+          isStale: options.isStale,
+        })
         if (pendingRoomLedgerDispatches(room).length > 0) {
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
         }
       }
       return true
     } catch (error) {
-      noteUnpersistedRoomSupersede(room.id, record.seq)
-      schedulePendingRoomLedgerRetry(room.id)
+      if (!supersededByStop()) {
+        noteUnpersistedRoomSupersede(room.id, record.seq)
+        schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
+      }
       rt.warn?.('ds-bot: could not persist room ledger supersede for %s#%d: %s', room.id, record.seq, error?.message ?? error)
       return false
     }
@@ -3069,6 +3108,9 @@ export function install(rt) {
   const reconcileRoomLedgerWithSessionEvents = async (roomOrId, events, options = {}) => {
     const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
     if (room === undefined || !Array.isArray(events) || events.length === 0) return 0
+    const entryStopGen = Number.isInteger(options.stopGen) ? options.stopGen : (roomStopGen.get(room.id) ?? 0)
+    const stale = () => options.isStale?.() === true || (roomStopGen.get(room.id) ?? 0) !== entryStopGen
+    if (stale()) return 0
     const book = bookOf(room.id)
     if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return 0
     const records = rt.ledger?.records?.(book) ?? []
@@ -3112,7 +3154,8 @@ export function install(rt) {
     ))
     let fixed = 0
     for (const record of activeUserRecords) {
-      if (await supersedeRoomLedgerLine(room, record, 'session-claimed-reconcile', options)) {
+      if (stale()) break
+      if (await supersedeRoomLedgerLine(room, record, 'session-claimed-reconcile', { ...options, stopGen: entryStopGen })) {
         fixed += 1
       }
     }
@@ -3764,7 +3807,7 @@ export function install(rt) {
       || !Array.isArray(events)
       || events.length === 0
     ) return 0
-    const entryStopGen = roomStopGen.get(room.id) ?? 0
+    const entryStopGen = Number.isInteger(options.stopGen) ? options.stopGen : (roomStopGen.get(room.id) ?? 0)
     const roomGone = () => disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined
     const stopSuperseded = () => isStoppingRoom(room.id) || (roomStopGen.get(room.id) ?? 0) !== entryStopGen || options.isStale?.() === true
     const roomSid = options.session?.id ?? rt.sessionOfRoom(room)
@@ -3925,7 +3968,7 @@ export function install(rt) {
         hadFailure = true
         noteBlockedOrigin(ev)
         pendingColdRoomReconstructions.add(room.id)
-        schedulePendingRoomLedgerRetry(room.id)
+        schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
         break
       }
       if (!Array.isArray(options.persistedEvents)) refreshLedgerDerived({ force: true })
@@ -3982,7 +4025,7 @@ export function install(rt) {
           hadFailure = true
           noteBlockedOrigin(ev)
           pendingColdRoomReconstructions.add(room.id)
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
           rt.warn?.('ds-bot: cold reconstruction of orphaned native turn for %s failed: %s', room.id, error?.message ?? error)
           break
         }
@@ -3992,7 +4035,7 @@ export function install(rt) {
           hadFailure = true
           noteBlockedOrigin(ev)
           pendingColdRoomReconstructions.add(room.id)
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
           break
         }
         const currentInbox = rt.roomInbox.get(room.id)
@@ -4031,7 +4074,7 @@ export function install(rt) {
           if (stopSuperseded()) break
           continue
         }
-        await supersedeRoomLedgerLine(room, rec, 'session-claimed', options)
+        await supersedeRoomLedgerLine(room, rec, 'session-claimed', { ...options, stopGen: entryStopGen })
         created += 1
         if (roomGone() || stopSuperseded()) break
       } finally {
@@ -4054,7 +4097,7 @@ export function install(rt) {
     }
     if (hadFailure) {
       pendingColdRoomReconstructions.add(room.id)
-      schedulePendingRoomLedgerRetry(room.id)
+      schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: options.isStale })
     } else if (!hadConcurrentInFlight && fullScan && !hasDeferredAsyncRelay) {
       pendingColdRoomReconstructions.delete(room.id)
     }
@@ -7335,7 +7378,7 @@ export function install(rt) {
         }
       }
       if (hadUnknown || hadClaimed) {
-        schedulePendingRoomLedgerRetry(room.id)
+        schedulePendingRoomLedgerRetry(room.id, { stopGen: round?.stopGen })
       }
       ledgerDispatchSeqs = stillPending
       if (signal.aborted || round.abort?.signal?.aborted || slot.status === 'cancelled' || slot.status === 'left') return null
@@ -7668,7 +7711,7 @@ export function install(rt) {
           if (check.persistedSeqs.length > 0) await markBackfilledSeqs(check.persistedSeqs)
           if (check.unpersistedSeqs.length > 0) {
             for (const seq of check.unpersistedSeqs) slot.ledgerDispatchSeqs?.delete(seq)
-            schedulePendingRoomLedgerRetry(room.id)
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: round?.stopGen })
           }
         }
         if (skipReason === 'already-queued' && parkedInLiveAgent !== undefined) {
@@ -7683,10 +7726,10 @@ export function install(rt) {
           })
           if (res.consumedSeqs.length > 0) await markBackfilledSeqs(res.consumedSeqs)
           if (res.status === 'unknown' || res.status === 'claimed' || res.status === 'not_found') {
-            schedulePendingRoomLedgerRetry(room.id)
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: round?.stopGen })
           }
         } else if (skipReason === 'already-claimed') {
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: round?.stopGen })
         }
         rt.roomWaiters.get(exchangeId)?.resolve(null)
         const idx = started.indexOf(turn)
@@ -7699,7 +7742,7 @@ export function install(rt) {
       if (ledgerDispatchSeqs.length > 0 && slot.ledgerDispatchSeqs !== undefined && slot.ledgerDispatchSeqs.size > 0) {
         if (!flushConfirmed) {
           slot.ledgerDispatchSeqs.clear()
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: round?.stopGen })
         } else {
           const liveMember = ctx.get?.('agents')?.get?.(sessionId)
           const check = await confirmLiveMemberReceiptsPersisted(
@@ -7711,7 +7754,7 @@ export function install(rt) {
           )
           if (check.unpersistedSeqs.length > 0) {
             for (const seq of check.unpersistedSeqs) slot.ledgerDispatchSeqs.delete(seq)
-            schedulePendingRoomLedgerRetry(room.id)
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: round?.stopGen })
           }
         }
       }
@@ -9186,6 +9229,7 @@ export function install(rt) {
     inFlightPreStepRoomMessages.clear()
     rewakeAfterStrippedPreStep.clear()
     for (const roomId of [...pendingRoomLedgerRetries.keys()]) clearPendingRoomLedgerRetry(roomId)
+    deferredRoomLedgerRetryGen.clear()
     activeRoomLedgerRecoveries.clear()
     activeStopGuards.clear()
     stoppingRoomDepth.clear()
@@ -9276,6 +9320,7 @@ export function install(rt) {
     const controller = new AbortController()
     const holder = {
       roomId: room.id,
+      stopGen: roomStopGen.get(room.id) ?? 0,
       slots: [],
       starting: true,
       startedAt: Date.now(),
@@ -9329,7 +9374,7 @@ export function install(rt) {
             const remainingLater = laterPosts.get(room.id) ?? []
             if (!openingFailed && remainingLater.length > 0 && runningRound(room.id) === undefined && !finalizing.has(room.id)) {
               if (hasBlockingPendingLedgerHead(room, remainingLater)) {
-                schedulePendingRoomLedgerRetry(room.id)
+                schedulePendingRoomLedgerRetry(room.id, { stopGen: holder.stopGen })
                 return
               }
               laterPosts.delete(room.id)
@@ -9339,7 +9384,7 @@ export function install(rt) {
             if (openingFailed && (holder.userIdentities.size > 0 || remainingLater.some(post => post?.botId === undefined && post?.kickoff !== true))) {
               pendingColdRoomReconstructions.add(room.id)
             }
-            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
+            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: holder.stopGen })
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
           } else {
             const roomAlive = !disposed
@@ -11945,16 +11990,18 @@ export function install(rt) {
     })
   }
 
-  const restoreAbortedStoppedRoomClaims = async (roomOrId, roomAgent, { events } = {}) => {
+  const restoreAbortedStoppedRoomClaims = async (roomOrId, roomAgent, { events, stopGen, isStale } = {}) => {
     const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (room === undefined) return 0
+    const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(room.id) ?? 0)
+    const stale = () => isStale?.() === true || (roomStopGen.get(room.id) ?? 0) !== entryStopGen || isStoppingRoom(room.id)
     if (
-      room === undefined
-      || roomAgent === undefined
+      roomAgent === undefined
       || disposed
       || rt.deletingRooms?.has(room.id)
       || rt.roomOf(room.id) !== room
       || rt.readOnly?.() !== undefined
-      || isStoppingRoom(room.id)
+      || stale()
       || (!Array.isArray(events) && typeof roomAgent.session?.snapshotEvents !== 'function')
     ) return 0
     const toRestore = unrestoredAbortedStoppedClaimsIn(room, Array.isArray(events) ? events : roomAgent.session.snapshotEvents())
@@ -11964,12 +12011,14 @@ export function install(rt) {
     if (roomAgent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
       try {
         const flushed = await ctx.sessions.flush(roomAgent.session)
-        if (flushed === false) {
-          schedulePendingRoomLedgerRetry(room.id)
+        if (flushed === false && !stale()) {
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale })
         }
       } catch (error) {
         rt.warn?.('ds-bot: flushing restored stopped-aborted room claims in %s failed: %s', room.name, error?.message ?? error)
-        schedulePendingRoomLedgerRetry(room.id)
+        if (!stale()) {
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale })
+        }
       }
     }
     return restoredUsers
@@ -12437,8 +12486,32 @@ export function install(rt) {
         if (currentGuards.size === 0) activeStopGuards.delete(room.id)
       }
       const next = (stoppingRoomDepth.get(room.id) ?? 1) - 1
-      if (next <= 0) stoppingRoomDepth.delete(room.id)
-      else stoppingRoomDepth.set(room.id, next)
+      if (next <= 0) {
+        stoppingRoomDepth.delete(room.id)
+        const currentGen = roomStopGen.get(room.id) ?? 0
+        const deferredGen = deferredRoomLedgerRetryGen.get(room.id)
+        if (deferredGen !== undefined && deferredGen !== currentGen) {
+          deferredRoomLedgerRetryGen.delete(room.id)
+        }
+        const hasDeferredPostStopRetry = deferredGen === currentGen
+          || (stopGuard.postStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some((item) => {
+            const keys = roomIdentityKeysOf({ inboxId: item.record?.messageId, rpcId: item.record?.rpcId })
+            return keys.some(key => stopGuard.postStopKeys.has(key))
+          }))
+        if (
+          hasDeferredPostStopRetry
+          && !disposed
+          && !rt.deletingRooms?.has(room.id)
+          && rt.readOnly?.() === undefined
+          && rt.roomOf(room.id) === room
+          && hasPendingRoomLedgerWork(room)
+        ) {
+          deferredRoomLedgerRetryGen.delete(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
+        }
+      } else {
+        stoppingRoomDepth.set(room.id, next)
+      }
     }
   }
   rt.stopRoomWork = stopRoomWork
@@ -12670,7 +12743,7 @@ export function install(rt) {
     return pending
   }
 
-  async function recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry = false } = {}) {
+  async function recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry = false, stopGen } = {}) {
     const room = rt.roomOf(roomId)
     if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
       pendingColdRoomReconstructions.delete(roomId)
@@ -12678,10 +12751,13 @@ export function install(rt) {
       return 0
     }
     if (isStoppingRoom(room.id)) {
+      if (Number.isInteger(stopGen) && stopGen === (roomStopGen.get(room.id) ?? 0)) {
+        deferredRoomLedgerRetryGen.set(room.id, stopGen)
+      }
       clearPendingRoomLedgerRetry(room.id)
       return 0
     }
-    const entryStopGen = roomStopGen.get(room.id) ?? 0
+    const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(room.id) ?? 0)
     const roomGone = () => disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined
     const stopSuperseded = () => isStoppingRoom(room.id) || (roomStopGen.get(room.id) ?? 0) !== entryStopGen
     const recoveryStale = () => roomGone() || stopSuperseded()
@@ -12713,7 +12789,7 @@ export function install(rt) {
           await Promise.allSettled(handoff.promises)
         }
         if (recoveryStale()) return abortStaleRecovery()
-        if (failedRoomLedgerHandovers.has(room.id)) schedulePendingRoomLedgerRetry(room.id)
+        if (failedRoomLedgerHandovers.has(room.id)) schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
       }
       const idleRoomSession = idleAgent?.session ?? liveSessionOf(rt.sessionOfRoom(room))
       if (typeof idleRoomSession?.snapshotEvents === 'function') {
@@ -12752,7 +12828,7 @@ export function install(rt) {
           const pendingStoppedClaims = unrestoredAbortedStoppedClaimsIn(room, liveEvents)
           let restoredCount = 0
           if (!wasStopping && !recoveryStale() && idleAgent !== undefined && pendingStoppedClaims.length > 0) {
-            restoredCount = await restoreAbortedStoppedRoomClaims(room, idleAgent)
+            restoredCount = await restoreAbortedStoppedRoomClaims(room, idleAgent, { stopGen: entryStopGen, isStale: recoveryStale })
             if (recoveryStale()) return abortStaleRecovery()
             if (restoredCount > 0 && idleAgent.status === 'idle') {
               wakePendingRoomAgentInbox(room, idleAgent)
@@ -12769,6 +12845,7 @@ export function install(rt) {
           const reconstructedCount = await reconstructOrphanedNativeRoomTurnsFromEvents(room, scanEvents, {
             session: idleRoomSession,
             onBlockedOriginTime: noteBlockedNativeOrigin,
+            stopGen: entryStopGen,
             isStale: recoveryStale,
           })
           if (recoveryStale()) return abortStaleRecovery()
@@ -12835,7 +12912,7 @@ export function install(rt) {
                   const resolvedAgent = await rt.resolveAgent(roomSid)
                   if (recoveryStale()) return abortStaleRecovery()
                   if (resolvedAgent !== undefined) {
-                    const restoredCount = await restoreAbortedStoppedRoomClaims(room, resolvedAgent)
+                    const restoredCount = await restoreAbortedStoppedRoomClaims(room, resolvedAgent, { stopGen: entryStopGen, isStale: recoveryStale })
                     if (recoveryStale()) return abortStaleRecovery()
                     if (restoredCount > 0 && resolvedAgent.status === 'idle') {
                       wakePendingRoomAgentInbox(room, resolvedAgent)
@@ -12844,12 +12921,13 @@ export function install(rt) {
                 } catch (error) {
                   if (recoveryStale()) return abortStaleRecovery()
                   rt.warn?.('ds-bot: restoring cold stopped-aborted room claims for %s failed: %s', room.id, error?.message ?? error)
-                  schedulePendingRoomLedgerRetry(room.id)
+                  schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
                 }
               }
               await reconstructOrphanedNativeRoomTurnsFromEvents(room, evidence.events, {
                 persistedEvents: evidence.events,
                 onBlockedOriginTime: noteBlockedNativeOrigin,
+                stopGen: entryStopGen,
                 isStale: recoveryStale,
               })
               if (recoveryStale()) return abortStaleRecovery()
@@ -12858,6 +12936,7 @@ export function install(rt) {
               if (evidence.events.length > 0) {
                 await reconstructOrphanedNativeRoomTurnsFromEvents(room, evidence.events, {
                   onBlockedOriginTime: noteBlockedNativeOrigin,
+                  stopGen: entryStopGen,
                   isStale: recoveryStale,
                 })
                 if (recoveryStale()) return abortStaleRecovery()
@@ -12870,7 +12949,7 @@ export function install(rt) {
               || (evidence?.status === 'not_found' && hasDurableSessionReader && evidence.persisted !== true)
             ) {
               pendingColdRoomReconstructions.add(room.id)
-              schedulePendingRoomLedgerRetry(room.id)
+              schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because room session evidence is not durably readable: %s', room.id, evidence?.error?.message ?? evidence?.status ?? 'unpersisted')
             } else if (evidence?.status === 'not_found') {
               scannedNativeEvents = true
@@ -12879,7 +12958,7 @@ export function install(rt) {
           } catch (error) {
             if (recoveryStale()) return abortStaleRecovery()
             pendingColdRoomReconstructions.add(room.id)
-            schedulePendingRoomLedgerRetry(room.id)
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
             rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because reading room session evidence failed: %s', room.id, error?.message ?? error)
           }
         }
@@ -12916,7 +12995,11 @@ export function install(rt) {
     }
     const bookForInitial = bookOf(room.id)
     const hasInitialBook = await hasBookAsync(bookForInitial)
-    if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
+    if (recoveryStale()) return abortStaleRecovery()
+    if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') {
+      await rt.ledger.openAsync(bookForInitial)
+      if (recoveryStale()) return abortStaleRecovery()
+    }
     const recordsLenBeforeInitial = !hasInitialBook
       ? 0
       : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
@@ -12924,6 +13007,7 @@ export function install(rt) {
     const recordsLenAfterInitial = !(await hasBookAsync(bookForInitial))
       ? 0
       : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
+    if (recoveryStale()) return abortStaleRecovery()
     if (recordsLenAfterInitial > recordsLenBeforeInitial) {
       try {
         await rt.ledger.written?.(bookForInitial)
@@ -12935,7 +13019,7 @@ export function install(rt) {
     const hadUnpersistedSupersedes = hasUnpersistedRoomSupersedes(room.id)
     if (initial.length === 0 && !hadUnpersistedSupersedes) {
       if (hasPendingRoomLedgerWork(room)) {
-        schedulePendingRoomLedgerRetry(room.id)
+        schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
       } else if (!inFlightRecoveredDispatches.has(room.id)) {
         clearPendingRoomLedgerRetry(room.id)
         return drainIdleLaterPostsIfUnblocked()
@@ -12962,14 +13046,14 @@ export function install(rt) {
     if (typeof liveRoomSession?.snapshotEvents === 'function') {
       const roomSessionEvents = liveRoomSession.snapshotEvents()
       recordSessionRefs(currentRoomSid, roomSessionEvents, true)
-      await reconcileRoomLedgerWithSessionEvents(room, roomSessionEvents, { session: liveRoomSession })
+      await reconcileRoomLedgerWithSessionEvents(room, roomSessionEvents, { session: liveRoomSession, stopGen: entryStopGen, isStale: recoveryStale })
       if (recoveryStale()) return abortStaleRecovery()
     } else if (cachedColdRoomEvidence !== undefined) {
       recordSessionRefs(currentRoomSid, cachedColdRoomEvidence.events, true)
       await reconcileRoomLedgerWithSessionEvents(
         room,
         cachedColdRoomEvidence.events,
-        { persistedEvents: cachedColdRoomEvidence.events },
+        { persistedEvents: cachedColdRoomEvidence.events, stopGen: entryStopGen, isStale: recoveryStale },
       )
       if (recoveryStale()) return abortStaleRecovery()
     } else if (typeof rt.readSessionEvidence === 'function') {
@@ -12981,7 +13065,7 @@ export function install(rt) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
               pendingColdRoomReconstructions.add(room.id)
-              schedulePendingRoomLedgerRetry(room.id)
+              schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               return 0
             }
             if (
@@ -13001,27 +13085,27 @@ export function install(rt) {
             await reconcileRoomLedgerWithSessionEvents(
               room,
               evidence.events,
-              evidence.persisted === true ? { persistedEvents: evidence.events } : {},
+              { ...(evidence.persisted === true ? { persistedEvents: evidence.events } : {}), stopGen: entryStopGen, isStale: recoveryStale },
             )
             if (recoveryStale()) return abortStaleRecovery()
           } else if (evidence?.status === 'not_found') {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session absence is not persisted', room.id)
               pendingColdRoomReconstructions.add(room.id)
-              schedulePendingRoomLedgerRetry(room.id)
+              schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               return 0
             }
             permanentlyMissingSessions.add(currentRoomSid)
             recordSessionRefs(currentRoomSid, undefined, true)
           } else {
             rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is unreadable: %s', room.id, evidence?.error?.message ?? evidence?.error ?? evidence?.status ?? 'error')
-            schedulePendingRoomLedgerRetry(room.id)
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
             return 0
           }
         } catch (error) {
           if (recoveryStale()) return abortStaleRecovery()
           rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
           return 0
         }
       }
@@ -13200,7 +13284,7 @@ export function install(rt) {
     }
     if (beforeMemberCheck.length === 0) {
       if (hasPendingRoomLedgerWork(room)) {
-        schedulePendingRoomLedgerRetry(room.id)
+        schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
       } else if (!inFlightRecoveredDispatches.has(room.id)) {
         clearPendingRoomLedgerRetry(room.id)
         return drainIdleLaterPostsIfUnblocked()
@@ -13365,11 +13449,11 @@ export function install(rt) {
       && !failedRoomLedgerHandovers.has(room.id)
       && !pendingColdRoomReconstructions.has(room.id)
     ) {
-      return await recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry: true })
+      return await recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry: true, stopGen: entryStopGen })
     }
     const hasDeferred = hasMissingReferences || hasUnverifiedLegacyColdRow || hasUncheckedMemberReceipt || hasDeferredInFlightHead || hasDeferredNativeHead || unknownBySeq.size > 0 || claimedBySeq.size > 0 || hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id)
     if (hasDeferred) {
-      schedulePendingRoomLedgerRetry(room.id)
+      schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
     } else if (pending.length === 0 && !inFlightRecoveredDispatches.has(room.id)) {
       clearPendingRoomLedgerRetry(room.id)
       return drainIdleLaterPostsIfUnblocked()
@@ -13383,6 +13467,7 @@ export function install(rt) {
       }
     }
     await ensureRoomLogAsync(room)
+    if (recoveryStale()) return abortStaleRecovery()
     const running = runningRound(room.id)
     const runningHasIsolated = roundHasReferences(running) || roundHasImages(running)
     const canJoinRunning = running !== undefined && !running.starting && !running.closed && !running.abort?.signal.aborted
@@ -13413,7 +13498,7 @@ export function install(rt) {
         if (firstSeqDrop > 0) batch = batch.slice(0, firstSeqDrop)
       }
     }
-    if (batch.length < pending.length) schedulePendingRoomLedgerRetry(room.id)
+    if (batch.length < pending.length) schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
     if (batch.length === 0) return 0
     if (running === undefined && !finalizing.has(room.id)) {
       const currentLater = laterPosts.get(room.id)
@@ -13491,7 +13576,7 @@ export function install(rt) {
           if (prefix.some(entry => entry.post?.botId === undefined && entry.post?.kickoff !== true && !Number.isInteger(entry.seq))) {
             pendingColdRoomReconstructions.add(room.id)
           }
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
           return 0
         }
         if (batch.length > 1) {
@@ -13515,7 +13600,7 @@ export function install(rt) {
           }
           if (keptBatch.length < batch.length) {
             batch = keptBatch
-            schedulePendingRoomLedgerRetry(room.id)
+            schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
           }
         }
         const selectedSeqSet = new Set(batch.map(item => item.record.seq))
@@ -13593,7 +13678,7 @@ export function install(rt) {
           void Promise.allSettled(activeRuns).finally(() => {
             untrackRecoveredDispatches(room.id, seqs)
             if (!recoveryStale()) {
-              if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
+              if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
               else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
             } else if (roomGone() || isStoppingRoom(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
@@ -13603,7 +13688,7 @@ export function install(rt) {
           untrackRecoveredDispatches(room.id, seqs)
           handedOff = true
           if (!recoveryStale()) {
-            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
+            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
           } else if (roomGone() || isStoppingRoom(room.id)) {
             clearPendingRoomLedgerRetry(room.id)
@@ -13615,7 +13700,7 @@ export function install(rt) {
         const existingLater = laterPosts.get(room.id) ?? []
         const hasAnyIsolated = runningHasIsolated || recoveredPosts.some(postRequiresIsolatedRound) || existingLater.some(postRequiresIsolatedRound)
         if (hasAnyIsolated && (runningHasIsolated || existingLater.length > 0 || recoveredPosts.length > 1)) {
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
           return 0
         }
         laterPosts.set(room.id, [...existingLater, ...recoveredPosts])
@@ -13629,19 +13714,27 @@ export function install(rt) {
       if (!handedOff) {
         untrackRecoveredDispatches(room.id, seqs)
         if (!recoveryStale() && pendingRoomLedgerDispatches(room).length > 0) {
-          schedulePendingRoomLedgerRetry(room.id)
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale: recoveryStale })
         }
       }
     }
   }
-  async function recoverPendingRoomLedgerDispatches(roomOrId, agent, { fromRetryTimer = false } = {}) {
+  async function recoverPendingRoomLedgerDispatches(roomOrId, agent, { fromRetryTimer = false, stopGen } = {}) {
     const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
-    if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined || isStoppingRoom(room.id)) {
+    if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
       if (typeof roomOrId === 'string') clearPendingRoomLedgerRetry(roomOrId)
       else if (room !== undefined) clearPendingRoomLedgerRetry(room.id)
       return 0
     }
     const roomId = room.id
+    const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(roomId) ?? 0)
+    if (isStoppingRoom(roomId)) {
+      if (Number.isInteger(stopGen) && stopGen === (roomStopGen.get(roomId) ?? 0)) {
+        deferredRoomLedgerRetryGen.set(roomId, stopGen)
+      }
+      clearPendingRoomLedgerRetry(roomId)
+      return 0
+    }
     if (!fromRetryTimer) {
       const existingRetry = pendingRoomLedgerRetries.get(roomId)
       if (existingRetry?.exhausted === true) {
@@ -13651,11 +13744,29 @@ export function install(rt) {
     }
     activeRoomLedgerRecoveries.set(roomId, (activeRoomLedgerRecoveries.get(roomId) ?? 0) + 1)
     try {
-      return await recoverPendingRoomLedgerDispatchesInner(roomId, agent)
+      return await recoverPendingRoomLedgerDispatchesInner(roomId, agent, { stopGen: entryStopGen })
     } finally {
       const next = (activeRoomLedgerRecoveries.get(roomId) ?? 1) - 1
-      if (next <= 0) activeRoomLedgerRecoveries.delete(roomId)
-      else activeRoomLedgerRecoveries.set(roomId, next)
+      if (next <= 0) {
+        activeRoomLedgerRecoveries.delete(roomId)
+        const retryEntry = pendingRoomLedgerRetries.get(roomId)
+        if (retryEntry?.deferredWhileActive === true) {
+          retryEntry.deferredWhileActive = false
+          const currentRoom = rt.roomOf(roomId)
+          if (disposed || rt.deletingRooms?.has(roomId) || rt.readOnly?.() !== undefined || currentRoom === undefined || isStoppingRoom(roomId)) {
+            clearPendingRoomLedgerRetry(roomId)
+          } else if ((roomStopGen.get(roomId) ?? 0) === entryStopGen && !retryEntry.exhausted) {
+            if (hasPendingRoomLedgerWork(currentRoom) || retryEntry.pendingReschedule) {
+              retryEntry.pendingReschedule = false
+              schedulePendingRoomLedgerRetry(roomId, { stopGen: entryStopGen })
+            } else if (!retryEntry.inFlight && !inFlightRecoveredDispatches.has(roomId)) {
+              clearPendingRoomLedgerRetry(roomId)
+            }
+          }
+        }
+      } else {
+        activeRoomLedgerRecoveries.set(roomId, next)
+      }
     }
   }
   rt.recoverPendingRoomLedgerDispatches = recoverPendingRoomLedgerDispatches
@@ -13684,8 +13795,11 @@ export function install(rt) {
     }
   }, 'ds-bot: clean room scan cache on agent dispose')
 
-  const reconstructOrphanedLedgerDispatch = (room, post, agent) => {
+  const reconstructOrphanedLedgerDispatch = (room, post, agent, { stopGen, isStale } = {}) => {
     if (room === undefined || post === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) return undefined
+    const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(room.id) ?? 0)
+    const stale = () => isStale?.() === true || (roomStopGen.get(room.id) ?? 0) !== entryStopGen || isStoppingRoom(room.id)
+    if (stale()) return undefined
     const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
     const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
     const identity = { inboxId, rpcId }
@@ -13723,7 +13837,7 @@ export function install(rt) {
         if (write !== undefined) await write
         if (!persistedCheck(book)(rec)) {
           clearSessionClaimedSeq(room.id, rec.seq)
-          schedulePendingRoomLedgerRetry(room.id)
+          if (!stale()) schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale })
           return
         }
         const currentInbox = rt.roomInbox.get(room.id)
@@ -13735,7 +13849,7 @@ export function install(rt) {
           }
         }
         clearFailedRoomLedgerHandover(room.id, identity)
-        if (isRoomIdentityCancelled(room, identity)) {
+        if (isRoomIdentityCancelled(room, identity) || stale()) {
           markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true })
           try {
             await rt.ledger.written?.(book)
@@ -13745,15 +13859,15 @@ export function install(rt) {
           return
         }
         const liveSession = agent?.session ?? liveSessionOf(post.eventSession ?? rt.sessionOfRoom(room))
-        await supersedeRoomLedgerLine(room, rec, 'session-claimed', liveSession !== undefined ? { session: liveSession } : {})
-        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
-          await recoverPendingRoomLedgerDispatches(room, agent)
+        await supersedeRoomLedgerLine(room, rec, 'session-claimed', { ...(liveSession !== undefined ? { session: liveSession } : {}), stopGen: entryStopGen, isStale })
+        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined && !stale()) {
+          await recoverPendingRoomLedgerDispatches(room, agent, { stopGen: entryStopGen })
         }
       } catch (error) {
         clearSessionClaimedSeq(room.id, rec.seq)
         rt.warn?.('ds-bot: reconstructing durable ledger dispatch for %s failed: %s', room.id, error?.message ?? error)
-        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
-          schedulePendingRoomLedgerRetry(room.id)
+        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined && !stale()) {
+          schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale })
         }
       } finally {
         const set = reconstructingRoomLedger.get(room.id)
@@ -13766,9 +13880,14 @@ export function install(rt) {
     return task
   }
 
-  const handoffOrphanedRoomInboxLedgerPosts = (roomOrId, { ownerSessionId, agent, returnPromises = false } = {}) => {
+  const handoffOrphanedRoomInboxLedgerPosts = (roomOrId, { ownerSessionId, agent, returnPromises = false, stopGen, isStale } = {}) => {
     const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
     if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
+      return returnPromises ? { count: 0, promises: [] } : 0
+    }
+    const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(room.id) ?? 0)
+    const stale = () => isStale?.() === true || (roomStopGen.get(room.id) ?? 0) !== entryStopGen || isStoppingRoom(room.id)
+    if (stale()) {
       return returnPromises ? { count: 0, promises: [] } : 0
     }
     const inbox = rt.roomInbox.get(room.id)
@@ -13818,7 +13937,7 @@ export function install(rt) {
         && hasFailedRoomLedgerHandover(room.id, identity)
         && findInFlightRoomDrain(room.id, identity) === undefined
       ) {
-        const task = reconstructOrphanedLedgerDispatch(room, post, agent)
+        const task = reconstructOrphanedLedgerDispatch(room, post, agent, { stopGen: entryStopGen, isStale })
         if (task !== undefined) promises.push(task)
       }
       kept.push(post)
@@ -13826,7 +13945,7 @@ export function install(rt) {
     if (released > 0) {
       if (kept.length > 0) rt.roomInbox.set(room.id, kept)
       else rt.roomInbox.delete(room.id)
-      schedulePendingRoomLedgerRetry(room.id)
+      if (!stale()) schedulePendingRoomLedgerRetry(room.id, { stopGen: entryStopGen, isStale })
     }
     const count = released + promises.length
     return returnPromises ? { count, promises } : count
@@ -13857,6 +13976,8 @@ export function install(rt) {
     }
     clearRoomScanCaches(roomId)
     const wasStopping = isStoppingRoom(roomId)
+    const entryStopGen = roomStopGen.get(roomId) ?? 0
+    const createdStale = () => isStoppingRoom(roomId) || (roomStopGen.get(roomId) ?? 0) !== entryStopGen
     const initialRoom = rt.roomOf(roomId)
     const hasInitialSeq = Number.isInteger(agent.session?.seq)
     const initialSeqBefore = hasInitialSeq ? agent.session.seq : undefined
@@ -13865,7 +13986,7 @@ export function install(rt) {
       ? unrestoredAbortedStoppedClaimsIn(initialRoom, initialEvents)
       : []
     const restoredAborted = pendingStoppedClaims.length > 0
-      ? await restoreAbortedStoppedRoomClaims(roomId, agent, { events: initialEvents })
+      ? await restoreAbortedStoppedRoomClaims(roomId, agent, { events: initialEvents, stopGen: entryStopGen, isStale: createdStale })
       : 0
     const refreshAfterRestore = restoredAborted > 0 && typeof agent.session?.snapshotEvents === 'function'
     const sessionSeqBefore = refreshAfterRestore
@@ -13875,8 +13996,8 @@ export function install(rt) {
       ? agent.session.snapshotEvents()
       : initialEvents
     if (Array.isArray(events)) {
-      await reconcileRoomLedgerWithSessionEvents(roomId, events, { session: agent.session })
-      if (!isStoppingRoom(roomId)) {
+      await reconcileRoomLedgerWithSessionEvents(roomId, events, { session: agent.session, stopGen: entryStopGen, isStale: createdStale })
+      if (!createdStale()) {
         const room = rt.roomOf(roomId)
         const roomSidBefore = room !== undefined ? rt.sessionOfRoom(room) : undefined
         const ledgerBefore = room !== undefined ? roomLedgerScanSignature(room.id) : undefined
@@ -13884,6 +14005,7 @@ export function install(rt) {
         const reconstructedCount = await reconstructOrphanedNativeRoomTurnsFromEvents(roomId, events, {
           session: agent.session,
           onBlockedOriginTime: () => { blockedOnCreated = true },
+          isStale: createdStale,
         })
         const sessionSeqStable = sessionSeqBefore === undefined || agent.session?.seq === sessionSeqBefore
         if (
@@ -13931,10 +14053,10 @@ export function install(rt) {
       }
     }
     pruneCommittedRoomInbox(roomId, agent)
-    if (!isStoppingRoom(roomId)) {
-      await recoverPendingRoomLedgerDispatches(roomId, agent)
+    if (!createdStale()) {
+      await recoverPendingRoomLedgerDispatches(roomId, agent, { stopGen: entryStopGen })
     }
-    if (restoredAborted > 0 && agent.status === 'idle' && !isStoppingRoom(roomId)) {
+    if (restoredAborted > 0 && agent.status === 'idle' && !createdStale()) {
       wakePendingRoomAgentInbox(rt.roomOf(roomId), agent)
     }
   })
@@ -14051,7 +14173,7 @@ export function install(rt) {
               && (roomStopGen.get(memberRoom.id) ?? 0) === entryStopGen
               && hasPendingRoomLedgerWork(memberRoom)
             ) {
-              schedulePendingRoomLedgerRetry(memberRoom.id)
+              schedulePendingRoomLedgerRetry(memberRoom.id, { stopGen: entryStopGen })
             }
           })().catch(error => rt.warn?.('ds-bot: confirming persisted member ledger receipt for %s failed: %s', sid, error?.message ?? error))
         }

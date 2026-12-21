@@ -513,3 +513,201 @@ test('new activity behind an exhausted ledger head resumes retries and drains he
     })
   }
 })
+
+test('Margo-1 (#3726): post-stop pending dispatch retries after suspended stopRoomWork finishes while pre-stop work stays cancelled', async (t) => {
+  const { rt, ctx } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'pre-stop A', rpcId: 'rpc-a', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  // Suspend stopRoomWork inside cancelRoomQueues' resolveAgent('r1') (after bumpRoomStopGen).
+  const atStopResolve = Promise.withResolvers()
+  const releaseStopResolve = Promise.withResolvers()
+  const origResolveAgent = rt.resolveAgent
+  let held = false
+  rt.resolveAgent = async (sid, ...args) => {
+    if (sid === 'r1' && !held) {
+      held = true
+      atStopResolve.resolve()
+      await releaseStopResolve.promise
+    }
+    return origResolveAgent.call(rt, sid, ...args)
+  }
+  t.after(() => {
+    releaseStopResolve.resolve()
+    rt.resolveAgent = origResolveAgent
+  })
+
+  let readable = false
+  let memberReads = 0
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') return { status: 'ok', events: [], persisted: true }
+    memberReads += 1
+    if (!readable) return { status: 'error', error: new Error('member flush pending') }
+    return { status: 'ok', events: [], persisted: true }
+  }
+  const delivered = []
+  rt.deliver = async (args) => {
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+
+  // 1. Start stopRoomWork and suspend inside resolveAgent('gb').
+  const stopPromise = rt.stopRoomWork('r1')
+  await atStopResolve.promise
+  const postStopGen = rt.roomStopGenOf('r1')
+
+  // 2. While old stop is suspended, new user message C enters inbox (recorded in stopGuard.postStopKeys)
+  //    and its durable pending ledger row fails receipt check, deferring retry under postStopGen.
+  for (const listener of ctx.listeners.get('session/event') ?? []) {
+    listener({ id: 'r1' }, { type: 'agent/inbox/spliced', data: { inserted: [{ id: 'msg-c', source: { kind: 'user', rpcId: 'rpc-c' } }] } })
+  }
+  rt.ledger.append(book, { seq: 2, who: 'User', text: 'post-stop C', rpcId: 'rpc-c', messageId: 'msg-c', dispatch: 'pending', time: 200 })
+  await rt.ledger.written(book)
+  room.seq = 2
+  await rt.recoverPendingRoomLedgerDispatches('r1', undefined, { stopGen: postStopGen })
+  assert.equal(memberReads, 0, 'recovery must stay deferred while stopRoomWork is active')
+
+  // 3. Finish old stop: A stays cancelled, C stays pending and gets retried automatically.
+  releaseStopResolve.resolve()
+  await stopPromise
+  const cancelled = rt.ledger.records(book).filter(rec => rec?.event === 'dispatched' && rec?.cancelled === true)
+  assert.ok(cancelled.some(rec => rec.targetSeq === 1), 'pre-stop A must be cancelled')
+  assert.equal(cancelled.some(rec => rec.targetSeq === 2), false, 'post-stop C must remain uncancelled')
+
+  readable = true
+  await flushTimersAndMicrotasks(t, 1, 200)
+  for (let i = 0; i < 200 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+  assert.ok(memberReads >= 1, 'deferred post-stop retry must run once stopRoomWork completes')
+  assert.equal(delivered.length, 1)
+  assert.ok(delivered[0].includes('post-stop C'))
+  assert.equal(delivered[0].includes('pre-stop A'), false)
+})
+
+test('Margo-2 (#3726): stale recovery suspended inside supersedeRoomLedgerLine never re-arms retry after stopRoomWork completes', async (t) => {
+  const nativeEvent = {
+    seq: 1,
+    type: 'user/message',
+    time: 101,
+    data: { id: 'm-stale', content: [{ type: 'text', text: 'stale op' }], source: { kind: 'user', rpcId: 'rpc-stale-sup' } },
+  }
+  const { rt, ctx, warnings, getRoomSnapshotCalls } = await createColdRoomHarness(t, { roomSessionEvents: [nativeEvent] })
+  // Resolve a live room agent so stopRoomWork takes the live path while reconcileRoomLedgerWithSessionEvents
+  // calls supersedeRoomLedgerLine -> confirmRoomNativeUserMessagePersisted -> sessionPersistence.open('r1').
+  await ctx.sessionController.resolveAgent('r1')
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'stale op', rpcId: 'rpc-stale-sup', messageId: 'm-stale', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  const persistence = ctx.get('sessionPersistence')
+  const origOpen = persistence.open
+  let confirmReads = 0
+  let paused = false
+  const pauseGate = Promise.withResolvers()
+  persistence.open = async (sid, ...args) => {
+    if (sid === 'r1') {
+      confirmReads += 1
+      if (!paused) {
+        paused = true
+        return {
+          read: async () => pauseGate.promise,
+          close: async () => {},
+        }
+      }
+      return {
+        read: async () => ({ events: [] }),
+        close: async () => {},
+      }
+    }
+    return origOpen.call(persistence, sid, ...args)
+  }
+  t.after(() => {
+    pauseGate.resolve({ events: [] })
+    persistence.open = origOpen
+  })
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+
+  const recovery = rt.recoverPendingRoomLedgerDispatches('r1')
+  while (!paused) await loopTurn(2)
+
+  // Stop runs completely to exit while supersedeRoomLedgerLine awaits confirmRoomNativeUserMessagePersisted.
+  await rt.stopRoomWork('r1')
+  const readsAtStop = confirmReads
+  const warningsAtStop = warnings.length
+
+  // Now the suspended confirm read resolves unconfirmed after isStoppingRoom() is false again.
+  pauseGate.resolve({ events: [] })
+  await recovery
+  await loopTurn(5)
+  const snapshotsAfterResolve = getRoomSnapshotCalls()
+
+  await flushTimersAndMicrotasks(t, 5, 30_000)
+  assert.equal(confirmReads, readsAtStop, 'stale supersedeRoomLedgerLine must not re-arm retry timers after stop completed')
+  assert.equal(getRoomSnapshotCalls(), snapshotsAfterResolve, 'stale supersedeRoomLedgerLine must not trigger subsequent retry ticks after stop completed')
+  assert.equal(
+    warnings.slice(warningsAtStop).filter(line => line.includes('pausing pending room ledger')).length,
+    0,
+    'stale helper must not spin retries into exhausted warning after stop completed',
+  )
+})
+
+test('Margo-3 (#3726): retry timer firing while an explicit recovery is in flight defers without burning attempts into exhausted', async (t) => {
+  const { rt, warnings } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'slow evidence', rpcId: 'rpc-cap-active', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  let memberReads = 0
+  let holdNext = false
+  let holdStarted = false
+  const holdGate = Promise.withResolvers()
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1') return { status: 'ok', events: [], persisted: true }
+    memberReads += 1
+    if (holdNext) {
+      holdNext = false
+      holdStarted = true
+      return holdGate.promise
+    }
+    return { status: 'error', error: new Error('session observation was aborted') }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+
+  // Drive attempts up to 15 (one away from ROOM_LEDGER_MAX_RETRIES = 16).
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  assert.equal(memberReads, 1)
+  await flushTimersAndMicrotasks(t, 14, 30_000)
+  assert.equal(memberReads, 15)
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
+
+  // Start an explicit recovery that hangs while the already-armed timer fires repeatedly.
+  holdNext = true
+  const explicit = rt.recoverPendingRoomLedgerDispatches('r1')
+  while (!holdStarted) await loopTurn(2)
+  assert.equal(memberReads, 16)
+
+  await flushTimersAndMicrotasks(t, 5, 30_000)
+  assert.equal(memberReads, 16, 'deferred timer must not run overlapping recovery while explicit recovery is in flight')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0, 'in-flight deferral must not burn attempts into exhausted')
+
+  // Explicit recovery fails; attempt #16 must still be scheduled and executed.
+  holdGate.resolve({ status: 'error', error: new Error('session observation was aborted') })
+  await explicit
+  await flushTimersAndMicrotasks(t, 1, 30_000)
+  assert.equal(memberReads, 17, 'room must still get its final real retry after the in-flight recovery finishes')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1, 'retry cap still converges cleanly after the real 16th retry fails')
+})
