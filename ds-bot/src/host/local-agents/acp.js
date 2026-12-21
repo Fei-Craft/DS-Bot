@@ -2970,8 +2970,8 @@ export class AcpEngine {
     this.probeWorkers.add(temp)
     try {
       if (this.engine.modelScopedThoughtLevels) {
-        // A refresh re-collects the workspace's thought levels instead of
-        // carrying the old catalog's map forward as if it were fresh evidence.
+        // A refresh re-walks every listed model while passing the old catalog's
+        // map only as fallback evidence for models the walk cannot reach.
         const previousThoughtOptions = publishWorkspaceModels === undefined && this.hasProbedThoughtOptions(workspace)
           ? this.catalog.modelThoughtOptions
           : undefined
