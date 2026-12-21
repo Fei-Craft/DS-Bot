@@ -2805,6 +2805,7 @@ export const KO = {
   "Preview local plugin": "로컬 플러그인 미리보기",
   "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
   "Confirm installation": "설치 확인",
+  "Confirm update or repair": "업데이트 또는 복구 확인",
   "Managed plugins": "관리형 플러그인",
   "Not authorized": "권한 미부여",
   "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",

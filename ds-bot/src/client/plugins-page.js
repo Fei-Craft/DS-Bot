@@ -5,7 +5,8 @@
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderMenu } from './folder-menu.js'
-import { DeepViewActions, StatusAlert } from './ui/index.js'
+import { StatusAlert } from './ui/controls.js'
+import { DeepViewActions } from './ui/deep-view-blocks.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -560,7 +561,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
 }
 
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
-  const { preview, error } = result
+  const { preview, error, managedSource } = result
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
     title: t('Preview local plugin'), onBack,
@@ -585,7 +586,10 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
     onInstall && preview.components.length > 0 && h(DeepViewActions, {
       key: 'install', start: t('Installation grants no permissions and runs no code.'),
-      actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : t('Confirm installation') }],
+      actions: [{
+        variant: 'primary', busy, onClick: onInstall,
+        label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
+      }],
     }),
   ])
 }
@@ -612,6 +616,8 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
   }), [actions.folders, actions.folderList, actions.folderPick])
   const [result, setResult] = useState(null)
+  const installAttempt = useRef(null)
+  useEffect(() => () => { installAttempt.current = null }, [])
   const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
   const previewFolder = async path => {
     const pending = { path }
@@ -625,14 +631,26 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   }
   if (result) return h(LocalPluginPreview, {
     result, busy, Section, Row,
-    onBack: () => setResult(null),
+    onBack: () => {
+      installAttempt.current = null
+      setResult(null)
+    },
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
-      if (disabled) return
+      if (disabled || installAttempt.current) return
       const { sourceCandidate, fingerprint } = result.preview
+      const { managedSource } = result
+      const attempt = {}
+      installAttempt.current = attempt
+      const isCurrent = () => installAttempt.current === attempt
       try {
-        await onInstallManaged({ path: sourceCandidate, fingerprint })
+        await onInstallManaged({
+          path: sourceCandidate, fingerprint,
+          ...(managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}),
+        }, isCurrent)
       } catch (error) {
         setResult(current => current === result ? showError(error) : current)
+      } finally {
+        if (isCurrent()) installAttempt.current = null
       }
     } : null,
   })
@@ -913,6 +931,13 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         const nextView = res?.view ?? (res?.plugins ? res : null)
         if (nextView) {
           receiveView(nextView)
+        } else if (id === 'managed' && Array.isArray(res?.managed)) {
+          setView(current => {
+            if (!current) return current
+            const next = { ...current, managed: res.managed }
+            if (viewCache) viewCache.current = next
+            return next
+          })
         } else {
           return load(false).then(() => res)
         }
@@ -1171,11 +1196,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         onBack: () => setSubview(null),
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: body => runInstall(body, 'custom'),
-        onInstallManaged: async body => {
-          await exec('managed', actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
-            onError: () => true,
-          })
-          setSubview('installed')
+        onInstallManaged: async (body, isCurrent) => {
+          await exec('managed', actions.pluginsInstallManaged(body), { onError: () => true })
+          if (aliveRef.current && isCurrent()) setSubview(current => current === 'add' ? 'installed' : current)
         },
         onSaveSource: body => exec('source', actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: id => exec('source', actions.pluginsSourceRemove(id)).catch(() => {}),

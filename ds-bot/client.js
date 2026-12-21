@@ -2646,6 +2646,7 @@ var init_zh = __esm({
       "Preview local plugin": "预览本地插件",
       "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
       "Confirm installation": "确认安装",
+      "Confirm update or repair": "确认更新或修复",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
       "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
@@ -7125,6 +7126,7 @@ var init_ja = __esm({
       "Preview local plugin": "ローカルプラグインをプレビュー",
       "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
       "Confirm installation": "インストールを確定",
+      "Confirm update or repair": "更新または修復を確定",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
       "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
@@ -11875,6 +11877,7 @@ var init_ko = __esm({
       "Preview local plugin": "로컬 플러그인 미리보기",
       "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
       "Confirm installation": "설치 확인",
+      "Confirm update or repair": "업데이트 또는 복구 확인",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
       "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
@@ -16626,6 +16629,7 @@ var init_es = __esm({
       "Preview local plugin": "Vista previa del plugin local",
       "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
       "Confirm installation": "Confirmar instalación",
+      "Confirm update or repair": "Confirmar actualización o reparación",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
       "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
@@ -21333,6 +21337,7 @@ var init_fr = __esm({
       "Preview local plugin": "Aperçu du plugin local",
       "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
       "Confirm installation": "Confirmer l’installation",
+      "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
       "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
@@ -26083,6 +26088,7 @@ var init_de = __esm({
       "Preview local plugin": "Lokales Plugin anzeigen",
       "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
       "Confirm installation": "Installation bestätigen",
+      "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
       "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
@@ -97442,7 +97448,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   );
 }
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
-  const { preview, error } = result;
+  const { preview, error, managedSource } = result;
   const field = (label, value) => (0, import_react94.createElement)(Row4, { label }, (0, import_react94.createElement)("code", { className: "bt-plg-code" }, value));
   return (0, import_react94.createElement)(
     Subview3,
@@ -97480,7 +97486,12 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
       onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
         key: "install",
         start: t("Installation grants no permissions and runs no code."),
-        actions: [{ variant: "primary", busy, onClick: onInstall, label: busy ? t("Installing…") : t("Confirm installation") }]
+        actions: [{
+          variant: "primary",
+          busy,
+          onClick: onInstall,
+          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
+        }]
       })
     ]
   );
@@ -97508,6 +97519,10 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folderPick: actions.folderPick
   }), [actions.folders, actions.folderList, actions.folderPick]);
   const [result, setResult] = (0, import_react94.useState)(null);
+  const installAttempt = (0, import_react94.useRef)(null);
+  (0, import_react94.useEffect)(() => () => {
+    installAttempt.current = null;
+  }, []);
   const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
   const previewFolder = async (path2) => {
     const pending = { path: path2 };
@@ -97524,14 +97539,27 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     busy,
     Section: Section2,
     Row: Row4,
-    onBack: () => setResult(null),
+    onBack: () => {
+      installAttempt.current = null;
+      setResult(null);
+    },
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
-      if (disabled) return;
+      if (disabled || installAttempt.current) return;
       const { sourceCandidate, fingerprint } = result.preview;
+      const { managedSource } = result;
+      const attempt = {};
+      installAttempt.current = attempt;
+      const isCurrent = () => installAttempt.current === attempt;
       try {
-        await onInstallManaged({ path: sourceCandidate, fingerprint });
+        await onInstallManaged({
+          path: sourceCandidate,
+          fingerprint,
+          ...managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}
+        }, isCurrent);
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
+      } finally {
+        if (isCurrent()) installAttempt.current = null;
       }
     } : null
   });
@@ -97898,6 +97926,13 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       const nextView = res?.view ?? (res?.plugins ? res : null);
       if (nextView) {
         receiveView(nextView);
+      } else if (id === "managed" && Array.isArray(res?.managed)) {
+        setView((current2) => {
+          if (!current2) return current2;
+          const next = { ...current2, managed: res.managed };
+          if (viewCache) viewCache.current = next;
+          return next;
+        });
       } else {
         return load(false).then(() => res);
       }
@@ -98161,11 +98196,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body) => runInstall(body, "custom"),
-        onInstallManaged: async (body) => {
-          await exec("managed", actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
-            onError: () => true
-          });
-          setSubview("installed");
+        onInstallManaged: async (body, isCurrent) => {
+          await exec("managed", actions.pluginsInstallManaged(body), { onError: () => true });
+          if (aliveRef.current && isCurrent()) setSubview((current2) => current2 === "add" ? "installed" : current2);
         },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {

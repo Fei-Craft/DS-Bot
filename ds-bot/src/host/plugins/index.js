@@ -3,7 +3,7 @@
 // Supports exclusive slots (e.g. `browser` hot-swappable team backend), per-Bot toggles for
 // general plugins, remote plugin registry catalogs, and clean rollback on failed mounts.
 import { readFile, stat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
@@ -322,8 +322,8 @@ export function install(rt) {
 
   async function managedView() {
     const records = await managedStore().list()
-    return records.map(({ sourceId, packageId, version, fingerprint, components }) => ({
-      sourceId, packageId, version, fingerprint,
+    return records.map(({ sourceId, packageId, version, fingerprint, generation, components }) => ({
+      sourceId, packageId, version, fingerprint, generation,
       components: components.map(({ type, id, shortName, conflict }) => ({ type, id, shortName, conflict })),
     }))
   }
@@ -4924,12 +4924,23 @@ function oversizedConsentMessage(hashError) {
       case 'install-managed': {
         await rt.load()
         ensureWritable()
+        const { path, fingerprint, sourceId, expectedGeneration, confirmMigration } = body
+        const updating = sourceId !== undefined || expectedGeneration !== undefined
+        if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint) ||
+          (updating && (typeof sourceId !== 'string' || !sourceId.trim() ||
+            !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1)) ||
+          (confirmMigration !== undefined && (typeof confirmMigration !== 'boolean' || (confirmMigration && !updating)))) {
+          throw Object.assign(new Error('Invalid managed plugin installation request'), { code: 'bot/invalid' })
+        }
         const store = managedStore(rt.teamWriteLease())
-        await store.install({ path: body.path, fingerprint: body.fingerprint }, signal)
+        await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration: confirmMigration === true }, signal)
         return { managed: await managedView() }
       }
-      case 'preview':
-        return { preview: await previewPluginDirectory(body.path, signal) }
+      case 'preview': {
+        const { canonicalSourcePath, ...preview } = await previewPluginDirectory(body.path, signal)
+        const existing = (await managedStore().list()).find(record => !relative(record.sourcePath, canonicalSourcePath))
+        return { preview, ...(existing ? { managedSource: { sourceId: existing.sourceId, generation: existing.generation } } : {}) }
+      }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })

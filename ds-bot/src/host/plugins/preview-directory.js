@@ -25,7 +25,7 @@ async function readEntry(path, expected) {
       offset += bytesRead
     }
     if (offset !== stat.size) throw invalid('Plugin file changed size')
-    return bytes.subarray(0, offset)
+    return { bytes: bytes.subarray(0, offset), executable: Boolean(stat.mode & 0o100) }
   } finally {
     await handle.close()
   }
@@ -64,8 +64,8 @@ export async function previewPluginDirectory(path, signal) {
         total += stat.size
         const manifest = MANIFEST.test(key)
         if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw invalid('Plugin size limit exceeded')
-        const bytes = await readEntry(full, stat)
-        hash.update(JSON.stringify(['file', key, bytes.length])).update(bytes)
+        const { bytes, executable } = await readEntry(full, stat)
+        hash.update(JSON.stringify(['file', key, bytes.length, executable])).update(bytes)
         files.set(key, manifest ? bytes : null)
       }
     }
@@ -77,6 +77,8 @@ export async function previewPluginDirectory(path, signal) {
   })
   if (!rootStat.isDirectory()) throw invalid('Choose a directory without links')
   const rootReal = await realpath(root)
+  const current = await lstat(rootReal)
+  if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino) throw invalid('Plugin directory changed')
   await walk(rootReal, '', 0)
-  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories) }
+  return { sourceCandidate: root, canonicalSourcePath: rootReal, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories) }
 }

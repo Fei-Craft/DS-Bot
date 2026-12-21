@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { link, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
@@ -51,6 +51,18 @@ test('previews a real plugin directory through a linked ancestor', async t => {
   assert.deepEqual(await previewPluginDirectory(path), {
     ...await previewPluginDirectory(root), sourceCandidate: path,
   })
+})
+
+test('fingerprints the owner executable bit but not unrelated permission bits', { skip: process.platform === 'win32' }, async t => {
+  const root = await fixture(t)
+  const asset = join(root, 'tool')
+  await writeFile(asset, 'same bytes')
+  await chmod(asset, 0o600)
+  const first = await previewPluginDirectory(root)
+  await chmod(asset, 0o644)
+  assert.equal((await previewPluginDirectory(root)).fingerprint, first.fingerprint)
+  await chmod(asset, 0o744)
+  assert.notEqual((await previewPluginDirectory(root)).fingerprint, first.fingerprint)
 })
 
 test('rejects linked files, directory junctions and non-local inputs', async t => {

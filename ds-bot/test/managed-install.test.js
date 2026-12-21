@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { readdirSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { CONNECTOR_IDS } from '../src/host/capabilities.js'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 
@@ -68,6 +69,48 @@ test('preview mismatch, replaced directory and empty package cannot publish a re
   await assert.rejects(store.install(input), /links|directory/)
   await assert.rejects(store.install(await candidate('empty', [])), /No usable/)
   assert.deepEqual(await store.list(), [])
+})
+
+test('linked ancestors share one managed store and source without allowing linked roots', async t => {
+  const { root, home, open, candidate, store } = await fixture(t)
+  const alias = join(home, 'alias')
+  await symlink(home, alias, 'junction')
+  const aliased = open({ root: join(alias, 'managed') })
+  const input = await candidate('a')
+  const [first, duplicate] = await Promise.all([
+    aliased.install({ ...input, path: join(alias, 'a') }),
+    store.install(input),
+  ])
+  assert.deepEqual(duplicate, first)
+  assert.equal(first.sourcePath, input.path)
+  assert.deepEqual(await aliased.recover(), [first])
+  const linkedRoot = join(home, 'linked-managed')
+  await symlink(root, linkedRoot, 'junction')
+  await assert.rejects(open({ root: linkedRoot }).list(), /Unsafe managed plugin index/)
+})
+
+test('a connector registered later blocks runtime resolution without renaming the component on update', async t => {
+  const { store, candidate } = await fixture(t)
+  const name = 'managed-test-connector'
+  const first = await store.install(await candidate('a', [name]))
+  const original = item(first, name)
+  assert.ok(await store.resolveComponent(original.key))
+  CONNECTOR_IDS.add(name)
+  t.after(() => CONNECTOR_IDS.delete(name))
+  assert.equal(await store.resolveComponent(original.key), null)
+  const updated = await store.install({ ...await candidate('a', [name], '2'), ...current(first) })
+  assert.equal(item(updated, name).shortName, original.shortName)
+  assert.equal(item(updated, name).conflict, 'connector')
+  assert.equal(await store.resolveComponent(original.key), null)
+})
+
+test('case-insensitive IDs are owned even when the first ID needs a hashed short name', async t => {
+  const { store, candidate } = await fixture(t)
+  const first = await store.install(await candidate('a', ['Review']))
+  assert.match(item(first, 'Review').shortName, /^plugin-/)
+  const second = await store.install(await candidate('b', ['review']))
+  assert.equal(item(second, 'review').conflict, item(first, 'Review').key)
+  assert.notEqual(item(second, 'review').shortName, 'review')
 })
 
 test('commit failure after staging removes the candidate and preserves the previous selection and grants', async t => {
@@ -178,5 +221,35 @@ test('a damaged snapshot needs the original record for repair and loses all gran
   const repaired = await store.install({ ...input, ...current(approved) })
   assert.equal(repaired.sourceId, first.sourceId)
   assert.deepEqual(repaired.grants, [])
+  assert.deepEqual(await store.recover(), [repaired])
+})
+
+test('updates retire snapshots and recovery removes only unreferenced snapshot directories', async t => {
+  const { store, candidate, root, home } = await fixture(t)
+  assert.deepEqual(await store.recover(), [])
+  const first = await store.install(await candidate('a'))
+  const updated = await store.install({ ...await candidate('a', ['next'], '2'), ...current(first) })
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', updated.snapshot].sort())
+  await mkdir(join(root, 'snapshot-orphan'))
+  assert.deepEqual(await store.install(await candidate('a', ['next'], '2')), updated)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', updated.snapshot].sort())
+  await mkdir(join(root, 'snapshot-orphan'))
+  await mkdir(join(root, 'unrelated'))
+  await symlink(home, join(root, 'snapshot-linked'), 'junction')
+  assert.deepEqual(await store.recover(), [updated])
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', updated.snapshot, 'snapshot-linked', 'unrelated'].sort())
+})
+
+test('snapshot verification rejects executable-bit changes and permits explicit repair', { skip: process.platform === 'win32' }, async t => {
+  const { store, candidate, root } = await fixture(t)
+  const { path } = await candidate('a')
+  await writeFile(join(path, 'tool'), 'utility')
+  await chmod(join(path, 'tool'), 0o700)
+  const input = await preview(path)
+  const first = await store.install(input)
+  await chmod(join(root, first.snapshot, 'tool'), 0o600)
+  await assert.rejects(store.resolveComponent(first.components[0].key), /snapshot changed/)
+  const repaired = await store.install({ ...input, ...current(first) })
+  assert.equal(repaired.components[0].key, first.components[0].key)
   assert.deepEqual(await store.recover(), [repaired])
 })

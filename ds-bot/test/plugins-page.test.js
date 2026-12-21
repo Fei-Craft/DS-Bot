@@ -218,6 +218,40 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
 })
 
+test('managed update uses the previewed generation without leaving the custom view after cancellation', async () => {
+  const managed = [{ sourceId: 'local-tools', generation: 3, packageId: 'toolkit', components: [] }]
+  const cache = { current: null }
+  const requests = []
+  let complete
+  const { draw } = mountPluginsPage({ viewCache: cache, actions: {
+    pluginsPreview: async () => ({
+      preview: {
+        sourceCandidate: '/selected', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
+        components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+      },
+      managedSource: { sourceId: 'local-tools', generation: 2 },
+    }),
+    pluginsInstallManaged: body => {
+      requests.push(body)
+      return new Promise(resolve => { complete = resolve })
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  const request = button('Confirm update or repair').props.onClick()
+  assert.deepEqual(requests, [{ path: '/selected', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2 }])
+  button('Cancel').props.onClick()
+  complete({ managed })
+  await request
+  assert.ok(button('Choose a folder…'))
+  assert.equal(cache.current.plugins, SAMPLE_VIEW.plugins)
+  assert.deepEqual(cache.current.managed, managed)
+})
+
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
   const first = mountPluginsPage({ viewCache })

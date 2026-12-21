@@ -2590,6 +2590,7 @@ export const ZH = {
   "Preview local plugin": "预览本地插件",
   "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
   "Confirm installation": "确认安装",
+  "Confirm update or repair": "确认更新或修复",
   "Managed plugins": "受管插件",
   "Not authorized": "未授权",
   "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",

@@ -2771,6 +2771,7 @@ export const FR = {
   "Preview local plugin": "Aperçu du plugin local",
   "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
   "Confirm installation": "Confirmer l’installation",
+  "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
   "Managed plugins": "Plugins gérés",
   "Not authorized": "Non autorisé",
   "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
