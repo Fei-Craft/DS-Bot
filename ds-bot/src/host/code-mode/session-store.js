@@ -167,6 +167,10 @@ export class ScriptSessionStore {
     return list
   }
 
+  revisionsSnapshot() {
+    return new Map(this._revisions)
+  }
+
   stats() {
     return {
       keyCount: this._entries.size,
@@ -215,6 +219,9 @@ export class ScriptSessionStore {
   }
 
   clear() {
+    for (const key of this._entries.keys()) {
+      this._revisions.set(key, this.revisionOf(key) + 1)
+    }
     this._entries.clear()
     this._totalBytes = 0
   }

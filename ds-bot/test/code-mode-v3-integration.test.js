@@ -480,10 +480,38 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
   const tight = compactStructuredValue({ a: 'x'.repeat(200), b: { c: { d: { e: 'y'.repeat(200) } } } }, 60)
   assert.doesNotThrow(() => JSON.parse(tight.text), 'Stage-4 structured compaction must emit valid JSON')
 
-  // 4. @options timeout_ms enforces a real wall-clock timeout on slow awaited tool calls.
+  // 4. @options timeout_ms enforces a real wall-clock timeout on slow awaited tool calls (both foreground & background).
   const timedOut = await runCall('run_code', {
     code: '// @options: {"timeout_ms": 80}\nawait tools.read({ path: "forever" });\nreturn "never";',
   }, 'call-timeout')
   const outText = timedOut.content.map(b => b.text).join('\n')
   assert.match(outText, /Script cancelled|timeout|aborted/i)
+
+  const bgStart = await runCall('run_code', {
+    code: '// @options: {"startInBackground": true, "timeout_ms": 80}\nawait tools.read({ path: "forever" });\nreturn "never";',
+  }, 'call-bg-timeout')
+  assert.equal(bgStart.isError, false)
+  const bgWait = await runCall('wait_for_script', { toolCallId: 'call-bg-timeout', action: 'wait' })
+  assert.match(bgWait.content.map(b => b.text).join('\n'), /Script cancelled|timeout|aborted/i)
+
+  // 5. Sequential delete -> re-create of the same store key succeeds without false CAS conflict!
+  const d1 = await runCall('run_code', { code: 'store("draft", "v1"); return load("draft");' }, 'call-del-1')
+  assert.equal(d1.isError, false)
+  assert.equal(executor.sessionStore.get('draft'), 'v1')
+  const d2 = await runCall('run_code', { code: 'store("draft", undefined); return "deleted";' }, 'call-del-2')
+  assert.equal(d2.isError, false)
+  assert.equal(executor.sessionStore.get('draft'), undefined)
+  const d3 = await runCall('run_code', { code: 'store("draft", "v2"); return load("draft");' }, 'call-del-3')
+  assert.equal(d3.isError, false)
+  assert.equal(executor.sessionStore.get('draft'), 'v2')
+  assert.doesNotMatch(d3.content.map(b => b.text).join('\n'), /Store conflict/)
+
+  // 6. Collision-renamed MCP tools preserve exact `_2` path in describeToolCatalog.
+  const { buildToolCatalog, describeToolCatalog } = await import('../src/host/code-mode/discovery.js')
+  const cat = buildToolCatalog([
+    { name: 'mcp__a-b__x', description: 'First', parameters: { type: 'object', properties: {} } },
+    { name: 'mcp__a_b__x', description: 'Second', parameters: { type: 'object', properties: {} } },
+  ], { mode: 'layered' })
+  const docSecond = describeToolCatalog(cat, 'mcp__a_b__x')
+  assert.match(docSecond, /\bx_2\(/, 'collision-renamed binding path must stay x_2 in describeToolCatalog')
 })

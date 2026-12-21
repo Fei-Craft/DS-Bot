@@ -255,9 +255,17 @@ export function describeToolCatalog(catalog, namesOrPaths) {
     }
   })
 
-  // Render via sdk-gen in 'code-only' mode so any matched catalog entry
-  // (including custom or team tools) emits exact TS signatures and param docs.
-  const rendered = renderDeltaBindings(tools, 'code-only')
+  // Render via sdk-gen in 'code-only' mode using the exact pre-computed catalog paths
+  // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
+  const explicitBindings = entries.map(entry => {
+    const meta = CATALOG_TOOL_META.get(entry)
+    return {
+      path: Array.isArray(meta?.path) ? meta.path : entry.dotPath.split('.'),
+      toolName: entry.name,
+      dotPath: entry.dotPath,
+    }
+  })
+  const rendered = renderDeltaBindings(tools, 'code-only', explicitBindings)
   if (missing.length === 0) return rendered
   return `${rendered}\nNot found: ${missing.join(', ')}`
 }

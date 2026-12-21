@@ -192,10 +192,13 @@ export class CodeModeExecutor {
   constructor(ctx, config = {}, options = {}) {
     this.ctx = ctx
     const parsed = Config(config)
-    // Legacy `maxResultChars` overrides `sharedTextBudget` when explicitly supplied.
+    // Legacy `maxResultChars` caps outer output; reserve headroom for closingLine so
+    // structured compacted JSON + closingLine stay inside outerCap without mid-JSON slicing.
     this.config = {
       ...parsed,
-      sharedTextBudget: parsed.maxResultChars ?? parsed.sharedTextBudget,
+      sharedTextBudget: parsed.maxResultChars !== undefined
+        ? (parsed.maxResultChars >= 1024 ? parsed.maxResultChars - 512 : parsed.maxResultChars)
+        : parsed.sharedTextBudget,
     }
     this.filterTools = typeof options.filterTools === 'function' ? options.filterTools : undefined
     this.filterConnectorTools = typeof options.filterConnectorTools === 'function' ? options.filterConnectorTools : undefined
@@ -549,7 +552,11 @@ export class CodeModeExecutor {
   #buildStoreSnapshot() {
     const store = this.sessionStore
     const snapshot = Object.create(null)
-    const baseRevisions = new Map()
+    // Include ALL tracked revisions (including deleted-key tombstones) so sequential
+    // delete -> re-create succeeds while concurrent overlapping scripts still detect conflicts.
+    const baseRevisions = typeof store?.revisionsSnapshot === 'function'
+      ? store.revisionsSnapshot()
+      : new Map()
     if (!store) return { snapshot, baseRevisions }
     // Transfer raw JSON strings so binary-slot IPC handles large entries zero-copy and
     // QuickJS allocates only compact strings, parsing lazily on load(key) without OOM risk.
@@ -833,24 +840,6 @@ export class CodeModeExecutor {
         const steerYield = parsed.control?.startInBackground === true
           ? { signal: undefined, dispose: () => {} }
           : self.#createSteerYieldController(exec, sessionId)
-        let wallAbort = null
-        let wallTimer = null
-        let onExecAbort = null
-        let effectiveExecSignal = exec.signal
-        if (effectiveWallTimeoutMs !== null) {
-          wallAbort = new AbortController()
-          effectiveExecSignal = wallAbort.signal
-          if (exec.signal?.aborted) {
-            wallAbort.abort(exec.signal.reason)
-          } else if (exec.signal) {
-            onExecAbort = () => wallAbort.abort(exec.signal.reason)
-            exec.signal.addEventListener('abort', onExecAbort, { once: true })
-          }
-          wallTimer = setTimeout(() => {
-            wallAbort.abort(new Error(`Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`))
-          }, effectiveWallTimeoutMs)
-          wallTimer.unref?.()
-        }
         let snapshot
         try {
         snapshot = await self.manager.startRun({
@@ -858,7 +847,7 @@ export class CodeModeExecutor {
           toolCallId: exec.callId,
           startInBackground: parsed.control?.startInBackground === true,
           ledger,
-          signal: effectiveExecSignal,
+          signal: exec.signal,
           yieldSignal: steerYield.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
@@ -872,7 +861,25 @@ export class CodeModeExecutor {
             let set = self.activeApprovalHooks.get(sessionId)
             if (set === undefined) self.activeApprovalHooks.set(sessionId, set = new Set())
             set.add(hook)
-            const unbindRunSignal = self.#bindSignalHooks(runSignal, scopeEntries)
+            let wallAbort = null
+            let wallTimer = null
+            let onRunAbort = null
+            let effectiveRunSignal = runSignal
+            if (effectiveWallTimeoutMs !== null) {
+              wallAbort = new AbortController()
+              effectiveRunSignal = wallAbort.signal
+              if (runSignal?.aborted) {
+                wallAbort.abort(runSignal.reason)
+              } else if (runSignal) {
+                onRunAbort = () => wallAbort.abort(runSignal.reason)
+                runSignal.addEventListener('abort', onRunAbort, { once: true })
+              }
+              wallTimer = setTimeout(() => {
+                wallAbort.abort(new Error(`Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`))
+              }, effectiveWallTimeoutMs)
+              wallTimer.unref?.()
+            }
+            const unbindRunSignal = self.#bindSignalHooks(effectiveRunSignal, scopeEntries)
             try {
               const { snapshot: storeSnapshot, baseRevisions } = self.#buildStoreSnapshot()
               const storeLimits = self.sessionStore ? {
@@ -893,7 +900,7 @@ export class CodeModeExecutor {
                   stackBytes: DEFAULT_STACK_BYTES,
                   cpuMs: self.config.cpuMs,
                 },
-                signal: runSignal,
+                signal: effectiveRunSignal,
                 scriptOrigin: 'script.js',
                 onToolCall: async ({ id, toolName, input, signal: callSignal }) => {
                   const dispatched = await dispatcher.dispatch({ id, toolName, input, signal: callSignal })
@@ -956,6 +963,8 @@ export class CodeModeExecutor {
               const stats = dispatcher.stats()
               return { status: 'failed', error: bounded, ...stats }
             } finally {
+              if (wallTimer !== null) clearTimeout(wallTimer)
+              if (onRunAbort && runSignal) runSignal.removeEventListener('abort', onRunAbort)
               activeScopeEntries = null
               unbindRunSignal()
               self.liveApprovalHooks.delete(hook)
@@ -968,8 +977,6 @@ export class CodeModeExecutor {
           },
         })
         } finally {
-          if (wallTimer !== null) clearTimeout(wallTimer)
-          if (onExecAbort && exec.signal) exec.signal.removeEventListener('abort', onExecAbort)
           steerYield.dispose()
         }
 

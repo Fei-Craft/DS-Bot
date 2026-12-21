@@ -712,10 +712,10 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
   return parts.join('\n\n')
 }
 
-export function renderDeltaBindings(newTools, mode = 'script') {
+export function renderDeltaBindings(newTools, mode = 'script', explicitBindings) {
   if (mode === 'off') return ''
   const list = Array.isArray(newTools) ? newTools : []
-  const bindings = buildBindings(list, mode)
+  const bindings = Array.isArray(explicitBindings) ? explicitBindings : buildBindings(list, mode)
   if (bindings.length === 0) return ''
 
   const toolMap = new Map(list.map(tool => [toolNameOf(tool), tool]))
