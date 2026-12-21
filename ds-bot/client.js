@@ -95619,9 +95619,13 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+function linkStopped(phone) {
+  return phone.on && (phone.status === "off" || phone.status === "stopped");
+}
 function statusText3(phone, mode) {
   if (phone.error) return hostText(phone.error);
   if (!phone.on) return t("Off");
+  if (linkStopped(phone)) return t("Not connected");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
   }
@@ -95771,7 +95775,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     const newlyFailed = Boolean(phone.error) && phone.error !== prev.error;
     const newlyOffline = phone.status === "offline" && prev.status !== "offline";
     const turnedOff = !phone.on && prev.on;
-    if (newlyFailed || newlyOffline || turnedOff) {
+    if (newlyFailed || newlyOffline || turnedOff || linkStopped(phone)) {
       wantPairRef.current = false;
       setWantPair(false);
       return;
@@ -95843,11 +95847,12 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   };
   const online = phone.on && phone.status === "online";
   const offline = phone.on && phone.status === "offline";
+  const unavailable = offline || linkStopped(phone);
   const needsSignIn = offline && showCloudRow && !cloudSignedIn && phone.authRequired;
-  const pairHint = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : needsSignIn ? t("Sign in required for this Relay Server") : offline ? statusText3(phone, mode) : null;
-  const pairLabel = offline ? t("Not connected") : online ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair");
+  const pairHint = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : needsSignIn ? t("Sign in required for this Relay Server") : unavailable ? statusText3(phone, mode) : null;
+  const pairLabel = unavailable ? t("Not connected") : online ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair");
   const startPair = () => {
-    if (readOnly || busy || offline) return;
+    if (readOnly || busy || unavailable) return;
     if (online) {
       void run2(actions.phonePair());
       return;
@@ -96342,7 +96347,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           hint: pairHint,
           className: pairHint ? "bt-phone-warn" : ""
         },
-        wantPair && !offline ? [
+        wantPair && !unavailable ? [
           (0, import_react91.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
           (0, import_react91.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
             wantPairRef.current = false;
@@ -96351,7 +96356,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         ] : (0, import_react91.createElement)("button", {
           type: "button",
           className: "bt-send bt-soft-sm",
-          disabled: busy || readOnly || offline && !needsSignIn || online && !phone.server,
+          disabled: busy || readOnly || unavailable && !needsSignIn || online && !phone.server,
           onClick: needsSignIn ? () => actions.openSettings("account") : startPair
         }, needsSignIn ? t("Sign in") : pairLabel)
       ),

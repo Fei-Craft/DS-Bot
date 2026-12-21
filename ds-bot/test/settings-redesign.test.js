@@ -1136,6 +1136,24 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     const qrRow = () => findAll(draw(), n => n.type === 'div' && textOf(n.children[0]) === 'Show QR code')[0]
     const qrButton = row => findAll(row, n => n.type === 'button')[0]
     const off = phone
+
+    // Access can stay enabled when the host cannot run the link. A pending
+    // click must not request a QR code later, even if the error did not change.
+    for (const status of ['off', 'stopped']) {
+      const error = status === 'off' ? 'This dsh runs on a Node without WebSocket' : undefined
+      phone = { ...off, on: true, status: 'connecting', error }
+      qrButton(qrRow()).props.onClick()
+      assert.match(textOf(qrRow()), /Waiting for connection/)
+      phone = { ...phone, status }
+      const blocked = qrRow()
+      assert.equal(textOf(qrButton(blocked)), 'Not connected')
+      assert.equal(qrButton(blocked).props.disabled, true)
+      if (error) assert.ok(textOf(blocked).includes(error))
+      phone = { ...off, on: true, status: 'online' }
+      draw()
+      assert.deepEqual(calls, [])
+    }
+
     phone = { ...off, on: true, status: 'connecting' }
     const connecting = qrButton(qrRow())
     assert.equal(textOf(connecting), 'Connecting…')
