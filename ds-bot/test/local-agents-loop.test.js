@@ -1086,7 +1086,7 @@ test('local ACP Bot: secret card answer folds into the suspended request_secret 
   assert.match(allText, /CARD_CONTINUED:[\s\S]*\/tmp\/ppio-partner\.key/)
 })
 
-test('local ACP Bot: ask_user answer folds into the suspended ask_user call via callId without a stale waiting reply', async (t) => {
+for (const variant of ['ask_user', 'ask_back', 'legacy', 'mismatch']) test('local ACP Bot: ' + variant + ' receipt matching', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-acp-ask-user-card-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const recordPath = join(dir, 'calls.jsonl')
@@ -1100,8 +1100,9 @@ test('local ACP Bot: ask_user answer folds into the suspended ask_user call via 
     ),
   })
   let capturedCallId
+  const name = variant === 'ask_user' ? 'ask_user' : 'ask_back'
   ctx.tools.register({
-    name: 'ask_user',
+    name,
     description: 'Ask the user a question through a card',
     parameters: { type: 'object', properties: { questions: { type: 'array' } } },
     output,
@@ -1112,18 +1113,25 @@ test('local ACP Bot: ask_user answer folds into the suspended ask_user call via 
     },
   })
 
-  send(agent, 'call-card:ask_user')
+  send(agent, 'call-card:' + name)
   await waitForIdle(ctx, agent)
   assert.ok(capturedCallId)
 
   agent.followup(createUserMessage({
     content: [{ type: 'text', text: 'The user answered your question:\n- Pick one → A' }],
-    source: { kind: REPLY_KIND, callId: capturedCallId, outcome: 'answered' },
+    source: name === 'ask_user'
+      ? { kind: REPLY_KIND, callId: capturedCallId, outcome: 'answered' }
+      : { kind: SOURCE_KIND, role: 'answer', ...(variant === 'legacy' ? {} : { callId: variant === 'mismatch' ? 'other' : capturedCallId }) },
   }))
   await waitForIdle(ctx, agent)
 
   const recordedPrompts = (existsSync(recordPath) ? readFileSync(recordPath, 'utf8') : '')
     .split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(call => call.method === 'session/prompt')
+  if (variant === 'legacy' || variant === 'mismatch') {
+    assert.doesNotMatch(texts(agent), /CARD_CONTINUED/)
+    assert.equal(recordedPrompts.length, 2)
+    return
+  }
   assert.equal(recordedPrompts.length, 1)
   const allText = texts(agent)
   assert.doesNotMatch(allText, /STALE_WAIT/)
@@ -1773,7 +1781,7 @@ test('local ACP Bot: willInterruptAcp defers pending tool resolution past slow a
   assert.match(allText, /"mimeType":"image\/png"/)
 })
 
-test('local ACP Bot under a real PtcExecutor: a card answer folds by rootCallId into the suspended outer run_code call', async (t) => {
+for (const name of ['ask_user', 'ask_back']) test('local ACP Bot: PTC ' + name + ' receipt matching', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-acp-ptc-card-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const recordPath = join(dir, 'calls.jsonl')
@@ -1821,7 +1829,7 @@ test('local ACP Bot under a real PtcExecutor: a card answer folds by rootCallId 
   })
   const executions = []
   ctx.tools.register({
-    name: 'ask_user',
+    name,
     description: 'Ask the user a question through a card',
     parameters: { type: 'object', properties: { questions: { type: 'array' } } },
     output,
@@ -1833,22 +1841,24 @@ test('local ACP Bot under a real PtcExecutor: a card answer folds by rootCallId 
   })
   const agent = await ctx.agentLoop.create(SessionId('s-ptc-card'), { provider: 'local-acp-fake', model: 'default' })
 
-  send(agent, 'call-card:ask_user')
+  send(agent, 'call-card:' + name)
   await waitForIdle(ctx, agent)
 
-  assert.equal(executions.length, 1, 'the bridged ask_user must run once as a PTC sub-call')
+  assert.equal(executions.length, 1, 'the bridged tool must run once as a PTC sub-call')
   const [{ callId: innerCallId, rootCallId }] = executions
   assert.match(innerCallId, /:ptc:1$/, `PTC pins the inner call id as <outer>:ptc:<n> (got ${innerCallId})`)
   assert.ok(typeof rootCallId === 'string' && rootCallId !== '' && !rootCallId.includes(':ptc:'), 'the executor supplies the outer run_code call id as rootCallId')
   assert.ok(innerCallId.startsWith(`${rootCallId}:`), 'the inner id is derived from the outer id')
-  assert.match(texts(agent), /Opening ask_user card\./)
+  assert.match(texts(agent), new RegExp('Opening ' + name + ' card'))
   assert.doesNotMatch(texts(agent), /STALE_WAIT/)
 
   // The receipt carries the card's own callId AND the outer rootCallId: it must
   // fold into the suspended loopback call keyed by the outer run_code id.
   agent.followup(createUserMessage({
     content: [{ type: 'text', text: 'The user answered your question:\n- Pick one → B' }],
-    source: { kind: REPLY_KIND, callId: innerCallId, rootCallId, outcome: 'answered' },
+    source: name === 'ask_user'
+      ? { kind: REPLY_KIND, callId: innerCallId, rootCallId, outcome: 'answered' }
+      : { kind: SOURCE_KIND, role: 'answer', callId: innerCallId, rootCallId },
   }))
   await waitForIdle(ctx, agent)
 

@@ -199,6 +199,22 @@ const fromJson = (raw) => {
   if (typeof raw !== 'string' || raw === '') return null
   try { return JSON.parse(raw) } catch { return null }
 }
+
+export function askReceiptIds(meta) {
+  const { askCallId, askRootCallId } = meta ?? {}
+  if (typeof askCallId !== 'string' || askCallId === '') return {}
+  return {
+    callId: askCallId,
+    ...(typeof askRootCallId === 'string' && askRootCallId !== '' && askRootCallId !== askCallId
+      ? { rootCallId: askRootCallId } : {}),
+  }
+}
+
+function terminalAskPayload(wait, targetWorkId, outcome) {
+  const ids = askReceiptIds(fromJson(wait.meta_json))
+  return { targetTerminal: true, targetWorkId, outcome, ...(ids.callId ? { role: 'answer', ...ids } : {}) }
+}
+
 const nonEmptyString = (value, field) => {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new CoordinationError('coordination/invalid_argument', `${field} must be a non-empty string`)
@@ -3768,7 +3784,7 @@ export function openCoordinationDb({
               work.revision,
               null,
               `Target work ${workId} ended (${outcome}) before answering.`,
-              toJson({ targetTerminal: true, targetWorkId: workId, outcome }),
+              toJson(terminalAskPayload(askWait, workId, outcome)),
               null,
               0,
               null,
@@ -4598,7 +4614,7 @@ export function openCoordinationDb({
           askWait.target_revision ?? 1,
           null,
           `Target work ${askWait.target_work_id} ended (${outcome}) before answering.`,
-          toJson({ targetTerminal: true, targetWorkId: askWait.target_work_id, outcome }),
+          toJson(terminalAskPayload(askWait, askWait.target_work_id, outcome)),
           null,
           0,
           null,

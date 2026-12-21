@@ -287,7 +287,11 @@ test('ask_back suspends work without closing, answer_work resumes it, and closed
   emit('b', 'user/message', { content: req.content, source: req.source })
   emit('b', 'tool/call', { callId: 'b1', name: 'bash', arguments: '{"command":"ls"}' })
   emit('b', 'tool/result', { callId: 'b1' })
-  const asked = await tool('ask_back', { question: '删 10 月还是 11 月的备份？' }, 'b')
+  const asked = await tool('ask_back', { question: '删 10 月还是 11 月的备份？' }, 'b', { callId: 'ask-id', rootCallId: 'ask-id' })
+  const [wait] = rt.coordDb.listWaits({ kind: 'ask', status: 'open' })
+  assert.equal(wait.meta.askCallId, 'ask-id')
+  assert.ok(wait.meta.callId && wait.meta.callId !== 'ask-id')
+  assert.equal(wait.meta.askRootCallId, undefined)
   assert.match(asked, /Sent your question on work #W1 to Chief/)
   emit('b', 'assistant/message', assistantText('waiting for Chief'))
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -312,6 +316,8 @@ test('ask_back suspends work without closing, answer_work resumes it, and closed
   assert.equal(agents.get('b').calls.length, 2)
   const answerMsg = agents.get('b').calls[1][1]
   assert.equal(answerMsg.source.role, 'answer')
+  assert.equal(answerMsg.source.callId, 'ask-id')
+  assert.equal(answerMsg.source.rootCallId, undefined)
   assert.equal(rt.workStateOf(req.source.exchangeId), 'open')
 
   // Writer finishes W1 -> closes and returns final answer to Chief!

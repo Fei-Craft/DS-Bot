@@ -603,7 +603,7 @@ async function runPrompt(session, prompt, requestId) {
     }
     return
   }
-  const cardMatch = text.match(/call-card:(request_secret|ask_user|mail_send)/)
+  const cardMatch = text.match(/call-card:(request_secret|ask_user|ask_back|mail_send)/)
   if (cardMatch) {
     const toolName = cardMatch[1]
     const server = session.mcp

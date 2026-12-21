@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs
 import { readdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
-import { CoordinationError } from './coordination-db.js'
+import { askReceiptIds, CoordinationError } from './coordination-db.js'
 import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
 import { headOf, textOf } from './text.js'
@@ -1489,6 +1489,7 @@ export function install(rt) {
             ...(payload?.source ?? {}),
           },
           ...(payload ?? {}),
+          ...askReceiptIds(askWait.meta),
         },
       },
     })

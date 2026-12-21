@@ -29,6 +29,38 @@ function tempDir(prefix = 'dsb-coord-db-') {
   return dir
 }
 
+for (const sweep of [false, true]) for (const legacy of [false, true]) {
+  test('ask receipt after reload: ' + (sweep ? 'sweep' : 'settle') + (legacy ? ' legacy' : ' PTC'), t => {
+    const home = tempDir()
+    const db = openCoordinationDb({ home })
+    const target = db.createWork({ botId: 'caller', kind: 'task', title: 'target' }).work
+    const { workId } = db.createWork({ botId: 'worker', kind: 'task', title: 'asker' }).work
+    db.receiveMessage({ workId, kind: 'request', bodyPreview: 'start' })
+    const claim = db.claimReady({ workId })
+    db.askBack({
+      askerWorkId: workId, targetWorkId: target.workId, bodyPreview: 'Which?',
+      meta: { callId: 'delegation', ...(legacy ? {} : { askCallId: 'inner', askRootCallId: 'outer' }) },
+    })
+    db.yieldWork({ workId, claimToken: claim.claimToken, ackThroughSeq: claim.claimedInboxSeq })
+    db.close()
+    if (sweep) {
+      const raw = new DatabaseSync(join(home, 'coordination.sqlite'))
+      raw.prepare("UPDATE works SET status = 'stopped' WHERE work_id = ?").run(target.workId)
+      raw.close()
+    }
+    const reopened = openCoordinationDb({ home })
+    t.after(() => reopened.close())
+    if (sweep) reopened.sweepStarvedWaitingWorks()
+    else reopened.stopWork(target.workId, { reason: 'cancelled' })
+    const answers = reopened.listInbox(workId).filter(row => row.kind === 'answer')
+    assert.equal(answers.length, 1)
+    assert.deepEqual(answers[0].payload, {
+      targetTerminal: true, targetWorkId: target.workId, outcome: 'stopped',
+      ...(legacy ? {} : { role: 'answer', callId: 'inner', rootCallId: 'outer' }),
+    })
+  })
+}
+
 function makeDb(t, opts = {}) {
   const dir = tempDir('dsb-coord-db-')
   let tick = 1_700_000_000_000

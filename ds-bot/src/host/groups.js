@@ -4436,6 +4436,7 @@ export function install(rt) {
         work: workId,
         workRef: payload.workRef,
         askWork: payload.askWork,
+        ...(kind === 'answer' && payload.callId ? { callId: payload.callId, rootCallId: payload.rootCallId } : {}),
         coordWorkId: workId,
         coordExactSeq: seq,
         shouldEnqueue: kind === 'ask'

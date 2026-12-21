@@ -1147,6 +1147,12 @@ export function install(rt) {
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
       const outcome = rt.askBackWork?.(resolved.id, question, {
+        // meta.callId identifies the delegation, independently of this tool invocation.
+        meta: typeof exec.callId === 'string' && exec.callId !== '' ? {
+          askCallId: exec.callId,
+          ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId
+            ? { askRootCallId: exec.rootCallId } : {}),
+        } : undefined,
         bodyPreview: oneLine(body, 400),
         payload: {
           role: 'ask_back',
