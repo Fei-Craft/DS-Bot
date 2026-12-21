@@ -202,6 +202,7 @@ test('installed Bot template variants preview, preserve later edits and block ru
     concise: { extends: 'base', instructions: 'Keep it short.', capabilities: [{ type: 'skill', id: 'notes' }] },
     detailed: { extends: 'base', instructions: 'Explain the findings.' },
     required: { model, capabilities: [{ type: 'skill', id: 'notes', required: true }] },
+    required_backend: { capabilities: [{ type: 'skill', id: 'notes', required: true }] },
     missing_skill: { capabilities: [{ type: 'skill', id: 'gone', required: true }] },
     cycle: { extends: 'cycle' },
     missing: { extends: 'absent' },
@@ -294,6 +295,11 @@ test('installed Bot template variants preview, preserve later edits and block ru
   assert.equal(chief.instructions, 'New template instructions.')
 
   assert.match((await inspect('missing_skill')).problems[0], /unavailable: gone/)
+  const local = await inspect('required_backend', undefined, { model: 'local-codex-cli/default' })
+  assert.equal(local.recommendations[0].status, 'incompatible')
+  assert.match(await failure('create-bot', {
+    name: 'Local reviewer', model: 'local-codex-cli/default', templateChoice: choice(local),
+  }), /required Bot template capability is unavailable: notes/)
   const required = await inspect('required')
   assert.deepEqual(required.problems, [])
   assert.equal(required.recommendations[0].status, 'available')
@@ -312,11 +318,16 @@ test('installed Bot template variants preview, preserve later edits and block ru
   const items = host.rt.state.capabilities.items
   items.research = { name: 'research', kind: 'pack', items: ['unavailable-other-skill', skillComponent.shortName] }
   reviewerBot.packs = ['research']
+  assert.equal((await inspect('required', reviewer.id)).recommendations[0].status, 'not-selected')
+  items.research.items.shift()
   const withPack = await inspect('required', reviewer.id)
   assert.equal(withPack.recommendations[0].status, 'selected')
   await ok('update-bot', { id: reviewer.id, templateChoice: choice(withPack) })
   assert.equal(reviewerBot.effort, 'low')
   await host.step(host.chatOf(reviewer.id))
+  const sessionCount = host.created.length
+  assert.match(await failure('duplicate-bot', { id: reviewer.id }), /required template capabilities are not copied/)
+  assert.equal(host.created.length, sessionCount)
 })
 
 const completedTurnEvents = () => [

@@ -878,6 +878,7 @@ export function install(rt) {
     if (bot === undefined) throw new Error('Unknown Bot')
     if (bot.private === true) throw new Error(`${bot.name} is private, so it cannot be copied`)
     await assertBotTemplate(rt, bot)
+    if (bot.botTemplate?.requires?.length) throw new Error('This Bot cannot be copied: required template capabilities are not copied.')
     const served = (await rt.catalog()).some(entry => entry.ref === bot.model)
     if (bot.botTemplate?.model !== undefined && !served) throw new Error('The required Bot template model is unavailable')
     const model = served ? bot.model : undefined

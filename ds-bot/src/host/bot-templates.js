@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { expandCapabilityNames } from './capabilities.js'
 import { canSelectManaged } from './plugins/managed-mount.js'
 import { previewPluginDirectory } from './plugins/preview-directory.js'
 
@@ -61,19 +62,31 @@ async function readTemplate(rt, key, signal) {
   return { key, record, definition: resolveTemplate(definitions, entry.component.id) }
 }
 
-function capability(rt, record, item, bot, library) {
+function capability(rt, record, item, bot, model, library) {
   const component = item.type === undefined ? undefined
     : record.components.find(c => c.type === item.type && c.id === item.id && !c.conflict)
-  const loaded = library.find(row => item.type === undefined
+  const loaded = Object.values(library).find(row => item.type === undefined
     ? !row.managed && row.name === item.id : row.managed?.component === component?.key && !!row.managed)
   if (!loaded) return { id: item.id, ...(component && { key: component.key }), required: item.required === true, status: 'missing' }
-  const authorized = !loaded.managed || (bot?.id && !rt.isLocalAgentRef?.(bot.model) &&
-    !(bot.private && loaded.kind === 'mcp') && canSelectManaged(rt.plugins.managed, loaded, bot.id))
+  const compatible = row => !row.managed || (!rt.isLocalAgentRef?.(model) && !(bot?.private && row.kind === 'mcp'))
+  const authorized = row => compatible(row) && (!row.managed || canSelectManaged(rt.plugins.managed, row, bot.id))
   const selected = bot?.id && [...(bot.capabilities ?? []), ...(bot.packs ?? [])].some(name =>
-    name === loaded.name || library.some(row => row.kind === 'pack' && row.name === name && row.items?.includes(loaded.name)))
+    name === loaded.name || (Object.hasOwn(library, name) && library[name].kind === 'pack' &&
+      library[name].items?.includes(loaded.name) && usablePack(name)))
+  function usablePack(name) {
+    try {
+      return [...expandCapabilityNames([name], library)].every(child => authorized(library[child]))
+    } catch {
+      return false
+    }
+  }
   return { id: item.id, name: loaded.name, ...(component && { key: component.key }), required: item.required === true,
-    status: !bot?.id ? 'available' : !authorized ? 'not-authorized' : selected ? 'selected' : 'not-selected' }
+    status: !compatible(loaded) ? 'incompatible' : !bot?.id ? 'available'
+      : !authorized(loaded) ? 'not-authorized' : selected ? 'selected' : 'not-selected' }
 }
+
+const capabilityLibrary = (rt, items) => Object.fromEntries(
+  (items.length ? rt.capabilityLibraryView() : []).map(row => [row.name, row]))
 
 export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   const { definition, record } = await readTemplate(rt, key, signal)
@@ -104,11 +117,11 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
     }
   }
   const items = definition.capabilities ?? []
-  const library = items.length ? rt.capabilityLibraryView() : []
-  const recommendations = items.map(item => capability(rt, record, item, bot ? { ...bot, model: model ?? bot.model } : undefined, library))
+  const library = capabilityLibrary(rt, items)
+  const recommendations = items.map(item => capability(rt, record, item, bot, model ?? current.model, library))
   for (const item of recommendations) {
     if (!item.required) continue
-    if (item.status === 'missing') problems.push('The required Bot template capability is unavailable: ' + item.id)
+    if (item.status === 'missing' || item.status === 'incompatible') problems.push('The required Bot template capability is unavailable: ' + item.id)
     else if (bot && item.status !== 'selected') problems.push('Required capability is not enabled for this Bot: ' + item.id)
   }
   const managed = rt.plugins.managed
@@ -145,11 +158,11 @@ export async function assertBotTemplate(rt, bot, signal) {
   }
   if (template.agentPreset !== undefined && !rt.isLocalAgentRef?.(bot.model)) await rt.checkedPreset(template.agentPreset)
   const requires = template.requires ?? []
-  const library = requires.length ? rt.capabilityLibraryView() : []
+  const library = capabilityLibrary(rt, requires)
   for (const need of requires) {
     const component = record.components.find(item => item.key === need.key)
     if ((need.key && !component) ||
-      capability(rt, record, { id: need.id, type: component?.type }, bot, library).status !== (bot.id ? 'selected' : 'available')) {
+      capability(rt, record, { id: need.id, type: component?.type }, bot, bot.model, library).status !== (bot.id ? 'selected' : 'available')) {
       throw invalid('The required Bot template capability is unavailable: ' + need.id)
     }
   }
