@@ -621,6 +621,18 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(releaseMobileRe.test(file), false, `release.yml must not rebuild Android APK for ${file}`)
       assert.equal(alphaMobileRe.test(file), false, `alpha-release.yml must not rebuild Android APK for ${file}`)
     }
+
+    // test.yml narrows locale triggers to zh only so non-Chinese desktop copy edits skip mobile CI.
+    for (const file of ['ds-bot/src/client/locales/zh.js', 'ds-bot/src/client/locales/zh/chat.json']) {
+      assert.equal(testMobileRe.test(file), true, `test.yml mobile filter must trigger on ${file}`)
+    }
+    for (const lang of ['de', 'es', 'fr', 'ja', 'ko']) {
+      for (const file of [`ds-bot/src/client/locales/${lang}.js`, `ds-bot/src/client/locales/${lang}/chat.json`]) {
+        assert.equal(testMobileRe.test(file), false, `test.yml mobile filter must skip non-zh locale file ${file}`)
+      }
+    }
+    assert.equal(testMobileRe.test('ds-bot/src/client/locales/zh-tw.js'), false, 'test.yml mobile filter must skip zh-tw.js')
+    assert.equal(testMobileRe.test('ds-bot/src/client/locales/all.js'), false, 'test.yml mobile filter must skip all.js')
   })
 
   it('executes the cut-release.yml branch-creation step verbatim in temp repos: cross-mode reuse rejected both directions, same-mode rerun allowed', () => {
