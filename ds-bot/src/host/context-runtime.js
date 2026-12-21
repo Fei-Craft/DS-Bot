@@ -12,6 +12,7 @@ import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
 const PREFIX_WARN_RATIO = 0.4
 const DEFAULT_CACHE_MS = 0
+const CATALOG_CACHE_TTL_MS = 5 * 60_000
 const MIN_LEARNED_WINDOW = 1_024
 const DSH_SYNTHETIC_PI_AI_WINDOW = 1_000_000
 
@@ -266,6 +267,28 @@ export function install(rt) {
     return false
   }
 
+  const stripProviderPrefix = (provider, id) => {
+    if (typeof provider !== 'string' || provider === '' || typeof id !== 'string') return id
+    const prefix = `${provider}/`
+    return id.toLowerCase().startsWith(prefix.toLowerCase()) ? id.slice(prefix.length) : id
+  }
+
+  const hasCatalogModel = (byModel, provider, model) => {
+    if (typeof model !== 'string' || model === '') return false
+    if (byModel.has(model)) return true
+    const stripped = stripProviderPrefix(provider, model)
+    if (stripped !== model && byModel.has(stripped)) return true
+    const targetLower = model.toLowerCase()
+    const strippedLower = stripped.toLowerCase()
+    for (const id of byModel.keys()) {
+      const idLower = id.toLowerCase()
+      if (idLower === targetLower || idLower === strippedLower) return true
+      const idStrippedLower = stripProviderPrefix(provider, id).toLowerCase()
+      if (idStrippedLower === targetLower || idStrippedLower === strippedLower) return true
+    }
+    return false
+  }
+
   // DSH's `dsh-llm-pi-ai` fills `defaultContextWindow: 1_000_000` into every
   // profile and returns `{ context: { contextWindow: 1_000_000 } }` for custom
   // models that declare no capacity of their own. Detect that synthetic 1M so
@@ -295,9 +318,14 @@ export function install(rt) {
       || (cfgEntry === undefined && typeof (userProfile ?? baseProfile)?.api === 'string')
     if (isCustomRoute) return true
     if (cfgEntry?.declared === false && typeof ctx?.llm?.discoverModels === 'function') {
-      let byModel = catalogWindowCache.get(provider)
-      if (byModel === undefined) {
-        byModel = new Map()
+      const now = Date.now()
+      let cached = catalogWindowCache.get(provider)
+      if (cached !== undefined && now - cached.at >= CATALOG_CACHE_TTL_MS) {
+        catalogWindowCache.delete(provider)
+        cached = undefined
+      }
+      if (cached === undefined) {
+        const byModel = new Map()
         try {
           const catalogModels = await ctx.llm.discoverModels('llm-pi-ai', { provider })
           if (Array.isArray(catalogModels)) {
@@ -310,18 +338,19 @@ export function install(rt) {
         } catch {
           return false
         }
-        catalogWindowCache.set(provider, byModel)
+        if (byModel.size === 0) return false
+        cached = { byModel, at: Date.now() }
+        catalogWindowCache.set(provider, cached)
       }
-      return !byModel.has(model)
+      return !hasCatalogModel(cached.byModel, provider, model)
     }
     return false
   }
 
-  const snapshotSettingsProviders = (described = describeSettingsSections()) => {
+  const snapshotSettingsProviders = (described = describeSettingsSections(), rawInherited = rawPiAiInheritedOf()) => {
     if (!Array.isArray(described)) return { hasSettings: false, piAi: new Map(), deepseek: undefined }
     const piAi = new Map()
     const piAiSection = piAiSectionOf(described)
-    const rawInherited = rawPiAiInheritedOf()
     if (piAiSection && typeof piAiSection === 'object') {
       const names = new Set([
         ...Object.keys(piAiSection.value?.providers ?? {}),
@@ -348,9 +377,9 @@ export function install(rt) {
     return { hasSettings: true, piAi, deepseek }
   }
 
-  const rememberSettingsSnapshot = (provider) => {
+  const rememberSettingsSnapshot = (provider, described, rawInherited) => {
     if (typeof provider !== 'string' || provider === '') return
-    const snap = snapshotSettingsProviders()
+    const snap = snapshotSettingsProviders(described, rawInherited)
     if (!snap.hasSettings) return
     if (snap.piAi.has(provider)) {
       if (!providerSnapshots.has(provider)) providerSnapshots.set(provider, snap.piAi.get(provider))
@@ -362,18 +391,17 @@ export function install(rt) {
     }
   }
 
-  const providerFingerprint = (provider, model, route) => {
+  const providerFingerprint = (provider, model, route, described = describeSettingsSections(), rawInherited = undefined) => {
     const parts = []
     if (typeof route?.baseURL === 'string' && route.baseURL !== '') parts.push(`route:${route.baseURL}`)
-    const described = describeSettingsSections()
     if (Array.isArray(described)) {
       const piAiSection = piAiSectionOf(described)
       const piAi = piAiSection?.value?.providers?.[provider]
       const piAiUser = piAiSection?.user?.providers?.[provider]
       const piAiBase = piAiSection?.base?.providers?.[provider]
       if (piAi && typeof piAi === 'object') {
-        const rawInherited = rawPiAiInheritedOf()
-        const explicitBaseDefaultWindow = allowExplicitBaseDefaultWindow(provider, piAiBase, rawInherited)
+        const inherited = rawInherited !== undefined ? rawInherited : rawPiAiInheritedOf()
+        const explicitBaseDefaultWindow = allowExplicitBaseDefaultWindow(provider, piAiBase, inherited)
           ? (piAiBase?.defaultContextWindow ?? null)
           : null
         const entry = Array.isArray(piAi.models) ? piAi.models.find(m => (typeof m === 'string' ? m : m?.id) === model) : undefined
@@ -410,10 +438,12 @@ export function install(rt) {
 
   function captureRouteEpoch(route) {
     if (!route?.provider || !route?.model) return undefined
-    rememberSettingsSnapshot(route.provider)
+    const described = describeSettingsSections()
+    const rawInherited = rawPiAiInheritedOf()
+    rememberSettingsSnapshot(route.provider, described, rawInherited)
     return {
       generation: routeGenerationOf(route.provider, route.model),
-      fingerprint: providerFingerprint(route.provider, route.model, route),
+      fingerprint: providerFingerprint(route.provider, route.model, route, described, rawInherited),
     }
   }
 
