@@ -112,7 +112,7 @@ function isDomainLike(segment) {
 function looksLikeApiRoute(raw, { path, line }) {
   // Query-bearing paths are routes, even when they do not use the common API prefixes.
   if (path.includes('?')) return true
-  const apiPrefix = /^\/(?:apis?|v\d+(?:(?:alpha|beta|rc)\d*)?)\//i.test(raw)
+  const apiPrefix = /^\/(?:apis?|v\d+(?:\.\d+)*(?:(?:alpha|beta|rc)\d*)?)\//i.test(raw)
   if (!apiPrefix) return false
   const base = basenameOf(path)
   // A dot in a version/model name is not a file extension. Only known path
