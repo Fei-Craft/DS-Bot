@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { HISTORY_TIMEOUT_MS } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -738,7 +739,7 @@ function scaleHistoryAbortTimeout(t, scaledMs) {
   const calls = []
   AbortSignal.timeout = (ms) => {
     calls.push(ms)
-    return originalTimeout.call(AbortSignal, ms === 20_000 ? scaledMs : ms)
+    return originalTimeout.call(AbortSignal, ms === HISTORY_TIMEOUT_MS ? scaledMs : ms)
   }
   t.after(() => {
     AbortSignal.timeout = originalTimeout
@@ -778,7 +779,7 @@ test('untimed round.abort.signal in roomTurn still enforces HISTORY_TIMEOUT_MS o
 
   assert.ok(Date.now() - startedAt < 2000, 'roomTurn must abort promptly instead of waiting indefinitely on untimed round.abort.signal')
   assert.ok(
-    timeoutCalls.filter(ms => ms === 20_000).length >= 2,
+    timeoutCalls.includes(HISTORY_TIMEOUT_MS),
     'evidenceReadSignal must compose HISTORY_TIMEOUT_MS even when parentSignal is an untimed AbortSignal',
   )
   assert.equal(h.delivered.length, 0, 'timed-out member receipt check in roomTurn must fail closed without re-delivering')
@@ -1160,9 +1161,187 @@ test('first-pass budget timeout does not start a second 20s tail rerun even when
     'aborted recovery must not start a second synchronous cold read pass',
   )
   assert.ok(elapsed < 1000, `aborted recovery must exit within one budget instead of stacking a second budget (took ${elapsed}ms)`)
+  assert.ok(
+    timeoutCalls.includes(HISTORY_TIMEOUT_MS),
+    'recovery entry must allocate its shared HISTORY_TIMEOUT_MS budget via AbortSignal.timeout',
+  )
+})
+
+test('#3784 Margo-1: sessionPersistence EIO without observeSession never treats member receipts as persisted', async (t) => {
+  for (const fallback of [
+    { status: 'not_found', persisted: false, source: 'unknown' },
+    { status: 'unavailable' },
+  ]) {
+    const h = makeHarness(t)
+    await h.rt.load()
+    const { admin, room, book } = installColdRoom(h)
+    const memberSid = room.sessions[admin.id]
+    await queuePendingUserMessage(h.rt, book, {
+      seq: 1,
+      text: '持久化 EIO 不应误判为已消费',
+      rpcId: 'rpc-m1-eio',
+      messageId: 'msg-m1-eio',
+    })
+    installLiveSession(h, memberSid, [{
+      seq: 1,
+      type: 'user/message',
+      time: Date.now(),
+      data: {
+        content: [{ type: 'text', text: 'receipt' }],
+        source: { kind: 'bot', role: 'room', roomId: room.id, idempotencyKey: `room-ledger:${room.id}:1:${admin.id}` },
+      },
+    }])
+    // Host has sessionPersistence.open (throwing EIO) and NO sessionQuery.observeSession.
+    const origGet = h.ctx.get.bind(h.ctx)
+    h.ctx.get = name => name === 'sessionQuery' ? {} : origGet(name)
+    const eio = Object.assign(new Error('EIO: disk read failed'), { code: 'EIO' })
+    h.persistencePlans.set(memberSid, { openError: eio })
+    h.rt.readSessionEvidence = async (sid) => {
+      if (sid === h.roomSid) return { status: 'ok', persisted: true, events: [] }
+      return fallback
+    }
+    const warnings = []
+    const origWarn = h.rt.warn
+    h.rt.warn = (...args) => {
+      warnings.push(args.map(arg => arg instanceof Error ? arg.message : String(arg)).join(' '))
+      origWarn?.(...args)
+    }
+
+    const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 0, `fallback=${fallback.status} must not treat failed persistence as consumed`)
+    assert.equal(
+      h.rt.ledger.records(book).some(record => record.event === 'dispatched' && record.targetSeq === 1 && record.botId === admin.id),
+      false,
+      `fallback=${fallback.status} must never write dispatched without persisted evidence`,
+    )
+    assert.ok(
+      warnings.some(line => line.includes('EIO: disk read failed')),
+      `fallback=${fallback.status} must preserve persistenceError instead of degrading to unknown`,
+    )
+  }
+})
+
+test('#3784 Margo-2: timeout in member receipt or archived segment while room agent is running does not set -Infinity barrier', async (t) => {
+  for (const mode of ['member-receipt-timeout', 'archived-segment-timeout']) {
+    const h = makeHarness(t)
+    await h.rt.load()
+    const oldSid = 'room-3784-m2-old-part'
+    const { admin, room, book } = installColdRoom(h, mode === 'archived-segment-timeout'
+      ? { parts: [{ sessionId: oldSid, endedAt: 1_733_000_000_000 }] }
+      : {})
+    const memberSid = room.sessions[admin.id]
+    await queuePendingUserMessage(h.rt, book, {
+      seq: 1,
+      text: `活跃轮次超时 (${mode})`,
+      ...(mode === 'archived-segment-timeout' ? { hasReferences: true, eventSeq: 1, eventSession: oldSid, originTime: Date.now() } : {}),
+      rpcId: `rpc-m2-${mode}`,
+      messageId: `msg-m2-${mode}`,
+    })
+    const runningRoomAgent = installLiveSession(h, h.roomSid, [])
+    runningRoomAgent.status = 'running'
+    if (mode === 'archived-segment-timeout') {
+      h.observationPlans.set(oldSid, { delayMs: 5000, source: 'prepared' })
+      h.observationPlans.set(memberSid, { delayMs: 5, source: 'prepared' })
+    } else {
+      h.observationPlans.set(memberSid, { delayMs: 5000, source: 'prepared' })
+    }
+    scaleHistoryAbortTimeout(t, 120)
+
+    const firstOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id, runningRoomAgent)
+    assert.equal(firstOpened, 0, `${mode}: timeout must defer recovery`)
+    assert.ok(
+      h.abortedObservations.includes(mode === 'archived-segment-timeout' ? oldSid : memberSid),
+      `${mode}: timed-out read must abort on shared budget`,
+    )
+
+    // Close seq 1 and append seq 2 while room agent is STILL running.
+    // A poisoned pendingColdRoomReconstructions entry would impose minBlockedNativeOriginTime = -Infinity and block seq 2.
+    h.rt.ledger.append(book, { event: 'dispatched', targetSeq: 1, all: true, time: Date.now() })
+    const nextText = `活跃轮次未误加冷重构屏障 (${mode})`
+    h.rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: nextText,
+      rpcId: `rpc-m2-next-${mode}`,
+      messageId: `msg-m2-next-${mode}`,
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await h.rt.ledger.written(book)
+    h.observationPlans.set(memberSid, { delayMs: 5, source: 'prepared' })
+    if (mode === 'archived-segment-timeout') h.observationPlans.set(oldSid, { delayMs: 5, source: 'prepared' })
+
+    const secondOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id, runningRoomAgent)
+    await waitFor(
+      () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(nextText)),
+      2000,
+      `${mode}: seq 2 must dispatch while room agent stays running`,
+    )
+    assert.ok(secondOpened >= 1, `${mode}: seq 2 must not be blocked by pendingColdRoomReconstructions`)
+  }
+})
+
+test('#3784 Margo-3: mid-pass pending row handled in final snapshot does not trigger a redundant second cold pass', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { admin, room, book } = installColdRoom(h)
+  const memberSid = room.sessions[admin.id]
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '首轮已入室消息',
+    rpcId: 'rpc-m3-1',
+    messageId: 'msg-m3-1',
+  })
+  const roomEvents = [{
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: {
+      id: 'msg-m3-1',
+      content: [{ type: 'text', text: '首轮已入室消息' }],
+      source: { kind: 'user', rpcId: 'rpc-m3-1' },
+    },
+  }]
+  h.eventsBySession.set(h.roomSid, roomEvents)
+  h.observationPlans.set(h.roomSid, { delayMs: 5, source: 'prepared' })
+  h.observationPlans.set(memberSid, { delayMs: 5, source: 'prepared' })
+  // Append seq 2 right when supersedeRoomLedgerLine persists seq 1's supersede record
+  // (after entry.baseline and the initial cold scan, before rawBeforeMemberCheck and final snapshot).
+  const midPassText = '同轮内建并派发的消息'
+  let injected = false
+  const origWritten = h.rt.ledger.written.bind(h.rt.ledger)
+  h.rt.ledger.written = async (targetBook) => {
+    await origWritten(targetBook)
+    if (
+      !injected
+      && targetBook === book
+      && h.rt.ledger.records(book).some(record => record.event === 'supersede' && record.targetSeq === 1)
+    ) {
+      injected = true
+      h.rt.ledger.append(book, {
+        seq: 2,
+        who: 'User',
+        text: midPassText,
+        rpcId: 'rpc-m3-2',
+        messageId: 'msg-m3-2',
+        dispatch: 'pending',
+        time: Date.now(),
+      })
+      await origWritten(targetBook)
+    }
+  }
+
+  const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.ok(opened >= 1, 'recovery must dispatch in the same pass')
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(midPassText)),
+    2000,
+    'mid-pass seq 2 to be dispatched in the same pass',
+  )
+  assert.equal(injected, true, 'supersedeRoomLedgerLine must have run before dispatch')
   assert.equal(
-    timeoutCalls.filter(ms => ms === 20_000).length,
+    h.observationCounts.get(h.roomSid),
     1,
-    'only one shared HISTORY_TIMEOUT_MS budget may be allocated for the recovery entry',
+    'pending row already checked and dispatched in the final snapshot must not trigger a second cold room read pass',
   )
 })

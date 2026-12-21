@@ -2228,7 +2228,12 @@ export function install(rt) {
         && rt.readOnly?.() === undefined
         && ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))?.status !== 'running'
       ) {
-        handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: rt.sessionOfRoom(room), agent: ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)) })
+        handoffOrphanedRoomInboxLedgerPosts(room, {
+          ownerSessionId: rt.sessionOfRoom(room),
+          agent: ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)),
+          signal: options.signal,
+          recoveryState: options.recoveryState,
+        })
         if (pendingRoomLedgerDispatches(room).length > 0) {
           schedulePendingRoomLedgerRetry(room.id)
         }
@@ -2442,8 +2447,9 @@ export function install(rt) {
       }
     }
     const persistence = ctx.get?.('sessionPersistence')
+    const hasPersistenceOpen = typeof persistence?.open === 'function'
     let persistenceError
-    if (typeof persistence?.open === 'function' && typeof sessionId === 'string' && sessionId !== '') {
+    if (hasPersistenceOpen && typeof sessionId === 'string' && sessionId !== '') {
       let fileHandle
       let read
       try {
@@ -2487,15 +2493,18 @@ export function install(rt) {
           return { persistedSeqs, unpersistedSeqs }
         }
         if (
-          !hasPersistenceBackend
+          !hasPersistenceOpen
+          && !hasPersistenceBackend
+          && persistenceError === undefined
           && (evidence?.status === 'unavailable'
             || (evidence?.status === 'not_found' && evidence?.persisted === false && evidence?.source === 'unknown'))
         ) {
           return { persistedSeqs: seqList, unpersistedSeqs: [] }
         }
-        return { persistedSeqs: [], unpersistedSeqs: seqList, ...(evidence?.error !== undefined ? { error: evidence.error } : {}) }
+        const error = persistenceError ?? evidence?.error
+        return { persistedSeqs: [], unpersistedSeqs: seqList, ...(error !== undefined ? { error } : {}) }
       } catch (error) {
-        return { persistedSeqs: [], unpersistedSeqs: seqList, error }
+        return { persistedSeqs: [], unpersistedSeqs: seqList, error: persistenceError ?? error }
       }
     }
     if (persistenceError !== undefined) {
@@ -2933,6 +2942,9 @@ export function install(rt) {
         }
         if (resolved === 'claimed') {
           addToMap(claimedBySeq, seq, peer.id)
+          if (receipt.unpersisted === true && receipt.error !== undefined) {
+            rt.warn?.('ds-bot: deferring room ledger dispatch %s#%d for %s because member receipt persistence could not be confirmed: %s', room.id, seq, peer.name, receipt.error?.message ?? receipt.error)
+          }
           continue
         }
         if (resolved === 'unknown') {
@@ -12835,12 +12847,12 @@ export function install(rt) {
       || rt.readOnly?.() !== undefined
     )
     let scannedNativeEvents = false
-    const deferRecoveryOnAbort = () => {
+    const deferRecoveryOnAbort = ({ coldRoomUnreadable = false } = {}) => {
       if (recoverySettled()) {
         pendingColdRoomReconstructions.delete(room.id)
         clearPendingRoomLedgerRetry(room.id)
       } else {
-        if (!scannedNativeEvents) pendingColdRoomReconstructions.add(room.id)
+        if (coldRoomUnreadable && !scannedNativeEvents) pendingColdRoomReconstructions.add(room.id)
         schedulePendingRoomLedgerRetry(room.id)
       }
       return 0
@@ -12967,7 +12979,7 @@ export function install(rt) {
           }
         }
       } else if (typeof rt.readSessionEvidence === 'function') {
-        if (recoverySignal.aborted) return deferRecoveryOnAbort()
+        if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: true })
         const roomSid = rt.sessionOfRoom(room)
         if (typeof roomSid === 'string' && roomSid !== '') {
           try {
@@ -13139,7 +13151,7 @@ export function install(rt) {
         { persistedEvents: cachedColdRoomEvidence.events, signal: recoverySignal, recoveryState },
       )
     } else if (typeof rt.readSessionEvidence === 'function') {
-      if (recoverySignal.aborted) return deferRecoveryOnAbort()
+      if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: idleAgent?.status !== 'running' })
       if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
         try {
           const evidence = await withRecoveryRead(recoveryState, () => (
@@ -13522,6 +13534,7 @@ export function install(rt) {
           ...(cancelledBySeq.get(seq) ?? []),
         ])
         if (held.size === 0) {
+          recoveryState?.seenPendingSeqs?.add?.(seq)
           runnable.push(item)
           continue
         }
@@ -13913,6 +13926,7 @@ export function install(rt) {
       hadReads: false,
       baseline: undefined,
       selfCreatedSeqs: new Set(),
+      seenPendingSeqs: new Set(),
       ledgerBefore: undefined,
       inputs: undefined,
       ensureBaseline: undefined,
@@ -13930,6 +13944,7 @@ export function install(rt) {
           entry.hadReads = false
           entry.baseline = undefined
           entry.selfCreatedSeqs.clear()
+          entry.seenPendingSeqs.clear()
           entry.ledgerBefore = ledgerQuickState(roomId)
           entry.inputs = captureRecoveryInputs(roomId, entry.agent)
           entry.ensureBaseline = () => {
@@ -13945,7 +13960,7 @@ export function install(rt) {
           const hasNewPending = entry.hadReads
             && !sameLedgerQuickState(entry.ledgerBefore, ledgerQuickState(roomId))
             && [...persistedPendingRoomLedgerSeqs(roomId)].some(
-              seq => !entry.baseline.has(seq) && !entry.selfCreatedSeqs.has(seq),
+              seq => !entry.baseline.has(seq) && !entry.selfCreatedSeqs.has(seq) && !entry.seenPendingSeqs.has(seq),
             )
           const hasNewHandover = [...(failedRoomLedgerHandovers.get(roomId) ?? [])].some(key => !entry.inputs.handovers.has(key))
           const needMore = entry.rerun || hasNewPending || hasNewHandover
