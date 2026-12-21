@@ -681,6 +681,7 @@ export const Composer = memo(function Composer({
   useConnection,
   screenShare,
   screenShareState,
+  conversationCovered = false,
 }) {
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
@@ -694,11 +695,12 @@ export const Composer = memo(function Composer({
   const chatId = chatInfo?.id ?? null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
   const chatKey = chatId ?? sessionId
-  useEffect(() => {
+  const screenShareBlocked = isAgentChat || isSubagent || disabled || conversationCovered
+  useLayoutEffect(() => {
     if (!screenShare) return undefined
-    screenShare.setContext({ chatId: chatId ?? null, sessionId, blocked: isAgentChat || isSubagent || disabled })
+    screenShare.setContext({ chatId: chatId ?? null, sessionId, blocked: screenShareBlocked })
     return () => { screenShare.stop() }
-  }, [screenShare, chatId, sessionId, isAgentChat, isSubagent, disabled])
+  }, [screenShare, chatId, sessionId, screenShareBlocked])
   const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
   const [caret, setCaret] = useState(0)
   const [quotes, setQuotes] = useState(() => readSavedDraftQuotes(draftScopeId, chatKey))
@@ -2165,6 +2167,7 @@ export const Composer = memo(function Composer({
   const sendBlocked = attachmentSendBlocked || (disabled && hasDraft)
   const canSend = !disabled && !attachmentSendBlocked && hasDraft
   const submit = async (options = {}) => {
+    if (screenShareCaptureLockRef.current || conversationCovered) return
     const rawText = textRef.current ?? ''
     const rawValue = rawText.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
@@ -2381,9 +2384,9 @@ export const Composer = memo(function Composer({
     // returned and before the draft snapshot and request identity are computed. Enter,
     // the send button, queue and steer all go through this same submit().
     if (screenShare && !isAgentChat && !isSubagent) {
+      if (screenShareCaptureLockRef.current) return
       const share = screenShare.getSnapshot()
       if (share.phase === 'live' && share.chatId === chatId && share.sessionId === sessionId) {
-        if (screenShareCaptureLockRef.current) return
         screenShareCaptureLockRef.current = true
         const gen = share.generation
         const seq = draftEditSeqRef.current
@@ -3114,7 +3117,7 @@ export const Composer = memo(function Composer({
       },
     }))
 
-  const screenShareEntryShown = screenShareState?.supported && !isAgentChat && !isSubagent && !disabled
+  const screenShareEntryShown = screenShareState?.supported && !screenShareBlocked
   const screenShareStart = () => screenShare.begin({ chatId, sessionId })
   const sendLabel = hasUploadingAttachment
     ? t('Still uploading…')
@@ -3324,6 +3327,7 @@ export const ComposerArea = memo(function ComposerArea({
   onExternalSessionControlsChange,
   screenShare,
   screenShareState,
+  conversationCovered,
 }) {
   const useWork = hooks.useWork ?? NO_WORK_HOOK
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
@@ -3421,5 +3425,6 @@ export const ComposerArea = memo(function ComposerArea({
         useConnection: hooks.useConnection,
         screenShare,
         screenShareState,
+        conversationCovered,
       }))
 })

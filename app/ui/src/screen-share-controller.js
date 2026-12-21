@@ -44,7 +44,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   let video = null
   let generation = 0
   let pickTimer = null
-  let pending = null // { gen, sourceName }
+  let pending = null
   let context = { chatId: null, sessionId: null, blocked: true }
   let disposed = false
   let offPick = null
@@ -103,7 +103,16 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
 
   const adoptStream = (next, gen, sourceName, sourceKind) => {
     const previous = stream
+    const paused = snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     stream = next
+    for (const track of next?.getVideoTracks?.() ?? next?.getTracks?.() ?? []) {
+      try {
+        if (paused) track.enabled = false
+        track.addEventListener?.('ended', () => {
+          if (stream === next) stop()
+        })
+      } catch { /* no event target */ }
+    }
     const node = ensureVideo()
     if (node) {
       try {
@@ -111,16 +120,9 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
         void Promise.resolve(node.play?.()).catch(() => {})
       } catch { /* the element is gone */ }
     }
-    for (const track of next?.getVideoTracks?.() ?? next?.getTracks?.() ?? []) {
-      try {
-        track.addEventListener?.('ended', () => {
-          if (stream === next) stop()
-        })
-      } catch { /* no event target */ }
-    }
     if (previous !== null && previous !== next) releaseStream(previous)
     publish({
-      phase: SCREEN_SHARE_PHASES.LIVE,
+      phase: paused ? SCREEN_SHARE_PHASES.PAUSED : SCREEN_SHARE_PHASES.LIVE,
       chatId: snapshot.chatId,
       sessionId: snapshot.sessionId,
       sourceName: sourceName || '',
@@ -167,10 +169,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
 
   const begin = ({ chatId = context.chatId, sessionId = context.sessionId } = {}) => {
     if (disposed || mode === null || chatId == null || sessionId == null) return false
-    if (snapshot.phase === SCREEN_SHARE_PHASES.PICKING) return false
+    if (pending !== null) return false
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     const gen = ++generation
-    pending = { gen, sourceName: '' }
+    pending = { gen, source: null }
     // While switching, the published generation keeps describing the stream that is still
     // live; adoptStream publishes the new one. Publishing it here would bind the preview to
     // the old stream and hide a stream swap from a frame capture that is already running.
@@ -201,8 +203,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
         releaseStream(next)
         return
       }
-      const sourceName = pending.sourceName || next?.getVideoTracks?.()?.[0]?.label || ''
-      const sourceKind = pending.sourceKind || ''
+      const sourceName = pending.source?.name || next?.getVideoTracks?.()?.[0]?.label || ''
+      const sourceKind = pending.source?.kind || ''
       pending = null
       clearPickTimer()
       adoptStream(next, gen, sourceName, sourceKind)
@@ -225,18 +227,21 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
 
   const choose = async (requestId, sourceId) => {
     const pick = snapshot.pick
-    if (pick === null || pick.requestId !== requestId) return false
+    const request = pending
+    if (request === null || request.source !== null || pick === null || pick.requestId !== requestId) return false
     const source = pick.sources.find(item => item?.id === sourceId)
+    if (!source) return false
+    request.source = source
     let ok = false
     try {
       ok = await env.dsBotApp.screenShare.choose(requestId, sourceId)
     } catch {
       ok = false
     }
-    if (ok !== true) return false
-    if (pending !== null) {
-      pending.sourceName = source?.name ?? ''
-      pending.sourceKind = source?.kind ?? ''
+    if (pending !== request || snapshot.pick !== pick) return ok === true && snapshot.generation === request.gen && stream !== null
+    if (ok !== true) {
+      request.source = null
+      return false
     }
     clearPickTimer()
     publish({ pick: null })

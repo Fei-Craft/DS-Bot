@@ -270,6 +270,74 @@ test('a switch cancelled while its request is in flight never replaces the live 
   assert.equal(controller.getSnapshot().phase, 'live')
 })
 
+test('replacing a paused source binds the new video track disabled until resume', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  const first = fakeStream()
+  state.resolve(first)
+  await flush()
+  assert.equal(controller.pause(), true)
+
+  assert.equal(controller.begin({ chatId: 'b1', sessionId: 's1' }), true)
+  pickEvent(state, 'r2')
+  await controller.choose('r2', 'w1')
+  let enabledWhenBound
+  Object.defineProperty(env.document.video, 'srcObject', {
+    set(next) { enabledWhenBound = next?.track.enabled },
+  })
+  const replacement = fakeStream()
+  state.resolve(replacement)
+  await flush()
+
+  assert.equal(controller.getStream(), replacement)
+  assert.equal(controller.getSnapshot().phase, 'paused')
+  assert.equal(enabledWhenBound, false)
+  assert.equal(first.track.stopped, true)
+  assert.equal(controller.resume(), true)
+  assert.equal(replacement.track.enabled, true)
+  controller.dispose()
+})
+
+test('rapid source switching keeps the active request and ignores a stale chooser reply', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  const begin = () => controller.begin({ chatId: 'b1', sessionId: 's1' })
+  begin()
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  state.resolve(fakeStream())
+  await flush()
+
+  assert.equal(begin(), true)
+  assert.equal(begin(), false)
+  pickEvent(state, 'r2')
+  let resolveOldChoice
+  const choose = env.dsBotApp.screenShare.choose
+  env.dsBotApp.screenShare.choose = (requestId, sourceId) => requestId === 'r2'
+    ? new Promise(resolve => { resolveOldChoice = resolve })
+    : choose(requestId, sourceId)
+  const oldChoice = controller.choose('r2', 's1')
+  assert.equal(controller.cancelPick(), true)
+  state.reject(new Error('cancelled'))
+  await flush()
+
+  assert.equal(begin(), true)
+  pickEvent(state, 'r3')
+  resolveOldChoice(true)
+  assert.equal(await oldChoice, false)
+  assert.equal(controller.getSnapshot().pick?.requestId, 'r3')
+  assert.equal(await controller.choose('r3', 'w1'), true)
+  const replacement = fakeStream()
+  state.resolve(replacement)
+  await flush()
+  assert.equal(controller.getStream(), replacement)
+  assert.equal(controller.getSnapshot().sourceName, 'Docs window')
+  controller.dispose()
+})
+
 test('a late stream after stop is released and never becomes live', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })

@@ -277,6 +277,65 @@ test('a capture lock blocks a double submit until the first capture resolves', a
   assert.equal(sent.length, 1)
 })
 
+test('pausing, submitting again and resuming during capture sends the draft only once', async () => {
+  const { ss, screenShare } = makeState()
+  let resolveShot
+  ss.next = () => new Promise(resolve => { resolveShot = resolve })
+  const sent = []
+  const props = makeProps(ss, screenShare, async (...args) => sent.push(args))
+  const inst = mount(Composer, props)
+  let tree = inst.render()
+  typeText(tree, 'send once')
+  tree = inst.render()
+  clickSend(tree)
+  await tick()
+  assert.equal(ss.calls, 1)
+
+  ss.snapshot.phase = 'paused'
+  clickSend(inst.render())
+  ss.snapshot.phase = 'live'
+  resolveShot({ file: makeShot() })
+  await settle()
+
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0][0], 'send once')
+  assert.equal(sent[0][1].length, 1)
+})
+
+test('Inbox or New Chat covering a mounted composer stops screen share without restarting it', () => {
+  const { ss, screenShare } = makeState()
+  const blocked = []
+  let stopped = 0
+  screenShare.setContext = context => { blocked.push(context.blocked) }
+  screenShare.stop = () => { stopped += 1; ss.snapshot.phase = 'idle' }
+  const props = makeProps(ss, screenShare, async () => {})
+  const inst = mount(Composer, props)
+  const tree = inst.render()
+  typeText(tree, 'keep this draft')
+  assert.equal(ss.snapshot.phase, 'live')
+
+  const covered = inst.render({ ...props, conversationCovered: true })
+  assert.deepEqual(blocked, [false, true])
+  assert.equal(stopped, 1)
+  assert.equal(ss.snapshot.phase, 'idle')
+  assert.equal(all(covered, n => n.type === 'textarea')[0].props.value, 'keep this draft')
+
+  inst.render(props)
+  assert.deepEqual(blocked, [false, true, false])
+  assert.equal(ss.snapshot.phase, 'idle')
+})
+
+test('the same Inbox and New Chat state that makes the conversation inert reaches the composer', () => {
+  const source = name => readFileSync(new URL(name, import.meta.url), 'utf8')
+  const app = source('../ui/src/app.js')
+  assert.match(source('../../ds-bot/src/client/overlays.js'), /coversConversation = ui => Boolean\(ui\.newChat\) \|\| ui\.inbox === true/)
+  assert.match(app, /const conversationCovered = hooks\.useUi\(coversConversation\)/)
+  assert.match(app, /useInert\(mainRef, conversationCovered\)/)
+  assert.match(app, /h\(Chat, \{[^}]*screenShareState,\s+conversationCovered,/)
+  assert.match(source('../ui/src/chat.js'), /h\(ComposerArea, \{[^}]*screenShareState,\s+conversationCovered,/)
+  assert.match(source('../ui/src/composer-area.js'), /h\(Composer, \{[^}]*screenShareState,\s+conversationCovered,/)
+})
+
 test('paused screen share does not capture and a capture failure blocks the send with an inline message', async () => {
   const { ss, screenShare } = makeState()
   ss.snapshot.phase = 'paused'

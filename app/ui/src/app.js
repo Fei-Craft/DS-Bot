@@ -1224,6 +1224,7 @@ export function App({ initialTeam } = {}) {
           openSubagentRef: shownAgent ? openSubagentRef : undefined,
           screenShare,
           screenShareState,
+          conversationCovered,
         })))
       : (inClassicMode
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
