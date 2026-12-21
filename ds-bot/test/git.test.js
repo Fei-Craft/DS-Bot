@@ -1700,3 +1700,119 @@ test('unborn HEAD repo returns empty commits for all/HEAD/unborn-branch but refu
   assert.equal(missing?.code, 'bot/refused')
   assert.match(missing.message, /git log/)
 })
+
+test('Git commands stay on the validated repository when core.worktree names another working tree', async (t) => {
+  const source = tempRepo(t, 'worktree-source')
+  const target = tempRepo(t, 'worktree-target')
+  writeFileSync(join(source, 'source.txt'), 'source\n')
+  git(source, 'add', '.')
+  commit(source, 'source commit')
+  const sha = git(source, 'rev-parse', 'HEAD').trim()
+  writeFileSync(join(target, 'target.txt'), 'target\n')
+  git(target, 'add', '.')
+  commit(target, 'target commit')
+  git(source, 'config', 'core.worktree', target)
+
+  const routes = gitRoutes(rtFor(source, {
+    resolveWorkspaceRoots: async () => [
+      { path: source, primary: true },
+      { path: target, primary: false },
+    ],
+  }))
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo.root, target)
+  assert.equal(repo.head.sha, sha)
+  assert.equal((await call(routes, 'git-log', { sessionId: 's1' })).commits[0].sha, sha)
+  assert.equal((await call(routes, 'git-commit', { sessionId: 's1', sha })).subject, 'source commit')
+})
+
+test('relative includes from a symlinked Git config use the symlink location', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = tempRepo(t, 'config-symlink')
+  const outside = tempRepo(t, 'config-outside')
+  const nestedDir = join(dir, '.git', 'nested')
+  const sibling = join(dir, '.git', 'sibling.gitconfig')
+  mkdirSync(nestedDir)
+  writeFileSync(join(nestedDir, 'settings'), '[include]\npath = sibling.gitconfig\n')
+  writeFileSync(join(nestedDir, 'sibling.gitconfig'), '[demo]\nsource = target\n')
+  writeFileSync(sibling, '[demo]\nsource = symlink\n')
+  git(dir, 'config', '--add', 'include.path', 'settings.gitconfig')
+  symlinkSync(join(nestedDir, 'settings'), join(dir, '.git', 'settings.gitconfig'))
+  assert.equal(git(dir, 'config', '--includes', '--get', 'demo.source').trim(), 'symlink')
+  const routes = gitRoutes(rtFor(dir))
+  assert.equal((await call(routes, 'git-repo', { sessionId: 's1' })).root, dir)
+
+  writeFileSync(sibling, `[include]\npath = ${relative(join(dir, '.git'), join(outside, '.git', 'config'))}\n`)
+  const marker = join(dir, 'git-spawned')
+  await withFakeGitInPath(t, `#!/bin/sh\nprintf x > "${marker}"\nexit 99\n`, async () => {
+    const result = await failure(call(routes, 'git-repo', { sessionId: 's1' }))
+    assert.equal(result?.code, 'bot/refused')
+    assert.equal(result?.message, 'That repository keeps its objects outside the working folder')
+  })
+  assert.equal(existsSync(marker), false)
+})
+
+test('absolute multi-root lookup preserves a protected folder refusal', async (t) => {
+  const primary = tempRepo(t, 'protected-primary')
+  const extra = tempRepo(t, 'protected-extra')
+  const routes = gitRoutes(rtFor(primary, {
+    resolveWorkspaceRoots: async () => [
+      { path: primary, primary: true },
+      { path: extra, primary: false },
+    ],
+    isProtectedData: async path => path === primary,
+  }))
+  const error = await failure(call(routes, 'git-repo', { sessionId: 's1', path: primary }))
+  assert.equal(error?.code, 'bot/refused')
+  assert.match(error?.message, /DeepSeek Harness or team data/)
+  const outside = await failure(call(routes, 'git-repo', { sessionId: 's1', path: tmpdir() }))
+  assert.equal(outside?.message, 'That path is outside the allowed working folders')
+})
+
+test('git-log requires a full ref when a branch and tag have the same short name', async (t) => {
+  const dir = tempRepo(t, 'ambiguous-ref')
+  writeFileSync(join(dir, 'tracked.txt'), 'one\n')
+  git(dir, 'add', '.')
+  commit(dir, 'tagged commit')
+  git(dir, 'tag', 'release')
+  writeFileSync(join(dir, 'tracked.txt'), 'two\n')
+  git(dir, 'add', '.')
+  commit(dir, 'branch commit')
+  git(dir, 'branch', 'release')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+  const routes = gitRoutes(rtFor(dir))
+  const log = ref => call(routes, 'git-log', { sessionId: 's1', ref })
+  const error = await failure(log('release'))
+  assert.equal(error?.code, 'bot/invalid')
+  assert.match(error?.message, /ambiguous/)
+  assert.equal((await log('refs/heads/release')).commits[0].subject, 'branch commit')
+  assert.equal((await log('refs/tags/release')).commits[0].subject, 'tagged commit')
+  assert.deepEqual((await call(routes, 'git-commit', { sessionId: 's1', sha })).branches, ['main', 'release'])
+})
+
+test('git-commit reports root commit stats even when log.showRoot is false', async (t) => {
+  const dir = tempRepo(t, 'root-stats')
+  writeFileSync(join(dir, 'initial.txt'), 'first\nsecond\n')
+  git(dir, 'add', '.')
+  commit(dir, 'initial commit')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+  git(dir, 'config', 'log.showRoot', 'false')
+  const result = await call(gitRoutes(rtFor(dir)), 'git-commit', { sessionId: 's1', sha })
+  assert.deepEqual(result.files, [{ path: 'initial.txt', added: 2, deleted: 0, binary: false }])
+  assert.deepEqual(result.stats, { files: 1, insertions: 2, deletions: 0 })
+})
+
+test('a missing Git binary is reported as unavailable, not as a missing repository', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = tempRepo(t, 'missing-git')
+  const emptyBin = join(dir, 'empty-bin')
+  mkdirSync(emptyBin)
+  const previousPath = process.env.PATH
+  process.env.PATH = emptyBin
+  try {
+    const error = await failure(call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' }))
+    assert.equal(error?.code, 'bot/unavailable')
+    assert.match(error?.message, /Git is not installed or not on PATH/)
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+  }
+})
