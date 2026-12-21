@@ -42,9 +42,13 @@ function componentsFor(preview, sourceId, records, occupied) {
     for (const item of [...record.components, ...record.tombstones]) {
       known.set(item.key, item)
       owners.set(item.shortName, item.key)
-      const id = item.id.toLowerCase()
-      if (!ids.has(id)) ids.set(id, item.key)
     }
+  }
+  for (const item of known.values()) {
+    const id = item.id.toLowerCase()
+    const current = known.get(ids.get(id))
+    if (!current || (known.get(current.conflict)?.id.toLowerCase() === id &&
+      known.get(item.conflict)?.id.toLowerCase() !== id)) ids.set(id, item.key)
   }
   for (const { id, owner } of occupied) owners.set(id.toLowerCase(), owner)
   for (const id of CONNECTOR_IDS) owners.set(id, 'connector')

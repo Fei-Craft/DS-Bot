@@ -113,6 +113,28 @@ test('case-insensitive IDs are owned even when the first ID needs a hashed short
   assert.notEqual(item(second, 'review').shortName, 'review')
 })
 
+test('an older package cannot take a folded ID from the component it conflicts with', async t => {
+  const { store, candidate } = await fixture(t)
+  let a = await store.install(await candidate('a', ['notes']))
+  let b = await store.install(await candidate('b', ['Review']))
+  const owner = item(b, 'Review')
+  assert.match(owner.shortName, /^plugin-/)
+
+  a = await store.install({ ...await candidate('a', ['notes', 'review'], '2'), ...current(a) })
+  assert.equal(item(a, 'review').conflict, owner.key)
+  b = await store.install({ ...await candidate('b', ['Review'], '2'), ...current(b) })
+  assert.deepEqual(item(b, 'Review'), owner)
+  a = await store.install({ ...await candidate('a', ['notes', 'review'], '3'), ...current(a) })
+  assert.equal(item(a, 'review').conflict, owner.key)
+
+  b = await store.install({ ...await candidate('b', ['other'], '3'), ...current(b) })
+  assert.deepEqual(b.tombstones, [owner])
+  a = await store.install({ ...await candidate('a', ['notes', 'review'], '4'), ...current(a) })
+  assert.equal(item(a, 'review').conflict, owner.key)
+  b = await store.install({ ...await candidate('b', ['Review'], '4'), ...current(b) })
+  assert.deepEqual(item(b, 'Review'), owner)
+})
+
 test('commit failure after staging removes the candidate and preserves the previous selection and grants', async t => {
   const { root, open, candidate, store } = await fixture(t)
   const first = await store.install(await candidate('a'))
