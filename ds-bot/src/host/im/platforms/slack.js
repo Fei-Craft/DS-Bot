@@ -52,10 +52,10 @@ const isTrustedSlackUrl = (raw, env) => {
   let parsed
   try { parsed = raw instanceof URL ? raw : new URL(String(raw ?? '')) } catch { return undefined }
   if (parsed.username !== '' || parsed.password !== '') return undefined
-  const customApiHost = (() => {
-    try { return env.config?.api ? new URL(String(env.config.api)).host : '' } catch { return '' }
+  const customApiOrigin = (() => {
+    try { return env.config?.api ? new URL(String(env.config.api)).origin : '' } catch { return '' }
   })()
-  const trusted = (customApiHost !== '' && parsed.host === customApiHost && (parsed.protocol === 'http:' || parsed.protocol === 'https:'))
+  const trusted = (customApiOrigin !== '' && parsed.origin === customApiOrigin && (parsed.protocol === 'http:' || parsed.protocol === 'https:'))
     || (parsed.protocol === 'https:' && (parsed.port === '' || parsed.port === '443')
       && /(^|\.)(slack\.com|slack-edge\.com|slack-files\.com)$/i.test(parsed.hostname))
   return trusted ? parsed : undefined
@@ -979,11 +979,11 @@ export default {
         // the offset of the answer inside `head` is not the offset inside the card.
         if (stopped || stopping.signal.aborted) throw stoppedError()
         try {
-          const blocks = blocksFor(toMrkdwn(head + tail), buttons)
+          const blocks = blocksFor(toMrkdwn(resolveOutboundMentions(head + tail)), buttons)
           await api('chat.update', {
             channel: chat.key,
             ts: messageId,
-            text: clipText(toMrkdwn(accessibleText(head, tail)), TEXT_LIMIT),
+            text: clipText(toMrkdwn(resolveOutboundMentions(accessibleText(head, tail))), TEXT_LIMIT),
             ...(blocks.length > 0 ? { blocks } : {}),
           })
         } catch (error) {

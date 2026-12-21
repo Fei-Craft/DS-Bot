@@ -47,10 +47,10 @@ const isTrustedDiscordMediaUrl = (raw, env) => {
   let parsed
   try { parsed = new URL(String(raw)) } catch { return undefined }
   if (parsed.username !== '' || parsed.password !== '') return undefined
-  const customApiHost = (() => {
-    try { return env.config?.api ? new URL(String(env.config.api)).host : '' } catch { return '' }
+  const customApiOrigin = (() => {
+    try { return env.config?.api ? new URL(String(env.config.api)).origin : '' } catch { return '' }
   })()
-  if (customApiHost !== '' && parsed.host === customApiHost) return parsed
+  if (customApiOrigin !== '' && parsed.origin === customApiOrigin) return parsed
   if (parsed.protocol === 'https:'
     && (parsed.port === '' || parsed.port === '443')
     && /(^|\.)(discordapp\.com|discordapp\.net|discord\.com)$/i.test(parsed.hostname)) {

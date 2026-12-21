@@ -1548,6 +1548,12 @@ test('Slack resolves member names and mentions bidirectionally (#3927), skips am
   await handle.send({ key: 'C1', kind: 'group' }, { text: 'proactive channel notice' })
   const topPost = calls.find(c => c.method === 'chat.postMessage')
   assert.equal(topPost.params.thread_ts, undefined, 'channel sends without explicit threadTs are not hijacked into stale threads')
+
+  // edit() also resolves outbound @Alice mentions consistently with send().
+  calls.length = 0
+  await handle.edit({ key: 'C1', kind: 'group' }, '1700.1', { text: 'Updated for @Alice', sentLength: 18 })
+  const upd = calls.find(c => c.method === 'chat.update')
+  assert.equal(upd.params.blocks[0].text.text, 'Updated for <@U2>')
 })
 
 test('Slack startup permanent auth.test failure reports error instead of green ready', async (t) => {

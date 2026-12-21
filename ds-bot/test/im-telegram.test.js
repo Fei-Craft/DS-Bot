@@ -1585,4 +1585,24 @@ test('Telegram stop() interrupting an in-flight delivery rejects retryably witho
     err => err.stopped !== true && err.permanent !== true && /stopped before delivery/i.test(err.message),
   )
   assert.equal(fallbackCalls, 0, 'stopped adapter aborts before issuing sendDocument fallback')
+
+  // Case 5: in-flight edit() interrupted by stop() rejects retryably without stopped: true.
+  let editEntered
+  const editReady = new Promise(resolve => { editEntered = resolve })
+  const handle5 = telegram.connect({ token: 'TOKEN' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/editMessageText')) {
+        return new Promise((_, reject) => {
+          editEntered()
+          init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  const editing = handle5.edit({ key: '5', kind: 'direct' }, 701, { text: 'updated' })
+  await editReady
+  handle5.stop()
+  await assert.rejects(editing, err => err.stopped !== true && err.permanent !== true && /stopped before delivery/i.test(err.message))
 })

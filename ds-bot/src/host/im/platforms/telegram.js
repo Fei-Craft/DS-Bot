@@ -627,9 +627,15 @@ export default {
               await call('editMessageText', { chat_id: chatId, message_id: messageId, text: pair.text, ...markup })
             } catch (plainError) {
               if (isNotModified(plainError)) return
+              if ((stopped || stopping.signal.aborted) && plainError?.permanent !== true && plainError?.status === undefined) {
+                throw interruptedByStopError()
+              }
               throw plainError
             }
             return
+          }
+          if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.status === undefined) {
+            throw interruptedByStopError()
           }
           throw error
         }
