@@ -1651,6 +1651,15 @@ export function install(rt) {
     const text = String(answerText ?? '').trim()
     const callerName = (senderBotId ? nameOf(senderBotId) : undefined) ?? 'the caller'
     const tag = work.workRef ? ` #${work.workRef}` : ''
+    const askCallId = typeof askWait.meta?.askCallId === 'string' && askWait.meta.askCallId !== ''
+      ? askWait.meta.askCallId
+      : undefined
+    const askRootCallId = askCallId !== undefined
+      && typeof askWait.meta?.askRootCallId === 'string'
+      && askWait.meta.askRootCallId !== ''
+      && askWait.meta.askRootCallId !== askCallId
+      ? askWait.meta.askRootCallId
+      : undefined
     const res = rt.coordDb.resolveWait({
       waitId: askWait.waitId,
       status: 'resolved',
@@ -1674,6 +1683,8 @@ export function install(rt) {
             ...(payload?.source ?? {}),
           },
           ...(payload ?? {}),
+          ...(askCallId !== undefined ? { callId: askCallId } : {}),
+          ...(askRootCallId !== undefined ? { rootCallId: askRootCallId } : {}),
         },
       },
     })

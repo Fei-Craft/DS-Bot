@@ -4624,6 +4624,15 @@ export function install(rt) {
           for (const result of unreadChildResultsOf(workId)) handle.ackInboxSeq(workId, result.seq)
         }
       }
+      const answerCallId = kind === 'answer' && typeof payload.callId === 'string' && payload.callId !== ''
+        ? payload.callId
+        : undefined
+      const answerRootCallId = answerCallId !== undefined
+        && typeof payload.rootCallId === 'string'
+        && payload.rootCallId !== ''
+        && payload.rootCallId !== answerCallId
+        ? payload.rootCallId
+        : undefined
       await rt.deliver({
         fromId: message.senderBotId,
         toId: member.id,
@@ -4637,6 +4646,8 @@ export function install(rt) {
         work: workId,
         workRef: payload.workRef,
         askWork: payload.askWork,
+        ...(answerCallId !== undefined ? { callId: answerCallId } : {}),
+        ...(answerRootCallId !== undefined ? { rootCallId: answerRootCallId } : {}),
         coordWorkId: workId,
         coordExactSeq: seq,
         shouldEnqueue: kind === 'ask'

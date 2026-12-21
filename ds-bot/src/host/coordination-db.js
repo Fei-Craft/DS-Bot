@@ -360,6 +360,16 @@ function mapWait(row) {
   }
 }
 
+function askBackCallFields(metaJson) {
+  const meta = fromJson(metaJson)
+  const callId = typeof meta?.askCallId === 'string' && meta.askCallId !== '' ? meta.askCallId : undefined
+  if (callId === undefined) return undefined
+  const rootCallId = typeof meta?.askRootCallId === 'string' && meta.askRootCallId !== '' && meta.askRootCallId !== callId
+    ? meta.askRootCallId
+    : undefined
+  return { role: 'answer', callId, ...(rootCallId !== undefined ? { rootCallId } : {}) }
+}
+
 function mapReady(row) {
   if (!row) return undefined
   return {
@@ -3790,7 +3800,7 @@ export function openCoordinationDb({
               work.revision,
               null,
               `Target work ${workId} ended (${outcome}) before answering.`,
-              toJson({ targetTerminal: true, targetWorkId: workId, outcome }),
+              toJson({ targetTerminal: true, targetWorkId: workId, outcome, ...askBackCallFields(askWait.meta_json) }),
               null,
               0,
               null,
@@ -4620,7 +4630,7 @@ export function openCoordinationDb({
           askWait.target_revision ?? 1,
           null,
           `Target work ${askWait.target_work_id} ended (${outcome}) before answering.`,
-          toJson({ targetTerminal: true, targetWorkId: askWait.target_work_id, outcome }),
+          toJson({ targetTerminal: true, targetWorkId: askWait.target_work_id, outcome, ...askBackCallFields(askWait.meta_json) }),
           null,
           0,
           null,

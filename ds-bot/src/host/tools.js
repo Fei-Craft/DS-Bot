@@ -1146,6 +1146,10 @@ export function install(rt) {
       const long = await rt.attachLong(body, `Question from ${sender.name}.txt`)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
+      const askCallId = typeof exec.callId === 'string' && exec.callId !== '' ? exec.callId : undefined
+      const askRootCallId = askCallId !== undefined && typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== askCallId
+        ? exec.rootCallId
+        : undefined
       const outcome = rt.askBackWork?.(resolved.id, question, {
         bodyPreview: oneLine(body, 400),
         payload: {
@@ -1161,6 +1165,7 @@ export function install(rt) {
           exchangeId: askExchangeId,
           pairExchange: { id: askExchangeId, from: sender.id, to: caller.id, work: resolved.id },
         },
+        ...(askCallId !== undefined ? { meta: { askCallId, ...(askRootCallId !== undefined ? { askRootCallId } : {}) } } : {}),
       })
       if (outcome?.error === 'ask_cycle') {
         refuse(`Cannot ask ${caller.name} back because it is already waiting on a question to you. Ask the user directly instead.`)
