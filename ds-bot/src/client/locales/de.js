@@ -3980,6 +3980,10 @@ export const DE = {
 }
 
 export const HOST_ERRORS_DE = [
+  [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, 'Unbekanntes plugin.json-Feld ignoriert$1'],
+  [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, 'Ungültigen Skill übersprungen$1'],
+  [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, 'Ungültigen MCP-Server übersprungen$1'],
+  [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, 'Nicht unterstützten SSE-Server übersprungen$1'],
   [/^No model is available yet\. Add one in Settings\.$/, 'Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu.'],
   [/^The request contains a secret$/, 'Die Anfrage enthält ein Geheimnis und wurde nicht gesendet.'],
   [/^The request contains a saved secret$/, 'Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet.'],

@@ -607,6 +607,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const disabled = readOnly || busy || !view
+  // Leave folder creation out: this picker only previews existing directories.
   const pickerActions = useMemo(() => ({
     folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
   }), [actions.folders, actions.folderList, actions.folderPick])
