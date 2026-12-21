@@ -111,12 +111,19 @@ export default {
     const interruptedByStopError = () => new Error('Telegram connection stopped before delivery')
 
     const call = async (method, params, { download = false, timeout = defaultTimeoutMs, limit = FILE_LIMIT } = {}) => {
+      const delivery = !download && DELIVERY_METHODS.has(method)
       if (stopped || stopping.signal.aborted) {
-        throw DELIVERY_METHODS.has(method) ? interruptedByStopError() : stoppedError()
+        throw delivery ? interruptedByStopError() : stoppedError()
       }
-      const abort = new AbortController()
-      inFlight.add(abort)
-      if (stopped) abort.abort(stoppedError())
+      // Track background/poll/idempotent calls in `inFlight` so stop() aborts
+      // long polls (preventing 409 collisions) and reads promptly. Non-idempotent
+      // delivery POSTs finish on their normal deadline so stop() never aborts a
+      // send mid-flight and replays a duplicate on the restarted connection.
+      const abort = delivery ? undefined : new AbortController()
+      if (abort !== undefined) {
+        inFlight.add(abort)
+        if (stopped) abort.abort(stoppedError())
+      }
       const url = download ? `${fileBase}/${method}` : `${base}/${method}`
       const init = download
         ? { signal: abort.signal }
@@ -124,7 +131,7 @@ export default {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(params),
-          signal: abort.signal,
+          ...(abort !== undefined ? { signal: abort.signal } : {}),
         }
       let headersReceived = false
       try {
@@ -147,21 +154,22 @@ export default {
           }
           let jsonOk = false
           let body
+          const bodySignal = delivery && !response.ok ? AbortSignal.any([signal, stopping.signal]) : signal
           try {
-            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal }))
+            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal: bodySignal }))
           } catch (error) {
             if (!response.ok) {
               const failure = telegramError({}, response)
               failure.cause = error
               throw failure
             }
-            if (DELIVERY_METHODS.has(method)) {
+            if (delivery) {
               throw Object.assign(new Error('Telegram did not finish answering in time'), { unknown: true, cause: error })
             }
             if (stopped) throw stoppedError()
             throw error
           }
-          if (response.ok && (!jsonOk || body === null || typeof body !== 'object' || Array.isArray(body)) && DELIVERY_METHODS.has(method)) {
+          if (response.ok && (!jsonOk || body === null || typeof body !== 'object' || Array.isArray(body)) && delivery) {
             throw Object.assign(new Error('Telegram returned an unreadable delivery response'), { unknown: true })
           }
           if (!response.ok || !body?.ok) throw telegramError(body, response)
@@ -169,19 +177,19 @@ export default {
         }, timeout)
       } catch (error) {
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error
-        if (stopped) throw DELIVERY_METHODS.has(method) ? interruptedByStopError() : stoppedError()
+        if (!delivery && stopped) throw stoppedError()
         if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
-          if (DELIVERY_METHODS.has(method)) {
+          if (delivery) {
             throw Object.assign(new Error('Telegram did not answer in time'), { unknown: true, cause: error })
           }
           throw Object.assign(new Error('Telegram did not answer in time'), { cause: error })
         }
-        if (DELIVERY_METHODS.has(method) && !headersReceived && !isPreConnectError(error)) {
+        if (delivery && !headersReceived && !isPreConnectError(error)) {
           throw Object.assign(new Error('Telegram connection broke before answering the send'), { unknown: true, cause: error })
         }
         throw error
       } finally {
-        inFlight.delete(abort)
+        if (abort !== undefined) inFlight.delete(abort)
       }
     }
 
@@ -549,17 +557,18 @@ export default {
       if (threadId !== undefined) form.append('message_thread_id', String(threadId))
       const filename = sanitizeFilename(name, fallbackName)
       form.append(field, new Blob([data], { type: mediaType || 'application/octet-stream' }), filename)
-      const abort = new AbortController()
-      inFlight.add(abort)
-      if (stopped) abort.abort(stoppedError())
       let headersReceived = false
       try {
-        return await fetchWithDeadline(env.fetch, `${base}/${method}`, { method: 'POST', body: form, signal: abort.signal }, async (response, signal) => {
+        // Non-idempotent multipart uploads finish on their normal deadline instead
+        // of aborting mid-POST on stop(), while stalled non-2xx error bodies still
+        // tear down promptly via stopping.signal.
+        return await fetchWithDeadline(env.fetch, `${base}/${method}`, { method: 'POST', body: form }, async (response, signal) => {
           headersReceived = true
           let jsonOk = false
           let body
+          const bodySignal = !response.ok ? AbortSignal.any([signal, stopping.signal]) : signal
           try {
-            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal }))
+            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal: bodySignal }))
           } catch (error) {
             if (!response.ok) {
               const failure = telegramError({}, response)
@@ -576,16 +585,13 @@ export default {
         }, defaultTimeoutMs)
       } catch (error) {
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error
-        if (stopped) throw interruptedByStopError()
-        if (abort.signal.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+        if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
           throw Object.assign(new Error('Telegram did not answer in time'), { unknown: true, cause: error })
         }
         if (!headersReceived && !isPreConnectError(error)) {
           throw Object.assign(new Error('Telegram connection broke before answering the send'), { unknown: true, cause: error })
         }
         throw error
-      } finally {
-        inFlight.delete(abort)
       }
     }
 

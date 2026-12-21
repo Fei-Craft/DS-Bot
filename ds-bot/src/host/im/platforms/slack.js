@@ -851,7 +851,7 @@ export default {
         if (!metaResp.ok || !meta?.ok || !meta.file_id || uploadUrl === undefined) {
           throw fail(meta?.error ?? (uploadUrl === undefined && meta?.ok ? 'untrusted_upload_url' : `HTTP ${metaResp.status}`), metaResp.status, metaResp.headers)
         }
-        await fetchWithDeadline(env.fetch, uploadUrl, {
+        await fetchWithDeadline(env.fetch, uploadUrl.href, {
           method: 'POST',
           headers: { 'content-type': mediaType || 'application/octet-stream' },
           body: bytes,
@@ -868,7 +868,12 @@ export default {
         let done
         let doneHeadersReceived = false
         const activeThreadTs = threadTs ?? (typeof chat?.threadTs === 'string' && chat.threadTs !== '' ? chat.threadTs : undefined)
+        if (stopped || stopping.signal.aborted) throw interruptedByStopError()
         try {
+          // Do not wire stopping.signal into the non-idempotent commit POST itself:
+          // aborting mid-flight risks duplicating the upload on restart. If Slack
+          // refuses with a non-2xx status, wire stopping.signal into the error-body
+          // read so stop() still tears down stalled 4xx/5xx error pages promptly.
           ({ response: doneResp, body: done } = await fetchWithDeadline(env.fetch, `${apiBase(env)}files.completeUploadExternal`, {
             method: 'POST',
             headers: { authorization: `Bearer ${botToken}`, 'content-type': 'application/json; charset=utf-8' },
@@ -877,25 +882,23 @@ export default {
               channel_id: chat.key,
               ...(activeThreadTs !== undefined ? { thread_ts: activeThreadTs } : {}),
             }),
-            signal: stopping.signal,
           }, async (response, signal) => {
             doneHeadersReceived = true
-            return { response, body: await readSlackJson(response, signal, { unknownOnOkError: `Slack did not finish answering the ${kindLabel} send` }) }
+            const bodySignal = !response.ok ? AbortSignal.any([signal, stopping.signal]) : signal
+            return { response, body: await readSlackJson(response, bodySignal, { unknownOnOkError: `Slack did not finish answering the ${kindLabel} send` }) }
           }, uploadTimeoutMs))
         } catch (error) {
           if (error?.unknown === true) throw error
           // A definite permanent refusal (any 4xx except 429/408) keeps its
           // verdict even when stop() raced the stalled error body: there is
           // no point handing the restarted connection a file Slack already
-          // refused. Transient verdicts still convert to the retryable
-          // interruption below, so the reply is preserved for the retry.
+          // refused. Transient non-2xx verdicts (status received) still convert
+          // to the retryable interruption below so the reply is preserved.
           if (error?.permanent === true) throw error
-          if (stopped || stopping.signal.aborted) throw interruptedByStopError()
-          // A TimeoutError/AbortError or non-pre-connect transport break reaching
-          // this point means the response never arrived at all (a response that
-          // did arrive — even a stalled non-2xx error page — already threw its
-          // own verdict above), so Slack may have completed the upload and a
-          // retry could duplicate the file: the outcome stays genuinely unknown.
+          if (doneHeadersReceived && (stopped || stopping.signal.aborted)) throw interruptedByStopError()
+          // A TimeoutError/AbortError or non-pre-connect transport break before
+          // headers means Slack may have completed the upload and a retry could
+          // duplicate the file: the outcome stays genuinely unknown.
           if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
             throw Object.assign(new Error(`Slack did not answer the ${kindLabel} send in time`), { unknown: true, cause: error })
           }
@@ -1023,6 +1026,7 @@ export default {
 // invalid_content_type or missing arguments.
 async function call(env, fields, method, params, signal, encoding) {
   const get = encoding === 'get'
+  const delivery = method === 'chat.postMessage'
   const url = `${apiBase(env)}${method}${get ? `?${new URLSearchParams(params)}` : ''}`
   let headersReceived = false
   try {
@@ -1033,16 +1037,24 @@ async function call(env, fields, method, params, signal, encoding) {
         ...(get ? {} : { 'content-type': 'application/json; charset=utf-8' }),
       },
       ...(get ? {} : { body: JSON.stringify(params) }),
-      ...(signal !== undefined ? { signal } : {}),
+      // Non-idempotent chat.postMessage finishes on its normal deadline instead of
+      // being aborted mid-POST by stop(), preventing duplicate posts on restart.
+      ...(!delivery && signal !== undefined ? { signal } : {}),
     }, async (response, deadlineSignal) => {
       headersReceived = true
+      // If Slack already answered non-2xx (definite refusal), wire stop's signal
+      // into the error body read so stop() still tears down stalled 4xx/5xx error
+      // pages promptly without risking duplicates.
+      const bodySignal = delivery && !response.ok && signal !== undefined
+        ? AbortSignal.any([deadlineSignal, signal])
+        : deadlineSignal
       // Once Slack returns HTTP 2xx on a delivery call (`chat.postMessage`), an
       // abort/timeout while reading the body leaves delivery outcome unknown:
       // retrying would risk posting a duplicate message. `chat.update` is
       // idempotent — a retry overwrites the same `ts` — so it deliberately stays
       // retryable and does not take this branch.
-      const body = await readSlackJson(response, deadlineSignal, {
-        unknownOnOkError: method === 'chat.postMessage' ? 'Slack accepted the HTTP request but did not finish the response body' : undefined,
+      const body = await readSlackJson(response, bodySignal, {
+        unknownOnOkError: delivery ? 'Slack accepted the HTTP request but did not finish the response body' : undefined,
       })
       // The HTTP status is part of the verdict alongside the body's `ok`, so an
       // edge proxy answering non-2xx with a replayed success page is still a
@@ -1052,12 +1064,10 @@ async function call(env, fields, method, params, signal, encoding) {
     }, fetchTimeoutOf(env))
   } catch (error) {
     // A header-wait timeout or post-connect transport break on chat.postMessage
-    // (when not aborted by stop()) leaves delivery outcome unknown: retrying
-    // could duplicate the Slack post.
-    if (method === 'chat.postMessage'
+    // leaves delivery outcome unknown: retrying could duplicate the Slack post.
+    if (delivery
       && error?.unknown !== true
       && error?.permanent !== true
-      && !signal?.aborted
       && !headersReceived) {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw Object.assign(new Error('Slack did not answer chat.postMessage in time'), { unknown: true, cause: error })
@@ -1075,7 +1085,7 @@ async function download(url, token, env, limit, signal) {
   if (currentUrl === undefined) return undefined
   const dlSignal = mediaSignal(signal)
   for (let hop = 0; hop <= DOWNLOAD_MAX_REDIRECTS; hop += 1) {
-    const response = await env.fetch(currentUrl, {
+    const response = await env.fetch(currentUrl.href, {
       headers: { authorization: `Bearer ${token}` },
       redirect: 'manual',
       signal: dlSignal,

@@ -953,10 +953,15 @@ test('Retry-After as an HTTP-date converts to seconds, while zero, past, and gar
   assert.equal(garbage.retryAfter, undefined, 'an unreadable value is no hint')
 })
 
-test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and never reports success', async (t) => {
+test('stop() aborts stalled non-2xx chat.postMessage error bodies promptly while letting in-flight 200 deliveries finish cleanly', async (t) => {
   const stalledSockets = new Set()
   let postEntered
-  let postHeadersFlushed = new Promise(resolve => { postEntered = resolve })
+  const postHeadersFlushed = new Promise(resolve => { postEntered = resolve })
+  let releaseOkPost
+  const okPostHold = new Promise(resolve => { releaseOkPost = resolve })
+  let okPostEntered
+  const okPostStarted = new Promise(resolve => { okPostEntered = resolve })
+  let mode = '503'
   const server = createServer((req, res) => {
     const method = req.url?.slice(1) ?? ''
     if (method === 'auth.test') {
@@ -970,10 +975,18 @@ test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and 
       return
     }
     if (method === 'chat.postMessage') {
-      stalledSockets.add(res.socket)
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.flushHeaders()
-      postEntered()
+      if (mode === '503') {
+        stalledSockets.add(res.socket)
+        res.writeHead(503, { 'content-type': 'application/json' })
+        res.flushHeaders()
+        postEntered()
+        return
+      }
+      okPostEntered()
+      void okPostHold.then(() => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, ts: '1700.99' }))
+      })
       return
     }
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -983,6 +996,7 @@ test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and 
     onSocket(ws) { ws.send(JSON.stringify({ type: 'hello' })) },
   })
   t.after(() => {
+    releaseOkPost?.()
     for (const sock of stalledSockets) { try { sock.destroy() } catch { /* down */ } }
     wss.close()
     server.closeAllConnections?.()
@@ -1000,7 +1014,7 @@ test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and 
   t.after(() => handle.stop())
   await until(() => wss.sockets[0])
 
-  const sending = handle.send({ key: 'D1', kind: 'direct' }, { text: 'abort me' })
+  const sending = handle.send({ key: 'D1', kind: 'direct' }, { text: 'abort stalled 503' })
   await postHeadersFlushed
   const stoppedAt = Date.now()
   handle.stop()
@@ -1008,10 +1022,28 @@ test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and 
     sending,
     error => /stopped before delivery/i.test(error?.message ?? '') && error?.stopped !== true && error?.permanent !== true && error?.unknown !== true,
   )
-  assert.ok(Date.now() - stoppedAt < 1_000, 'stop() aborted the stalled chat.postMessage immediately')
+  assert.ok(Date.now() - stoppedAt < 1_000, 'stop() aborted the stalled 503 chat.postMessage error body immediately')
 
   // A send invoked after stop() rejects immediately with stopped=true without touching the wire.
   await assert.rejects(() => handle.send({ key: 'D1', kind: 'direct' }, { text: 'after stop' }), error => error?.stopped === true)
+
+  // An in-flight chat.postMessage that has not received a non-2xx refusal is NOT aborted mid-POST by stop(),
+  // avoiding duplicate posts when Slack already accepted the message.
+  mode = '200'
+  const handle2 = slack.connect(FIELDS, {
+    fetch: globalThis.fetch,
+    WebSocket: globalThis.WebSocket,
+    config: { api },
+    runtime: { get: () => ({}), set: () => {} },
+    log: { warn() {} },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle2.stop())
+  const inflight = handle2.send({ key: 'D1', kind: 'direct' }, { text: 'finish cleanly' })
+  await okPostStarted
+  handle2.stop()
+  releaseOkPost()
+  const finished = await inflight
+  assert.equal(finished.messageId, '1700.99')
 })
 
 test('saving settings (im-update) while Slack send stalls on a 503 body preserves the reply for the new connection', async (t) => {
