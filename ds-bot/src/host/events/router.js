@@ -21,6 +21,7 @@ import {
   extendCausalChain,
   formatEventEnvelope,
 } from './envelope.js'
+import { monthKey, prevMonthKey } from './ledger.js'
 
 export const WATCH_KINDS = Object.freeze([
   'session',
@@ -319,6 +320,10 @@ export function createEventRouter(rt, eventLedger, {
   let watches = loadInitialWatches()
   let deadLetters = readJson(dlqPath, [])
   if (!Array.isArray(deadLetters)) deadLetters = []
+  else deadLetters = deadLetters.filter((item) => {
+    const ts = Number(item?.time)
+    return !Number.isFinite(ts) || ts <= 0 || monthKey(ts) >= prevMonthKey(Date.now())
+  })
   const initialContext = loadContextQueue(contextQueuePath)
   let contextQueue = initialContext.items
   let contextConsumedKeys = initialContext.consumedKeys
@@ -433,7 +438,50 @@ export function createEventRouter(rt, eventLedger, {
     return true
   }
   const saveWatches = (token) => { writeFenced(watchesPath, watches, token) }
-  const saveDlq = (token) => { writeFenced(dlqPath, deadLetters, token) }
+  const isDlqEntryReplayable = (entry, nowMs = Date.now()) => {
+    const ts = Number(entry?.time)
+    if (!Number.isFinite(ts) || ts <= 0) return true
+    return monthKey(ts) >= prevMonthKey(nowMs)
+  }
+  const pruneExpiredDeadLetters = (list, nowMs = Date.now()) => {
+    if (!Array.isArray(list) || list.length === 0) return { next: [], pruned: false }
+    const next = list.filter(item => isDlqEntryReplayable(item, nowMs))
+    return { next, pruned: next.length !== list.length }
+  }
+  // Transactionally stage, persist to disk, and only then publish deadLetters to memory
+  // so a failed disk write never leaves an unsaved entry in memory that suppresses retries.
+  const persistDeadLetters = (entriesToAdd, token, { nowMs = Date.now() } = {}) => {
+    const { next, pruned } = pruneExpiredDeadLetters(deadLetters, nowMs)
+    const results = []
+    let insertedAny = false
+    for (const dlqEntry of entriesToAdd) {
+      if (typeof dlqEntry?.deliveryKey === 'string' && dlqEntry.deliveryKey !== '') {
+        const existing = next.find(item => item?.deliveryKey === dlqEntry.deliveryKey)
+        if (existing) {
+          results.push({ entry: existing, inserted: false })
+          continue
+        }
+      }
+      next.unshift(dlqEntry)
+      insertedAny = true
+      results.push({ entry: dlqEntry, inserted: true })
+    }
+    if (insertedAny || pruned) {
+      writeFenced(dlqPath, next, token)
+      deadLetters = next
+    }
+    return { results, insertedAny, pruned }
+  }
+  const removeDeadLetterById = (dlqId, token, { nowMs = Date.now() } = {}) => {
+    const { next: active, pruned } = pruneExpiredDeadLetters(deadLetters, nowMs)
+    const filtered = active.filter(item => item?.id !== dlqId)
+    const removed = filtered.length !== active.length
+    if (removed || pruned) {
+      writeFenced(dlqPath, filtered, token)
+      deadLetters = filtered
+    }
+    return removed
+  }
   const saveContextQueue = (token) => {
     writeFenced(contextQueuePath, {
       version: 3,
@@ -469,7 +517,7 @@ export function createEventRouter(rt, eventLedger, {
     if (!writes()) {
       watches = loadInitialWatches()
       const d = readJson(dlqPath, [])
-      if (Array.isArray(d)) deadLetters = d
+      if (Array.isArray(d)) deadLetters = pruneExpiredDeadLetters(d).next
       const cq = loadContextQueue(contextQueuePath)
       contextQueue = cq.items
       contextConsumedKeys = cq.consumedKeys
@@ -550,7 +598,7 @@ export function createEventRouter(rt, eventLedger, {
     watches = loadInitialWatches()
     syncClaimedOneShotFromWatches()
     const d = readJson(dlqPath, [])
-    deadLetters = Array.isArray(d) ? d : []
+    deadLetters = pruneExpiredDeadLetters(Array.isArray(d) ? d : []).next
     const cq = loadContextQueue(contextQueuePath)
     contextQueue = cq.items
     contextConsumedKeys = cq.consumedKeys
@@ -1081,15 +1129,6 @@ export function createEventRouter(rt, eventLedger, {
     return keys
   }
 
-  function upsertDeadLetterEntry(dlqEntry) {
-    if (typeof dlqEntry?.deliveryKey === 'string' && dlqEntry.deliveryKey !== '') {
-      const existing = deadLetters.find(item => item?.deliveryKey === dlqEntry.deliveryKey)
-      if (existing) return { entry: existing, inserted: false }
-    }
-    deadLetters.unshift(dlqEntry)
-    return { entry: dlqEntry, inserted: true }
-  }
-
   function coalesceFoldedCandidates(entry) {
     const out = []
     for (const prevItem of entry?.folded ?? []) {
@@ -1131,8 +1170,8 @@ export function createEventRouter(rt, eventLedger, {
     const targetPrivate = isTargetPrivate(watch.target)
     const tKey = targetKey(watch.target)
     const seenKeys = new Set()
-    const decisionPromises = []
-    let dlqDirty = false
+    const deniedDecisionJobs = []
+    const dlqStage = []
 
     for (const cand of candidates) {
       if (!cand) continue
@@ -1160,55 +1199,77 @@ export function createEventRouter(rt, eventLedger, {
       const decisionPrivateBotId = cand.privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
       const recoveryAccess = ev ? createRecoveryAccessChecker(ev) : undefined
       if (typeof recoveryAccess === 'function' && !recoveryAccess(watch.target)) {
-        decisionPromises.push(eventLedger.recordDecision({
-          eventId: evId,
-          deliveryKey: dKey,
-          watchId: watch.id,
-          subId: watch.id,
-          outcome: 'denied_source_scope',
-          reason: 'Principal is no longer authorized to deliver to this target',
-          target: watch.target,
-        }, { privateBotId: decisionPrivateBotId, nowMs }))
-        continue
-      }
-      if (ev) {
-        const access = canWatchReceiveEvent(rt, watch, ev)
-        if (!access.allowed) {
-          decisionPromises.push(eventLedger.recordDecision({
+        deniedDecisionJobs.push({
+          decision: {
             eventId: evId,
             deliveryKey: dKey,
             watchId: watch.id,
             subId: watch.id,
             outcome: 'denied_source_scope',
-            reason: access.reason,
+            reason: 'Principal is no longer authorized to deliver to this target',
             target: watch.target,
-          }, { privateBotId: decisionPrivateBotId, nowMs }))
+          },
+          privateBotId: decisionPrivateBotId,
+        })
+        continue
+      }
+      if (ev) {
+        const access = canWatchReceiveEvent(rt, watch, ev)
+        if (!access.allowed) {
+          deniedDecisionJobs.push({
+            decision: {
+              eventId: evId,
+              deliveryKey: dKey,
+              watchId: watch.id,
+              subId: watch.id,
+              outcome: 'denied_source_scope',
+              reason: access.reason,
+              target: watch.target,
+            },
+            privateBotId: decisionPrivateBotId,
+          })
           continue
         }
       }
 
-      const dlqEntry = {
-        id: newDlqId(),
-        deliveryKey: dKey,
-        eventId: evId,
-        watchId: watch.id,
-        watchKind: watch.kind,
-        createdBy: watch.createdBy ?? 'user',
-        subId: watch.id,
-        subName: watch.name || '',
-        watchName: watch.name || '',
-        target: watch.target,
-        mode: watch.mode,
-        privateBotId: decisionPrivateBotId ?? null,
-        eventPrivateBotId: eventShardBotId,
-        summary: String(ev?.summary ?? cand.fallbackSummary ?? ''),
-        reason: detail,
-        pauseReason,
-        time: nowMs,
-      }
-      const upserted = upsertDeadLetterEntry(dlqEntry)
-      if (upserted.inserted) dlqDirty = true
-      if (upserted.inserted || !eventLedger.hasTerminalDecision?.(dKey, {
+      dlqStage.push({
+        dlqEntry: {
+          id: newDlqId(),
+          deliveryKey: dKey,
+          eventId: evId,
+          watchId: watch.id,
+          watchKind: watch.kind,
+          createdBy: watch.createdBy ?? 'user',
+          subId: watch.id,
+          subName: watch.name || '',
+          watchName: watch.name || '',
+          target: watch.target,
+          mode: watch.mode,
+          privateBotId: decisionPrivateBotId ?? null,
+          eventPrivateBotId: eventShardBotId,
+          summary: String(ev?.summary ?? cand.fallbackSummary ?? ''),
+          reason: detail,
+          pauseReason,
+          time: nowMs,
+        },
+        evId,
+        dKey,
+        decisionPrivateBotId,
+      })
+    }
+
+    const persisted = dlqStage.length > 0
+      ? persistDeadLetters(dlqStage.map(item => item.dlqEntry), token, { nowMs })
+      : { results: [] }
+
+    const decisionPromises = []
+    for (const job of deniedDecisionJobs) {
+      decisionPromises.push(eventLedger.recordDecision(job.decision, { privateBotId: job.privateBotId, nowMs }))
+    }
+    for (let i = 0; i < dlqStage.length; i += 1) {
+      const { evId, dKey, decisionPrivateBotId } = dlqStage[i]
+      const inserted = persisted.results[i]?.inserted === true
+      if (inserted || !eventLedger.hasTerminalDecision?.(dKey, {
         eventId: evId,
         watchId: watch.id,
         targetKey: tKey,
@@ -1225,10 +1286,6 @@ export function createEventRouter(rt, eventLedger, {
           target: watch.target,
         }, { privateBotId: decisionPrivateBotId, nowMs }))
       }
-    }
-
-    if (dlqDirty) {
-      saveDlq(token)
     }
     return Promise.all(decisionPromises).then(() => seenKeys.size)
   }
@@ -1520,11 +1577,12 @@ export function createEventRouter(rt, eventLedger, {
     }
   }
 
-  function listDeadLetters({ limit = 50, offset = 0 } = {}) {
+  function listDeadLetters({ limit = 50, offset = 0, nowMs = Date.now() } = {}) {
     reloadIfReadOnly()
+    const { next } = pruneExpiredDeadLetters(deadLetters, nowMs)
     const start = Math.max(0, Math.floor(Number(offset) || 0))
     const cap = Math.max(1, Math.min(DEAD_LETTERS_LIST_MAX, Number(limit) || 50))
-    return deadLetters.slice(start, start + cap)
+    return next.slice(start, start + cap)
   }
 
   // --- Silent context queue (`mode: 'context'` -> injected on `agent/pre-step`) ---
@@ -1698,9 +1756,8 @@ export function createEventRouter(rt, eventLedger, {
       ...(pauseReason ? { pauseReason } : {}),
       time: nowMs,
     }
-    const upserted = upsertDeadLetterEntry(dlqEntry)
-    if (upserted.inserted) saveDlq(token)
-    return upserted.entry
+    const { results } = persistDeadLetters([dlqEntry], token, { nowMs })
+    return results[0]?.entry ?? dlqEntry
   }
 
   // Phase 1 of two-phase context injection (before `await next()` in `agent/pre-step`):
@@ -2587,7 +2644,7 @@ export function createEventRouter(rt, eventLedger, {
             pauseReason: 'rate_limit',
             time: nowMs,
           }
-          if (upsertDeadLetterEntry(dlqEntry).inserted) saveDlq(activeToken)
+          persistDeadLetters([dlqEntry], activeToken, { nowMs })
           await eventLedger.recordDecision({
             eventId: event.id,
             deliveryKey: dKey,
@@ -2751,7 +2808,7 @@ export function createEventRouter(rt, eventLedger, {
           reason,
           time: nowMs,
         }
-        if (upsertDeadLetterEntry(dlqEntry).inserted) saveDlq(activeToken)
+        persistDeadLetters([dlqEntry], activeToken, { nowMs })
         await eventLedger.recordDecision({
           eventId: event.id,
           deliveryKey: dKey,
@@ -4256,12 +4313,16 @@ export function createEventRouter(rt, eventLedger, {
     return { recovered, pruned }
   }
 
-  async function replayDeadLetter(dlqId, { token: explicitToken } = {}) {
+  async function replayDeadLetter(dlqId, { token: explicitToken, nowMs = Date.now() } = {}) {
     const activeToken = captureToken(explicitToken)
     const entry = deadLetters.find(item => item.id === dlqId)
     if (!entry) throw invalid('Unknown dead-letter entry')
     if (inFlightDeadLetterReplays.has(dlqId)) {
       return { outcome: 'in_flight', skipped: true }
+    }
+    if (!isDlqEntryReplayable(entry, nowMs)) {
+      removeDeadLetterById(entry.id, activeToken, { nowMs })
+      throw invalid('Original event no longer exists in ledger')
     }
     const hasExplicitEventShard = Object.prototype.hasOwnProperty.call(entry, 'eventPrivateBotId')
     const eventShardBotId = hasExplicitEventShard
@@ -4270,9 +4331,10 @@ export function createEventRouter(rt, eventLedger, {
     let event = eventLedger.readEvent(entry.eventId, {
       privateBotId: eventShardBotId,
       includeShared: eventShardBotId == null,
+      nowMs,
     })
     if (!event && !hasExplicitEventShard && entry.privateBotId != null) {
-      event = eventLedger.readEvent(entry.eventId, { includeShared: true })
+      event = eventLedger.readEvent(entry.eventId, { includeShared: true, nowMs })
     }
     if (!event) throw invalid('Original event no longer exists in ledger')
     inFlightDeadLetterReplays.add(dlqId)
@@ -4304,11 +4366,7 @@ export function createEventRouter(rt, eventLedger, {
         return { outcome: 'aborted_lease_lost', skipped: true }
       }
       if (res.outcome === 'delivered' || res.outcome === 'context_queued' || res.outcome === 'notified') {
-        const currentIdx = deadLetters.findIndex(item => item.id === entry.id)
-        if (currentIdx !== -1) {
-          deadLetters.splice(currentIdx, 1)
-          saveDlq(activeToken)
-        }
+        removeDeadLetterById(entry.id, activeToken, { nowMs })
       }
       return res
     } finally {

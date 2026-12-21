@@ -4747,8 +4747,9 @@ test('R12-P1-1a: drainDeferred rate_limit and context_queue_full preserve remain
       },
     })).value.watch
 
-    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
-    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    const todayUtc = new Date()
+    const inQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 1, 30, 0)
+    const outsideQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 2, 30, 0)
 
     const inputs = [
       { entityKey: 'ent-1', summary: 'Quiet E1' },
@@ -4845,8 +4846,9 @@ test('R12-P1-1a: drainDeferred rate_limit and context_queue_full preserve remain
       },
     })).value.watch
 
-    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
-    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    const todayUtc = new Date()
+    const inQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 1, 30, 0)
+    const outsideQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 2, 30, 0)
     const ids = []
     for (let i = 1; i <= 4; i += 1) {
       const res = await h.rt.events.acceptEvent({
@@ -4905,7 +4907,8 @@ test('R12-P1-1b: coalesceMap rate_limit circuit break preserves buffered sibling
     },
   })).value.watch
 
-  const t0 = Date.UTC(2026, 11, 21, 10, 0, 0)
+  const todayUtc = new Date()
+  const t0 = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 10, 0, 0)
   const push = async (entityKey, summary, offsetMs) => {
     const res = await h.rt.events.acceptEvent({
       source: { kind: 'api', id: 'coal-burst', name: 'CoalBurst' },
@@ -5210,8 +5213,9 @@ test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replay
         },
       },
     })).value.watch
-    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
-    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    const todayUtc = new Date()
+    const inQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 1, 30, 0)
+    const outsideQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 2, 30, 0)
     await h.rt.events.acceptEvent({
       source: { kind: 'api', id: 'shared-to-priv', name: 'PrivHook' },
       eventType: 'hook',
@@ -5275,8 +5279,9 @@ test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replay
         },
       },
     })).value.watch
-    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
-    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    const todayUtc = new Date()
+    const inQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 1, 30, 0)
+    const outsideQuiet = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 2, 30, 0)
     for (let i = 0; i < 215; i += 1) {
       await h.rt.events.acceptEvent({
         source: { kind: 'api', id: 'big-quiet', name: 'BigQuiet' },
@@ -5301,5 +5306,82 @@ test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replay
     const dup = h.rt.events.router.recordDeadLetter(otherEv, otherWatch, { reason: 'duplicate after crash' })
     assert.equal(dup.id, preexistingDlq.id, 'upserting same deliveryKey must reuse existing DLQ entry')
     assert.equal(h.rt.events.router.listDeadLetters({ limit: 500 }).length, 215)
+
+    // 5) Failed dead-letter disk write must NOT publish unsaved entry into memory; retry persists durably
+    const dlqFile = join(h.rt.home, 'events', 'dead-letters.json')
+    const failEv = await h.rt.events.ledger.recordEvent({
+      source: { kind: 'api', id: 'other-src', name: 'Other' },
+      eventType: 'alert',
+      title: 'Transient DLQ write failure',
+      summary: 'Transient DLQ write failure',
+      body: 'Transient DLQ write failure',
+    })
+    const savedDlqBackup = readFileSync(dlqFile, 'utf8')
+    rmSync(dlqFile, { force: true })
+    mkdirSync(join(dlqFile, 'blocker'), { recursive: true })
+    assert.throws(() => {
+      h.rt.events.router.recordDeadLetter(failEv, otherWatch, { reason: 'first failure while disk blocked' })
+    })
+    assert.equal(
+      h.rt.events.router.listDeadLetters({ limit: 500 }).some(d => d.eventId === failEv.id),
+      false,
+      'failed disk write must not leak unsaved DLQ entry into memory',
+    )
+    rmSync(dlqFile, { recursive: true, force: true })
+    writeFileSync(dlqFile, savedDlqBackup)
+    const persistedAfterRetry = h.rt.events.router.recordDeadLetter(failEv, otherWatch, { reason: 'second failure after disk recovers' })
+    const onDiskAfterRetry = JSON.parse(readFileSync(dlqFile, 'utf8'))
+    assert.ok(
+      onDiskAfterRetry.some(d => d.id === persistedAfterRetry.id && d.eventId === failEv.id),
+      'retry after transient disk error must durably persist the DLQ entry to disk',
+    )
+
+    // 6) Expired DLQ entries older than the 2-month ledger retention window are pruned cleanly
+    const nowUtc = new Date()
+    const expiredMs = Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth() - 3, 15, 12, 0, 0)
+    const expiredEv = await h.rt.events.ledger.recordEvent({
+      source: { kind: 'api', id: 'other-src', name: 'Other' },
+      eventType: 'alert',
+      title: 'Expired 3-month-old entry',
+      summary: 'Expired 3-month-old entry',
+      body: 'Expired 3-month-old entry',
+    }, { nowMs: expiredMs })
+    const seededWithExpired = [
+      ...JSON.parse(readFileSync(dlqFile, 'utf8')),
+      {
+        id: 'dlq_expired_old',
+        deliveryKey: `expired:${expiredEv.id}`,
+        eventId: expiredEv.id,
+        watchId: otherWatch.id,
+        target: otherWatch.target,
+        summary: 'Expired 3-month-old entry',
+        reason: 'aged out',
+        time: expiredMs,
+      },
+    ]
+    writeFileSync(dlqFile, JSON.stringify(seededWithExpired, null, 2))
+    const freshEv = await h.rt.events.ledger.recordEvent({
+      source: { kind: 'api', id: 'other-src', name: 'Other' },
+      eventType: 'alert',
+      title: 'Fresh entry triggers prune',
+      summary: 'Fresh entry triggers prune',
+      body: 'Fresh entry triggers prune',
+    })
+    // Trigger reload/persist via a second host pointing at the same home
+    const hReload = createHost(t, { home: h.rt.home, workRoot: h.workRoot })
+    await hReload.rt.load()
+    assert.equal(
+      hReload.rt.events.router.listDeadLetters({ limit: 500 }).some(d => d.id === 'dlq_expired_old'),
+      false,
+      'expired DLQ entries outside the 2-month replay window must not be listed',
+    )
+    assert.ok(
+      hReload.rt.events.router.listDeadLetters({ limit: 500 }).some(d => d.id === persistedAfterRetry.id),
+      'fresh router must reload the durably persisted DLQ entry from disk',
+    )
+    hReload.rt.events.router.recordDeadLetter(freshEv, otherWatch, { reason: 'prune trigger' })
+    const diskAfterPrune = JSON.parse(readFileSync(dlqFile, 'utf8'))
+    assert.equal(diskAfterPrune.some(d => d.id === 'dlq_expired_old'), false, 'expired entry must be pruned from disk on save')
+    assert.ok(diskAfterPrune.some(d => d.id === preexistingDlq.id), 'replayable entries must remain intact on disk')
   }
 })
