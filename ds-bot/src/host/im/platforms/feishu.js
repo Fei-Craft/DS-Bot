@@ -8,7 +8,7 @@
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes, readJson } from './media.js'
-import { retryDelay, retryWait } from './retry.js'
+import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const TEXT_LIMIT = 4000
@@ -24,22 +24,6 @@ const isPolicyDenial = message => typeof message === 'string' && /^access denied
 const pingInterval = seconds => {
   const ms = Number(seconds) * 1000
   return Number.isFinite(ms) && ms >= 1000 && ms <= 2_147_483_647 ? ms : undefined
-}
-
-// The Retry-After header is numeric seconds or an RFC 9110 HTTP-date. Anything
-// else — a missing header, a malformed value, zero, a negative count, or a date
-// in the past — is no hint at all: `Number(null)` is 0 and `Number('abc')` is
-// NaN, and either one used to land on the error as a retryAfter that paused the
-// queue for zero or NaN milliseconds.
-const parseRetryAfter = (headers) => {
-  const raw = headers?.get?.('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  if (Number.isFinite(seconds)) return seconds > 0 ? seconds : undefined
-  const at = Date.parse(raw)
-  if (!Number.isFinite(at)) return undefined
-  const delta = (at - Date.now()) / 1000
-  return delta > 0 ? delta : undefined
 }
 
 const apiBase = (env, fields) => String(env.config?.api ?? (fields.domain === 'lark' ? 'https://open.larksuite.com' : 'https://open.feishu.cn')).replace(/\/+$/, '')
