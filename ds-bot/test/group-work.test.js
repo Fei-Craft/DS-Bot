@@ -441,6 +441,28 @@ test('stop_bot stops the original native turn after clearing a queued group deli
   }
 })
 
+test('ask_back respects a group part switch failure even when the call has a foreground parent', async (t) => {
+  const host = await start(t)
+  const { call, workId } = rt.openCall({
+    callerBotId: 'a',
+    calleeBotId: 'b',
+    roomId: 'r1',
+    returnAddr: 'room:r1:a',
+    title: 'Verify the docs.',
+  })
+  assert.equal(rt.coordDb.getWork(call.parentWorkId).kind, 'foreground')
+  assert.equal(call.roomId, 'r1')
+  assert.equal(rt.blockBot('ga', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  const ask = () => host.tool('ask_back', { question: 'Which branch should I check?', work_id: workId }, 'gb')
+  await assert.rejects(ask(), /Chief is faulted/)
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId), [])
+  assert.deepEqual(rt.coordDb.listWaits({ workId, kind: 'ask' }), [])
+
+  await rt.dismissBlocked('a')
+  assert.match(await ask(), /Your turn is paused/)
+  assert.equal(rt.coordDb.listInbox(call.parentWorkId)[0]?.kind, 'ask')
+})
+
 for (const fastAnswer of [false, true]) test(`a delegated group member asking back wakes the caller without another user message (${fastAnswer ? 'answer before yield' : 'answer after yield'})`, async (t) => {
   const host = await start(t)
   host.round('c1', host.say('Please verify the docs.'))

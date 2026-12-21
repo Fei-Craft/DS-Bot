@@ -1156,7 +1156,8 @@ export function install(rt) {
       const body = absoluteLinks(question, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
       const call = resolved.work.callId === undefined ? undefined : rt.existingCoordDb?.()?.getCall(resolved.work.callId)
       const callerWorkId = call?.parentWorkId ?? resolved.work.parent
-      const callerRoomId = callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work.room
+      const callerRoomId = call?.roomId ?? resolved.work.room
+        ?? (callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work.room)
       const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, callerRoomId)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
