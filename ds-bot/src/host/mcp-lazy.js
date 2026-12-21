@@ -16,6 +16,7 @@
 //   - two lightweight team tools: `mcp_search` (discover tools and inspect
 //     flattened parameter schemas on demand) and `mcp_call` (invoke any visible
 //     `mcp__*` tool through DSH's native `ToolExecutionPipeline`).
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { LAZY_MCP_TOOLS } from './constants.js'
@@ -437,27 +438,28 @@ export function install(rt) {
       .sort((a, b) => cmp(a.name, b.name))
   }
 
+  // Carries the active `mcp_call` step admission (`toolSet` on DSH 0.2.2,
+  // `toolStep` on DSH 0.2.3/0.3.0) across nested `ToolExecutionPipeline` lookup
+  // without bypassing step-level admission boundaries.
+  const activeCallAdmission = new AsyncLocalStorage()
+
   const resolveExecutableMcpTool = (targetName, exec) => {
-    const live = lookupExecutableTool(ctx.tools, targetName, {
-      agent: exec.agent,
-      toolSet: exec.toolSet,
-      parent: exec.callId,
+    if (!isMcpToolName(targetName)) return undefined
+    if (typeof ctx.tools?.executable === 'function') {
+      // DSH 0.2.2: strictly honor `exec.toolSet` when present — never fall back
+      // to an unfiltered lookup if the current step's `toolSet` excluded the tool.
+      try {
+        return ctx.tools.executable(targetName, exec?.agent, exec?.toolSet)
+      } catch {
+        return undefined
+      }
+    }
+    // DSH 0.2.3/0.3.0: pass `toolStep` WITHOUT `parent` so `lookupExecutableTool`
+    // enforces `exec.toolStep.declares(live)` whenever a `ToolStep` is attached.
+    return lookupExecutableTool(ctx.tools, targetName, {
+      agent: exec?.agent,
+      ...(exec?.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
     })
-    if (live !== undefined) return live
-    if (typeof ctx.tools?.executable === 'function' && exec.toolSet !== undefined) {
-      // Unconditional MCP registrations that arrived after `tools.resolve()`
-      // (for example, mid-step) still resolve via the agent view.
-      try {
-        const direct = ctx.tools.executable(targetName, exec.agent)
-        if (direct !== undefined) return direct
-      } catch { /* fall through */ }
-    }
-    if (typeof ctx.tools?.executable !== 'function' && typeof ctx.tools?.get === 'function') {
-      try {
-        return ctx.tools.get(targetName, exec.agent)
-      } catch { /* fall through */ }
-    }
-    return undefined
   }
 
   let pipeline
@@ -465,9 +467,15 @@ export function install(rt) {
     if (pipeline !== undefined) return pipeline
     if (typeof ctx.tools?.checkGuards !== 'function' || typeof ctx.waterfall !== 'function') return null
     pipeline = new ToolExecutionPipeline(ctx, {
-      get: (toolName, scope, toolSet) => (isMcpToolName(toolName)
-        ? resolveExecutableMcpTool(toolName, { agent: scope, toolSet, callId: 'mcp_call' })
-        : undefined),
+      get: (toolName, scope, toolSet) => {
+        if (!isMcpToolName(toolName)) return undefined
+        const admission = activeCallAdmission.getStore()
+        return resolveExecutableMcpTool(toolName, {
+          agent: scope,
+          toolSet: toolSet ?? admission?.toolSet,
+          ...(admission?.toolStep === undefined ? {} : { toolStep: admission.toolStep }),
+        })
+      },
       reject: rejectMcpCallTarget,
     })
     return pipeline
@@ -550,20 +558,24 @@ export function install(rt) {
         arguments: callArgs,
         ...(exec.agent === undefined ? {} : { agent: exec.agent }),
         ...(exec.toolSet === undefined ? {} : { toolSet: exec.toolSet }),
+        ...(exec.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
         signal: exec.signal,
       }
 
       const runner = getPipeline()
       if (runner !== null) {
-        const prepared = await runner.prepare(nestedExec)
-        let outcome
-        if (prepared.kind === 'dispatch') {
-          const dispatched = await runner.dispatch(prepared.exec)
-          outcome = { ...dispatched, exec: prepared.exec }
-        } else {
-          outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
-        }
-        const result = await runner.complete(outcome.exec, outcome)
+        const admission = { toolSet: exec.toolSet, toolStep: exec.toolStep }
+        const result = await activeCallAdmission.run(admission, async () => {
+          const prepared = await runner.prepare(nestedExec)
+          let outcome
+          if (prepared.kind === 'dispatch') {
+            const dispatched = await runner.dispatch(prepared.exec)
+            outcome = { ...dispatched, exec: prepared.exec }
+          } else {
+            outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
+          }
+          return runner.complete(outcome.exec, outcome)
+        })
         for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
         if (result.concludesTurn) exec.concludeTurn?.()
 
@@ -598,16 +610,79 @@ export function install(rt) {
 
   rt.teamTools.push(mcpSearchTool, mcpCallTool)
 
-  // Snapshot captured during DSH's synchronous `systemPrompt.variable` pass
-  // (where `context.toolSet` / `context.toolStep` is filtered before DSH's
-  // provider-owned `tools` array is collected) so `foldLazyMcpAssembly` renders
-  // the exact matching `mcp:__dsbot_catalog__` section in the same assembly.
-  const assemblySnapshots = new WeakMap()
+  // Per-`assembleContext` FIFO queue of one-slot-per-assembly tokens created by
+  // `beginLazyMcpAssembly(context)` inside `ds_bot_connector_scope`. Multiple
+  // `view()` / `getAll()` reads within one assembly update the SAME slot
+  // idempotently, `scopeTeamTools` claims its slot synchronously before its
+  // first `await`, and `restoreAssemblyTools` discards any unclaimed slot from
+  // standalone variable calls so concurrent assemblies reusing one `context`
+  // never drift, leak, or cross-talk.
+  const assemblySlots = new WeakMap()
 
-  const filterLazyMcpDefinitions = (sessionId, definitions, assembleContext) => {
+  const beginLazyMcpAssembly = (assembleContext) => {
+    const slot = { snapshot: undefined, claimed: false }
+    if (assembleContext && typeof assembleContext === 'object') {
+      let queue = assemblySlots.get(assembleContext)
+      if (queue === undefined) {
+        queue = []
+        assemblySlots.set(assembleContext, queue)
+      }
+      queue.push(slot)
+    }
+    return slot
+  }
+
+  const discardLazyMcpSnapshot = (assembleContext, slot) => {
+    if (!assembleContext || typeof assembleContext !== 'object' || !slot || slot.claimed) return
+    const queue = assemblySlots.get(assembleContext)
+    if (!Array.isArray(queue)) return
+    const idx = queue.indexOf(slot)
+    if (idx !== -1) queue.splice(idx, 1)
+    if (queue.length === 0) assemblySlots.delete(assembleContext)
+  }
+
+  const claimLazyMcpSnapshot = (assembleContext) => {
+    if (!assembleContext || typeof assembleContext !== 'object') return undefined
+    const queue = assemblySlots.get(assembleContext)
+    if (!Array.isArray(queue) || queue.length === 0) return undefined
+    const slot = queue.shift()
+    if (queue.length === 0) assemblySlots.delete(assembleContext)
+    if (!slot) return undefined
+    slot.claimed = true
+    return slot.snapshot
+  }
+
+  const recordSlotSnapshot = (target, snapshot) => {
+    if (!target || typeof target !== 'object') return
+    if (Object.hasOwn(target, 'snapshot') && Object.hasOwn(target, 'claimed')) {
+      target.snapshot = snapshot
+      return
+    }
+    // Direct test callers passing an `assembleContext` without `beginLazyMcpAssembly`.
+    const queue = assemblySlots.get(target)
+    if (Array.isArray(queue) && queue.length > 0) {
+      queue[queue.length - 1].snapshot = snapshot
+      return
+    }
+    const slot = beginLazyMcpAssembly(target)
+    slot.snapshot = snapshot
+  }
+
+  const clearPinnedCatalogSection = (assembled) => ({
+    ...assembled,
+    sections: insertSectionInOrder(assembled.sections, {
+      name: LAZY_MCP_CATALOG_SECTION,
+      order: CATALOG_SECTION_ORDER,
+      interpolate: false,
+      text: '',
+    }),
+  })
+
+  const filterLazyMcpDefinitions = (sessionId, definitions, slotOrContext) => {
     if (!Array.isArray(definitions)) return definitions
     if (!isLazyEnabledFor(sessionId)) return definitions
     if (definitions.some(tool => tool?.name === 'run_code')) {
+      recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [], codeMode: true })
       return definitions.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
 
@@ -624,32 +699,53 @@ export function install(rt) {
       }
     }
 
+    // Never fold `mcp__*` out unless BOTH `mcp_search` and `mcp_call` are
+    // already admitted in this step's declarations (otherwise provider-owned
+    // `tools` would drop all MCP tools without offering the meta tools).
+    const hasSearch = nonMcpTools.some(tool => tool?.name === 'mcp_search')
+    const hasCall = nonMcpTools.some(tool => tool?.name === 'mcp_call')
+    if (!(hasSearch && hasCall)) {
+      recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [] })
+      return [...nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)), ...mcpTools]
+    }
+
     if (mcpTools.length === 0 && !isLatched(sessionId)) {
-      if (assembleContext && typeof assembleContext === 'object') {
-        assemblySnapshots.set(assembleContext, { active: false, mcpTools: [] })
-      }
+      recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [] })
       return nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
 
     if (mcpTools.length > 0) latchSession(sessionId)
-    if (assembleContext && typeof assembleContext === 'object') {
-      assemblySnapshots.set(assembleContext, { active: true, mcpTools })
-    }
+    recordSlotSnapshot(slotOrContext, { active: true, mcpTools })
     return nonMcpTools
   }
 
-  const foldLazyMcpAssembly = (agent, sessionId, assembled, assembleContext) => {
+  const foldLazyMcpAssembly = (agent, sessionId, assembled, assembleContext, claimedSnapshot) => {
     if (assembled === undefined || assembled === null) return assembled
-    const snapshot = assembleContext && typeof assembleContext === 'object'
-      ? assemblySnapshots.get(assembleContext)
-      : undefined
-    if (snapshot !== undefined) assemblySnapshots.delete(assembleContext)
+    const snapshot = claimedSnapshot !== undefined ? claimedSnapshot : claimLazyMcpSnapshot(assembleContext)
+    const wasLatched = isLatched(sessionId)
 
-    if (!isLazyEnabledFor(sessionId)) return assembled
+    if (!isLazyEnabledFor(sessionId)) {
+      if (!wasLatched) return assembled
+      // Explicit empty-text clear retires the pinned node-0 catalog immediately
+      // when a session switches from lazy to eager or code-mode mid-epoch.
+      forgetSession(sessionId)
+      return clearPinnedCatalogSection(assembled)
+    }
 
     // Path 1: real DSH `dsh-system-prompt.assemble` already filtered provider-owned
     // `tools` via `filterLazyMcpDefinitions` during the variable pass.
     if (snapshot !== undefined) {
+      if (snapshot.codeMode === true || (Array.isArray(assembled.tools) && assembled.tools.some(tool => tool?.name === 'run_code'))) {
+        const hasMeta = Array.isArray(assembled.tools) && assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
+        let next = hasMeta ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : assembled
+        if (wasLatched) {
+          forgetSession(sessionId)
+          next = clearPinnedCatalogSection(next)
+        } else if (Array.isArray(next.sections) && next.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
+          next = { ...next, sections: next.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) }
+        }
+        return next
+      }
       if (!snapshot.active) {
         // Also strip any `mcp_search` / `mcp_call` that `scopeTeamTools` may have
         // re-injected from `held.unlisted` right after `next()`.
@@ -691,13 +787,14 @@ export function install(rt) {
     if (!Array.isArray(assembled.tools)) return assembled
     if (assembled.tools.some(tool => tool?.name === 'run_code')) {
       const hasMeta = assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
-      const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
-      if (!hasMeta && !hasCatalog) return assembled
-      return {
-        ...assembled,
-        ...(hasMeta ? { tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
-        ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
+      let next = hasMeta ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : assembled
+      if (wasLatched) {
+        forgetSession(sessionId)
+        next = clearPinnedCatalogSection(next)
+      } else if (Array.isArray(next.sections) && next.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
+        next = { ...next, sections: next.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) }
       }
+      return next
     }
 
     const botId = rt.selfOf?.(sessionId)
@@ -765,7 +862,10 @@ export function install(rt) {
 
   Object.assign(rt, {
     isLazyMcpEnabled: isLazyEnabledFor,
+    beginLazyMcpAssembly,
+    discardLazyMcpSnapshot,
     filterLazyMcpDefinitions,
+    claimLazyMcpSnapshot,
     foldLazyMcpAssembly,
   })
 }

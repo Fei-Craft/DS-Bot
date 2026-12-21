@@ -3551,6 +3551,7 @@ export function install(rt) {
       ? previous.step.original
       : context.toolStep
     if (previous !== undefined) {
+      if (previous.lazySlot !== undefined) rt.discardLazyMcpSnapshot?.(context, previous.lazySlot)
       if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
         if (previous.set.hadOwn) context.toolSet = toolSet
         else delete context.toolSet
@@ -3580,6 +3581,7 @@ export function install(rt) {
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     const hasConnectorOff = prefixes.some(Boolean)
     const lazyMcp = rt.isLazyMcpEnabled?.(id) === true
+    const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
     if ((hasConnectorOff || lazyMcp) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
@@ -3593,7 +3595,7 @@ export function install(rt) {
             ? raw.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
             : raw
           const visible = lazyMcp
-            ? (rt.filterLazyMcpDefinitions?.(id, enabled, context) ?? enabled)
+            ? (rt.filterLazyMcpDefinitions?.(id, enabled, lazySlot ?? context) ?? enabled)
             : enabled
           return new Map(visible.map(tool => [tool.name, tool]))
         },
@@ -3618,7 +3620,7 @@ export function install(rt) {
         const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
         const afterMask = declarations.filter(tool => !dropName(tool?.name))
         const kept = lazyMcp
-          ? (rt.filterLazyMcpDefinitions?.(id, afterMask, context) ?? afterMask)
+          ? (rt.filterLazyMcpDefinitions?.(id, afterMask, lazySlot ?? context) ?? afterMask)
           : afterMask
         if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
@@ -3632,8 +3634,8 @@ export function install(rt) {
         }
       }
     }
-    if (setRecord !== undefined || stepRecord !== undefined) {
-      const entry = { set: setRecord, step: stepRecord }
+    if (setRecord !== undefined || stepRecord !== undefined || lazySlot !== undefined) {
+      const entry = { set: setRecord, step: stepRecord, lazySlot }
       if (setRecord !== undefined) context.toolSet = setRecord.filtered
       if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
       assemblyOverrides.set(context, entry)
@@ -3674,6 +3676,10 @@ export function install(rt) {
   }
 
   ctx.on('system-prompt/assemble', async function scopeTeamTools(_assembly, context, next) {
+    // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
+    // tool-provider pass BEFORE the first await so concurrent assemblies sharing
+    // one `context` object never cross-talk or drop each other's snapshot.
+    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context)
     flushPendingToolMasks()
     const agent = context?.agent
     if (agent === undefined) return next()
@@ -3720,7 +3726,7 @@ export function install(rt) {
     }
     const filtered = filterAssembled(agent, id, assembled)
     if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
-    const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, context) ?? filtered
+    const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, context, lazySnapshot) ?? filtered
     return systemPromptPinner.stabilize(agent, id, folded)
   })
 

@@ -605,5 +605,163 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   )
   assert.equal(ran030, true)
   assert.deepEqual(res030.content, [{ type: 'text', text: 'pong-030' }])
+
+  // 4. Strict step admission: DSH 0.2.2 `exec.toolSet` excluding a live MCP tool must be refused.
+  const emptyToolSet = { dispose() {}, view: () => new Map() }
+  await assert.rejects(
+    () => origExec(
+      { name: 'mcp__github__ping', arguments: {} },
+      { callId: 'c-022-denied', agent: { id: 'a', session: { id: 'a' } }, toolSet: emptyToolSet, signal: new AbortController().signal },
+    ),
+    /is not available for this Bot/,
+    'mcp_call must not bypass an excluding DSH 0.2.2 toolSet',
+  )
   await root030.fiber.dispose()
+
+  // 5. Strict step admission on DSH 0.2.3/0.3.0: `exec.toolStep.declares(live)` returning false must refuse.
+  const dsh030Ctx = fakeContext()
+  delete dsh030Ctx.tools.executable
+  let dsh030Called = false
+  const live030Tool = defineTool({
+    name: 'mcp__linear__ping',
+    description: 'Ping Linear',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { dsh030Called = true; return 'pong' },
+  })
+  dsh030Ctx.tools.get = (name) => (name === 'mcp__linear__ping' ? live030Tool : undefined)
+  dsh030Ctx.tools.registered = dsh030Ctx.tools.get
+  const dsh030State = makeSeed()
+  const dsh030Rt = {
+    ctx: dsh030Ctx,
+    config: {},
+    state: dsh030State,
+    teamTools: [],
+    readOnly: () => undefined,
+    load: async () => {},
+    botOf: id => dsh030State.bots[id],
+    selfOf: id => id,
+    isBotSession: id => Object.hasOwn(dsh030State.bots, id),
+    warn() {},
+  }
+  installMcpLazy(dsh030Rt)
+  const mcpCall030 = dsh030Rt.teamTools.find(def => def.name === 'mcp_call')
+  await assert.rejects(
+    () => mcpCall030.execute(
+      { name: 'mcp__linear__ping', arguments: {} },
+      {
+        callId: 'c-030-step-denied',
+        agent: { id: 'a', session: { id: 'a' } },
+        toolStep: { agent: { id: 'a' }, declarations: [], declares: () => false },
+        signal: new AbortController().signal,
+      },
+    ),
+    /is not available for this Bot/,
+    'mcp_call must enforce DSH 0.3.0 toolStep.declares(live)',
+  )
+  assert.equal(dsh030Called, false)
+  const allowed030 = await mcpCall030.execute(
+    { name: 'mcp__linear__ping', arguments: {} },
+    {
+      callId: 'c-030-step-ok',
+      agent: { id: 'a', session: { id: 'a' } },
+      toolStep: { agent: { id: 'a' }, declarations: [live030Tool], declares: def => def === live030Tool },
+      signal: new AbortController().signal,
+    },
+  )
+  assert.equal(dsh030Called, true)
+  assert.deepEqual(allowed030.content, [{ type: 'text', text: 'pong' }])
+
+  // 6. Never fold `mcp__*` out when `mcp_search` or `mcp_call` is missing from step declarations.
+  const ghTool = { name: 'mcp__github__list', description: 'List', parameters: {} }
+  const missingMetaCtx = { agent: botB, scope: botB }
+  const keptWithoutMeta = rt.filterLazyMcpDefinitions('b', [coreTool, ghTool, { name: 'mcp_search' }], missingMetaCtx)
+  assert.deepEqual(
+    keptWithoutMeta.map(tool => tool.name),
+    ['read', 'mcp__github__list'],
+    'keeps allowed MCP tools directly callable when meta tools are not both admitted',
+  )
+  const foldedMissingMeta = rt.foldLazyMcpAssembly(botB, 'b', { tools: keptWithoutMeta, sections: [] }, missingMetaCtx)
+  assert.equal(foldedMissingMeta.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION), false)
+
+  // 7. Mid-session switch from lazy -> eager (and lazy -> code-mode) explicitly clears pinned node-0 catalog immediately.
+  let pinnedCommitted = false
+  const switchAgent = {
+    id: 'a',
+    session: {
+      id: 'a',
+      surface: { get nodes() { return pinnedCommitted ? [0] : [] } },
+      eventAt: seq => (seq === 0 && pinnedCommitted ? { type: 'system/message' } : undefined),
+    },
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+  const initialLazy = await assembleHook(
+    { tools: [coreTool, ghTool], sections: [], contexts: [] },
+    { agent: switchAgent },
+    async () => ({ tools: [coreTool, ghTool], sections: [], contexts: [] }),
+  )
+  assert.match(initialLazy.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '', /github \(1 tool\)/)
+  pinnedCommitted = true
+
+  // Switch Bot `a` to eager mode mid-epoch: pinned catalog must clear immediately (not linger for 2 steps).
+  rt.state.bots.a.mcpToolLoading = 'eager'
+  const switchedEager = await assembleHook(
+    { tools: [coreTool, ghTool], sections: [], contexts: [] },
+    { agent: switchAgent },
+    async () => ({ tools: [coreTool, ghTool], sections: [], contexts: [] }),
+  )
+  assert.equal(
+    switchedEager.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '',
+    '',
+    'switching to eager clears pinned node-0 catalog immediately',
+  )
+  delete rt.state.bots.a.mcpToolLoading
+
+  // Re-establish lazy catalog, then switch to code-mode (`run_code` present): pinned catalog clears immediately.
+  pinnedCommitted = false
+  const reLatched = await assembleHook(
+    { tools: [coreTool, ghTool], sections: [], contexts: [] },
+    { agent: switchAgent },
+    async () => ({ tools: [coreTool, ghTool], sections: [], contexts: [] }),
+  )
+  assert.match(reLatched.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '', /github \(1 tool\)/)
+  pinnedCommitted = true
+  const switchedCode = await assembleHook(
+    { tools: [{ name: 'run_code' }, coreTool], sections: [], contexts: [] },
+    { agent: switchAgent },
+    async () => ({ tools: [{ name: 'run_code' }, coreTool], sections: [], contexts: [] }),
+  )
+  assert.equal(
+    switchedCode.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '',
+    '',
+    'enabling code-mode clears pinned node-0 catalog immediately',
+  )
+
+  // 8. Concurrent assemblies reusing one `context` object keep isolated per-assembly slots
+  //    (even when one assembly calls filterLazyMcpDefinitions multiple times for toolSet + toolStep).
+  const sharedCtx = { agent: switchAgent, scope: switchAgent }
+  const linearTool = { name: 'mcp__linear__list', description: 'List Linear', parameters: {} }
+  const metaPair = [{ name: 'mcp_search' }, { name: 'mcp_call' }]
+  const slotA = rt.beginLazyMcpAssembly(sharedCtx)
+  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], slotA)
+  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], slotA)
+  let releaseA
+  const promiseA = assembleHook(
+    { tools: [coreTool, ...metaPair], sections: [], contexts: [] },
+    sharedCtx,
+    () => new Promise(resolve => { releaseA = () => resolve({ tools: [coreTool, ...metaPair], sections: [], contexts: [] }) }),
+  )
+  // While A is suspended, B reuses `sharedCtx` with a different MCP server.
+  const slotB = rt.beginLazyMcpAssembly(sharedCtx)
+  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, linearTool], slotB)
+  const resultB = await assembleHook(
+    { tools: [coreTool, ...metaPair], sections: [], contexts: [] },
+    sharedCtx,
+    async () => ({ tools: [coreTool, ...metaPair], sections: [], contexts: [] }),
+  )
+  releaseA()
+  const resultA = await promiseA
+  const textOfAssembly = a => JSON.stringify([a.sections, a.contexts])
+  assert.match(textOfAssembly(resultA), /mcp__github__list/, 'Assembly A receives its own GitHub snapshot')
+  assert.match(textOfAssembly(resultB), /mcp__linear__list/, 'Assembly B receives its own Linear snapshot')
 })

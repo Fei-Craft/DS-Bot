@@ -154,6 +154,8 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/mcp-lazy.js */
+  beginLazyMcpAssembly: any
   /** @owner src/host/turns.js */
   beginPreparing: any
   /** @owner src/host/capabilities.js */
@@ -322,6 +324,8 @@ export interface HostRuntime {
   checkWorkVisibility: any
   /** @owner src/host/issue-report.js */
   claimIssueDraft: any
+  /** @owner src/host/mcp-lazy.js */
+  claimLazyMcpSnapshot: any
   /** @owner src/host/release-notes.js */
   claimReleaseNotes: any
   /** @owner src/host/im/index.js */
@@ -490,6 +494,8 @@ export interface HostRuntime {
   diagnostics: any
   /** @owner src/host/schedules.js */
   discardGroupSchedule: any
+  /** @owner src/host/mcp-lazy.js */
+  discardLazyMcpSnapshot: any
   /** @owner src/host/handoffs.js */
   discardStagedResultFile: any
   /** @owner src/host/providers.js */
