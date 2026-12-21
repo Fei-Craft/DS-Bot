@@ -755,7 +755,7 @@ for (const active of [true, false]) {
     })
     assert.equal(activeRoomReports(host, 'r1').length, 1)
     const stopped = active
-      ? await host.rt.stopMemberWork(room.id, 'b')
+      ? await host.rt.stopMemberWork(room.id, 'b', { settleGoal: true })
       : (await host.call('stop-member-work', { roomId: room.id, botId: 'b' })).value
     assert.equal(stopped, true)
     await settle(() => activeRoomReports(host, 'r1').length === 0, 800)
@@ -766,6 +766,68 @@ for (const active of [true, false]) {
     }
   })
 }
+
+for (const endpoint of ['browser-stop', 'computer-stop']) {
+  test(`user ${endpoint} parks an active deferred group goal instead of firing a new goal check`, async (t) => {
+    const host = await start(t)
+    await startGoal(host)
+    host.emit('gb', 'turn/start', { turn: 1 })
+    host.emit('gb', 'subagent/catalog', { childId: `${endpoint}-child`, label: 'Verify', mode: 'continuable' })
+    host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const round = host.round('defer-check', host.say('@Chief proceed'))
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    host.begin('ga')
+    host.finish('ga', 'Waiting on Writer')
+    await settle(() => round() !== undefined)
+    assert.equal(host.takeGoal(), undefined)
+
+    const res = await host.call(endpoint, { botId: 'b' })
+    assert.equal(res.value, true)
+    assert.equal(goal(host).idle, true, `${endpoint} must park the active goal`)
+    assert.equal(host.rt.inboxView().items.some(item => item.kind === 'goal'), true, `${endpoint} must surface waiting goal in inbox`)
+    await loopTurn()
+    assert.equal(host.takeGoal(), undefined, `${endpoint} must not emit a new [Goal check]`)
+  })
+}
+
+test('goalSettled triggered while a check round is active cannot preempt admin [PASS] behind a held flush', async (t) => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  const flushStarted = Promise.withResolvers()
+  const releaseFlush = Promise.withResolvers()
+  t.after(releaseFlush.resolve)
+  const origFlush = host.ctx.sessions.flush
+  let heldOnce = false
+  host.ctx.sessions.flush = async (session) => {
+    if (!heldOnce && session?.id === 'r1') {
+      heldOnce = true
+      flushStarted.resolve()
+      await releaseFlush.promise
+    }
+    return origFlush(session)
+  }
+
+  const detachedSettle = host.rt.goalSettled(room)
+  await flushStarted.promise
+  const check = host.round('held-flush-check', host.takeGoal())
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+
+  // Member finishes a turn during the active check round: must not queue SETTLE_ROUND ahead of the round's own goalDrive.
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  host.finish('ga', '[PASS]')
+  await settle(() => host.rt.roomProgress.size === 0, 2_000)
+
+  releaseFlush.resolve()
+  await detachedSettle
+  await settle(() => check() !== undefined, 2_000)
+  assert.equal(goal(host).idle, true, 'admin [PASS] must park the goal instead of being preempted by SETTLE_ROUND')
+  assert.equal(host.takeGoal(), undefined, 'no extra [Goal check] may be sent after admin [PASS]')
+  assert.equal(host.agentOf('a').calls.length, 0, 'must not falsely notify Main Bot about an unanswered check')
+})
 
 test('R3 goal resumes after the suppressed terminal notice of a stopped helper', async (t) => {
   const host = await start(t)
@@ -1175,8 +1237,13 @@ for (const { label, owner, wake, helper, oldPart, status, stopped, cause } of ba
       notifications += 1
     }
     if (stopped) host.rt.goalUserStopped(room.id)
+    // Non-terminal status updates must not trigger goalJobSettled; real DSH jobs
+    // notify settlement via `{ type: 'status', job }` with a terminal status.
+    for (const listener of listeners) listener({ type: 'status', job: { ...job, status: 'running' } })
+    await loopTurn()
+    assert.equal(notifications, 0, 'running status update must not settle a deferred goal')
     job.status = cause === 'kill' ? 'killed' : cause === 'teardown' ? 'failed' : 'completed'
-    for (const listener of listeners) listener({ type: 'settled', cause, awaited: false, job })
+    for (const listener of listeners) listener({ type: 'status', job })
     if (wake) {
       // DSH normally wakes an idle owner with its completion notice.
       host.emit(owner, 'turn/start', { turn: 1 })

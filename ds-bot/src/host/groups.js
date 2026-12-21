@@ -11545,7 +11545,7 @@ export function install(rt) {
     }
     return true
   }
-  rt.stopMemberWork = async (roomId, botId, { settleGoal = true, parkGoal = !settleGoal, wake = true } = {}) => {
+  rt.stopMemberWork = async (roomId, botId, { settleGoal = false, parkGoal = !settleGoal, wake = true } = {}) => {
     try {
       return await whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, { wake, parkGoal }))
     } finally {

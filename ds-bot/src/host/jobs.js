@@ -121,9 +121,11 @@ export function install(rt) {
     if (typeof jobs?.events?.subscribe !== 'function') return
     try {
       unsubscribe = jobs.events.subscribe({ owners: 'all' }, (event) => {
-        const owner = event?.type === 'output' ? event.owner : event?.job?.owner
-        const jobId = event?.type === 'output' ? event.id : event?.job?.id
-        scheduleNotice(owner, jobId, event?.type === 'settled')
+        const isOutput = event?.type === 'output'
+        const owner = isOutput ? event.owner : event?.job?.owner
+        const jobId = isOutput ? event.id : event?.job?.id
+        const settled = !isOutput && (TERMINAL_STATUSES.has(event?.job?.status) || event?.type === 'settled')
+        scheduleNotice(owner, jobId, settled)
       })
     } catch {
       unsubscribe = undefined

@@ -780,13 +780,15 @@ export function install(rt) {
     return true
   }
 
+  const hasActiveRoomRound = roomId => [...rt.roomProgress.values()].some(active => active.roomId === roomId)
+
   function goalDrive(room, round, { deferredOnly = false } = {}) {
     const goal = room.goal
     if (!canDriveGoal(room, goal)) return Promise.resolve()
     const previous = goalDrives.get(goal) ?? Promise.resolve()
     const pending = previous.catch(() => {}).then(() => {
       if (deferredOnly && !deferredGoalChecks.has(goal)) return
-      if (round === SETTLE_ROUND && [...rt.roomProgress.values()].some(active => active.roomId === room.id)) return
+      if (round === SETTLE_ROUND && hasActiveRoomRound(room.id)) return
       return driveGoal(room, round, goal)
     }).finally(() => {
       if (goalDrives.get(goal) === pending) goalDrives.delete(goal)
@@ -859,6 +861,7 @@ export function install(rt) {
 
   async function goalSettled(room, { deferredOnly = false } = {}) {
     if (room === undefined || (deferredOnly && !deferredGoalChecks.has(room.goal))) return
+    if (hasActiveRoomRound(room.id)) return
     await goalDrive(room, SETTLE_ROUND, { deferredOnly })
   }
 
