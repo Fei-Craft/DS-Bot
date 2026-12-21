@@ -22,6 +22,10 @@ Use **Settings → Secrets** to manage credentials. `list_secrets` lists metadat
 
 Optional at-rest encryption protects copied disks and backups, not a compromised running process. The user must keep the passphrase separately. Losing it means the encrypted keys cannot be recovered. A locked store rejects writes; unlock it in **Secrets**, not by replacing the file.
 
+## Desktop Side App plugins and extensions
+
+In DS Bot Desktop, **Settings → Plugins** manages installed plugins, local UI plugins, and themes. Local Side App plugins placed under the desktop UI plugins directory require explicit user approval in **Settings → Plugins** before running, and any code change requires re-approval. When a user asks to build a custom Side App panel, theme, MCP server, or host plugin, load the bundled ds-bot-plugin-dev skill for exact slot contracts, templates, and safety rules.
+
 ## Problems
 
 An attached capability can still need approval, credentials or a running server. Inspect status before repeating a call. Reconnect an expired connector login through the UI. Never ask for tokens in ordinary messages or a generic form card. Do not grant a Bot more account access just to hide an error.

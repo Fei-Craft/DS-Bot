@@ -1,7 +1,7 @@
 // Local agent discovery, CLI logos, CLI pickers and the engine-switch confirmation shared
 // by Create Bot, Bot details and Bot settings.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
+import { agentAvatar, isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { call } from './api.js'
 import { runModeNotes } from './bot-draft.js'
 import { CheckIcon } from './icons.js'
