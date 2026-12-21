@@ -4,7 +4,7 @@
 // sync, and UnifiedPush v2 connector) without affecting iOS or Web builds.
 const { copyFileSync, mkdirSync } = require('node:fs')
 const { join } = require('node:path')
-const { withAndroidManifest, withDangerousMod, withMainApplication } = require('expo/config-plugins')
+const { withAndroidManifest, withAppBuildGradle, withDangerousMod, withMainApplication } = require('expo/config-plugins')
 
 const SYSTEM_PKG = 'io.github.fei2411.dsbot.system'
 const PACKAGE_IMPORT = `import ${SYSTEM_PKG}.DsBotAndroidPackage`
@@ -29,6 +29,13 @@ const KOTLIN_FILES = [
   'DsBotUpdaterModule.kt',
   'DsBotVendorInfo.kt',
   'DsBotXiaomiFocus.kt',
+]
+
+const KOTLIN_TEST_FILES = [
+  'DsBotLiveContentTest.kt',
+  'DsBotRelaySocketsTest.kt',
+  'DsBotUnifiedPushReceiverTest.kt',
+  'DsBotUpdaterModuleTest.kt',
 ]
 
 const REQUIRED_PERMISSIONS = [
@@ -180,17 +187,53 @@ function patchManifest(manifest) {
   return manifest
 }
 
+function patchAppBuildGradle(contents) {
+  let next = contents
+  if (!next.includes('unitTests.returnDefaultValues = true')) {
+    const androidAnchor = /(^[ \t]*androidResources\s*\{[\s\S]*?^[ \t]*\})/mu
+    if (!androidAnchor.test(next)) {
+      throw new Error('android-native: app/build.gradle has an unexpected android block layout')
+    }
+    next = next.replace(
+      androidAnchor,
+      '$1\n    testOptions {\n        unitTests.returnDefaultValues = true\n    }',
+    )
+  }
+  if (!next.includes("testImplementation 'junit:junit:4.13.2'")) {
+    const depsAnchor = /(^dependencies\s*\{)/mu
+    if (!depsAnchor.test(next)) {
+      throw new Error('android-native: app/build.gradle has no dependencies block')
+    }
+    next = next.replace(
+      depsAnchor,
+      "$1\n    testImplementation 'junit:junit:4.13.2'\n    testImplementation 'org.json:json:20240303'",
+    )
+  } else if (!next.includes("testImplementation 'org.json:json:20240303'")) {
+    next = next.replace(
+      "testImplementation 'junit:junit:4.13.2'",
+      "testImplementation 'junit:junit:4.13.2'\n    testImplementation 'org.json:json:20240303'",
+    )
+  }
+  return next
+}
+
 function withAndroidNativeFiles(config) {
   return withDangerousMod(config, ['android', async (mod) => {
     const srcDir = join(__dirname, 'android-native')
+    const testSrcDir = join(__dirname, 'android-native-test')
     const kotlinDest = join(mod.modRequest.platformProjectRoot, 'app', 'src', 'main', 'java', ...SYSTEM_PKG.split('.'))
+    const kotlinTestDest = join(mod.modRequest.platformProjectRoot, 'app', 'src', 'test', 'java', ...SYSTEM_PKG.split('.'))
     const xmlDest = join(mod.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'xml')
     const drawableDest = join(mod.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'drawable')
     mkdirSync(kotlinDest, { recursive: true })
+    mkdirSync(kotlinTestDest, { recursive: true })
     mkdirSync(xmlDest, { recursive: true })
     mkdirSync(drawableDest, { recursive: true })
     for (const file of KOTLIN_FILES) {
       copyFileSync(join(srcDir, file), join(kotlinDest, file))
+    }
+    for (const file of KOTLIN_TEST_FILES) {
+      copyFileSync(join(testSrcDir, file), join(kotlinTestDest, file))
     }
     copyFileSync(join(srcDir, 'dsbot_update_paths.xml'), join(xmlDest, 'dsbot_update_paths.xml'))
     copyFileSync(join(srcDir, 'ic_dsbot_notification.xml'), join(drawableDest, 'ic_dsbot_notification.xml'))
@@ -200,6 +243,10 @@ function withAndroidNativeFiles(config) {
 
 module.exports = (config) => {
   let next = withAndroidNativeFiles(config)
+  next = withAppBuildGradle(next, (mod) => {
+    mod.modResults.contents = patchAppBuildGradle(mod.modResults.contents)
+    return mod
+  })
   next = withMainApplication(next, (mod) => {
     mod.modResults.contents = patchMainApplication(mod.modResults.contents)
     return mod
@@ -211,7 +258,9 @@ module.exports = (config) => {
   return next
 }
 
+module.exports.patchAppBuildGradle = patchAppBuildGradle
 module.exports.patchMainApplication = patchMainApplication
 module.exports.patchManifest = patchManifest
 module.exports.REQUIRED_PERMISSIONS = REQUIRED_PERMISSIONS
 module.exports.KOTLIN_FILES = KOTLIN_FILES
+module.exports.KOTLIN_TEST_FILES = KOTLIN_TEST_FILES

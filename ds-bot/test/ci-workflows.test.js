@@ -289,6 +289,13 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(testWf.jobs['app-package-linux'], undefined)
     assert.equal(testWf.jobs['mobile-ios'], undefined)
     assert.equal(testWf.jobs['mobile-android'], undefined)
+    const androidNativeJob = testWf.jobs['mobile-android-native']
+    assert.ok(androidNativeJob, 'test.yml must define mobile-android-native job')
+    assert.equal(androidNativeJob['runs-on'], 'ubuntu-latest')
+    assert.equal(androidNativeJob.if, "needs.changes.outputs.mobile_android_native == 'true'")
+    const androidNativeRun = (androidNativeJob.steps || []).map((s) => s.run || '').join('\n')
+    assert.match(androidNativeRun, /npx expo prebuild --platform android --no-install/u)
+    assert.match(androidNativeRun, /\.\/gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --build-cache --console=plain/u)
 
     // package.yml dynamically gates macos-26-intel behind app_package_macos_x64.
     const macMatrixInclude = String(pkgWf.jobs['app-package-macos'].strategy.matrix.include || '')
@@ -904,6 +911,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.node22, 'false')
     assert.equal(fast.app_unit, 'true')
     assert.equal(fast.app_unit_win, 'false')
+    assert.equal(fast.mobile_android_native, 'false')
     assert.equal(fast.docker, 'false')
     assert.equal(heavy.app_package_full, 'false')
     assert.equal(heavy.app_package_macos_x64, 'false')
@@ -1031,6 +1039,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.app_unit, 'true')
       assert.equal(fast.app_unit_win, 'true')
       assert.equal(fast.mobile, 'true')
+      assert.equal(fast.mobile_android_native, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
       assert.equal(fast.telemetry, 'true')
@@ -1215,6 +1224,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.win_harness_warm, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
     assert.equal(mainTestPush.telemetry, 'true')
+    assert.equal(mainTestPush.mobile_android_native, 'true')
     assert.equal(mainTestPush.docker, 'true')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
@@ -1227,6 +1237,34 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.app_package_linux, 'true')
     assert.equal(mainPkgPush.mobile_ios, 'false')
     assert.equal(mainPkgPush.mobile_android, 'false')
+  })
+
+  it('runs mobile-android-native on Android native PRs and skips it on pure JS mobile or non-Android PRs', () => {
+    for (const file of [
+      'mobile/plugins/android-native/DsBotRelaySockets.kt',
+      'mobile/plugins/android-native-test/DsBotRelaySocketsTest.kt',
+      'mobile/plugins/android-native.js',
+      'mobile/plugins/android-release-signing.js',
+      'mobile/app.json',
+      'mobile/app.config.js',
+      'mobile/package.json',
+      'mobile/package-lock.json',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.mobile_android_native, 'true', `${file} must trigger mobile_android_native`)
+    }
+
+    for (const file of [
+      'mobile/src/components/LiveMark.tsx',
+      'mobile/plugins/ios-live-activity.js',
+      'mobile/plugins/ios-native/DsBotLiveActivityModule.swift',
+      'ds-bot/src/host/turns.js',
+      'app/ui/src/App.jsx',
+      'README.md',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.mobile_android_native, 'false', `${file} must not trigger mobile_android_native`)
+    }
   })
 
   it('enforces release-auto-fixes.yml and issue-housekeeping.yml security and wiring contracts', () => {

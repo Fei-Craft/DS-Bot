@@ -21,5 +21,6 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 
 - `ds-bot/`: `npm run build && npm test && npm run lint` (covers UI/style/i18n/host-cycles/`rt`-contract/docs/repo-invariant guards; add `dev/smoke.mjs` for host changes, `npm run test:browser` for browser changes, and `npm run test:windows:shard -- --shard 1/6 --retries 1 --timeout 240000` to reproduce a Windows CI shard; use `node scripts/rt-contract.mjs --write-types` when changing `rt`).
 - Other touched packages: `app/` (`npm run build && npm test && node ../scripts/check-desktop-selectors.mjs`), `link/` & `mobile/` (`npm run typecheck && npm test`), `cloud-auth/` & `telemetry/` (`npm test`).
+- Android native (`mobile/plugins/android-native*`, `mobile/app.json`, `mobile/app.config.js`): in `mobile/`, run `npx expo prebuild --platform android --no-install && (cd android && ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --build-cache --console=plain)`.
 - Repo-wide: `git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree`.
 - Commit messages in English (imperative subject, why in body); comment **why**, not **what**.

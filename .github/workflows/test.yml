@@ -49,6 +49,7 @@ jobs:
       app_unit: ${{ steps.filter.outputs.app_unit }}
       app_unit_win: ${{ steps.filter.outputs.app_unit_win }}
       mobile: ${{ steps.filter.outputs.mobile }}
+      mobile_android_native: ${{ steps.filter.outputs.mobile_android_native }}
       link: ${{ steps.filter.outputs.link }}
       cloud_auth: ${{ steps.filter.outputs.cloud_auth }}
       telemetry: ${{ steps.filter.outputs.telemetry }}
@@ -142,6 +143,7 @@ jobs:
             app_unit=true
             app_unit_win=true
             mobile=true
+            mobile_android_native=true
             link=true
             cloud_auth=true
             telemetry=true
@@ -154,6 +156,7 @@ jobs:
             app_unit=true
             app_unit_win=false
             mobile=true
+            mobile_android_native=true
             link=true
             cloud_auth=true
             telemetry=true
@@ -166,6 +169,7 @@ jobs:
             app_unit=false
             app_unit_win=false
             mobile=false
+            mobile_android_native=false
             link=false
             cloud_auth=false
             telemetry=false
@@ -174,6 +178,7 @@ jobs:
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
+            if has '^mobile/(plugins/(android-native/|android-native-test/|android-native\.js$|android-release-signing\.js$)|app\.(json|config\.js)$|package(-lock)?\.json$)'; then mobile_android_native=true; fi
             if has '^link/'; then link=true; fi
             if has '^cloud-auth/'; then cloud_auth=true; fi
             if has '^(telemetry/|ds-bot/src/host/(telemetry|provider-presets)\.js$)'; then telemetry=true; fi
@@ -224,6 +229,7 @@ jobs:
             echo "app_unit=$app_unit"
             echo "app_unit_win=$app_unit_win"
             echo "mobile=$mobile"
+            echo "mobile_android_native=$mobile_android_native"
             echo "link=$link"
             echo "cloud_auth=$cloud_auth"
             echo "telemetry=$telemetry"
@@ -656,6 +662,44 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  mobile-android-native:
+    name: Mobile app Android Kotlin compile & unit tests
+    needs: changes
+    if: needs.changes.outputs.mobile_android_native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
+          cache-dependency-path: |
+            mobile/package-lock.json
+            link/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install the phone link's packages
+        run: npm ci --no-fund --no-audit --prefix ../link
+      - run: npm ci --no-fund --no-audit
+      - run: npx expo prebuild --platform android --no-install
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '') }}
+      # Skip NDK C++ compilation and R8 release minification so everyday PRs stay fast;
+      # full release APK verification remains in package.yml.
+      - name: Compile Android Kotlin and run JVM unit tests
+        working-directory: mobile/android
+        run: ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --build-cache --console=plain
+
   link:
     name: Phone link and Relay Server
     needs: changes
@@ -796,7 +840,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: Test result
-    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, telemetry, docker]
+    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, mobile-android-native, link, cloud-auth, telemetry, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -822,6 +866,8 @@ jobs:
           APP_WIN_UNIT_RESULT: ${{ needs.app-windows.result }}
           RUN_MOBILE: ${{ needs.changes.outputs.mobile }}
           MOBILE_RESULT: ${{ needs.mobile.result }}
+          RUN_MOBILE_ANDROID_NATIVE: ${{ needs.changes.outputs.mobile_android_native }}
+          MOBILE_ANDROID_NATIVE_RESULT: ${{ needs.mobile-android-native.result }}
           RUN_LINK: ${{ needs.changes.outputs.link }}
           LINK_RESULT: ${{ needs.link.result }}
           RUN_CLOUD_AUTH: ${{ needs.changes.outputs.cloud_auth }}
@@ -861,6 +907,7 @@ jobs:
           check "app" "$RUN_APP_UNIT" "$APP_RESULT"
           check "app-windows" "$RUN_APP_UNIT_WIN" "$APP_WIN_UNIT_RESULT"
           check "mobile" "$RUN_MOBILE" "$MOBILE_RESULT"
+          check "mobile-android-native" "$RUN_MOBILE_ANDROID_NATIVE" "$MOBILE_ANDROID_NATIVE_RESULT"
           check "link" "$RUN_LINK" "$LINK_RESULT"
           check "cloud-auth" "$RUN_CLOUD_AUTH" "$CLOUD_AUTH_RESULT"
           check "telemetry" "$RUN_TELEMETRY" "$TELEMETRY_RESULT"
