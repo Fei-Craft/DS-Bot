@@ -1335,3 +1335,29 @@ test('switching back to CLI default resets context window and compaction metadat
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('QuotaFailoverPool generation guard protects model-scoped cooldowns from un-modeled markHealthy while letting modeled success clear stale route-level cooldowns', () => {
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  // 1. Un-modeled request starts before model M1 exhausts quota -> generation must change and block clear.
+  const genBefore = pool.generationOf('local-antigravity')
+  pool.markExhausted('local-antigravity', { model: 'claude-opus-4-6-thinking', error: { message: 'Resets in 20m' } })
+  assert.notEqual(pool.generationOf('local-antigravity'), genBefore)
+  pool.markHealthy('local-antigravity', { generation: genBefore })
+  assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true)
+
+  // 2. Even an un-modeled request that started AFTER M1 exhausted quota must not sweep M1's cooldown.
+  const genAfter = pool.generationOf('local-antigravity')
+  pool.markHealthy('local-antigravity', { generation: genAfter })
+  assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true)
+
+  // 3. A stale un-modeled route-level cooldown IS cleared by a modeled success whose generation matches,
+  //    while sibling model M1's isolated cooldown stays intact.
+  pool.markExhausted('local-antigravity', { error: { message: 'Resets in 10m' } })
+  assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-3-pro' }), true)
+  const geminiGen = pool.generationOf('local-antigravity', { model: 'gemini-3-pro' })
+  pool.markHealthy('local-antigravity', { model: 'gemini-3-pro', generation: geminiGen })
+  assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-3-pro' }), false, 'modeled success clears stale route-level cooldown')
+  assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true, 'sibling model cooldown stays preserved')
+})

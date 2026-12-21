@@ -188,3 +188,80 @@ test('ensureGroupMemberSession retries only the target group session and is not 
   assert.equal(ensuredSecond.id, groupMemberSid)
   assert.equal(dmSelectCalls, dmAttemptsBeforeGroupWake, 'group wake must not retry unrelated private session failures')
 })
+
+test('concurrent updateBot model switch supersedes an in-flight session-scoped retryModel without reverting the group session', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-group-retry-race-')))
+  const home = join(root, 'bot')
+  mkdirSync(home)
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  const selected = []
+  let failProOnce = true
+  let holdResolveInfo
+  let resolveHeldInfo
+  let sessions = 0
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+        { id: 'v4-max', name: 'v4-max' },
+      ],
+      resolveModelInfo: async (_provider, model) => {
+        if (holdResolveInfo && model === 'v4-pro') {
+          holdResolveInfo = false
+          await new Promise(resolve => { resolveHeldInfo = resolve })
+        }
+        return {}
+      },
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (failProOnce && sessionId === groupMemberSid && model === 'v4-pro') {
+          failProOnce = false
+          throw new Error('transient group error on v4-pro')
+        }
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  let groupMemberSid
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+
+  // Step 1: Switch Bot b to v4-pro; group session transiently fails so sessionRetry holds v4-pro.
+  await rt.updateBot('b', { model: 'deepseek/v4-pro', effort: undefined })
+  assert.equal(selected.filter(item => item.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
+
+  // Step 2: Start a group retryModel pass that suspends mid-flight on resolveModelInfo for v4-pro.
+  rt.botOf('b').effort = 'high'
+  holdResolveInfo = true
+  const staleRetry = rt.retryModel('b', groupMemberSid)
+  while (resolveHeldInfo === undefined) await new Promise(resolve => setImmediate(resolve))
+
+  // Step 3: Concurrently switch Bot b to v4-max; applyModel updates the group session to v4-max.
+  await rt.updateBot('b', { model: 'deepseek/v4-max', effort: null })
+  assert.equal(selected.filter(item => item.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
+
+  // Step 4: Release the stale retryModel pass; it must NOT revert groupMemberSid back to v4-pro.
+  resolveHeldInfo()
+  await staleRetry
+  assert.equal(selected.filter(item => item.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
+})

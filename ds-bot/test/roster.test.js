@@ -3031,3 +3031,32 @@ test('a Session whose creation fails mid-way is archived, never orphaned', async
   assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
   assert.equal(Object.keys(rt.state.rooms).length, 0)
 })
+
+test('updateBot preserves session quota failover stickiness when only effort changes, and clears it when model changes', async (t) => {
+  const reasoning = { 'deepseek/deepseek-v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } } }
+  const team = {
+    ...TEAM_WITH_ROOM_PARTS,
+    bots: {
+      ...TEAM_WITH_ROOM_PARTS.bots,
+      w1: { ...TEAM_WITH_ROOM_PARTS.bots.w1, model: 'deepseek/deepseek-v4-flash' },
+    },
+  }
+  const { stop, rt: runtime } = start(team, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'], reasoning })
+  t.after(stop)
+  await runtime.load()
+  const cleared = []
+  runtime.clearSessionQuotaFailover = sessionId => cleared.push(sessionId)
+
+  // Editing only effort (without changing model) must NOT clear same-model sticky failover.
+  await runtime.updateBot('w1', { effort: 'high' })
+  assert.deepEqual(cleared, [])
+
+  // Re-submitting the same model alongside an effort change must also preserve sticky failover.
+  await runtime.updateBot('w1', { model: 'deepseek/deepseek-v4-flash', effort: 'low' })
+  assert.deepEqual(cleared, [])
+
+  // Switching to a different model must clear sticky failover on both own chat and group sessions.
+  await runtime.updateBot('w1', { model: 'deepseek/deepseek-v4-pro' })
+  assert.ok(cleared.includes('w1'), `expected own session w1 in ${JSON.stringify(cleared)}`)
+  assert.ok(cleared.includes('gw2'), `expected group session gw2 in ${JSON.stringify(cleared)}`)
+})

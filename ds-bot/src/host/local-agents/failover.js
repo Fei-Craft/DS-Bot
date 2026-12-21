@@ -179,10 +179,11 @@ export function formatCooldownRemaining(ms) {
 export class QuotaFailoverPool {
   constructor({ now = Date.now } = {}) {
     this.now = now
-    this.cooldowns = new Map()      // route or route\0model -> { route, model?, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
-    this.generations = new Map()    // route or route\0model -> monotonically increasing cooldown generation
-    this.history = new Map()        // route or route\0model -> { lastExhaustedAt, consecutiveExhaustions }
-    this.sessionRoutes = new Map()  // sessionId -> { requestedRoute, activeRoute, fromRoute, model, switchedAt, cooldownUntil }
+    this.cooldowns = new Map()            // route or route\0model -> { route, model?, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
+    this.generations = new Map()          // route or route\0model -> monotonically increasing cooldown generation
+    this.routeAnyGenerations = new Map()  // route -> monotonically increasing counter bumped on any route or model exhaustion
+    this.history = new Map()              // route or route\0model -> { lastExhaustedAt, consecutiveExhaustions }
+    this.sessionRoutes = new Map()        // sessionId -> { requestedRoute, activeRoute, fromRoute, model, switchedAt, cooldownUntil }
   }
 
   markExhausted(route, { model, error, quotaView = null, reason } = {}) {
@@ -213,9 +214,11 @@ export class QuotaFailoverPool {
     }
     this.cooldowns.set(key, entry)
     this.history.set(key, { lastExhaustedAt: nowMs, consecutiveExhaustions })
-    // Every fresh exhaustion bumps the generation so a success report from a request
-    // that STARTED before this evidence landed can no longer erase it.
+    // Every fresh exhaustion bumps both the specific key's generation and the per-route
+    // aggregate counter so an in-flight request that STARTED before this evidence landed
+    // (modeled or un-modeled) can never erase it.
     this.generations.set(key, (this.generations.get(key) ?? 0) + 1)
+    this.routeAnyGenerations.set(route, (this.routeAnyGenerations.get(route) ?? 0) + 1)
     return { ...entry }
   }
 
@@ -225,9 +228,9 @@ export class QuotaFailoverPool {
   // current cooldown.
   generationOf(route, { model } = {}) {
     if (typeof route !== 'string' || route === '') return 0
-    const routeGen = this.generations.get(route) ?? 0
     const normModel = normalizeModel(model)
-    if (normModel === null) return routeGen
+    if (normModel === null) return this.routeAnyGenerations.get(route) ?? 0
+    const routeGen = this.generations.get(route) ?? 0
     const modelGen = this.generations.get(cooldownKey(route, normModel)) ?? 0
     return `${routeGen}:${modelGen}`
   }
@@ -246,6 +249,18 @@ export class QuotaFailoverPool {
       const key = cooldownKey(route, normModel)
       this.cooldowns.delete(key)
       this.history.delete(key)
+      // Also clear any un-modeled route-level cooldown proven stale by this healthy
+      // completion (its routeGen was already checked above), while preserving other
+      // sibling models' isolated cooldowns.
+      this.cooldowns.delete(route)
+      this.history.delete(route)
+      return
+    }
+    if (generation !== undefined) {
+      // An un-modeled turn completion only clears the un-modeled route-level entry; it
+      // must never sweep model-scoped cooldowns on sibling models of the same route.
+      this.cooldowns.delete(route)
+      this.history.delete(route)
       return
     }
     for (const key of this.cooldowns.keys()) {

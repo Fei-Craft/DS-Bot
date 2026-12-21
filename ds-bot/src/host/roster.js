@@ -1051,6 +1051,7 @@ export function install(rt) {
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
+    let modelRouteChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
       else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
@@ -1060,8 +1061,12 @@ export function install(rt) {
       else delete bot.avatar
     }
     if (patch.model !== undefined) {
+      const prevModel = bot.model
       // A failure that blocked the Bot was its old model's (turns.js).
-      if ((modelRef ?? undefined) !== bot.model) delete bot.blocked
+      if ((modelRef ?? undefined) !== prevModel) {
+        delete bot.blocked
+        modelRouteChanged = true
+      }
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
       modelChanged = true
@@ -1144,7 +1149,7 @@ export function install(rt) {
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
     if (modelChanged) {
-      if (typeof rt.clearSessionQuotaFailover === 'function') {
+      if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
         for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
           rt.clearSessionQuotaFailover(sessionId)
         }
