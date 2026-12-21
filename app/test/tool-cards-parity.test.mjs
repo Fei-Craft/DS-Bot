@@ -344,6 +344,10 @@ test('Classic tool cards hold the MCP wait notice while the call, or a PTC sub-c
     // A subagent's approval for the same tool belongs to the subagent's own transcript.
     assert.match(draw(block, [{ ...approval, sessionId: 'sub-1', ownerSessionId: 's1' }]), /Still waiting for a result/)
   }
+
+  // PTC child cards may carry the child callId while approval records use the enclosing run_code callId.
+  const ptc = { ...script, subCalls: [{ ...script.subCalls[0], parentCallId: 'ptc-1' }] }
+  assert.doesNotMatch(draw(ptc, [{ ...approval, callId: 'ptc-1' }]), /Still waiting for a result/)
 })
 
 test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
