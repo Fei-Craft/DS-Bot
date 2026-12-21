@@ -598,6 +598,31 @@ test('a passive OpenCode picker reopen preserves the last good choices when the 
   assert.equal(calls.length, 4, 'the stale workspace list gets another probe after the cooldown')
 })
 
+test('cold workspace listings share the same probe without weakening a forced refresh', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/repo'
+  const passive = deferred()
+  const forced = deferred()
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [route]: ({ refresh }) => refresh ? forced.promise : passive.promise },
+  })
+  const first = adapter.selectableModelsInWorkspace(route, cwd)
+  const second = adapter.selectableModelsInWorkspace(route, cwd)
+  const refresh = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  const anotherRefresh = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  assert.deepEqual(calls.map(call => call.options.refresh), [false])
+  passive.resolve([])
+  assert.deepEqual((await first).map(model => model.id), ['default'])
+  assert.deepEqual(await second, await first)
+  await until(() => calls.length === 2)
+  const reopened = adapter.selectableModelsInWorkspace(route, cwd)
+  assert.deepEqual(calls.map(call => call.options.refresh), [false, true])
+  forced.resolve([{ id: 'fresh' }])
+  assert.deepEqual((await refresh).map(model => model.id), ['default', 'fresh'])
+  assert.deepEqual(await anotherRefresh, await refresh)
+  assert.deepEqual(await reopened, await refresh)
+})
+
 test('an unavailable local route reports forced-refresh failures without changing passive reads', async (t) => {
   const { adapter, calls } = makeAdapter(t)
   const removed = 'local-acp-removed-agent'

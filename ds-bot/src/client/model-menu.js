@@ -6,7 +6,7 @@ import { BotMark } from './mark.js'
 import { KeyIcon } from './secret-card.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, Segmented, spring, stepMenuFocus, useLinger } from './motion.js'
 import { t } from './i18n.js'
-import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
+import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf, splitProfileRoute } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { AgentLogo, CliRefreshButton, EngineSwitchConfirm, LocalAgentMenuList, hasLocalModels, isStaticLocalAgent, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
@@ -309,7 +309,7 @@ export function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = useState({})
   const [readErrors, setReadErrors] = useState({})
   const [revisions, setRevisions] = useState({})
-  const [workspaceModels, setWorkspaceModels] = useState(undefined)
+  const [workspaceModels, setWorkspaceModels] = useState({})
   const tokensRef = useRef({})
   const refreshingRef = useRef(new Set())
   const read = (route, options = {}) => {
@@ -336,7 +336,9 @@ export function useAgentModels(actions) {
     return Promise.resolve(request).then(
       (value) => {
         if (tokensRef.current[route] !== token) return value
-        if (options.workDir !== undefined && Array.isArray(value)) setWorkspaceModels({ route, workDir: options.workDir, models: value })
+        if (options.workDir !== undefined && Array.isArray(value)) {
+          setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value } }))
+        }
         if (refresh) {
           refreshingRef.current.delete(route)
           // Models moved on while the request was out: drop effort data gathered during
@@ -376,18 +378,20 @@ export { engineSwitchPatch }
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
 function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
-  const readModels = (route, options) => readAgentModels(route, workDir === undefined ? options : { ...options, workDir })
+  const scopedRoute = route => workDir !== undefined && (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const currentEngine = botEngineOf(bot)
   const local = isLocalRoute(current)
   const currentRoute = local ? routeOf(current) : ''
-  const scoped = workDir !== undefined && local
-  const scopedResult = scoped && workspaceModels?.route === currentRoute && workspaceModels.workDir === workDir ? workspaceModels.models : undefined
-  const scopedModels = scoped ? (scopedResult ?? [{ id: 'default', name: 'CLI default' }]).map(model => ({
-    ...model, ref: `${currentRoute}/${model.id}`, provider: currentRoute,
-    providerName: roster.models?.find(entry => entry.provider === currentRoute)?.providerName ?? 'OpenCode',
-  })) : undefined
+  const scopedResultFor = route => workspaceModels[route]?.workDir === workDir ? workspaceModels[route]?.models : undefined
+  const choicesFor = route => (scopedResultFor(route) ?? [{ id: 'default', name: 'CLI default' }]).map(model => ({
+    ...model, ref: `${route}/${model.id}`, provider: route,
+    providerName: roster.models?.find(entry => entry.provider === route)?.providerName ?? 'OpenCode',
+  }))
+  const scoped = scopedRoute(currentRoute)
+  const scopedModels = scoped ? choicesFor(currentRoute) : undefined
   const served = scoped ? scopedModels.find(model => model.ref === current) : servedOf(roster, current)
   const shown = modelOf({ ...bot, model: current }, scoped ? { models: [...scopedModels, ...(roster.models ?? [])] } : roster)
   const [opening, setOpening] = useState(0)
@@ -395,18 +399,23 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
-  const reasoning = useEfforts(served, withEfforts && (!scoped || scopedResult !== undefined && served !== undefined) ? current : undefined, actions, effortVersion, workDir)
+  const reasoning = useEfforts(served, withEfforts && (!scoped || scopedResultFor(currentRoute) !== undefined && served !== undefined) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort
   const effortLabel = currentEffort === undefined
     ? (reasoning?.efforts?.length > 0 ? t('Default') : undefined)
     : reasoning.efforts.find(effort => effort.id === currentEffort)?.name ?? currentEffort
-  const models = scopedModels ?? (allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current))
+  const models = allowEngineSwitch ? modelsFor(roster.models) : scopedModels ?? modelsFor(roster.models, current)
+  const localModels = allowEngineSwitch && workDir !== undefined
+    ? [...(roster.models ?? []).filter(model => !scopedRoute(routeOf(model.ref))),
+        ...[...new Set([currentRoute, ...Object.keys(workspaceModels), ...(roster.models ?? []).map(model => routeOf(model.ref))])]
+          .filter(scopedRoute).flatMap(choicesFor)]
+    : roster.models
   const activeTab = allowEngineSwitch ? tab : (local ? 'local' : 'model')
   const manageLocal = actions?.openSettings ? () => actions.openSettings('local-agents') : undefined
   return {
-    bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery,
+    bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, localModels, opening, query, setQuery,
     reading, readingRoutes, readErrors, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
     manage: allowEngineSwitch
       ? (activeTab === 'local' ? manageLocal : manageModels(actions))
@@ -497,10 +506,10 @@ const modelEngineTabs = (picker) => {
 // the input the step starts from before the first row and lands on the first (or, going
 // up, the last) menuitemradio, matching how the trigger behaves. Escape is left to
 // bubble so the menu's window handler closes it from the input too.
-const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine, local, current, shown, readingRoutes, readModels, actions }, menu) => {
+const modelSearch = ({ models, localModels, query, setQuery, allowEngineSwitch, tab, localAgents, currentEngine, local, current, shown, readingRoutes, readModels, actions }, menu) => {
   const inLocal = allowEngineSwitch && tab === 'local'
   const show = inLocal
-    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
+    ? mergeLocalAgents(localAgents.agents, localModels, currentEngine).length > 0
     : models.length > 0
   // A single-CLI picker has one route to refresh; the unified picker puts one button
   // on each CLI group instead.
@@ -527,12 +536,12 @@ const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAge
 }
 
 const modelScroll = (picker, pick, unsetLabel, close) => {
-  const { roster, models, current, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
+  const { roster, models, localModels, current, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
   if (allowEngineSwitch && tab === 'local') {
     return h('div', { className: 'bt-model-scroll' },
       h(LocalAgentMenuList, {
         ...localAgents,
-        rosterModels: roster.models,
+        rosterModels: localModels,
         current,
         currentEngine,
         query,
@@ -573,7 +582,7 @@ const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
 // `allowEngineSwitch: true` unifies built-in models and local CLIs in one picker with an
 // inline confirmation whenever a pick crosses engines.
 export function ModelMenu(props) {
-  return props.inline ? h(InlineModelMenu, props) : h(PopupModelMenu, props)
+  return h(props.inline ? InlineModelMenu : PopupModelMenu, { ...props, key: props.workDir })
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
@@ -635,9 +644,9 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
 
 // The list opens under the trigger and pushes what follows it down; the Thinking slider
 // stays under the trigger, or under the list while it is open.
-function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch }) {
+function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu()
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen, workDir })
   const { manage, hasEfforts } = picker
   const [pending, setPending] = useState(null)
   const [confirming, setConfirming] = useState(false)

@@ -70973,7 +70973,7 @@ function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = (0, import_react45.useState)({});
   const [readErrors, setReadErrors] = (0, import_react45.useState)({});
   const [revisions, setRevisions] = (0, import_react45.useState)({});
-  const [workspaceModels, setWorkspaceModels] = (0, import_react45.useState)(void 0);
+  const [workspaceModels, setWorkspaceModels] = (0, import_react45.useState)({});
   const tokensRef = (0, import_react45.useRef)({});
   const refreshingRef = (0, import_react45.useRef)(/* @__PURE__ */ new Set());
   const read = (route, options = {}) => {
@@ -71000,7 +71000,9 @@ function useAgentModels(actions) {
     return Promise.resolve(request2).then(
       (value) => {
         if (tokensRef.current[route] !== token) return value;
-        if (options.workDir !== void 0 && Array.isArray(value)) setWorkspaceModels({ route, workDir: options.workDir, models: value });
+        if (options.workDir !== void 0 && Array.isArray(value)) {
+          setWorkspaceModels((previous) => ({ ...previous, [route]: { workDir: options.workDir, models: value } }));
+        }
         if (refresh) {
           refreshingRef.current.delete(route);
           if (options.workDir === void 0) invalidateRouteEfforts(route);
@@ -71034,20 +71036,22 @@ function useAgentModels(actions) {
 }
 function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
-  const readModels = (route, options) => readAgentModels(route, workDir === void 0 ? options : { ...options, workDir });
+  const scopedRoute = (route) => workDir !== void 0 && (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
   const currentEngine = botEngineOf(bot);
   const local = isLocalRoute(current2);
   const currentRoute = local ? routeOf(current2) : "";
-  const scoped2 = workDir !== void 0 && local;
-  const scopedResult = scoped2 && workspaceModels?.route === currentRoute && workspaceModels.workDir === workDir ? workspaceModels.models : void 0;
-  const scopedModels = scoped2 ? (scopedResult ?? [{ id: "default", name: "CLI default" }]).map((model) => ({
+  const scopedResultFor = (route) => workspaceModels[route]?.workDir === workDir ? workspaceModels[route]?.models : void 0;
+  const choicesFor = (route) => (scopedResultFor(route) ?? [{ id: "default", name: "CLI default" }]).map((model) => ({
     ...model,
-    ref: `${currentRoute}/${model.id}`,
-    provider: currentRoute,
-    providerName: roster.models?.find((entry) => entry.provider === currentRoute)?.providerName ?? "OpenCode"
-  })) : void 0;
+    ref: `${route}/${model.id}`,
+    provider: route,
+    providerName: roster.models?.find((entry) => entry.provider === route)?.providerName ?? "OpenCode"
+  }));
+  const scoped2 = scopedRoute(currentRoute);
+  const scopedModels = scoped2 ? choicesFor(currentRoute) : void 0;
   const served = scoped2 ? scopedModels.find((model) => model.ref === current2) : servedOf(roster, current2);
   const shown = modelOf({ ...bot, model: current2 }, scoped2 ? { models: [...scopedModels, ...roster.models ?? []] } : roster);
   const [opening, setOpening] = (0, import_react45.useState)(0);
@@ -71055,11 +71059,15 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [tab, setTab] = (0, import_react45.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
-  const reasoning = useEfforts(served, withEfforts && (!scoped2 || scopedResult !== void 0 && served !== void 0) ? current2 : void 0, actions, effortVersion, workDir);
+  const reasoning = useEfforts(served, withEfforts && (!scoped2 || scopedResultFor(currentRoute) !== void 0 && served !== void 0) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
   const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;
-  const models2 = scopedModels ?? (allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current2));
+  const models2 = allowEngineSwitch ? modelsFor(roster.models) : scopedModels ?? modelsFor(roster.models, current2);
+  const localModels = allowEngineSwitch && workDir !== void 0 ? [
+    ...(roster.models ?? []).filter((model) => !scopedRoute(routeOf(model.ref))),
+    ...[.../* @__PURE__ */ new Set([currentRoute, ...Object.keys(workspaceModels), ...(roster.models ?? []).map((model) => routeOf(model.ref))])].filter(scopedRoute).flatMap(choicesFor)
+  ] : roster.models;
   const activeTab = allowEngineSwitch ? tab : local ? "local" : "model";
   const manageLocal = actions?.openSettings ? () => actions.openSettings("local-agents") : void 0;
   return {
@@ -71075,6 +71083,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     picked,
     effortLabel,
     models: models2,
+    localModels,
     opening,
     query,
     setQuery,
@@ -71190,9 +71199,9 @@ var modelEngineTabs = (picker) => {
     )
   );
 };
-var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine, local, current: current2, shown, readingRoutes, readModels, actions }, menu) => {
+var modelSearch = ({ models: models2, localModels, query, setQuery, allowEngineSwitch, tab, localAgents, currentEngine, local, current: current2, shown, readingRoutes, readModels, actions }, menu) => {
   const inLocal = allowEngineSwitch && tab === "local";
-  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0 : models2.length > 0;
+  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, localModels, currentEngine).length > 0 : models2.length > 0;
   const singleRoute = !allowEngineSwitch && local ? routeOf(current2) || currentEngine || "" : "";
   const canRefresh = singleRoute !== "" && !isStaticLocalAgent(singleRoute) && actions?.agentModels !== void 0;
   if (!show2 && !canRefresh) return null;
@@ -71222,14 +71231,14 @@ var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, l
   );
 };
 var modelScroll = (picker, pick2, unsetLabel, close) => {
-  const { roster, models: models2, current: current2, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
+  const { roster, models: models2, localModels, current: current2, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
   if (allowEngineSwitch && tab === "local") {
     return (0, import_react45.createElement)(
       "div",
       { className: "bt-model-scroll" },
       (0, import_react45.createElement)(LocalAgentMenuList, {
         ...localAgents,
-        rosterModels: roster.models,
+        rosterModels: localModels,
         current: current2,
         currentEngine,
         query,
@@ -71273,7 +71282,7 @@ var manageButton = (manage, close, isLocalTab = false) => (0, import_react45.cre
 );
 var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
-  return props.inline ? (0, import_react45.createElement)(InlineModelMenu, props) : (0, import_react45.createElement)(PopupModelMenu, props);
+  return (0, import_react45.createElement)(props.inline ? InlineModelMenu : PopupModelMenu, { ...props, key: props.workDir });
 }
 function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
@@ -71344,9 +71353,9 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     ), portalRef?.current ?? document.body) : null
   );
 }
-function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch }) {
+function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu();
-  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen });
+  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen, workDir });
   const { manage, hasEfforts } = picker;
   const [pending, setPending] = (0, import_react45.useState)(null);
   const [confirming, setConfirming] = (0, import_react45.useState)(false);
@@ -76241,6 +76250,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
     roster,
     actions,
     run: run2,
+    workDir: bot.workDir ?? "",
     disabled: disabled || confirming,
     allowEngineSwitch: true,
     onStageEngineSwitch: (next) => {
@@ -122698,7 +122708,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           "div",
           { key: "model", className: "bt-drawer-model" },
           (0, import_react141.createElement)("div", { className: "bt-section-title" }, t("Model")),
-          (0, import_react141.createElement)(ModelMenu, { bot, roster, actions, run: run2, wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
+          (0, import_react141.createElement)(ModelMenu, { bot, roster, actions, run: run2, workDir: bot.workDir ?? "", wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : (0, import_react141.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react141.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),

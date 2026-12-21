@@ -673,8 +673,9 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async selectableModelsInWorkspace(route, cwd, { refresh = false } = {}) {
     const listingKey = `${cwd}\u0000`
-    const cached = this.workspaceModelProbes.get(route)?.get(listingKey)
-    if (!refresh && cached !== undefined) {
+    const probes = this.workspaceProbesFor(route)
+    const cached = probes.get(listingKey) ?? {}
+    if (!refresh && cached.choices !== undefined) {
       const now = this.nowMs()
       if (now - cached.at >= MODEL_CACHE_TTL_MS
         && (cached.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS)) {
@@ -682,17 +683,25 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       return cached.choices
     }
-    if (cached?.pending !== undefined) return cached.pending
-    const pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh)
-    if (cached === undefined) return pending
-    cached.pending = pending
+    if (cached.pending !== undefined) {
+      if (refresh && !cached.refresh) {
+        await cached.pending.catch(() => {})
+        return this.selectableModelsInWorkspace(route, cwd, { refresh })
+      }
+      if (refresh || !cached.refresh) return cached.pending
+      return cached.pending.catch(() => [{ id: 'default', name: 'CLI default' }])
+    }
+    cached.refresh = refresh
+    const pending = cached.pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh)
+    probes.set(listingKey, cached)
     try {
       return await pending
     } catch (error) {
-      cached.failedAt = this.nowMs()
+      if (cached.choices !== undefined) cached.failedAt = this.nowMs()
       throw error
     } finally {
       delete cached.pending
+      if (cached.choices === undefined && probes.get(listingKey) === cached) probes.delete(listingKey)
     }
   }
 
@@ -730,7 +739,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const probes = this.workspaceProbesFor(route)
     const key = `${cwd}\u0000${model}`
     if (probes.has(key)) return probes.get(key)
-    if (!probes.has(`${cwd}\u0000`) && cwd === this.modelCatalogCwds.get(route) && this.engines.get(route)?.hasProbedThoughtOptions(cwd, [model])) {
+    if (probes.get(`${cwd}\u0000`)?.choices === undefined && cwd === this.modelCatalogCwds.get(route) && this.engines.get(route)?.hasProbedThoughtOptions(cwd, [model])) {
       const cached = this.modelCache.get(route)
       if (cached?.some(entry => entry.id === model)) return Promise.resolve(cached)
     }

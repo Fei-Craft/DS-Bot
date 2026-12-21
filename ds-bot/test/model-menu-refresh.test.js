@@ -94,6 +94,7 @@ const bundle = await build({
     contents: `
       export * from './src/client/agent-cards.js'
       export * from './src/client/model-menu.js'
+      export { DetailsDrawer } from './src/client/details-drawer.js'
       export { teamActions } from './src/client/team-core/actions.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -109,7 +110,7 @@ runInNewContext(bundle.outputFiles[0].text, {
 })
 const {
   CliRefreshButton, LocalAgentMenuList, hasLocalModels, isStaticLocalAgent,
-  ModelMenu, useAgentModels, effortCache, teamActions,
+  DetailsDrawer, ModelMenu, useAgentModels, effortCache, teamActions,
 } = mod.exports
 
 const nodes = (tree, match) => {
@@ -660,6 +661,48 @@ test('the scoped popup displays saved refs but only offers the target folder’s
   await settle()
   assert.deepEqual(choices(), [`${route}/default`, saved.ref])
   view.unmount()
+})
+
+test('the inline engine picker lists and refreshes OpenCode in the existing Bot’s workspace', async () => {
+  const route = 'local-opencode'
+  const current = `${route}/current`
+  const requests = []
+  const efforts = []
+  const actions = {
+    agentModels: async (route, options) => {
+      requests.push([route, options])
+      return [{ id: 'default' }, { id: 'current' }, { id: options?.refresh ? 'new' : 'repo-only' }]
+    },
+    efforts: async (...args) => { efforts.push(args); return { efforts: [] } },
+  }
+  const bot = { id: 'writer', name: 'Writer', model: current, workDir: '/repo-a' }
+  const roster = { models: [
+    { ref: current, provider: route, id: 'current', name: 'Current' },
+    { ref: `${route}/foreign`, provider: route, id: 'foreign', name: 'Other workspace' },
+    { ref: 'ds/chat', provider: 'ds', id: 'chat', name: 'Chat' },
+  ] }
+  const drawer = mount(DetailsDrawer, {
+    sessionId: bot.id, actions, roster: { ...roster, byId: { [bot.id]: bot }, roomsById: {} },
+    useSessions: () => undefined, useSessionStatus: () => false, useActivity: () => undefined,
+  })
+  const menu = nodes(drawer.tree, node => node.type === ModelMenu)[0]
+  const element = ModelMenu(menu.props)
+  const view = mount(element.type, element.props)
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0].props
+  const choices = () => Array.from(local().rosterModels, model => model.ref).filter(ref => ref.startsWith(`${route}/`))
+  assert.deepEqual(plain(requests[0]), [route, { workDir: '/repo-a' }])
+  assert.deepEqual(plain(efforts.at(-1)), [current, '/repo-a'])
+  assert.deepEqual(choices(), [`${route}/default`, current, `${route}/repo-only`])
+  await local().onRefresh(route)
+  assert.deepEqual(plain(requests.at(-1)), [route, { refresh: true, workDir: '/repo-a' }])
+  assert.deepEqual(choices(), [`${route}/default`, current, `${route}/new`])
+  nodes(view.tree, node => node.type === 'button' && node.children.includes('Models'))[0].props.onClick()
+  const rows = nodes(view.tree, node => typeof node.type === 'function' && node.type.name === 'ModelRows')[0]
+  assert.ok(rows.props.roster.models.some(model => model.ref === 'ds/chat'), 'the Models tab still offers DS Bot models')
+  view.unmount()
+  drawer.unmount()
 })
 
 test('Classic compact single-CLI picker inherits the same refresh control', async () => {
