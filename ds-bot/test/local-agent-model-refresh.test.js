@@ -434,11 +434,13 @@ test('local-agent-models returns only choices from the requested OpenCode folder
   teamEffort = 'medium'
   const refreshed = await choices({ workDir: '', refresh: true })
   assert.equal(refreshed.find(model => model.id === 'current').reasoning.efforts[0].id, 'medium')
+  const reopened = await choices({ workDir: '' })
+  assert.equal(reopened.find(model => model.id === 'current').reasoning.efforts[0].id, 'medium')
   const scope = { cwd: '/work/team' }
   assert.equal(await rt.resolveModel(ref, scope), ref)
   assert.equal(await rt.resolveEffort(ref, 'medium', scope), 'medium')
   assert.equal(await rt.resolveModel(`${route}/other-folder`, { cwd: '/work/other' }), `${route}/other-folder`)
-  assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true]])
+  assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true], ['/work/team', false]])
 })
 
 test('an unavailable local route reports forced-refresh failures without changing passive reads', async (t) => {
@@ -572,6 +574,25 @@ const modelOption = ids => ({
 })
 const modeOption = { id: 'mode', category: 'mode', currentValue: 'code', options: [{ value: 'code', name: 'Code' }] }
 const rawModels = ids => ids.map(id => ({ modelId: id, name: id.toUpperCase(), _meta: { reasoningEfforts: [{ id: 'medium', name: 'medium' }] } }))
+
+test('OpenCode workspace listings inspect current levels instead of borrowing the route catalog', async (t) => {
+  const cwd = tmpdir()
+  const configOptions = [modelOption(['alpha', 'beta'])]
+  const oldOptions = new Map([['beta', [{ id: 'low', name: 'Low' }]]])
+  const engine = new AcpEngine('local-opencode', { modelScopedThoughtLevels: true }, {})
+  t.after(() => engine.close())
+  engine.remember({ configOptions, modelThoughtOptions: oldOptions, modelThoughtWorkspace: cwd })
+  assert.equal(engine.hasProbedThoughtOptions(cwd, ['beta']), true)
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async ({ previousThoughtOptions }) => ({
+    configOptions,
+    modelThoughtOptions: previousThoughtOptions ?? new Map([['beta', [{ id: 'medium', name: 'Medium' }]]]),
+  }))
+  const list = refresh => engine.listModels({ cwd, workspace: cwd, refresh, publishWorkspaceModels() {} })
+  for (const refresh of [true, false]) {
+    assert.equal((await list(refresh)).find(model => model.id === 'beta').reasoning.efforts[0].id, 'medium')
+  }
+  assert.equal(engine.catalog.modelThoughtOptions.get('beta')[0].id, 'low')
+})
 
 function acpRefreshEngine(t, replies) {
   const engine = new AcpEngine('local-acp-refresh-test', { name: 'Refresh ACP', cwdPerProcess: true }, {})

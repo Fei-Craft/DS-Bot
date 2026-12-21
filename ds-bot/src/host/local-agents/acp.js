@@ -2957,7 +2957,9 @@ export class AcpEngine {
       if (this.engine.modelScopedThoughtLevels) {
         // A refresh re-collects the workspace's thought levels instead of
         // carrying the old catalog's map forward as if it were fresh evidence.
-        const previousThoughtOptions = refresh ? undefined : (this.hasProbedThoughtOptions(workspace) ? this.catalog.modelThoughtOptions : undefined)
+        const previousThoughtOptions = !refresh && publishWorkspaceModels === undefined && this.hasProbedThoughtOptions(workspace)
+          ? this.catalog.modelThoughtOptions
+          : undefined
         const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target, previousThoughtOptions })
         if (publishWorkspaceModels !== undefined) {
           const models = this.modelsFromListing(probe)
