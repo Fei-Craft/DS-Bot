@@ -101,7 +101,9 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-tag{flex:none;max-width:96px;font-size:12px;line-height:16px;font-weight:400;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* A long role gives way first: it shrinks so much faster than the name that the name only
    truncates once the role is down to a readable stub, and a long name keeps its own ellipsis. */
-.bt-row-name .bt-row-role{flex:0 1000 auto;min-width:0;min-width:calc-size(max-content,min(size,40px))}
+@supports (min-width:calc-size(max-content,min(size,40px))){
+  .bt-row-name .bt-row-role{flex:0 1000 auto;min-width:0;min-width:calc-size(max-content,min(size,40px))}
+}
 .bt-row-preview{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-row-line{display:flex;min-width:0}
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

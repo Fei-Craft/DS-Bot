@@ -86,7 +86,10 @@ test('a CLI Bot row shows its agent mark right after the name, then its role', (
 test('a Bot that runs on no CLI gets no agent mark and still shows its role tag', () => {
   const root = botRow({ id: 'writer', name: 'Writer', createdAt: 1, role: 'Research' })
   assert.deepEqual(badgesOf(root), [])
-  assert.deepEqual(roleTagsOf(root).map(textOf), ['Research'])
+  const tags = walk(root, node => classes(node).includes('bt-tag'))
+  assert.deepEqual(tags.map(textOf), ['Research'])
+  assert.equal(tags[0].props.className, 'bt-tag')
+  assert.equal('title' in tags[0].props, false)
   assert.equal(root.props['aria-label'], 'Writer, Research')
 })
 
@@ -112,6 +115,16 @@ test('the Main Bot tile shows the agent mark beside its name', () => {
   assert.equal(badge.type(badge.props).props.style.marginLeft, 0)
   // The tile's own role chip is untouched.
   assert.deepEqual(walk(root, node => classes(node).includes('bt-chip')).map(textOf), ['Reviewer'])
+  const [tile] = walk(root, node => classes(node).includes('bt-tile'))
+  assert.equal(tile.props['aria-label'], 'Coder, Claude Code, Reviewer, Main Bot')
+})
+
+test('a CLI Main Bot without a role announces its engine in the tile but not in the rail', () => {
+  const bot = { id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-codex-cli@work' }
+  const root = botRow(bot, { mainBotId: 'coder' })
+  const [tile] = walk(root, node => classes(node).includes('bt-tile'))
+  assert.equal(tile.props['aria-label'], 'Coder, Codex CLI, Main Bot')
+  assert.equal(botRow(bot, { mainBotId: 'coder', pref: 'rail' }).props['aria-label'], 'Coder, Main Bot')
 })
 
 test('a Main Bot that runs on no CLI keeps its tile as it was', () => {
@@ -136,6 +149,13 @@ test('a short role tag does not need a wider minimum than its text', () => {
   const [tag] = roleTagsOf(root)
   assert.equal(textOf(tag), 'QA')
   assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*min-width:0;min-width:calc-size\(max-content,min\(size,40px\)\)/)
+})
+
+test('the CLI role shrink rule only applies in browsers that support its readable minimum', () => {
+  const guarded = /@supports\s*\(min-width:calc-size\(max-content,min\(size,40px\)\)\)\s*\{\s*\.bt-row-name \.bt-row-role\{[^}]*flex:0 1000 auto[^}]*\}\s*\}/
+  assert.match(SHELL_CSS, guarded)
+  assert.doesNotMatch(SHELL_CSS.replace(guarded, ''), /\.bt-row-role/)
+  assert.match(SHELL_CSS, /\.bt-tag\{[^}]*flex:none[^}]*max-width:96px/)
 })
 
 // Checks the rendered root text and the stylesheet rules, not a computed layout.

@@ -44639,7 +44639,9 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-tag{flex:none;max-width:96px;font-size:12px;line-height:16px;font-weight:400;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* A long role gives way first: it shrinks so much faster than the name that the name only
    truncates once the role is down to a readable stub, and a long name keeps its own ellipsis. */
-.bt-row-name .bt-row-role{flex:0 1000 auto;min-width:0;min-width:calc-size(max-content,min(size,40px))}
+@supports (min-width:calc-size(max-content,min(size,40px))){
+  .bt-row-name .bt-row-role{flex:0 1000 auto;min-width:0;min-width:calc-size(max-content,min(size,40px))}
+}
 .bt-row-preview{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-row-line{display:flex;min-width:0}
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -83899,7 +83901,8 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const engineName = tile && wide && bot.engine ? bot.engine.split("@")[0].replace(/^local-(?:acp-)?/, "").split("-").map((word) => word === "cli" ? "CLI" : word.charAt(0).toUpperCase() + word.slice(1)).join(" ") : "";
+  const label = [bot.name, engineName, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react71.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react71.createElement)(
       "button",
@@ -83946,7 +83949,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react71.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react71.createElement)("span", { className: "bt-row-name" }, (0, import_react71.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react71.createElement)(AgentBadge, { engine: bot.engine, marginLeft: 0 }) : null, bot.role ? (0, import_react71.createElement)("span", { className: "bt-tag bt-row-role", title: bot.role }, bot.role) : null, pinned ? (0, import_react71.createElement)(PinMark) : null),
+      (0, import_react71.createElement)("span", { className: "bt-row-name" }, (0, import_react71.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react71.createElement)(AgentBadge, { engine: bot.engine, marginLeft: 0 }) : null, bot.role ? (0, import_react71.createElement)("span", bot.engine ? { className: "bt-tag bt-row-role", title: bot.role } : { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react71.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react71.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react71.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react71.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react71.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react71.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react71.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
