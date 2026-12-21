@@ -140,8 +140,8 @@ body[data-bt-effects=off] .dsb-pending :is(.bt-umsg,.dsb-dsh-user,.dsb-pending-m
 .dsb-dropzone{position:absolute;inset:12px;z-index:25;display:grid;place-items:center;border-radius:18px;border:1.5px dashed var(--bt-accent);background:color-mix(in srgb,var(--bt-main) 82%,transparent);pointer-events:none}
 .dsb-dropzone-card{padding:10px 18px;border-radius:999px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-size:14px;line-height:20px;font-weight:500}
 
-.dsb-composer-root{flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 11px 13px 16px}
-.dsb-composer-wrap{position:relative;width:100%;max-width:min(812px,100%)}
+.dsb-composer-root{flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 11px 13px 16px;--dsb-composer-w:min(812px,100%)}
+.dsb-composer-wrap{position:relative;width:100%;max-width:var(--dsb-composer-w,min(812px,100%))}
 .dsb-composer{position:relative}
 .dsb-composer[data-multiline]{border-radius:18px!important}
 .dsb-quote-rail{order:0;flex:0 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:2px 4px 6px;max-height:min(32vh,220px);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box}
@@ -561,7 +561,7 @@ button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-of
 .dsb-sub-crumb-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsb-sub-sep{flex:none;color:var(--bt-ink-3);font-size:12px}
 .dsb-sub-badges{flex:none;display:inline-flex;align-items:center;gap:6px}
-.dsb-sub-readonly{width:100%;max-width:min(992px,100%);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);box-sizing:border-box}
+.dsb-sub-readonly{width:100%;max-width:var(--dsb-composer-w,min(812px,100%));display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);box-sizing:border-box}
 .dsb-sub-readonly-text{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 
 .dsb-compaction{display:flex;flex-direction:column;gap:6px;margin:8px 0}
@@ -582,7 +582,7 @@ button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-of
 .dsb-frame>[data-boundary="overlays"]{position:fixed;left:50%;bottom:24px;z-index:var(--bt-z-lightbox);transform:translateX(-50%);width:auto;max-width:min(520px,calc(100vw - 32px));margin:0}
 .dsb-session-error{margin:0 0 10px}
 .dsb-card-error{pointer-events:auto}
-.dsb-card-error-compact{width:100%;max-width:min(992px,100%);justify-content:flex-start}
+.dsb-card-error-compact{width:100%;max-width:var(--dsb-composer-w,min(812px,100%));justify-content:flex-start}
 .dsb-card-error-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-danger)}
 .dsb-card-error-text{flex:1 1 auto;min-width:0;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .dsb-card-error-actions{flex:none;display:inline-flex;align-items:center;gap:6px;margin-left:auto}
@@ -1266,8 +1266,7 @@ body[data-ds-dark-theme] .dsb-dsh-asst .md_markdown{color:color-mix(in srgb,var(
 @media (hover:none){.dsb-dsh-user-actions,.dsb-dsh-asst-time{opacity:1}}
 
 /* Official DSH composer card inside Classic Agent sessions. */
-.dsb-classic-chat .dsb-composer-root{padding:0 calc(16px + env(safe-area-inset-right,0px)) 4px calc(16px + env(safe-area-inset-left,0px))}
-.dsb-classic-chat .dsb-composer-wrap{max-width:min(780px,100%)}
+.dsb-classic-chat .dsb-composer-root{padding:0 calc(16px + env(safe-area-inset-right,0px)) 4px calc(16px + env(safe-area-inset-left,0px));--dsb-composer-w:min(780px,100%)}
 .dsb-classic-chat [data-bt-composer]{min-height:48px!important;padding:8px 10px!important;border-radius:22px!important;background:var(--dsb-dsh-composer)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border:.5px solid var(--dsb-dsh-composer-border)!important;box-shadow:var(--dsb-dsh-composer-shadow)!important}
 .dsb-classic-chat [data-bt-composer]:hover,.dsb-classic-chat [data-bt-composer]:focus-within{border-color:var(--bt-line-2)!important}
 .dsb-classic-chat .bt-plus{width:32px;height:32px}
