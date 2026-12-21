@@ -211,7 +211,12 @@ test('a mixed group can commit its current Thinking level or reset to its curren
     const slider = mount(EffortBar)({ reasoning, current: effort, onPick: menu.props.onPickEffort, reapply: menu.props.reapplyEffort })
     const nodes = walk(mount(slider.type)(slider.props))
     if (effort === 'high') {
-      nodes.find(node => node.props?.role === 'slider').props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+      const track = nodes.find(node => node.props?.role === 'slider')
+      const press = key => track.props.onKeyDown({ key, preventDefault() {}, stopPropagation() {} })
+      press('ArrowRight')
+      await settle()
+      assert.deepEqual(calls, [])
+      press('End')
     } else {
       const reset = nodes.find(node => node.props?.['aria-label'] === 'Default')
       assert.equal(reset.props.disabled, false)

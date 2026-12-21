@@ -50294,6 +50294,7 @@ function Slider({
     event.stopPropagation();
     if (isStepped) {
       const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? count - 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" || event.key === "PageDown" ? Math.max(0, safeIndex - 1) : Math.min(count - 1, safeIndex + 1);
+      if (nextIndex === safeIndex && event.key !== "Home" && event.key !== "End") return;
       const next2 = stops[nextIndex];
       if (next2) {
         onChange?.(next2.value, next2);
