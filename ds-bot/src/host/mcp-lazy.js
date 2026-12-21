@@ -42,6 +42,16 @@ const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 export const isMcpToolName = name => typeof name === 'string' && name.startsWith('mcp__')
 
+// DSH 0.2.2 passes `(toolName: string, nested: boolean)` to `pipeline.reject`,
+// while DSH 0.2.3/0.3.0 passes an execution input object `{ name, ... }`.
+export function rejectMcpCallTarget(target) {
+  const toolName = typeof target === 'string' ? target : target?.name
+  if (isMcpToolName(toolName)) return undefined
+  const message = `mcp_call only invokes MCP tools (names starting with "mcp__"). Call "${String(toolName ?? '')}" directly instead.`
+  if (typeof target === 'string') return { code: 'UNKNOWN_TOOL', message }
+  return Object.assign(new Error(message), { code: 'UNKNOWN_TOOL' })
+}
+
 export function parseMcpToolName(name) {
   if (!isMcpToolName(name)) return null
   const match = MCP_TOOL_RE.exec(name)
@@ -210,15 +220,17 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
     ? Math.min(limit, MAX_SEARCH_LIMIT)
     : DEFAULT_SEARCH_LIMIT
 
-  // 1. Exact lookup by `names` — always returns full parameter schemas.
+  // 1. Exact lookup by `names` — always returns full parameter schemas, honoring `limit`.
   const requestedNames = Array.isArray(names)
     ? [...new Set(names.map(item => String(item ?? '').trim()).filter(Boolean))]
     : []
   if (requestedNames.length > 0) {
     const byName = new Map(entries.map(entry => [entry.tool.name, entry]))
+    const sliced = requestedNames.slice(0, cap)
+    const truncated = requestedNames.length - sliced.length
     const found = []
     const missing = []
-    for (const wanted of requestedNames.slice(0, MAX_SEARCH_LIMIT)) {
+    for (const wanted of sliced) {
       const exact = byName.get(wanted)
       if (exact !== undefined) {
         found.push(exact.tool)
@@ -240,16 +252,25 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
       }
       blocks.push(`Not found: ${suggestions.join('; ')}`)
     }
+    if (truncated > 0) {
+      blocks.push(`(${truncated} additional requested ${truncated === 1 ? 'name' : 'names'} omitted due to limit=${cap}.)`)
+    }
     return blocks.join('\n\n')
   }
 
-  // 2. Optional `server` filter (tolerates omitting the `dsbp-` plugin prefix).
+  // 2. Optional `server` filter (matches both parsed server name and raw
+  // `mcp__<server>__` prefix so DSH profile servers containing `__` or trailing
+  // `_` resolve accurately, and tolerates omitting the `dsbp-` plugin prefix).
   const wantedServer = typeof server === 'string' ? server.trim().toLowerCase() : ''
   let pool = entries
   if (wantedServer !== '') {
-    let matched = entries.filter(entry => entry.parsed.server.toLowerCase() === wantedServer)
+    const matchesServer = (entry, candidate) => (
+      entry.parsed.server.toLowerCase() === candidate
+      || entry.tool.name.toLowerCase().startsWith(`mcp__${candidate}__`)
+    )
+    let matched = entries.filter(entry => matchesServer(entry, wantedServer))
     if (matched.length === 0 && !wantedServer.startsWith('dsbp-')) {
-      matched = entries.filter(entry => entry.parsed.server.toLowerCase() === `dsbp-${wantedServer}`)
+      matched = entries.filter(entry => matchesServer(entry, `dsbp-${wantedServer}`))
     }
     if (matched.length === 0) {
       const servers = [...new Set(entries.map(entry => entry.parsed.server))].sort(cmp)
@@ -263,8 +284,14 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
   if (queryText === '' && wantedServer === '') {
     const grouped = groupToolsByServer(pool.map(entry => entry.tool))
     const lines = [`Available MCP tools (${pool.length} across ${grouped.length} ${grouped.length === 1 ? 'server' : 'servers'}):`]
+    let remainingBudget = cap
     for (const [srv, items] of grouped) {
-      const shown = items.slice(0, cap).map(entry => entry.tool.name)
+      if (remainingBudget <= 0) {
+        lines.push(`- ${srv} (${items.length}; use mcp_search with server="${srv}")`)
+        continue
+      }
+      const shown = items.slice(0, remainingBudget).map(entry => entry.tool.name)
+      remainingBudget -= shown.length
       const remaining = items.length - shown.length
       const suffix = remaining > 0 ? `, … (+${remaining} more)` : ''
       lines.push(`- ${srv} (${items.length}): ${shown.join(', ')}${suffix}`)
@@ -438,16 +465,10 @@ export function install(rt) {
     if (pipeline !== undefined) return pipeline
     if (typeof ctx.tools?.checkGuards !== 'function' || typeof ctx.waterfall !== 'function') return null
     pipeline = new ToolExecutionPipeline(ctx, {
-      get: (toolName, scope, toolSet) => resolveExecutableMcpTool(toolName, { agent: scope, toolSet, callId: 'mcp_call' }),
-      reject: (toolName) => {
-        if (!isMcpToolName(toolName)) {
-          return {
-            code: 'UNKNOWN_TOOL',
-            message: `mcp_call only invokes MCP tools (names starting with "mcp__"). Call "${toolName}" directly instead.`,
-          }
-        }
-        return undefined
-      },
+      get: (toolName, scope, toolSet) => (isMcpToolName(toolName)
+        ? resolveExecutableMcpTool(toolName, { agent: scope, toolSet, callId: 'mcp_call' })
+        : undefined),
+      reject: rejectMcpCallTarget,
     })
     return pipeline
   }
@@ -590,11 +611,17 @@ export function install(rt) {
       return definitions.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
 
+    const botId = rt.selfOf?.(sessionId)
     const mcpTools = []
     const nonMcpTools = []
     for (const tool of definitions) {
-      if (isMcpToolName(tool?.name)) mcpTools.push(tool)
-      else nonMcpTools.push(tool)
+      if (isMcpToolName(tool?.name)) {
+        // Drop connector-off and plugin-blocked MCP tools before latching or
+        // cataloging so per-Bot isolation never leaks blocked tool names.
+        if (!isDeniedMcpForBot(botId, tool.name)) mcpTools.push(tool)
+      } else {
+        nonMcpTools.push(tool)
+      }
     }
 
     if (mcpTools.length === 0 && !isLatched(sessionId)) {
@@ -621,37 +648,42 @@ export function install(rt) {
     if (!isLazyEnabledFor(sessionId)) return assembled
 
     // Path 1: real DSH `dsh-system-prompt.assemble` already filtered provider-owned
-    // `tools` via `filterLazyMcpDefinitions` during the variable pass; we only need
-    // to install (or omit) the compact `mcp:__dsbot_catalog__` section.
+    // `tools` via `filterLazyMcpDefinitions` during the variable pass.
     if (snapshot !== undefined) {
       if (!snapshot.active) {
+        // Also strip any `mcp_search` / `mcp_call` that `scopeTeamTools` may have
+        // re-injected from `held.unlisted` right after `next()`.
+        const hasMeta = Array.isArray(assembled.tools) && assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
         const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
-        if (!hasCatalog) return assembled
+        if (!hasMeta && !hasCatalog) return assembled
         return {
           ...assembled,
-          sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION),
+          ...(hasMeta ? { tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
+          ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
         }
       }
+      const hasRawMcp = Array.isArray(assembled.tools) && assembled.tools.some(tool => isMcpToolName(tool?.name))
+      const nextTools = hasRawMcp ? assembled.tools.filter(tool => !isMcpToolName(tool?.name)) : assembled.tools
+      let nextSections = assembled.sections
       if (snapshot.mcpTools.length > 0) {
         const catalogText = renderLazyMcpCatalog(snapshot.mcpTools)
         if (catalogText !== '') {
-          return {
-            ...assembled,
-            sections: insertSectionInOrder(assembled.sections, {
-              name: LAZY_MCP_CATALOG_SECTION,
-              order: CATALOG_SECTION_ORDER,
-              interpolate: false,
-              text: catalogText,
-            }),
-          }
+          nextSections = insertSectionInOrder(assembled.sections, {
+            name: LAZY_MCP_CATALOG_SECTION,
+            order: CATALOG_SECTION_ORDER,
+            interpolate: false,
+            text: catalogText,
+          })
         }
       } else if (Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
-        return {
-          ...assembled,
-          sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION),
-        }
+        nextSections = assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION)
       }
-      return assembled
+      if (!hasRawMcp && nextSections === assembled.sections) return assembled
+      return {
+        ...assembled,
+        ...(hasRawMcp ? { tools: nextTools } : {}),
+        ...(nextSections !== assembled.sections ? { sections: nextSections } : {}),
+      }
     }
 
     // Path 2: direct `system-prompt/assemble` callers (e.g. unit tests invoking
@@ -668,20 +700,25 @@ export function install(rt) {
       }
     }
 
+    const botId = rt.selfOf?.(sessionId)
     const mcpTools = []
     const nonMcpTools = []
     for (const tool of assembled.tools) {
-      if (isMcpToolName(tool?.name)) mcpTools.push(tool)
-      else nonMcpTools.push(tool)
+      if (isMcpToolName(tool?.name)) {
+        if (!isDeniedMcpForBot(botId, tool.name)) mcpTools.push(tool)
+      } else {
+        nonMcpTools.push(tool)
+      }
     }
 
     if (mcpTools.length === 0 && !isLatched(sessionId)) {
       const hasMeta = nonMcpTools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
+      const droppedDenied = nonMcpTools.length < assembled.tools.length
       const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
-      if (!hasMeta && !hasCatalog) return assembled
+      if (!hasMeta && !droppedDenied && !hasCatalog) return assembled
       return {
         ...assembled,
-        ...(hasMeta ? { tools: nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
+        ...(hasMeta || droppedDenied ? { tools: nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
         ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
       }
     }

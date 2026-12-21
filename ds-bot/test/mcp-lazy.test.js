@@ -17,6 +17,7 @@ import {
   install as installMcpLazy,
   isMcpToolName,
   parseMcpToolName,
+  rejectMcpCallTarget,
   renderLazyMcpCatalog,
   searchMcpTools,
 } from '../src/host/mcp-lazy.js'
@@ -495,4 +496,114 @@ test('real DSH agentLoop end-to-end: folded MCP schemas, mcp_search, mcp_call th
   assert.match(lastMsgsText, /Expected parameters for mcp__github__get_issue/, 'invalid args error attaches expected parameter schema')
   assert.match(lastMsgsText, /disabled for this Bot/, 'disabled connector refused cleanly')
   assert.match(lastMsgsText, /only invokes MCP tools/, 'non-MCP tool refused cleanly')
+})
+
+test('review regressions: blocked plugin MCP never leaks or latches, Path 1 strips unlisted meta tools, search honors limit & underscored servers, and DSH 0.3 reject object shape succeeds', async (t) => {
+  // 1. searchMcpTools: limit enforced across exact `names` and unfiltered overview,
+  //    and underscored DSH profile server names (`work__docs`, `team_`) match accurately.
+  const tools = [
+    ...makeLargeMcpTools('alpha', 3),
+    ...makeLargeMcpTools('beta', 3),
+    { name: 'mcp__work__docs__search', description: 'Search work docs', parameters: { type: 'object', properties: { q: { type: 'string' } } } },
+    { name: 'mcp__team___ping', description: 'Ping team server', parameters: { type: 'object', properties: {} } },
+  ]
+  const exactLimited = searchMcpTools(tools, {
+    names: ['mcp__alpha__action_00', 'mcp__alpha__action_01', 'mcp__beta__action_00', 'mcp__beta__action_01'],
+    limit: 2,
+  })
+  assert.match(exactLimited, /### mcp__alpha__action_00/)
+  assert.match(exactLimited, /### mcp__alpha__action_01/)
+  assert.doesNotMatch(exactLimited, /### mcp__beta__action_00/)
+  assert.match(exactLimited, /2 additional requested names omitted due to limit=2/)
+
+  const overviewLimited = searchMcpTools(tools, { limit: 2 })
+  const listedToolMatches = overviewLimited.match(/mcp__[a-z0-9_]+__[a-z0-9_]+/g) ?? []
+  assert.equal(listedToolMatches.length, 2, `overview must respect total limit=2 (got ${listedToolMatches.join(', ')})`)
+  assert.match(overviewLimited, /- beta \(3; use mcp_search with server="beta"\)/)
+
+  const underscoredDouble = searchMcpTools(tools, { server: 'work__docs' })
+  assert.match(underscoredDouble, /### mcp__work__docs__search/)
+  const underscoredTrailing = searchMcpTools(tools, { server: 'team_' })
+  assert.match(underscoredTrailing, /### mcp__team___ping/)
+
+  // 2. Blocked plugin MCP tools must NOT enter catalog or latch session (both Path 1 and Path 2).
+  const { rt, assembleHook } = startFakeHost(t)
+  await rt.load()
+  rt.isPluginToolBlockedForBot = (botId, name) => botId === 'b' && name.startsWith('mcp__dsbp-blocked__')
+
+  const blockedPluginTool = { name: 'mcp__dsbp-blocked__run', description: 'Blocked plugin tool', parameters: {} }
+  const coreTool = { name: 'read', description: 'Read', parameters: {} }
+  const botB = {
+    id: 'b',
+    session: { id: 'b' },
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+
+  // Path 1 (`filterLazyMcpDefinitions` + `foldLazyMcpAssembly`): blocked plugin tool dropped,
+  // session NOT latched, and `mcp_search`/`mcp_call` stripped even if re-injected via `held.unlisted`.
+  const ctxObj = { agent: botB, scope: botB }
+  const filteredDefs = rt.filterLazyMcpDefinitions('b', [coreTool, blockedPluginTool, { name: 'mcp_search' }, { name: 'mcp_call' }], ctxObj)
+  assert.deepEqual(filteredDefs.map(tool => tool.name), ['read'])
+
+  // Simulate `scopeTeamTools` draining `held.unlisted` right after `next()` re-injecting meta tools.
+  const foldedPath1 = rt.foldLazyMcpAssembly(botB, 'b', {
+    tools: [coreTool, { name: 'mcp_search' }, { name: 'mcp_call' }],
+    sections: [],
+  }, ctxObj)
+  assert.deepEqual(foldedPath1.tools.map(tool => tool.name), ['read'], 'Path 1 strips unlisted mcp_search/mcp_call when inactive')
+  assert.equal(foldedPath1.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION), false)
+
+  // Path 2 (direct `scopeTeamTools` caller): blocked plugin tool dropped and does not latch.
+  const foldedPath2 = await assembleHook(
+    { tools: [coreTool, blockedPluginTool], sections: [] },
+    { agent: botB },
+    async () => ({ tools: [coreTool, blockedPluginTool], sections: [] }),
+  )
+  assert.deepEqual(foldedPath2.tools.map(tool => tool.name), ['read'])
+  assert.equal(foldedPath2.sections.some(s => s.name === LAZY_MCP_CATALOG_SECTION), false)
+
+  // 3. DSH 0.2.2 string shape & DSH 0.3 execution-object shape in `rejectMcpCallTarget`.
+  assert.equal(rejectMcpCallTarget('mcp__github__ping'), undefined)
+  assert.equal(rejectMcpCallTarget({ name: 'mcp__github__ping', callId: 'c-030' }), undefined)
+  const denied022 = rejectMcpCallTarget('bash')
+  assert.equal(denied022?.code, 'UNKNOWN_TOOL')
+  const denied030 = rejectMcpCallTarget({ name: 'bash', callId: 'c-030' })
+  assert.ok(denied030 instanceof Error && denied030.code === 'UNKNOWN_TOOL')
+
+  const root030 = new Context()
+  await mountAgentLoopTestDependencies(root030)
+  let ran030 = false
+  const target030 = defineTool({
+    name: 'mcp__github__ping',
+    description: 'Ping GitHub',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { ran030 = true; return 'pong-030' },
+  })
+  root030.tools.register(target030)
+  // Wrap `pipeline.reject` expectation by simulating DSH 0.3 object-arg invocation against mcp_call's execute.
+  const state030 = makeSeed()
+  const rt030 = {
+    ctx: root030,
+    config: {},
+    state: state030,
+    teamTools: [],
+    readOnly: () => undefined,
+    load: async () => {},
+    botOf: id => state030.bots[id],
+    selfOf: id => id,
+    isBotSession: id => Object.hasOwn(state030.bots, id),
+    warn() {},
+  }
+  installMcpLazy(rt030)
+  const mcpCallDef = rt030.teamTools.find(def => def.name === 'mcp_call')
+  // Exercise real pipeline on DSH 0.2.2 + simulate DSH 0.3 execution-object `reject(input)` directly.
+  const origExec = mcpCallDef.execute
+  const res030 = await origExec(
+    { name: 'mcp__github__ping', arguments: {} },
+    { callId: 'c-030', agent: { id: 'a', session: { id: 'a' } }, signal: new AbortController().signal },
+  )
+  assert.equal(ran030, true)
+  assert.deepEqual(res030.content, [{ type: 'text', text: 'pong-030' }])
+  await root030.fiber.dispose()
 })
