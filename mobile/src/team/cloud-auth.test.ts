@@ -809,3 +809,81 @@ test('stale network rejection after cancelCloudSignIn does not clobber lastAuthE
   assert.equal(res.ok, false)
   assert.equal(client.getLastCloudAuthError(), null, 'stale rejection must not pollute UI error after cancel')
 })
+
+
+test('a newer shared session reopens a tab after its local session was cleared', async () => {
+  const store = memoryStore()
+  store.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'old-refresh',
+    user: null,
+    updatedAt: 100,
+  }))
+  const client = createCloudAuthClient({ store, now: () => 200 })
+  await client.clearCloudSession()
+  assert.equal(await client.loadCloudSession(), null)
+
+  // Another same-origin tab signs in after this tab cleared its in-memory flag.
+  store.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'new-refresh',
+    user: { id: 'new-user' },
+    updatedAt: 300,
+  }))
+  const restored = await client.loadCloudSession()
+  assert.equal(restored?.refreshToken, 'new-refresh')
+  assert.equal(restored?.user?.id, 'new-user')
+})
+
+test('a later caller retries after the captured refresh has already failed', async () => {
+  const base = memoryStore()
+  base.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'refresh-1',
+    user: null,
+    updatedAt: 1,
+  }))
+  let reads = 0
+  let releaseSecondRead!: () => void
+  const store = {
+    bag: base.bag,
+    async getItemAsync(key: string) {
+      reads += 1
+      if (reads === 2) {
+        return await new Promise<string | null>(resolve => {
+          releaseSecondRead = () => { resolve(base.bag.get(key) ?? null) }
+        })
+      }
+      return base.getItemAsync(key)
+    },
+    setItemAsync: (key: string, value: string) => base.setItemAsync(key, value),
+    deleteItemAsync: (key: string) => base.deleteItemAsync(key),
+  }
+  let requests = 0
+  let rejectFirst!: (error: Error) => void
+  const fetchFn: typeof fetch = async () => {
+    requests += 1
+    if (requests === 1) {
+      return await new Promise<Response>((_resolve, reject) => { rejectFirst = reject })
+    }
+    return new Response(JSON.stringify({
+      access_token: 'access-2',
+      refresh_token: 'refresh-2',
+      expires_in: 900,
+    }), { status: 200 })
+  }
+  const client = createCloudAuthClient({ store, fetchFn, tokenTimeoutMs: 0 })
+  const first = client.getCloudAccessToken({ forceRefresh: true })
+  for (let i = 0; i < 100 && !rejectFirst; i += 1) await new Promise(resolve => setTimeout(resolve, 1))
+  assert.ok(rejectFirst)
+  const second = client.getCloudAccessToken({ forceRefresh: true })
+  for (let i = 0; i < 100 && !releaseSecondRead; i += 1) await new Promise(resolve => setTimeout(resolve, 1))
+  assert.ok(releaseSecondRead)
+  rejectFirst(new Error('temporary refresh failure'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  releaseSecondRead()
+  const [firstToken, secondToken] = await Promise.all([first, second])
+  assert.equal(firstToken, undefined)
+  assert.equal(secondToken, 'access-2')
+  assert.equal(requests, 2)
+})
