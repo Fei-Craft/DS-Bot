@@ -867,7 +867,8 @@ test('createCascadeLiveSession filters standalone [PASS] silent marker on stream
   const prevDsBotApp = globalThis.dsBotApp
   delete globalThis.dsBotApp
 
-  class FakeRecognition { start() {} stop() {} abort() {} }
+  const recognizers = []
+  class FakeRecognition { constructor() { recognizers.push(this) } start() {} stop() {} abort() {} }
   globalThis.window = { SpeechRecognition: FakeRecognition }
   Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
   globalThis.requestAnimationFrame = () => 1
@@ -1091,7 +1092,8 @@ test('createCascadeLiveSession notifies once and stops retrying when streaming c
   const prevDsBotApp = globalThis.dsBotApp
   delete globalThis.dsBotApp
 
-  class FakeRecognition { start() {} stop() {} abort() {} }
+  const recognizers = []
+  class FakeRecognition { constructor() { recognizers.push(this) } start() {} stop() {} abort() {} }
   globalThis.window = { SpeechRecognition: FakeRecognition }
   Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
   globalThis.requestAnimationFrame = () => 1
@@ -1247,7 +1249,8 @@ test('createCascadeLiveSession recovers cleanly when settled reply TTS fails and
   const prevDsBotApp = globalThis.dsBotApp
   delete globalThis.dsBotApp
 
-  class FakeRecognition { start() {} stop() {} abort() {} }
+  const recognizers = []
+  class FakeRecognition { constructor() { recognizers.push(this) } start() {} stop() {} abort() {} }
   globalThis.window = { SpeechRecognition: FakeRecognition }
   Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
   globalThis.requestAnimationFrame = () => 1
@@ -1367,6 +1370,26 @@ test('createCascadeLiveSession recovers cleanly when settled reply TTS fails and
     emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 8, text: 'Fresh non-streamed reply.' } })
     await tick()
     assert.equal(spoken.at(-1), 'Fresh non-streamed reply.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Stop speaking mid-stream -> stream end lands BEFORE user finishes speaking -> submitSpoken runs ->
+    // Turn 1's trailing settled message MUST still be suppressed instead of replaying from sentence 0.
+    const countBeforeEndRace = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'endrace1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'endrace1', text: 'Old turn one. Old turn two' })
+    await tick()
+    assert.equal(spoken.length, countBeforeEndRace + 1)
+    session.interrupt()
+    emit('stream', { sessionId: 'b1', attemptId: 'endrace1', phase: 'end' })
+    recognizers[0].onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'Check logs instead' } }],
+    })
+    await tick()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 9, text: 'Old turn one. Old turn two.' } })
+    await tick()
+    assert.equal(spoken.length, countBeforeEndRace + 1)
     session.stop()
   } finally {
     globalThis.window = prevWin
@@ -1561,4 +1584,13 @@ test('createRealtimeLiveSession aborts in-flight createRealtimeSession RPC on st
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
   }
+})
+
+test('createSentenceSplitter delta mode (cumulative:false) preserves spaces and strips split Markdown', () => {
+  const s = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(s.push('Hello ', { cumulative: false }), [])
+  assert.deepEqual(s.push('**world**! ', { cumulative: false }), ['Hello world!'])
+  assert.deepEqual(s.push('Next ', { cumulative: false }), [])
+  assert.deepEqual(s.push('line.', { cumulative: false }), [])
+  assert.deepEqual(s.flush(), ['Next line.'])
 })

@@ -140,6 +140,7 @@ export const splitSpeech = (text, limit = 800) => {
 // soon as a stable boundary lands, holding back unfinished tails & open fences.
 export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   let emittedCount = 0
+  let rawBuffer = ''
   let lastClean = ''
   let emittedText = ''
 
@@ -179,8 +180,8 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
 
   return {
     push(raw, { cumulative = true } = {}) {
-      const text = cumulative ? String(raw ?? '') : `${lastClean}${String(raw ?? '')}`
-      const clean = plainSpeakableText(text)
+      rawBuffer = cumulative ? String(raw ?? '') : `${rawBuffer}${String(raw ?? '')}`
+      const clean = plainSpeakableText(rawBuffer)
       lastClean = clean
       if (!clean) return []
       const all = extractComplete(clean)
@@ -191,7 +192,8 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       return fresh
     },
     flush(finalRaw) {
-      const clean = finalRaw !== undefined ? plainSpeakableText(String(finalRaw)) : lastClean
+      if (finalRaw !== undefined) rawBuffer = String(finalRaw)
+      const clean = finalRaw !== undefined ? plainSpeakableText(rawBuffer) : lastClean
       lastClean = clean
       if (!clean) return []
       const all = splitSpeech(clean, limit)
@@ -204,6 +206,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
     spokenSoFar() { return emittedText },
     reset() {
       emittedCount = 0
+      rawBuffer = ''
       lastClean = ''
       emittedText = ''
     },

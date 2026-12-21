@@ -197,9 +197,10 @@ export function createCascadeLiveSession({
     // so old sentences never interleave with the steered reply. Only expect an
     // unsettled Turn 1 reply to drop when an assistant stream is actually in flight
     // (not merely when tools are running with no open assistant stream).
-    const priorInFlight = streamInFlight || activeReplyTurn
+    const priorInFlight = streamInFlight || activeReplyTurn || replySilenced
     const priorAttempt = activeAttemptId ?? silencedAttemptId
     const priorRaw = lastStreamRaw
+    const priorCover = plainSpeakableText(priorRaw) || silencedCoverText
     stopPlayback({ silenceCurrent: true })
     onCaption?.({ role: 'user', text: clean })
     splitter.reset()
@@ -212,13 +213,13 @@ export function createCascadeLiveSession({
     if (priorInFlight) {
       replySilenced = true
       silencedAttemptId = priorAttempt
-      silencedCoverText = plainSpeakableText(priorRaw)
+      silencedCoverText = priorCover
       awaitingNewAttempt = true
       activeReplyTurn = false
     } else {
       replySilenced = false
-      silencedAttemptId = null
-      silencedCoverText = ''
+      silencedAttemptId = priorCover ? priorAttempt : null
+      silencedCoverText = priorCover
       awaitingNewAttempt = false
       activeAttemptId = null
       activeReplyTurn = false

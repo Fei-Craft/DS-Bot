@@ -52188,6 +52188,7 @@ var splitSpeech = (text, limit = 800) => {
 };
 function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   let emittedCount = 0;
+  let rawBuffer = "";
   let lastClean = "";
   let emittedText = "";
   const extractComplete = (clean) => {
@@ -52216,8 +52217,8 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   };
   return {
     push(raw, { cumulative = true } = {}) {
-      const text = cumulative ? String(raw ?? "") : `${lastClean}${String(raw ?? "")}`;
-      const clean = plainSpeakableText(text);
+      rawBuffer = cumulative ? String(raw ?? "") : `${rawBuffer}${String(raw ?? "")}`;
+      const clean = plainSpeakableText(rawBuffer);
       lastClean = clean;
       if (!clean) return [];
       const all = extractComplete(clean);
@@ -52228,7 +52229,8 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       return fresh;
     },
     flush(finalRaw) {
-      const clean = finalRaw !== void 0 ? plainSpeakableText(String(finalRaw)) : lastClean;
+      if (finalRaw !== void 0) rawBuffer = String(finalRaw);
+      const clean = finalRaw !== void 0 ? plainSpeakableText(rawBuffer) : lastClean;
       lastClean = clean;
       if (!clean) return [];
       const all = splitSpeech(clean, limit);
@@ -52243,6 +52245,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
     },
     reset() {
       emittedCount = 0;
+      rawBuffer = "";
       lastClean = "";
       emittedText = "";
     }
@@ -116698,9 +116701,10 @@ function createCascadeLiveSession({
       }
       return;
     }
-    const priorInFlight = streamInFlight || activeReplyTurn;
+    const priorInFlight = streamInFlight || activeReplyTurn || replySilenced;
     const priorAttempt = activeAttemptId ?? silencedAttemptId;
     const priorRaw = lastStreamRaw;
+    const priorCover = plainSpeakableText(priorRaw) || silencedCoverText;
     stopPlayback({ silenceCurrent: true });
     onCaption?.({ role: "user", text: clean });
     splitter.reset();
@@ -116713,13 +116717,13 @@ function createCascadeLiveSession({
     if (priorInFlight) {
       replySilenced = true;
       silencedAttemptId = priorAttempt;
-      silencedCoverText = plainSpeakableText(priorRaw);
+      silencedCoverText = priorCover;
       awaitingNewAttempt = true;
       activeReplyTurn = false;
     } else {
       replySilenced = false;
-      silencedAttemptId = null;
-      silencedCoverText = "";
+      silencedAttemptId = priorCover ? priorAttempt : null;
+      silencedCoverText = priorCover;
       awaitingNewAttempt = false;
       activeAttemptId = null;
       activeReplyTurn = false;
