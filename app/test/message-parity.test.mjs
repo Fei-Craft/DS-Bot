@@ -541,7 +541,7 @@ test('desktop messages keep API routes literal alongside real and explicit file 
     assert.equal(isInlineCodeFilePath(path)?.display, path)
     assert.deepEqual(plain(extractProseFileRefs(path).map(ref => ref.target.display)), [path])
   }
-  for (const path of ['/api/v1.0', '/v1/models/gpt-4.1', '/v1beta/models/list', '/v1alpha/models', '/apis/apps/v1/deployments', '/login/callback?file=a.json']) {
+  for (const path of ['/api/v1.0', '/v1/models/gpt-4.1', '/v1beta/models/list', '/v1alpha/models', '/apis/apps/v1/deployments', '/login/callback?file=a.json', '/v1.0/robot/oToMessages/batchSend']) {
     assert.equal(isInlineCodeFilePath(path), null)
     assert.deepEqual(plain(extractProseFileRefs(path)), [])
   }
