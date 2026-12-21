@@ -58,17 +58,21 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       }
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === 'object') {
       // DSH Web plugin side-app file tabs (stored on ui.fileTabs[subject]).
+      // Mirror BotPanel: only attach a file tab when its app matches the current ui.view.
       const ownerId = ui.details
         ? (roster?.byId?.[ui.details]?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details)
         : (sessionId ? (roster?.byId?.[sessionId]?.id ?? sessionId) : null)
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : []
-      const activeFile = list.find(item => item?.key === ui.fileTab)
-      const filePath = typeof activeFile?.displayPath === 'string' && activeFile.displayPath.trim() !== ''
-        ? activeFile.displayPath.trim()
-        : (typeof activeFile?.path === 'string' ? activeFile.path.trim() : '')
-      if (filePath) context.filePath = filePath
-      if (typeof activeFile?.app === 'string' && activeFile.app) context.tab = activeFile.app
-      else if (typeof ui.view === 'string' && ui.view) context.tab = ui.view
+      const activeFile = list.find(item => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view))
+      if (activeFile) {
+        const filePath = typeof activeFile.displayPath === 'string' && activeFile.displayPath.trim() !== ''
+          ? activeFile.displayPath.trim()
+          : (typeof activeFile.path === 'string' ? activeFile.path.trim() : '')
+        if (filePath) context.filePath = filePath
+        if (typeof activeFile.app === 'string' && activeFile.app) context.tab = activeFile.app
+      } else if (typeof ui.view === 'string' && ui.view) {
+        context.tab = ui.view === 'details' && typeof ui.tab === 'string' && ui.tab ? ui.tab : ui.view
+      }
     } else if (typeof ui.view === 'string' && ui.view) {
       context.tab = ui.view === 'details' && typeof ui.tab === 'string' && ui.tab ? ui.tab : ui.view
     }

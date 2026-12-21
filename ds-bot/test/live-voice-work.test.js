@@ -729,4 +729,165 @@ test('collectWorkspaceContext respects panelVisible=false (folded workspace) and
   assert.equal(pluginWs.tab, 'office')
   assert.equal(pluginWs.filePath, 'notes/plan.md')
   assert.equal(pluginWs.label, 'plan.md')
+
+  // Switching ui.view from 'office' to 'details' retains ui.fileTab in store,
+  // so collector must NOT report the hidden office file as visible context.
+  const switchedToDetails = collectWorkspaceContext({
+    sessionId: 'b1',
+    roster: { byId: { b1: { id: 'bot-1', name: 'Dev' } } },
+    ui: {
+      details: 'b1',
+      view: 'details',
+      tab: 'memory',
+      fileTab: 'office\u0000ws\u0000notes/plan.md',
+      fileTabs: {
+        'bot-1': [{ key: 'office\u0000ws\u0000notes/plan.md', app: 'office', displayPath: 'notes/plan.md' }],
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(switchedToDetails.filePath, undefined)
+  assert.equal(switchedToDetails.tab, 'memory')
+})
+
+test('createStreamingSpeechQueue clears prefetched items on failure and wakes on synchronous idle-callback enqueue', async () => {
+  setupAudioEnv()
+  let call = 0
+  const synthCalls = []
+  const q = createStreamingSpeechQueue({
+    synthesize: async (text) => {
+      call += 1
+      synthCalls.push(text)
+      if (call === 1) throw new Error('transient tts failure')
+      return clip()
+    },
+    voice: 'stella',
+    prefetch: 1,
+  })
+  q.enqueue('Sentence one.')
+  q.enqueue('Sentence two.')
+  await tick()
+  assert.equal(q.isBusy(), false)
+  assert.equal(q.isActive(), false)
+  // Next turn reusing the same queue must NOT be poisoned by stale aborted Sentence two.
+  q.enqueue('Fresh turn.')
+  await tick()
+  assert.equal(synthCalls.at(-1), 'Fresh turn.')
+  FakeAudio.all.at(-1).end()
+  assert.equal(await q.finish(), 'done')
+
+  // Synchronous enqueue + finish inside onState('idle') must play immediately instead of sleeping.
+  const played = []
+  let queuedFromIdle = false
+  const q2 = createStreamingSpeechQueue({
+    synthesize: async (text) => { played.push(text); return clip() },
+    voice: 'stella',
+    prefetch: 1,
+    onState: (status) => {
+      if (status === 'idle' && !queuedFromIdle) {
+        queuedFromIdle = true
+        q2.enqueue('Approval waiting.')
+        void q2.finish()
+      }
+    },
+  })
+  q2.enqueue('Running checks.')
+  await tick()
+  FakeAudio.all.at(-1).end()
+  await tick()
+  assert.deepEqual(played, ['Running checks.', 'Approval waiting.'])
+  FakeAudio.all.at(-1).end()
+  await tick()
+})
+
+test('liveVoiceRoutes blocks custom gateways across entry.baseURLEnv, entry.defaultBaseURL, and sibling provider entries', async () => {
+  const makeRt = ({ providers = [], settings = [], creds = {}, env = {} } = {}) => ({
+    ctx: {
+      llm: { listConfigurableProviders: () => providers },
+      get: (name) => {
+        if (name === 'credentials') {
+          return {
+            describe: async k => ({ configured: Boolean(creds[k]) }),
+            resolve: async k => (creds[k] ? { value: creds[k] } : undefined),
+          }
+        }
+        if (name === 'settings') return { describe: () => settings }
+        if (name === 'launchEnvironment') return { get: k => (k in env ? { value: env[k] } : undefined) }
+        return undefined
+      },
+    },
+    botOf: () => ({ id: 'b1', name: 'Coder' }),
+    selfOf: id => id,
+    load: async () => {},
+  })
+
+  // Sibling provider ('gemini' proxy alongside default 'google') + adapter baseURLEnv must block shared GEMINI_API_KEY.
+  const routes = liveVoiceRoutes(makeRt({
+    providers: [
+      { provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'], baseURLEnv: ['CUSTOM_OAI_URL'] },
+      { provider: 'google', settingsNs: 'llm', settingsPath: ['google'] },
+      { provider: 'gemini', settingsNs: 'llm', settingsPath: ['gemini'], defaultBaseURL: 'https://proxy.example.com/gemini' },
+    ],
+    settings: [{ ns: 'llm', value: { openai: {}, google: {}, gemini: {} } }],
+    creds: { OPENAI_API_KEY: 'sk-oai-proxy', GEMINI_API_KEY: 'gm-proxy-key' },
+    env: { CUSTOM_OAI_URL: 'https://oai-proxy.example.com/v1' },
+  }))
+  const status = await routes['live-realtime-status'].handler({})
+  assert.equal(status.providers.openai.configured, false)
+  assert.equal(status.providers.gemini.configured, false)
+})
+
+test('createCascadeLiveSession filters standalone [PASS] silent marker on stream end while speaking normal pass replies', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  class FakeRecognition { start() {} stop() {} abort() {} }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
+    await session.start()
+
+    // Standalone [PASS] sentinel must stay silent on stream end.
+    emit('stream', { sessionId: 'b1', attemptId: 'p1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'p1', text: '[PASS]' })
+    emit('stream', { sessionId: 'b1', attemptId: 'p1', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, [])
+
+    // Ordinary word "pass" without brackets still speaks normally.
+    emit('stream', { sessionId: 'b1', attemptId: 'p2', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'p2', text: 'pass' })
+    emit('stream', { sessionId: 'b1', attemptId: 'p2', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['pass'])
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
 })

@@ -47,6 +47,7 @@ export const transcribeWave = async (...args) => (await loadSpeech()).transcribe
 const IDLE_SPEECH = Object.freeze({ activeKey: null, status: 'idle' })
 const listeners = new Set()
 let boundReal = false
+let pendingGen = 0
 
 const bindReal = (mod) => {
   if (boundReal || !mod?.speechController) return
@@ -64,9 +65,11 @@ export const speechController = {
     return () => { listeners.delete(listener) }
   },
   stop(onlyKey) {
+    pendingGen += 1
     loadedMod?.speechController?.stop(onlyKey)
   },
   toggleMessage(options) {
+    const own = ++pendingGen
     if (loadedMod?.speechController) {
       bindReal(loadedMod)
       loadedMod.speechController.toggleMessage(options)
@@ -74,8 +77,10 @@ export const speechController = {
     }
     void loadSpeech().then((mod) => {
       bindReal(mod)
+      if (own !== pendingGen) return
       mod.speechController?.toggleMessage(options)
     }).catch(() => {
+      if (own !== pendingGen) return
       options?.onError?.("Couldn't read the reply")
     })
   },

@@ -449,6 +449,7 @@ export function createStreamingSpeechQueue({
           if (busy) {
             busy = false
             onState?.('idle', '')
+            if (own !== generation || ended || queue.length > 0) continue
           }
           await new Promise((resolve) => { wake = resolve })
           continue
@@ -491,7 +492,10 @@ export function createStreamingSpeechQueue({
       if (own === generation) {
         running = false
         busy = false
-        if (outcome === 'failed') abortAll()
+        if (outcome === 'failed' || outcome === 'aborted') {
+          queue = []
+          abortAll()
+        }
         onState?.('idle', '')
         resolveDone?.(outcome)
         resolveDone = null

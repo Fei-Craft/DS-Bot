@@ -8,6 +8,7 @@ import { createAdaptiveVad, isLikelyEcho, openLiveAudioCapture } from './audio-e
 import { buildLiveContextPayload } from './context-collector.js'
 
 const speechApi = () => (typeof window !== 'undefined' ? (window.SpeechRecognition ?? window.webkitSpeechRecognition) : undefined)
+const SILENT_SENTINEL = /^\s*\[PASS\]\s*$/i
 const isDesktopShell = () => {
   const scope = typeof window === 'undefined' ? globalThis : window
   return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
@@ -45,6 +46,7 @@ export function createCascadeLiveSession({
   let streamInFlight = false
   let replySilenced = false
   let activeAttemptId = null
+  let lastStreamRaw = ''
   let browserBargeIn = false
   let recordingUtterance = false
   let sawRunning = false
@@ -145,9 +147,13 @@ export function createCascadeLiveSession({
       }
       return
     }
+    // Always silence any queued pre-steer TTS before submitting the new spoken turn
+    // so old sentences never interleave with the steered reply.
+    stopPlayback({ silenceCurrent: true })
     onCaption?.({ role: 'user', text: clean })
     splitter.reset()
     spokenWindow = ''
+    lastStreamRaw = ''
     replySilenced = false
     activeAttemptId = null
     activeReplyTurn = true
@@ -179,13 +185,15 @@ export function createCascadeLiveSession({
         streamInFlight = true
         activeAttemptId = data.attemptId ?? null
         activeReplyTurn = false
+        lastStreamRaw = ''
         splitter.reset()
         return
       }
       if (data.phase === 'end') {
         // Flush any buffered tail on stream end so aborted/partial streams do not leave
-        // the last sentence unpronounced or wedge the queue open.
-        if (!replySilenced && !muted && activeReplyTurn) {
+        // the last sentence unpronounced or wedge the queue open — while skipping the
+        // Bot's silent `[PASS]` sentinel marker.
+        if (!replySilenced && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush()
           if (tail.length > 0) {
             const q = ensureQueue()
@@ -199,10 +207,13 @@ export function createCascadeLiveSession({
         replySilenced = false
         activeAttemptId = data.attemptId
         activeReplyTurn = false
+        lastStreamRaw = ''
         splitter.reset()
       }
       streamInFlight = true
-      if (replySilenced || muted || !data.text) return
+      if (replySilenced || muted || recordingUtterance || !data.text) return
+      lastStreamRaw = String(data.text)
+      if (SILENT_SENTINEL.test(lastStreamRaw)) return
       if (!activeReplyTurn) {
         activeReplyTurn = true
         activeAttemptId = data.attemptId ?? activeAttemptId
@@ -221,42 +232,49 @@ export function createCascadeLiveSession({
     if (event === 'message' && data.item?.kind === 'bot') {
       const text = typeof data.item.text === 'string' ? data.item.text : ''
       streamInFlight = false
+      lastStreamRaw = ''
       if (replySilenced) {
         replySilenced = false
         activeAttemptId = null
         activeReplyTurn = false
         splitter.reset()
-        if (phase === 'thinking' || phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
+        if (!recordingUtterance && (phase === 'thinking' || phase === 'speaking')) emitPhase(muted ? 'muted' : 'listening')
         return
       }
-      if (muted) {
+      if (muted || recordingUtterance) {
         activeAttemptId = null
         activeReplyTurn = false
         splitter.reset()
         return
       }
-      if (!text) {
+      if (!text || SILENT_SENTINEL.test(text)) {
         activeAttemptId = null
         activeReplyTurn = false
+        splitter.reset()
         if (phase === 'thinking') emitPhase('listening')
         return
       }
       const remaining = activeReplyTurn ? splitter.flush(text) : splitter.flush(plainSpeakableText(text))
       activeAttemptId = null
       activeReplyTurn = false
+      const settleQueue = (q) => {
+        void q.finish().then((outcome) => {
+          if (!active) return
+          if (outcome === 'failed') onNote?.("Couldn't read the reply")
+          if (!recordingUtterance && (phase === 'speaking' || phase === 'thinking')) {
+            emitPhase(muted ? 'muted' : 'listening')
+          }
+        })
+      }
       if (remaining.length > 0) {
         const q = ensureQueue()
         if (q) {
           for (const sentence of remaining) q.enqueue(sentence)
-          void q.finish().then((outcome) => {
-            if (!active) return
-            if (outcome === 'failed') onNote?.("Couldn't read the reply")
-            if (phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
-          })
+          settleQueue(q)
           return
         }
       } else if (speechQueue?.isActive()) {
-        void speechQueue.finish()
+        settleQueue(speechQueue)
         return
       }
       if (phase === 'thinking') emitPhase('listening')
@@ -321,6 +339,9 @@ export function createCascadeLiveSession({
           emitPhase('hearing')
         } else if (state === 'speech') {
           if (!recordingUtterance && (phase === 'listening' || phase === 'thinking')) {
+            // Stop any active or queued TTS immediately so mid-work steering audio
+            // never gets contaminated by speaker playback.
+            stopPlayback({ silenceCurrent: true })
             bargeActive = false
             recordingUtterance = true
             utteranceStart = now

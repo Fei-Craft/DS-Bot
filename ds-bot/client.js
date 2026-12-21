@@ -52470,6 +52470,7 @@ function createStreamingSpeechQueue({
           if (busy) {
             busy = false;
             onState?.("idle", "");
+            if (own !== generation || ended || queue2.length > 0) continue;
           }
           await new Promise((resolve2) => {
             wake = resolve2;
@@ -52528,7 +52529,10 @@ function createStreamingSpeechQueue({
       if (own === generation) {
         running = false;
         busy = false;
-        if (outcome === "failed") abortAll();
+        if (outcome === "failed" || outcome === "aborted") {
+          queue2 = [];
+          abortAll();
+        }
         onState?.("idle", "");
         resolveDone?.(outcome);
         resolveDone = null;
@@ -116426,11 +116430,14 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
       const ownerId = ui.details ? roster?.byId?.[ui.details]?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? roster?.byId?.[sessionId]?.id ?? sessionId : null;
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
-      const activeFile = list.find((item) => item?.key === ui.fileTab);
-      const filePath = typeof activeFile?.displayPath === "string" && activeFile.displayPath.trim() !== "" ? activeFile.displayPath.trim() : typeof activeFile?.path === "string" ? activeFile.path.trim() : "";
-      if (filePath) context.filePath = filePath;
-      if (typeof activeFile?.app === "string" && activeFile.app) context.tab = activeFile.app;
-      else if (typeof ui.view === "string" && ui.view) context.tab = ui.view;
+      const activeFile = list.find((item) => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view));
+      if (activeFile) {
+        const filePath = typeof activeFile.displayPath === "string" && activeFile.displayPath.trim() !== "" ? activeFile.displayPath.trim() : typeof activeFile.path === "string" ? activeFile.path.trim() : "";
+        if (filePath) context.filePath = filePath;
+        if (typeof activeFile.app === "string" && activeFile.app) context.tab = activeFile.app;
+      } else if (typeof ui.view === "string" && ui.view) {
+        context.tab = ui.view === "details" && typeof ui.tab === "string" && ui.tab ? ui.tab : ui.view;
+      }
     } else if (typeof ui.view === "string" && ui.view) {
       context.tab = ui.view === "details" && typeof ui.tab === "string" && ui.tab ? ui.tab : ui.view;
     }
@@ -116485,6 +116492,7 @@ function buildLiveContextPayload({ attachWorkspace = false, workspace = null } =
 
 // src/client/live/cascade-session.js
 var speechApi = () => typeof window !== "undefined" ? window.SpeechRecognition ?? window.webkitSpeechRecognition : void 0;
+var SILENT_SENTINEL = /^\s*\[PASS\]\s*$/i;
 var isDesktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
   return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop);
@@ -116521,6 +116529,7 @@ function createCascadeLiveSession({
   let streamInFlight = false;
   let replySilenced = false;
   let activeAttemptId = null;
+  let lastStreamRaw = "";
   let browserBargeIn = false;
   let recordingUtterance = false;
   let sawRunning = false;
@@ -116613,9 +116622,11 @@ function createCascadeLiveSession({
       }
       return;
     }
+    stopPlayback({ silenceCurrent: true });
     onCaption?.({ role: "user", text: clean });
     splitter.reset();
     spokenWindow = "";
+    lastStreamRaw = "";
     replySilenced = false;
     activeAttemptId = null;
     activeReplyTurn = true;
@@ -116646,11 +116657,12 @@ function createCascadeLiveSession({
         streamInFlight = true;
         activeAttemptId = data.attemptId ?? null;
         activeReplyTurn = false;
+        lastStreamRaw = "";
         splitter.reset();
         return;
       }
       if (data.phase === "end") {
-        if (!replySilenced && !muted && activeReplyTurn) {
+        if (!replySilenced && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush();
           if (tail.length > 0) {
             const q2 = ensureQueue();
@@ -116664,10 +116676,13 @@ function createCascadeLiveSession({
         replySilenced = false;
         activeAttemptId = data.attemptId;
         activeReplyTurn = false;
+        lastStreamRaw = "";
         splitter.reset();
       }
       streamInFlight = true;
-      if (replySilenced || muted || !data.text) return;
+      if (replySilenced || muted || recordingUtterance || !data.text) return;
+      lastStreamRaw = String(data.text);
+      if (SILENT_SENTINEL.test(lastStreamRaw)) return;
       if (!activeReplyTurn) {
         activeReplyTurn = true;
         activeAttemptId = data.attemptId ?? activeAttemptId;
@@ -116686,42 +116701,49 @@ function createCascadeLiveSession({
     if (event === "message" && data.item?.kind === "bot") {
       const text = typeof data.item.text === "string" ? data.item.text : "";
       streamInFlight = false;
+      lastStreamRaw = "";
       if (replySilenced) {
         replySilenced = false;
         activeAttemptId = null;
         activeReplyTurn = false;
         splitter.reset();
-        if (phase === "thinking" || phase === "speaking") emitPhase(muted ? "muted" : "listening");
+        if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
         return;
       }
-      if (muted) {
+      if (muted || recordingUtterance) {
         activeAttemptId = null;
         activeReplyTurn = false;
         splitter.reset();
         return;
       }
-      if (!text) {
+      if (!text || SILENT_SENTINEL.test(text)) {
         activeAttemptId = null;
         activeReplyTurn = false;
+        splitter.reset();
         if (phase === "thinking") emitPhase("listening");
         return;
       }
       const remaining = activeReplyTurn ? splitter.flush(text) : splitter.flush(plainSpeakableText(text));
       activeAttemptId = null;
       activeReplyTurn = false;
+      const settleQueue = (q2) => {
+        void q2.finish().then((outcome) => {
+          if (!active) return;
+          if (outcome === "failed") onNote?.("Couldn't read the reply");
+          if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
+            emitPhase(muted ? "muted" : "listening");
+          }
+        });
+      };
       if (remaining.length > 0) {
         const q2 = ensureQueue();
         if (q2) {
           for (const sentence of remaining) q2.enqueue(sentence);
-          void q2.finish().then((outcome) => {
-            if (!active) return;
-            if (outcome === "failed") onNote?.("Couldn't read the reply");
-            if (phase === "speaking") emitPhase(muted ? "muted" : "listening");
-          });
+          settleQueue(q2);
           return;
         }
       } else if (speechQueue?.isActive()) {
-        void speechQueue.finish();
+        settleQueue(speechQueue);
         return;
       }
       if (phase === "thinking") emitPhase("listening");
@@ -116779,6 +116801,7 @@ function createCascadeLiveSession({
           emitPhase("hearing");
         } else if (state === "speech") {
           if (!recordingUtterance && (phase === "listening" || phase === "thinking")) {
+            stopPlayback({ silenceCurrent: true });
             bargeActive = false;
             recordingUtterance = true;
             utteranceStart = now3;

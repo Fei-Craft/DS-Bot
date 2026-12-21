@@ -62,8 +62,10 @@ function originOf(url) {
 }
 
 // Resolve an official provider API key with gateway isolation (matching
-// deepseek-services.js): if a configured provider route or env override points
-// to a non-official origin, refuse to reuse that key against the official API.
+// deepseek-services.js): inspect profile.baseURL, entry.baseURLEnv, baseUrlEnv,
+// and entry.defaultBaseURL across every matching provider entry; block any
+// credential ref bound to a non-official origin so proxy keys never leave for
+// official OpenAI/Google endpoints.
 function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin, baseUrlEnv }) {
   const entries = ctx.llm?.listConfigurableProviders?.() ?? []
   const settings = ctx.get?.('settings')
@@ -72,37 +74,66 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     : null
   const envGet = key => ctx.get?.('launchEnvironment')?.get?.(key)?.value
 
-  for (const id of providerIds) {
-    const entry = entries.find(item => item?.provider === id)
-    if (!entry) continue
+  const matched = entries.filter(item => item && providerIds.includes(item.provider))
+  const blockedRefs = new Set()
+  const officialRefs = []
+  let sawExplicitOfficialRef = false
+  let blockReason = ''
+
+  for (const entry of matched) {
     const profile = sections && Array.isArray(entry.settingsPath)
       ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
       : undefined
-    const configuredBase = typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== ''
+    const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : null
+    const keyRef = explicitKeyRef ?? defaultRefs[0]
+
+    const envUrlNames = [...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : []), ...(baseUrlEnv ? [baseUrlEnv] : [])]
+    const envBase = envUrlNames
+      .map(name => envGet(name))
+      .find(val => typeof val === 'string' && val.trim() !== '')
+    const effectiveBase = typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== ''
       ? profile.baseURL.trim()
-      : (baseUrlEnv ? envGet(baseUrlEnv) : undefined)
-    const configuredOrigin = originOf(configuredBase)
-    const keyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : defaultRefs[0]
+      : (envBase !== undefined ? envBase.trim() : (typeof entry.defaultBaseURL === 'string' && entry.defaultBaseURL.trim() !== '' ? entry.defaultBaseURL.trim() : undefined))
+    const configuredOrigin = originOf(effectiveBase)
+
     if (configuredOrigin !== undefined && configuredOrigin !== officialOrigin) {
-      return {
-        blocked: true,
-        ref: keyRef,
-        reason: `The configured ${id} endpoint points to a custom gateway; official Realtime requires an official API key.`,
+      blockedRefs.add(keyRef)
+      if (!blockReason) {
+        blockReason = `The configured ${entry.provider} endpoint points to a custom gateway; official Realtime requires an official API key.`
+      }
+      continue
+    }
+    if (explicitKeyRef) {
+      sawExplicitOfficialRef = true
+      if (!officialRefs.includes(explicitKeyRef)) officialRefs.push(explicitKeyRef)
+    } else {
+      for (const ref of defaultRefs) {
+        if (!officialRefs.includes(ref)) officialRefs.push(ref)
       }
     }
-    return { blocked: false, refs: [keyRef, ...defaultRefs.filter(r => r !== keyRef)] }
   }
 
   const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
   const envOrigin = originOf(envBase)
   if (envOrigin !== undefined && envOrigin !== officialOrigin) {
+    for (const ref of defaultRefs) blockedRefs.add(ref)
+    if (!blockReason) {
+      blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
+    }
+  }
+
+  const candidates = sawExplicitOfficialRef
+    ? officialRefs
+    : (officialRefs.length > 0 ? officialRefs : defaultRefs)
+  const allowedRefs = candidates.filter(ref => !blockedRefs.has(ref))
+  if (allowedRefs.length === 0) {
     return {
       blocked: true,
       ref: defaultRefs[0],
-      reason: `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`,
+      reason: blockReason || `Configured endpoint points to a custom gateway; official Realtime requires an official API key.`,
     }
   }
-  return { blocked: false, refs: defaultRefs }
+  return { blocked: false, refs: allowedRefs }
 }
 
 async function describeCredential(ctx, refs) {
