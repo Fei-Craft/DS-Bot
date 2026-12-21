@@ -292,6 +292,7 @@ export function createRealtimeLiveSession({
     // credential even needs to leave the host.
     const offer = await peer.createOffer()
     await peer.setLocalDescription(offer)
+    if (!active || ownStart !== startGen) return
     const ctl = new AbortController()
     sessionCtl = ctl
     let tokenInfo

@@ -116609,8 +116609,9 @@ function createCascadeLiveSession({
     onState?.(next);
   };
   const stopPlayback = ({ silenceCurrent = false } = {}) => {
-    speechQueue?.stop();
+    const prev = speechQueue;
     speechQueue = null;
+    prev?.stop();
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true;
       if (activeAttemptId !== null) silencedAttemptId = activeAttemptId;
@@ -116676,12 +116677,12 @@ function createCascadeLiveSession({
     const cloudVoice = typeof actions?.synthesizeSpeech === "function" ? replyVoice(prefs) : null;
     if (!cloudVoice && (typeof window === "undefined" || !window.speechSynthesis)) return null;
     speechController.claimLive(liveAudioOwner);
-    speechQueue = createStreamingSpeechQueue({
+    const created = createStreamingSpeechQueue({
       synthesize: cloudVoice ? (text, voice, signal) => actions.synthesizeSpeech({ text, voice }, signal) : null,
       voice: cloudVoice,
       prefetch: 1,
       onState: (status, text) => {
-        if (!active) return;
+        if (!active || speechQueue !== created) return;
         if (status === "speaking") {
           spokenWindow = `${spokenWindow} ${text}`.slice(-260);
           onCaption?.({ role: "bot", text });
@@ -116703,7 +116704,8 @@ function createCascadeLiveSession({
         }
       }
     });
-    return speechQueue;
+    speechQueue = created;
+    return created;
   };
   const flushAnnouncement = () => {
     if (!active || muted || suspendedByReadAloud || phase !== "listening" && phase !== "thinking" || pendingAnnounce.length === 0) return;
@@ -116938,8 +116940,10 @@ function createCascadeLiveSession({
         activeAttemptId = null;
         splitter.reset();
       } else if (cleanBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && streamedCoverText.includes(cleanBlock)) {
-        if (msgSeq !== null) streamedCoverSeq = msgSeq;
-        else streamedCoverText = "";
+        const idx = streamedCoverText.indexOf(cleanBlock);
+        const leftover = streamedCoverText.slice(idx + cleanBlock.length).trim();
+        streamedCoverText = leftover;
+        streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null;
         remaining = [];
       } else if (cleanBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && cleanBlock.startsWith(streamedCoverText)) {
         const rawSuffix = cleanBlock.slice(streamedCoverText.length);
@@ -116953,9 +116957,8 @@ function createCascadeLiveSession({
           }
           tailToSpeak = cleanBlock.slice(sentenceStart).trim();
         }
-        streamedCoverText = cleanBlock;
-        if (msgSeq !== null) streamedCoverSeq = msgSeq;
-        else streamedCoverText = "";
+        streamedCoverText = "";
+        streamedCoverSeq = null;
         if (tailToSpeak) {
           splitter.reset();
           remaining = splitter.flush(tailToSpeak);
@@ -117034,18 +117037,18 @@ function createCascadeLiveSession({
       if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking")) {
         const state = vad.step(rawLevel, now3, { speaking: phase === "speaking" && !recordingUtterance });
         if (state === "barge-in") {
-          stopPlayback({ silenceCurrent: true });
           bargeActive = true;
           recordingUtterance = true;
           utteranceStart = now3;
+          stopPlayback({ silenceCurrent: true });
           capture.beginUtterance();
           emitPhase("hearing");
         } else if (state === "speech") {
           if (!recordingUtterance && (phase === "listening" || phase === "thinking")) {
-            stopPlayback({ silenceCurrent: true });
             bargeActive = false;
             recordingUtterance = true;
             utteranceStart = now3;
+            stopPlayback({ silenceCurrent: true });
             capture.beginUtterance();
             emitPhase("hearing");
           } else if (recordingUtterance && now3 - utteranceStart >= limitMs) {
@@ -117214,8 +117217,9 @@ function createCascadeLiveSession({
       }
       const queueBusy = speechQueue?.isBusy?.() === true;
       if (speechQueue && !queueBusy) {
-        speechQueue.stop();
+        const prev = speechQueue;
         speechQueue = null;
+        prev.stop();
       }
       if (sawRunning && !recordingUtterance && !queueBusy) {
         sawRunning = false;
@@ -117591,6 +117595,7 @@ function createRealtimeLiveSession({
     };
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
+    if (!active || ownStart !== startGen) return;
     const ctl = new AbortController();
     sessionCtl = ctl;
     let tokenInfo;

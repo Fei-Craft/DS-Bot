@@ -153,6 +153,13 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   return { blocked: false, refs: allowedRefs, blockedEnvRefs }
 }
 
+const isAllowedCredentialSource = (ref, source, blockedEnvRefs) => {
+  if (!blockedEnvRefs.has(ref)) return true
+  // Fail closed when a gateway env URL is active: only explicitly non-env stored
+  // credentials (e.g. source: 'file') may be sent to official Realtime origins.
+  return typeof source === 'string' && source !== '' && source !== 'env'
+}
+
 async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
   const credentials = ctx.get?.('credentials')
   for (const ref of refs) {
@@ -160,10 +167,10 @@ async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.describe === 'function') {
         const info = await credentials.describe(ref)
-        if (info?.configured === true && !(blockedEnvRefs.has(ref) && info?.source === 'env')) {
+        if (info?.configured === true && isAllowedCredentialSource(ref, info?.source, blockedEnvRefs)) {
           return { ref, configured: true }
         }
-      } else if (typeof credentials?.get === 'function') {
+      } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
         const value = await credentials.get(ref)
         if (typeof value === 'string' && value.trim() !== '') return { ref, configured: true }
       }
@@ -185,10 +192,10 @@ async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.resolve === 'function') {
         const resolved = await credentials.resolve(ref)
-        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && !(blockedEnvRefs.has(ref) && resolved?.source === 'env')) {
+        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs)) {
           return { ref, value: resolved.value.trim() }
         }
-      } else if (typeof credentials?.get === 'function') {
+      } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
         const value = await credentials.get(ref)
         if (typeof value === 'string' && value.trim() !== '') {
           return { ref, value: value.trim() }

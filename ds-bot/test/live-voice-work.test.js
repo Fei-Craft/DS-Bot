@@ -952,16 +952,53 @@ test('liveVoiceRoutes blocks secondary GOOGLE_API_KEY on custom Gemini gateway w
   const st1 = await proxyGemini['live-realtime-status'].handler({})
   assert.equal(st1.providers.gemini.configured, false)
 
-  // Official OpenAI profile overriding OPENAI_BASE_URL env with default ref stored in credentials stays enabled,
-  // while launchEnvironment gateway key MUST NOT leak.
-  const officialOverride = liveVoiceRoutes(makeRt({
+  // Official OpenAI profile overriding OPENAI_BASE_URL env with default ref stored in credentials ('file') stays enabled,
+  // while env-sourced or source-less gateway keys MUST fail closed and NEVER leak to official origins.
+  const makeRtWithSource = ({ providers = [], settings = [], creds = {}, env = {} } = {}) => ({
+    ctx: {
+      llm: { listConfigurableProviders: () => providers },
+      get: (name) => {
+        if (name === 'credentials') {
+          return {
+            describe: async k => (creds[k] ? { configured: true, ...(creds[k].source ? { source: creds[k].source } : {}) } : { configured: false }),
+            resolve: async k => (creds[k] ? { value: creds[k].value, ...(creds[k].source ? { source: creds[k].source } : {}) } : undefined),
+          }
+        }
+        if (name === 'settings') return { describe: () => settings }
+        if (name === 'launchEnvironment') return { get: k => (k in env ? { value: env[k] } : undefined) }
+        return undefined
+      },
+    },
+    botOf: () => ({ id: 'b1', name: 'Coder' }),
+    selfOf: id => id,
+    load: async () => {},
+  })
+
+  const officialOverride = liveVoiceRoutes(makeRtWithSource({
     providers: [{ provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] }],
     settings: [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1' } } }],
-    creds: { OPENAI_API_KEY: 'sk-official-valid' },
+    creds: { OPENAI_API_KEY: { value: 'sk-official-valid', source: 'file' } },
     env: { OPENAI_BASE_URL: 'https://stale-gateway.example/v1' },
   }))
   const st2 = await officialOverride['live-realtime-status'].handler({})
   assert.equal(st2.providers.openai.configured, true)
+
+  // Gateway key inherited via credentials.describe/resolve with source:'env' or missing source MUST fail closed.
+  const envSourceBlocked = liveVoiceRoutes(makeRtWithSource({
+    providers: [{ provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] }],
+    settings: [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1' } } }],
+    creds: { OPENAI_API_KEY: { value: 'sk-gateway-env', source: 'env' } },
+    env: { OPENAI_BASE_URL: 'https://gateway.corp.internal/v1', OPENAI_API_KEY: 'sk-gateway-env' },
+  }))
+  assert.equal((await envSourceBlocked['live-realtime-status'].handler({})).providers.openai.configured, false)
+
+  const missingSourceBlocked = liveVoiceRoutes(makeRtWithSource({
+    providers: [{ provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] }],
+    settings: [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1' } } }],
+    creds: { OPENAI_API_KEY: { value: 'sk-unknown-source' } },
+    env: { OPENAI_BASE_URL: 'https://gateway.corp.internal/v1' },
+  }))
+  assert.equal((await missingSourceBlocked['live-realtime-status'].handler({})).providers.openai.configured, false)
 
   // Gateway key ONLY in launchEnvironment MUST NOT leak even if profile sets official baseURL.
   const envLeakBlocked = liveVoiceRoutes(makeRt({
@@ -1693,8 +1730,43 @@ test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilenc
     emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 32, text: 'Done.' } })
     await tick()
     assert.equal(spoken.at(-1), 'Done.')
+    FakeAudio.all.at(-1).end()
+    await tick()
 
+    // Multi-block partial stream (block 0 full + block 1 partial) advances streamedCoverText
+    // past block 0 so settled block 1 speaks ONLY its unspoken suffix without repeating block 1 prefix.
+    const countBeforeMulti = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'multi-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'multi-1', text: 'Block zero done.\n\nBlock one part A.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'multi-1', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken.slice(countBeforeMulti), ['Block zero done.', 'Block one part A.'])
+    FakeAudio.all.at(-2).end()
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 40, block: 0, text: 'Block zero done.' } })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 40, block: 1, text: 'Block one part A. Block one part B.' } })
+    await tick()
+    assert.deepEqual(spoken.slice(countBeforeMulti), ['Block zero done.', 'Block one part A.', 'Block one part B.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Re-entrant flushAnnouncement during stopPlayback / interrupt MUST NOT orphan an active speechQueue!
+    const countBeforeAnn = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'ann-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'ann-1', text: 'Working now. Next' })
+    await tick()
+    assert.equal(spoken.length, countBeforeAnn + 1)
+    session.notifyWorkEvent('Approval waiting on screen.')
+    // Interrupting must stop playback WITHOUT synchronously starting the queued announcement on the stopped queue.
+    session.interrupt()
+    await tick()
+    assert.equal(spoken.length, countBeforeAnn + 1)
+    // Ending the session must leave nothing playing or synthesizing.
     session.stop()
+    await tick()
+    assert.equal(spoken.length, countBeforeAnn + 1)
   } finally {
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
