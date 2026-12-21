@@ -118,9 +118,10 @@ const fail = (reason, status, headers) => {
 // callers that must not duplicate (chat.postMessage, completeUploadExternal)
 // pass `unknownOnOkError` instead and everything else rethrows the bare error.
 const readSlackJson = async (response, signal, { unknownOnOkError } = {}) => {
+  let jsonOk = false
   let value
   try {
-    ({ value } = await readJson(response, { allowInvalid: true, signal }))
+    ({ ok: jsonOk, value } = await readJson(response, { allowInvalid: true, signal }))
   } catch (error) {
     if (!response.ok) {
       const failure = fail(`HTTP ${response.status}`, response.status, response.headers)
@@ -131,6 +132,9 @@ const readSlackJson = async (response, signal, { unknownOnOkError } = {}) => {
       throw Object.assign(new Error(unknownOnOkError), { unknown: true, cause: error })
     }
     throw error
+  }
+  if (response.ok && (!jsonOk || value === null || typeof value !== 'object' || Array.isArray(value)) && unknownOnOkError !== undefined) {
+    throw Object.assign(new Error(unknownOnOkError), { unknown: true })
   }
   return value && typeof value === 'object' ? value : {}
 }
@@ -214,7 +218,9 @@ const escapeSlackAngle = text => String(text ?? '')
 const formatSlackInline = text => text
   // Italic first: Slack spells bold *text* and italic _text_, so converting bold
   // first would hand the italic rule a "*bold*" that it then rewrites to _bold_.
-  .replace(/(^|\s)\*([^*\n]+)\*/g, '$1_$2_')
+  // Require non-space/non-star after opener and non-space before closer so list
+  // bullets like `* **item**` never pair with bold markers.
+  .replace(/(^|\s)\*(?![\s*])([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1_$2_')
   .replace(/\*\*([^*]+)\*\*/g, '*$1*')
   .replace(/~~([^~\n]+)~~/g, '~$1~')
 

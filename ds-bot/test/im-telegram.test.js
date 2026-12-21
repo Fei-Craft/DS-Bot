@@ -1605,4 +1605,48 @@ test('Telegram stop() interrupting an in-flight delivery rejects retryably witho
   await editReady
   handle5.stop()
   await assert.rejects(editing, err => err.stopped !== true && err.permanent !== true && /stopped before delivery/i.test(err.message))
+
+  // Case 6: cleanly closed HTTP 200 with invalid JSON on sendMessage or sendDocument must mark unknown: true.
+  const handle6 = telegram.connect({ token: 'TOKEN' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/sendMessage') || String(url).endsWith('/sendDocument')) {
+        return new Response('{"ok":true,"result":{"message_id":1', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle6.stop())
+  await assert.rejects(() => handle6.send({ key: '5', kind: 'direct' }, { text: 'truncated' }), err => err.unknown === true)
+  await assert.rejects(() => handle6.sendFile({ key: '5', kind: 'direct' }, { name: 'a.txt', data: Buffer.from('x') }), err => err.unknown === true)
+
+  // Case 7: malformed update object missing numeric update_id is skipped before onMessage so it cannot replay forever.
+  const delivered = []
+  let pollPass = 0
+  let deliveredDone
+  const gotValid = new Promise(resolve => { deliveredDone = resolve })
+  const handle7 = telegram.connect({ token: 'TOKEN' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/getUpdates')) {
+        pollPass += 1
+        if (pollPass > 1) {
+          return new Promise((_, reject) => {
+            if (init?.signal?.aborted) { reject(init.signal.reason); return }
+            init?.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+          })
+        }
+        const result = [
+          { message: { message_id: 1, chat: { id: 5, type: 'private' }, from: { id: 9, first_name: 'A' }, text: 'no-update-id' } },
+          { update_id: 10, message: { message_id: 2, chat: { id: 5, type: 'private' }, from: { id: 9, first_name: 'A' }, text: 'valid' } },
+        ]
+        return new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: m => { delivered.push(m); deliveredDone() }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle7.stop())
+  await Promise.race([gotValid, new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for valid telegram update')), 2000))])
+  handle7.stop()
+  assert.deepEqual(delivered.map(m => m.text), ['valid'], 'update missing numeric update_id must be skipped')
 })

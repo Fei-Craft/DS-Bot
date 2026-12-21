@@ -145,9 +145,10 @@ export default {
             }
             return got.bytes
           }
+          let jsonOk = false
           let body
           try {
-            ({ value: body } = await readJson(response, { allowInvalid: true, signal }))
+            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal }))
           } catch (error) {
             if (!response.ok) {
               const failure = telegramError({}, response)
@@ -159,6 +160,9 @@ export default {
             }
             if (stopped) throw stoppedError()
             throw error
+          }
+          if (response.ok && (!jsonOk || body === null || typeof body !== 'object' || Array.isArray(body)) && DELIVERY_METHODS.has(method)) {
+            throw Object.assign(new Error('Telegram returned an unreadable delivery response'), { unknown: true })
           }
           if (!response.ok || !body?.ok) throw telegramError(body, response)
           return body.result
@@ -398,7 +402,7 @@ export default {
             // so one malformed entry never wedges the whole batch. Any object
             // without a numeric update_id never moves the offset, so it cannot
             // be confirmed either — same treatment.
-            if (update === null || typeof update !== 'object') {
+            if (update === null || typeof update !== 'object' || typeof update.update_id !== 'number' || !Number.isFinite(update.update_id)) {
               env.log?.warn?.('ds-bot im: telegram skipped a malformed update frame')
               continue
             }
@@ -546,9 +550,10 @@ export default {
       try {
         return await fetchWithDeadline(env.fetch, `${base}/${method}`, { method: 'POST', body: form, signal: abort.signal }, async (response, signal) => {
           headersReceived = true
+          let jsonOk = false
           let body
           try {
-            ({ value: body } = await readJson(response, { allowInvalid: true, signal }))
+            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal }))
           } catch (error) {
             if (!response.ok) {
               const failure = telegramError({}, response)
@@ -556,6 +561,9 @@ export default {
               throw failure
             }
             throw Object.assign(new Error('Telegram did not finish answering in time'), { unknown: true, cause: error })
+          }
+          if (response.ok && (!jsonOk || body === null || typeof body !== 'object' || Array.isArray(body))) {
+            throw Object.assign(new Error('Telegram returned an unreadable delivery response'), { unknown: true })
           }
           if (!response.ok || !body?.ok) throw telegramError(body, response)
           return { messageId: body.result?.message_id }

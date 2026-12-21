@@ -244,9 +244,10 @@ export default {
           ...(options.background === true ? { signal: stopping.signal } : {}),
         }, async (response, signal) => {
           headersReceived = true
+          let jsonOk = false
           let body
           try {
-            ({ value: body } = await readJson(response, { allowInvalid: true, signal }))
+            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal }))
           } catch (error) {
             recordRateLimit(routeKey, response.headers, undefined)
             if (!response.ok) {
@@ -261,6 +262,9 @@ export default {
           }
           recordRateLimit(routeKey, response.headers, body)
           if (!response.ok) throw errorOf(body, response.status, response.headers)
+          if (delivery && (!jsonOk || body === null || typeof body !== 'object' || Array.isArray(body) || String(body.id ?? '') === '')) {
+            throw Object.assign(new Error('Discord returned an unreadable delivery response'), { unknown: true })
+          }
           return body
         }, restTimeoutMs)
       } catch (error) {
@@ -816,9 +820,10 @@ export default {
           signal: stopping.signal,
         }, async (response, signal) => {
           headersReceived = true
+          let jsonOk = false
           let body
           try {
-            ({ value: body } = await readJson(response, { allowInvalid: true, signal }))
+            ({ ok: jsonOk, value: body } = await readJson(response, { allowInvalid: true, signal }))
           } catch (error) {
             recordRateLimit(routeKey, response.headers, undefined)
             if (!response.ok) {
@@ -830,7 +835,10 @@ export default {
           }
           recordRateLimit(routeKey, response.headers, body)
           if (!response.ok) throw errorOf(body, response.status, response.headers)
-          return { messageId: String(body?.id ?? '') }
+          if (!jsonOk || body === null || typeof body !== 'object' || Array.isArray(body) || String(body.id ?? '') === '') {
+            throw Object.assign(new Error(`Discord returned an unreadable ${label} delivery response`), { unknown: true })
+          }
+          return { messageId: String(body.id) }
         }, restTimeoutMs)
       } catch (error) {
         if (error?.unknown === true || error?.permanent === true || error?.status !== undefined) throw error

@@ -583,4 +583,18 @@ test('Discord send() and edit() enforce stop() at entry and between multi-chunk 
   await assert.rejects(() => handle.edit({ key: 'ch1', kind: 'group' }, 'm-chunk-1', { text: 'after stop' }), err => err.stopped === true)
   assert.equal(postCalls, 1)
   assert.equal(patchCalls, 0)
+
+  // Cleanly closed HTTP 200 with invalid JSON or missing message id on delivery must mark unknown: true without advancing count.
+  const badHandle = discord.connect({ token: 'tok' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/channels/ch1/messages')) {
+        return new Response('{"id":"1', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => badHandle.stop())
+  await assert.rejects(() => badHandle.send({ key: 'ch1', kind: 'group' }, { text: 'bad json' }), err => err.unknown === true)
+  await assert.rejects(() => badHandle.sendFile({ key: 'ch1', kind: 'group' }, { name: 'a.txt', data: Buffer.from('x') }), err => err.unknown === true)
 })

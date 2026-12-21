@@ -1637,6 +1637,11 @@ test('Slack per-channel queue does not cross-channel block and toMrkdwn/blocksFo
     post.params.blocks[0].text.text,
     'Check `a *b* [c](d)` &amp; x &lt; y &gt; z ~old~ <@U2> <https://en.wikipedia.org/wiki/C_(lang)|Wiki>',
   )
+  // Asterisk bullet lists containing bold items must not corrupt into broken italic markers.
+  fake2.calls.length = 0
+  await h2.send({ key: 'D1', kind: 'direct' }, { text: '* **first**\n* **second** and *italic*' })
+  const bulletPost = fake2.calls.find(c => c.method === 'chat.postMessage')
+  assert.equal(bulletPost.params.blocks[0].text.text, '* *first*\n* *second* and _italic_')
   const actBlock = post.params.blocks.find(b => b.type === 'actions')
   assert.equal(actBlock.elements.length, 25, 'button cap raised to 25')
   assert.equal(actBlock.elements[0].text.text, 'Option 1', 'blank button label uses non-empty fallback')
@@ -1701,5 +1706,33 @@ test('Slack marks pre-headers TCP reset on chat.postMessage as unknown: true whi
   await assert.rejects(
     () => handle.send({ key: 'D1', kind: 'direct' }, { text: 'hello' }),
     error => error.unknown !== true && error.permanent !== true,
+  )
+
+  // Cleanly closed HTTP 200 with truncated/invalid JSON on chat.postMessage or files.completeUploadExternal must mark unknown: true.
+  const badJsonHandle = slack.connect(FIELDS, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/chat.postMessage') || String(url).endsWith('/files.completeUploadExternal')) {
+        return new Response('{"ok":true,"ts":"1', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (String(url).endsWith('/files.getUploadURLExternal')) {
+        return new Response(JSON.stringify({ ok: true, upload_url: `${base.config.api}/upload-bin`, file_id: 'F1' }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (String(url).endsWith('/upload-bin')) {
+        return new Response('ok', { status: 200 })
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => badJsonHandle.stop())
+  await assert.rejects(
+    () => badJsonHandle.send({ key: 'D1', kind: 'direct' }, { text: 'truncated 200' }),
+    error => error.unknown === true,
+  )
+  await assert.rejects(
+    () => badJsonHandle.sendFile({ key: 'D1', kind: 'direct' }, { name: 'a.txt', data: Buffer.from('x') }),
+    error => error.unknown === true,
   )
 })
