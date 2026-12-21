@@ -429,7 +429,30 @@ function hasUnquotedDynamicShellExpansion(command) {
 }
 
 const SHELL_FUNCTION_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*\s*\(\s*\))(?:\s|$|\{)/
+const COMPOUND_CONTROL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'select', 'coproc'])
+const UNSAFE_WRAPPER_TOOLS = new Set(['sudo', 'su', 'doas', 'timeout', 'nice', 'stdbuf', 'ionice', 'chrt', 'setsid', 'strace', 'ltrace'])
+const SAFE_GIT_GLOBAL_FLAGS = new Set([
+  '-p', '--paginate', '--no-pager', '--bare', '--no-replace-objects',
+  '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
+  '--version', '-v', '--help', '-h',
+])
 const GH_READONLY_VERBS = new Set(['view', 'list', 'status', 'diff', 'checks'])
+
+function hasUnquotedCompoundSyntax(command) {
+  let quote = 0
+  let escaped = false
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (escaped) { escaped = false; continue }
+    if (ch === '\\' && quote !== 1) { escaped = true; continue }
+    if (quote === 1) { if (ch === '\'') quote = 0; continue }
+    if (quote === 2) { if (ch === '"') quote = 0; continue }
+    if (ch === '\'') { quote = 1; continue }
+    if (ch === '"') { quote = 2; continue }
+    if (ch === '(' || ch === ')' || ch === '{' || ch === '}') return true
+  }
+  return false
+}
 
 function normalizeScriptPath(p) {
   return String(p ?? '').trim().replace(/\\/g, '/')
@@ -502,10 +525,14 @@ export function inspectShellRedlinesAll(command, {
   const requests = []
   let currentCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : null
 
-  // Dynamic expansion (`$(...)`, backticks, `$VAR`, `${VAR}`, `%VAR%`, `<(...)`) outside
-  // single quotes cannot be statically verified (blocks variable indirection like `g=git; $g push main`).
+  // Dynamic expansion (`$(...)`, backticks, `$VAR`, `${VAR}`, `%VAR%`, `<(...)`) and unquoted
+  // subshell/compound grouping (`(...)`, `{...}`) outside quotes cannot be statically verified.
   if (hasUnquotedDynamicShellExpansion(cmd)) {
     requests.push({ action: 'delete_user_data', reason: 'dynamic_shell_expansion' })
+    return requests
+  }
+  if (hasUnquotedCompoundSyntax(cmd)) {
+    requests.push({ action: 'delete_user_data', reason: 'compound_shell_syntax' })
     return requests
   }
 
@@ -517,19 +544,38 @@ export function inspectShellRedlinesAll(command, {
     const { tokens, unclosedQuote } = tokenizeShellSegment(seg)
     if (tokens.length === 0) continue
 
-    // Skip leading env assignments / `env` / `sudo` / `command` / `nohup` wrappers
+    // Strip leading `!` negation and env assignments; fail closed on privilege-escalation/opaque
+    // wrappers (`sudo`, `timeout`, `nice`, `env -u/-C/-S`, etc.) and compound control flow.
     let headIdx = 0
+    let blockedWrapper = false
     while (headIdx < tokens.length) {
       const tok = tokens[headIdx]
+      if (tok === '!') { headIdx += 1; continue }
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) { headIdx += 1; continue }
       const base = basenameLower(tok)
-      if (base === 'env' || base === 'sudo' || base === 'command' || base === 'nohup' || base === 'time') {
+      if (COMPOUND_CONTROL_KEYWORDS.has(base)) {
+        requests.push({ action: 'delete_user_data', reason: 'compound_shell_control_flow' })
+        blockedWrapper = true
+        break
+      }
+      if (UNSAFE_WRAPPER_TOOLS.has(base)) {
+        requests.push({ action: 'delete_user_data', reason: 'unverified_wrapper_exec' })
+        blockedWrapper = true
+        break
+      }
+      if (base === 'env' || base === 'command' || base === 'nohup' || base === 'time' || base === 'builtin') {
         headIdx += 1
-        while (headIdx < tokens.length && tokens[headIdx].startsWith('-')) headIdx += 1
+        while (headIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[headIdx])) headIdx += 1
+        if (headIdx < tokens.length && tokens[headIdx].startsWith('-')) {
+          requests.push({ action: 'delete_user_data', reason: 'wrapper_flags_blocked' })
+          blockedWrapper = true
+          break
+        }
         continue
       }
       break
     }
+    if (blockedWrapper) continue
     const headBase = basenameLower(tokens[headIdx] ?? '')
     const segTokens = tokens.slice(headIdx)
 
@@ -639,7 +685,13 @@ export function inspectShellRedlinesAll(command, {
           i += 1
           continue
         }
-        if (tok.startsWith('-')) { i += 1; continue }
+        if (tok.startsWith('-')) {
+          if (SAFE_GIT_GLOBAL_FLAGS.has(tok)) { i += 1; continue }
+          // Fail closed on unrecognized global flags before the git subcommand (e.g. `--namespace x`, `--exec-path=...`)
+          requests.push({ action: 'delete_user_data', reason: 'git_unsafe_global_flag' })
+          blockedGitConfig = true
+          break
+        }
         subcmd = tok.toLowerCase()
         i += 1
         break
@@ -868,8 +920,23 @@ export function inspectShellRedlinesAll(command, {
       let method = null
       let hasMutationPayload = false
       let writesToCwd = false
+      const flushCurlSegment = () => {
+        if (writesToCwd && currentCwd) writeTargets.push(currentCwd)
+        const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
+        if (effMethod !== 'GET' && effMethod !== 'HEAD') {
+          requests.push({ action: 'external_send', reason: 'http_mutation' })
+        }
+        method = null
+        hasMutationPayload = false
+        writesToCwd = false
+      }
       for (let k = 1; k < segTokens.length; k += 1) {
         const t = segTokens[k]
+        // Evaluate each `--next` / `-:` request independently so a later `-X GET` never masks an earlier `POST`.
+        if (t === '--next' || t === '-:') {
+          flushCurlSegment()
+          continue
+        }
         if (t === '-o' || t === '--output') {
           if (segTokens[k + 1] && !segTokens[k + 1].startsWith('-')) writeTargets.push(segTokens[k + 1])
           k += 1
@@ -910,11 +977,7 @@ export function inspectShellRedlinesAll(command, {
           continue
         }
       }
-      if (writesToCwd && currentCwd) writeTargets.push(currentCwd)
-      const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
-      if (effMethod !== 'GET' && effMethod !== 'HEAD') {
-        requests.push({ action: 'external_send', reason: 'http_mutation' })
-      }
+      flushCurlSegment()
     } else if (headBase === 'wget') {
       let method = null
       let hasMutationPayload = false

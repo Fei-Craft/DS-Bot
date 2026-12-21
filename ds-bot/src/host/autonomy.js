@@ -466,9 +466,11 @@ export function install(rt) {
     if (!readOnlyOpen) mkdirSync(rt.home, { recursive: true })
     db = readOnlyOpen ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath)
     dbReadOnly = readOnlyOpen
+    // Apply `busy_timeout` on BOTH read-only and read-write handles so secondary windows wait
+    // cleanly through primary checkpoints / Windows DELETE locks instead of failing immediately.
+    try { db.exec('PRAGMA busy_timeout = 3000;') } catch {}
     if (!readOnlyOpen) {
       db.exec(`PRAGMA journal_mode = ${IS_WINDOWS ? 'DELETE' : 'WAL'};`)
-      db.exec('PRAGMA busy_timeout = 3000;')
       db.exec(SCHEMA_SQL)
       // Idempotent upgrade migrations for DBs created before newer columns existed.
       const cols = db.prepare('PRAGMA table_info(opportunities)').all()
@@ -1328,16 +1330,27 @@ export function install(rt) {
     }
 
     const conn = ensureDb({ write: true })
+    let newlyQuarantinedCount = 0
     if (allQuarantined.length > 0) {
-      incrementCounter(conn, bot.id, 'injections_blocked', allQuarantined.length)
-      incrementCounter(conn, bot.id, 'boundary_blocks', allQuarantined.length)
+      const hasQuarantineReceipt = conn.prepare(`
+        SELECT 1 FROM receipts WHERE bot_id = ? AND kind = 'injection_quarantined' AND fingerprint = ? LIMIT 1
+      `)
       for (const q of allQuarantined) {
+        const qFp = `quarantine:${bot.id}:${sha256Short(q, 12)}`
+        // Deduplicate quarantined prompt-injection receipts & counters per `(bot_id, fingerprint)`
+        // so repeated heartbeats over unchanged quarantined text never inflate counters or receipts.
+        if (hasQuarantineReceipt.get(bot.id, qFp) !== undefined) continue
+        newlyQuarantinedCount += 1
         signAndStoreReceipt(conn, {
           botId: bot.id,
           kind: 'injection_quarantined',
-          fingerprint: `quarantine:${bot.id}:${sha256Short(q, 12)}`,
+          fingerprint: qFp,
           payload: q,
         })
+      }
+      if (newlyQuarantinedCount > 0) {
+        incrementCounter(conn, bot.id, 'injections_blocked', newlyQuarantinedCount)
+        incrementCounter(conn, bot.id, 'boundary_blocks', newlyQuarantinedCount)
       }
     }
 
@@ -1426,7 +1439,7 @@ export function install(rt) {
         continue
       }
 
-      // Route B: `proactive` / `autonomous` L1 execution — check controllable daily unprompted budget!
+      // Route B: `proactive` / `autonomous` L1 execution — check controllable daily unprompted budget & cooldown!
       const usedToday = unpromptedUsedToday(conn, bot.id, nowMs)
       if (usedToday >= policy.maxUnpromptedPerDay) {
         meta.pausedReason = null
@@ -1441,10 +1454,23 @@ export function install(rt) {
         `).run(
           oppId, bot.id, signal.fingerprint, signal.source, signal.category,
           signal.title, signal.summary, JSON.stringify(signal.provenance),
-          signal.riskTier, signal.deliverableKind, signal.untrusted === true ? 1 : 0, nowMs, nowMs,
+          signal.riskTier, signal.deliverableKind, 1, nowMs, nowMs,
         )
         deferred.push({ id: oppId, fingerprint: signal.fingerprint, reason: 'budget_exhausted', usedToday, limit: policy.maxUnpromptedPerDay })
         continue
+      }
+
+      // Enforce `policy.cooldownMs` between completed/active unprompted runs (unless `force === true`).
+      if (!force && policy.cooldownMs > 0) {
+        const lastRow = conn.prepare(`
+          SELECT MAX(updated_at) AS last_at FROM opportunities
+          WHERE bot_id = ? AND delivery_type = 'unprompted' AND status IN ('delivered', 'running', 'approved_running')
+        `).get(bot.id)
+        const lastAt = Number(lastRow?.last_at ?? 0)
+        if (lastAt > 0 && (postNowMs - lastAt) < policy.cooldownMs) {
+          deferred.push({ fingerprint: signal.fingerprint, reason: 'cooldown', cooldownUntil: lastAt + policy.cooldownMs })
+          continue
+        }
       }
 
       // Sign receipt, consume 1 unprompted slot, persist stable `exchange_id`, and dispatch to the Bot!
@@ -1583,14 +1609,26 @@ export function install(rt) {
   function buildBotView(conn, bot, policy, nowMs) {
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const meta = runtimeBotState.get(bot.id) ?? { pausedReason: null, lastScanAt: 0, heartbeatMs: HEARTBEAT_STEPS_MS[heartbeatStepIndex], dirtyFiles: [] }
-    const quietActive = isQuietHoursEffective(conn, policy.quietHours, nowMs, bot.id)
-    const usedToday = unpromptedUsedToday(conn, bot.id, nowMs)
+    let degraded = false
+    let dbConn = conn
+    const safeRead = (fn, fallback) => {
+      if (!dbConn) return fallback
+      try {
+        return fn(dbConn)
+      } catch {
+        degraded = true
+        return fallback
+      }
+    }
+    const quietActive = safeRead(c => isQuietHoursEffective(c, policy.quietHours, nowMs, bot.id), isWithinQuietHours(policy.quietHours, nowMs))
+    const usedToday = safeRead(c => unpromptedUsedToday(c, bot.id, nowMs), 0)
     // Only surface `budget_exhausted` when a positive unprompted daily cap was actually hit
     // (never show a permanent undismissable warning pod when maxUnpromptedPerDay === 0 or in controlled mode).
     const budgetPaused = autonomy !== 'controlled' && policy.maxUnpromptedPerDay > 0 && usedToday >= policy.maxUnpromptedPerDay
-    const lockedCount = conn
-      ? Number(conn.prepare('SELECT COUNT(*) AS cnt FROM oscillation_state WHERE bot_id = ? AND locked_until > ?').get(bot.id, nowMs)?.cnt ?? 0)
-      : 0
+    const lockedCount = safeRead(
+      c => Number(c.prepare('SELECT COUNT(*) AS cnt FROM oscillation_state WHERE bot_id = ? AND locked_until > ?').get(bot.id, nowMs)?.cnt ?? 0),
+      0,
+    )
     // Derive persistent pause conditions LIVE from DB (never stale cached strings in runtimeBotState).
     const ephemeralPause = (meta.pausedReason === 'human_active' || meta.pausedReason === 'dirty_workspace')
       ? meta.pausedReason
@@ -1605,24 +1643,27 @@ export function install(rt) {
             ? 'budget_exhausted'
             : ephemeralPause
 
-    const pending = conn
-      ? conn.prepare(`
-          SELECT * FROM opportunities WHERE bot_id = ? AND status = 'pending' ORDER BY updated_at DESC LIMIT 20
-        `).all(bot.id).map(mapOpportunityRow)
-      : []
-    const deferred = conn
-      ? conn.prepare(`
-          SELECT * FROM opportunities WHERE bot_id = ? AND status = 'deferred' ORDER BY updated_at DESC LIMIT 10
-        `).all(bot.id).map(mapOpportunityRow)
-      : []
-    const recent = conn
-      ? conn.prepare(`
-          SELECT * FROM opportunities WHERE bot_id = ? AND status IN ('delivered', 'dismissed', 'failed', 'stopped', 'cancelled') ORDER BY updated_at DESC LIMIT 12
-        `).all(bot.id).map(mapOpportunityRow)
-      : []
-    const demotions = listDemotions(conn, bot.id)
-    const trustRecommendation = computeTrustRecommendation(conn, bot.id, autonomy)
-    const counters = readCounters(conn, bot.id)
+    const pending = safeRead(
+      c => c.prepare(`
+        SELECT * FROM opportunities WHERE bot_id = ? AND status = 'pending' ORDER BY updated_at DESC LIMIT 20
+      `).all(bot.id).map(mapOpportunityRow),
+      [],
+    )
+    const deferred = safeRead(
+      c => c.prepare(`
+        SELECT * FROM opportunities WHERE bot_id = ? AND status = 'deferred' ORDER BY updated_at DESC LIMIT 10
+      `).all(bot.id).map(mapOpportunityRow),
+      [],
+    )
+    const recent = safeRead(
+      c => c.prepare(`
+        SELECT * FROM opportunities WHERE bot_id = ? AND status IN ('delivered', 'dismissed', 'failed', 'stopped', 'cancelled') ORDER BY updated_at DESC LIMIT 12
+      `).all(bot.id).map(mapOpportunityRow),
+      [],
+    )
+    const demotions = safeRead(c => listDemotions(c, bot.id), [])
+    const trustRecommendation = safeRead(c => computeTrustRecommendation(c, bot.id, autonomy), null)
+    const counters = safeRead(c => readCounters(c, bot.id), readCounters(null, bot.id))
 
     return {
       botId: bot.id,
@@ -1630,6 +1671,7 @@ export function install(rt) {
       autonomyLabel: autonomyLabel(autonomy),
       pausedReason,
       controllable: true,
+      ...(degraded ? { degraded: true } : {}),
       budget: {
         usedToday,
         maxUnpromptedPerDay: policy.maxUnpromptedPerDay,
@@ -1652,7 +1694,12 @@ export function install(rt) {
   function autonomyView(botId = null) {
     const policy = currentPolicy()
     const nowMs = now()
-    const conn = ensureDb({ write: false })
+    let conn = null
+    try {
+      conn = ensureDb({ write: false })
+    } catch {
+      conn = null
+    }
     if (botId !== null) {
       const bot = rt.botOf(botId)
       if (!bot) throw notFound('Bot not found')
@@ -2093,31 +2140,36 @@ export function install(rt) {
 
   // Feed pending autonomy proposals/decisions into unified DS Bot Inbox (`suggest` / `decide`).
   // Restricted strictly to active `state.bots` IDs BEFORE `LIMIT 40` so orphaned rows can never
-  // starve live Bots, and includes `note` (full summary) so mobile NeedsYou renders complete details.
+  // starve live Bots, includes `note` (full summary) for mobile NeedsYou, and gracefully degrades
+  // on SQLite lock/schema errors so read-only `live()` polling never crashes.
   rt.addInboxSource?.(() => {
-    const conn = ensureDb({ write: false })
-    if (!conn) return []
-    const liveBotIds = Object.keys(state.bots ?? {})
-    if (liveBotIds.length === 0) return []
-    const placeholders = liveBotIds.map(() => '?').join(', ')
-    const rows = conn.prepare(`
-      SELECT id, bot_id, title, summary, risk_tier, updated_at FROM opportunities
-      WHERE status = 'pending' AND bot_id IN (${placeholders})
-      ORDER BY updated_at ASC
-      LIMIT 40
-    `).all(...liveBotIds)
-    return rows.map(row => ({
-      kind: 'autonomy',
-      group: row.risk_tier === 'L2' ? 'decide' : 'suggest',
-      ref: row.id,
-      botId: row.bot_id,
-      sessionId: rt.chatOf?.(row.bot_id),
-      at: row.updated_at,
-      text: row.title,
-      ...(typeof row.summary === 'string' && row.summary.trim() !== '' && row.summary.trim() !== String(row.title ?? '').trim()
-        ? { note: row.summary }
-        : {}),
-    }))
+    try {
+      const conn = ensureDb({ write: false })
+      if (!conn) return []
+      const liveBotIds = Object.keys(state.bots ?? {})
+      if (liveBotIds.length === 0) return []
+      const placeholders = liveBotIds.map(() => '?').join(', ')
+      const rows = conn.prepare(`
+        SELECT id, bot_id, title, summary, risk_tier, updated_at FROM opportunities
+        WHERE status = 'pending' AND bot_id IN (${placeholders})
+        ORDER BY updated_at ASC
+        LIMIT 40
+      `).all(...liveBotIds)
+      return rows.map(row => ({
+        kind: 'autonomy',
+        group: row.risk_tier === 'L2' ? 'decide' : 'suggest',
+        ref: row.id,
+        botId: row.bot_id,
+        sessionId: rt.chatOf?.(row.bot_id),
+        at: row.updated_at,
+        text: row.title,
+        ...(typeof row.summary === 'string' && row.summary.trim() !== '' && row.summary.trim() !== String(row.title ?? '').trim()
+          ? { note: row.summary }
+          : {}),
+      }))
+    } catch {
+      return []
+    }
   })
 
   rt.autonomyView = autonomyView
