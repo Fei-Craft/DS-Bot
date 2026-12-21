@@ -407,6 +407,7 @@ test('local-agent-models returns only choices from the requested OpenCode folder
     Object.assign(ENGINES, saved)
   })
   const seen = []
+  let teamEffort
   const rt = {
     ctx, state: { bots: { writer: { model: `${route}/other-folder` } }, localAgents: { custom: [], sessions: {} } },
     save: async () => {}, cleanWorkDir: async input => input ? '/work/other' : undefined, teamFolder: () => '/work/team',
@@ -416,9 +417,10 @@ test('local-agent-models returns only choices from the requested OpenCode folder
     seen.push([cwd, refresh])
     const id = cwd === '/work/team' ? 'current' : 'other-folder'
     publishWorkspaceModels(new Map([[id, []]]))
-    return [{ id }]
+    return [{ id, ...(cwd === '/work/team' && teamEffort !== undefined ? { reasoning: { efforts: [{ id: teamEffort, name: teamEffort }] } } : {}) }]
   })
   installLocalAgents(rt, { probeSignIn: async () => true, probeVersion: async () => ({ ok: true, version: '1.0.0' }) })
+  installModels(rt)
   await until(() => rt.isLocalAgentAvailable(route), 'route registration')
   const choices = body => rt.localAgentsEndpoint('local-agent-models', { route, ...body })
   await assert.rejects(choices({ workDir: false }), /workDir must be a string/)
@@ -426,6 +428,17 @@ test('local-agent-models returns only choices from the requested OpenCode folder
   assert.deepEqual((await choices({ workDir: '/alias', refresh: true })).map(model => model.id), ['default', 'other-folder'])
   assert.deepEqual(seen, [['/work/team', false], ['/work/other', true]])
   assert.deepEqual((await choices({})).map(model => model.id), ['default', 'other-folder'])
+
+  const ref = `${route}/current`
+  await assert.rejects(rt.resolveEffort(ref, 'medium', { cwd: '/work/team' }), /no thinking levels/)
+  teamEffort = 'medium'
+  const refreshed = await choices({ workDir: '', refresh: true })
+  assert.equal(refreshed.find(model => model.id === 'current').reasoning.efforts[0].id, 'medium')
+  const scope = { cwd: '/work/team' }
+  assert.equal(await rt.resolveModel(ref, scope), ref)
+  assert.equal(await rt.resolveEffort(ref, 'medium', scope), 'medium')
+  assert.equal(await rt.resolveModel(`${route}/other-folder`, { cwd: '/work/other' }), `${route}/other-folder`)
+  assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true]])
 })
 
 test('an unavailable local route reports forced-refresh failures without changing passive reads', async (t) => {

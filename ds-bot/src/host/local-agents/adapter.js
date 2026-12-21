@@ -674,10 +674,22 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (refresh && available.length === 0) {
       throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
     }
-    return [
+    const choices = [
       { id: 'default', name: 'CLI default' },
       ...available.map(model => model.reasoning === undefined && inspected?.has(model.id) ? { ...model, reasoning: { efforts: [] } } : model),
     ]
+    if (available.length > 0) {
+      this.invalidateWorkspaceModelProbes(route, cwd)
+      const probes = this.workspaceProbesFor(route)
+      const listing = Promise.resolve(choices)
+      // This folder's list supersedes route-wide evidence, but an uninspected
+      // model still needs its own probe before its thinking levels are known.
+      probes.set(`${cwd}\u0000`, listing)
+      for (const model of available) {
+        if (inspected?.has(model.id) || model.reasoning !== undefined) probes.set(`${cwd}\u0000${model.id}`, listing)
+      }
+    }
+    return choices
   }
 
   modelsInWorkspace(route, model, cwd, { discoverDefault = false } = {}) {
@@ -686,7 +698,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const probes = this.workspaceProbesFor(route)
     const key = `${cwd}\u0000${model}`
     if (probes.has(key)) return probes.get(key)
-    if (cwd === this.modelCatalogCwds.get(route) && this.engines.get(route)?.hasProbedThoughtOptions(cwd, [model])) {
+    if (!probes.has(`${cwd}\u0000`) && cwd === this.modelCatalogCwds.get(route) && this.engines.get(route)?.hasProbedThoughtOptions(cwd, [model])) {
       const cached = this.modelCache.get(route)
       if (cached?.some(entry => entry.id === model)) return Promise.resolve(cached)
     }
