@@ -1304,7 +1304,8 @@ export async function createProxyBridge({
           destroyUpstream()
           if (!res.writableFinished && !res.destroyed) res.destroy()
         })
-        upRes.on('aborted', () => {
+        upRes.on('close', () => {
+          if (upRes.complete) return
           destroyUpstream()
           if (!res.writableFinished && !res.destroyed) res.destroy()
         })

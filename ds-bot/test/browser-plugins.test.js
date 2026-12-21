@@ -1517,7 +1517,6 @@ test('browser guard proxy terminates downstream HTTP response when upstream disc
       headers: { host: `truncated.example:${upstreamPort}` },
     }, res => {
       res.on('error', () => { clearTimeout(timer); done('res-aborted') })
-      res.on('aborted', () => { clearTimeout(timer); done('res-aborted') })
       res.on('close', () => { clearTimeout(timer); done(res.complete ? 'complete' : 'res-aborted') })
       res.resume()
     })

@@ -242,8 +242,8 @@ export function createRequestAbortSignal(req, res) {
   const abort = () => {
     if (!controller.signal.aborted) controller.abort()
   }
-  const socket = res?.socket ?? res?.connection ?? req?.socket ?? req?.connection ?? null
-  if (res?.destroyed || socket?.destroyed === true || req?.aborted === true
+  const socket = res?.socket ?? req?.socket ?? null
+  if (res?.destroyed || socket?.destroyed === true
     || (req?.destroyed === true && req?.readableEnded !== true && req?.complete !== true)) {
     abort()
     return { signal: controller.signal, cleanup: () => {} }
@@ -252,7 +252,6 @@ export function createRequestAbortSignal(req, res) {
     if (!res?.writableEnded) abort()
   }
   res?.on?.('close', onResClose)
-  req?.on?.('aborted', abort)
   // The shared connection socket is the one disconnect signal that exists for
   // every response shape — including pipelined responses that never emit their
   // own close on some Node versions — so dispatch aborts on real disconnects
@@ -262,7 +261,6 @@ export function createRequestAbortSignal(req, res) {
     signal: controller.signal,
     cleanup: () => {
       res?.removeListener?.('close', onResClose)
-      req?.removeListener?.('aborted', abort)
       socket?.removeListener?.('close', abort)
     },
   }

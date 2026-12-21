@@ -2126,7 +2126,6 @@ test('preserves non-chunked Transfer-Encoding codings, distinguishes complete-40
         resp.on('data', (c) => { midPartial += c.toString('utf8') })
         resp.once('end', () => done('clean-eof'))
         resp.once('error', () => done('error'))
-        resp.once('aborted', () => done('aborted'))
         resp.once('close', () => done('closed-incomplete'))
       })
       req.once('error', () => resolve('req-error'))
