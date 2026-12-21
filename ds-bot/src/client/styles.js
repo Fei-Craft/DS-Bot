@@ -298,7 +298,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    window. Where the chrome top already clears the title bar the band is 0. */
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
-html[data-windows-titlebar]:not([data-fullscreen]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-ib-pane::before{left:calc(var(--bt-title-toggle-left) + var(--bt-title-toggle-size))}
+html[data-windows-titlebar]:not([data-fullscreen]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-pane::before{left:calc(var(--bt-title-toggle-left) + var(--bt-title-toggle-size))}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel:is(:not([data-view=details]),:has(>.bt-ptabs))::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:
@@ -1187,13 +1187,17 @@ html[data-windows-titlebar] .bt-side-collapse{display:none}
 /* Under a Windows title bar our own switch takes the shell's place in the band. A host
    whose window controls stand at the band's left (the macOS traffic lights) sets
    --bt-caption-start to the room they take. */
-body{--bt-title-toggle-left:calc(12px + var(--bt-caption-start,0px));--bt-title-toggle-size:28px}
+body{--bt-title-toggle-left:calc(12px + var(--bt-caption-start,0px));--bt-title-toggle-size:28px;--bt-round-toggle-left:12px;--bt-round-toggle-size:36px;--bt-pane-toggle-clearance:calc(var(--bt-round-toggle-left) + var(--bt-round-toggle-size) + 8px)}
 html[data-windows-titlebar] .bt-title-toggle{position:fixed;left:var(--bt-title-toggle-left);top:calc((var(--bt-titlebar-h,0px) - var(--bt-title-toggle-size)) / 2);width:var(--bt-title-toggle-size);height:var(--bt-title-toggle-size);z-index:30;-webkit-app-region:no-drag;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;padding:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:var(--bt-font)}
 html[data-windows-titlebar] .bt-title-toggle:hover{background:var(--bt-hover)}
 /* Elsewhere the switch shows only while the column is hidden, where the column's
    own top row had it. */
-html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}
-body:has(>.bt-ib-pane)>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
+html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:var(--bt-round-toggle-left);top:calc(var(--bt-top-clearance,0px) + 8px);width:var(--bt-round-toggle-size);height:var(--bt-round-toggle-size);z-index:30}
+body:has(>.bt-pane)>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
+html:not([data-windows-titlebar]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-pane :is(.bt-to,.bt-create-head){padding-left:var(--bt-pane-toggle-clearance)}
+@media(max-width:792px){
+html:not([data-windows-titlebar]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-ib-pane .bt-ib-top{padding-left:var(--bt-pane-toggle-clearance)}
+}
 
 .bt-voice-pane{flex-direction:column;align-items:center;justify-content:center;animation:bt-fade .2s ease-out}
 .bt-voice-stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;max-width:560px;text-align:center}
