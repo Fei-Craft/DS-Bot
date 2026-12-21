@@ -1,6 +1,6 @@
 import { createElement as h, startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { colorOf, MAIN_LOOK } from './characters.js'
-import { GRADIENTS, INKS, isHex, paintCss } from './inks.js'
+import { colorOf, MAIN_LOOK } from '../shared/characters.js'
+import { GRADIENTS, INKS, isHex, paintCss } from '../shared/inks.js'
 import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
@@ -10,8 +10,9 @@ import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-log
 import { ownedPopups } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { useScrollFade } from './ui/scroll-fade.js'
 import { SelectMenu } from './select-menu.js'
-import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from './usage-data.js'
+import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from '../shared/usage-data.js'
 import { memo } from './memo.js'
 import { DelayedLoading } from './delayed-loading.js'
 import { UsageQuotasCard } from './quota-strip.js'
@@ -167,7 +168,7 @@ function ownerFace(owner, roster) {
 }
 
 function kindLabel(kind, botFocus) {
-  const labels = { chat: botFocus ? t('Own chat') : t('Conversations'), group: t('Group chats'), compaction: t('Compaction and handoff'), image: t('Image reading'), memory: t('Memory'), 'session-title': t('Titles'), btw: t('Side chat'), side: t('Side chat'), other: t('Other') }
+  const labels = { chat: botFocus ? t('Own chat') : t('Conversations'), group: t('Group chats'), compaction: t('Compaction and handoff'), image: t('Image reading'), memory: t('Memory'), 'session-title': t('Titles'), btw: t('Side chat'), side: t('Side chat'), settings: t('Settings'), other: t('Other') }
   return labels[kind] ?? kind
 }
 
@@ -468,9 +469,11 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
 const HEAT_LEVELS = [0.3, 0.52, 0.76, 1]
 
 // Each day of the last year, shaded by its tokens.
-const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
+export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
   const [hover, setHover] = useState(null)
   const activeCell = useRef(null)
+  const wrapRef = useRef(null)
+  useScrollFade(wrapRef, { axis: 'x', syncKey: view.now })
   const { today, daily, months, gridData, active } = useMemo(() => {
     const day = hourMs(`${view.now.slice(0, 10)} 00`)
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS
@@ -523,23 +526,32 @@ const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
     const item = gridData[Number(cell.getAttribute('data-heat-i'))]
     if (item) setHoverCell(cell, item)
   }
+  const wrap = wrapRef.current
+  const placeLeft = hover
+    ? (wrap && wrap.clientWidth > 0 && wrap.scrollWidth > wrap.clientWidth
+      ? (((hover.week + 0.5) / HEAT_WEEKS) * wrap.scrollWidth - wrap.scrollLeft) >= wrap.clientWidth / 2
+      : hover.week >= HEAT_WEEKS / 2)
+    : false
   const tipSide = hover ? {
-    ...(hover.week >= HEAT_WEEKS / 2
+    ...(placeLeft
       ? { right: `calc(${((HEAT_WEEKS - hover.week) / HEAT_WEEKS) * 100}% + 8px)` }
       : { left: `calc(${((hover.week + 1) / HEAT_WEEKS) * 100}% + 8px)` }),
-    ...(hover.day < 4
+    ...(hover.day < 3
       ? { top: `calc(${(hover.day / 7) * 100}% - 2px)` }
-      : { top: 'auto', bottom: `calc(${((6 - hover.day) / 7) * 100}% - 2px)` }),
+      : hover.day === 3
+        ? { top: '50%', transform: 'translateY(-50%)' }
+        : { top: 'auto', bottom: `calc(${((6 - hover.day) / 7) * 100}% - 2px)` }),
   } : null
   const summary = active === 1 ? t('Active on 1 day in the last year') : t('Active on {count} days in the last year', { count: active })
   return h('section', { className: 'bt-us-card bt-us-heat', style: { '--i': index } },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Activity')), h('span', { className: 'bt-us-head-note' }, summary)),
-    h('div', { className: 'bt-us-heat-months', 'aria-hidden': true }, months),
-    h('div', { className: 'bt-us-heat-plot', onMouseLeave: () => setHoverCell(null, null) },
-      h('div', { className: 'bt-us-heat-grid', role: 'img', 'aria-label': summary, onMouseOver: onGridOver }, cells),
-      hover ? h('div', { className: 'bt-us-tip bt-us-heat-tip', style: tipSide },
-        h('div', { className: 'bt-us-tip-title' }, dates({ month: 'long', day: 'numeric', weekday: 'short' }).format(hover.ms)),
-        h('div', { className: 'bt-us-tip-total' }, t('{count} tokens', { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))) : null),
+    h('div', { ref: wrapRef, className: 'bt-us-heat-wrap' },
+      h('div', { className: 'bt-us-heat-months', 'aria-hidden': true }, months),
+      h('div', { className: 'bt-us-heat-plot', onMouseLeave: () => setHoverCell(null, null) },
+        h('div', { className: 'bt-us-heat-grid', role: 'img', 'aria-label': summary, onMouseOver: onGridOver }, cells),
+        hover ? h('div', { className: 'bt-us-tip bt-us-heat-tip', style: tipSide },
+          h('div', { className: 'bt-us-tip-title' }, dates({ month: 'long', day: 'numeric', weekday: 'short' }).format(hover.ms)),
+          h('div', { className: 'bt-us-tip-total' }, t('{count} tokens', { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))) : null)),
     h('div', { className: 'bt-us-heat-scale', 'aria-hidden': true }, t('Light'),
       HEAT_LEVELS.map(level => h('span', { key: level, className: 'bt-us-cell' }, h('i', { style: { background: soften(paint, level) } }))),
       t('Heavy')))
@@ -799,11 +811,11 @@ export function UsagePage({ roster, actions, focusId }) {
   }
   if (view.rows.length === 0) {
     return h('div', { className: 'bt-us', 'data-tour': 'usage-tabs' },
-      h(UsageQuotasCard, { key: 'quotas' }),
       h('div', { className: 'bt-us-empty' },
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
         h('b', null, view.scanning ? t('Reading your chats…') : t('No usage yet.')),
-        h('span', null, t('Token usage shows up here after a model is called.'))))
+        h('span', null, t('Token usage shows up here after a model is called.'))),
+      h(UsageQuotasCard, { key: 'quotas' }))
   }
   const { faces, models, ownerAt, modelAt, face, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest } = shaped
   const pick = next => actions.openSettings('usage', `${next.kind}:${next.key}`)
@@ -883,7 +895,6 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(all.models)
     body = [
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
-        h(UsageQuotasCard, { key: 'quotas' }),
         h(Stats, { key: 'stats', range, total: all.total, previous: all.previous }),
         h(Chart, { key: 'chart', range, columns, series, tipSeries, by, onBy: setBy, onPick: pick }),
         h('div', { key: 'pair', className: 'bt-us-pair' },
@@ -893,7 +904,8 @@ export function UsagePage({ roster, actions, focusId }) {
             bots.length > 0 && rest.length > 0 ? h('div', { className: 'bt-us-split', role: 'separator' }) : null,
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 })),
+        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 }),
+        h(UsageQuotasCard, { key: 'quotas' })),
     ]
   }
 
@@ -907,7 +919,7 @@ export function UsagePage({ roster, actions, focusId }) {
 }
 
 export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
-.bt-us{--bt-us-ease:cubic-bezier(.22,1,.36,1);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
+.bt-us{--bt-us-ease:cubic-bezier(.22,1,.36,1);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px;container-type:inline-size}
 .bt-us-top{position:relative;z-index:4;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 /* Scrolls instead of running past the page when the column is narrower than the tabs. */
 .bt-us-tabs{position:relative;display:inline-flex;flex:none;max-width:100%;overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:var(--bt-hover)}
@@ -944,8 +956,8 @@ export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-day[data-in][data-start]::before{left:50%;border-radius:0}
 .bt-us-day[data-in][data-end]::before{right:50%;border-radius:0}
 .bt-us-day[data-in][data-start][data-r]::before,.bt-us-day[data-in][data-end][data-l]::before,.bt-us-day[data-in][data-start][data-end]::before{display:none}
-.bt-us-day[data-start]>b,.bt-us-day[data-end]>b,.bt-us-day[data-start]:hover>b,.bt-us-day[data-end]:hover>b{background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font-weight:600}
-.bt-us-day[data-start][data-has]::after,.bt-us-day[data-end][data-has]::after{background:color-mix(in srgb,var(--bt-accent-ink,#fff) 75%,transparent)}
+.bt-us-day[data-start]>b,.bt-us-day[data-end]>b,.bt-us-day[data-start]:hover>b,.bt-us-day[data-end]:hover>b{background:var(--bt-accent);color:var(--bt-accent-ink);font-weight:600}
+.bt-us-day[data-start][data-has]::after,.bt-us-day[data-end][data-has]::after{background:color-mix(in srgb,var(--bt-accent-ink) 75%,transparent)}
 .bt-us-day:disabled{color:var(--bt-ink-3);opacity:.45;cursor:default}
 .bt-us-pick-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding-top:10px;border-top:1px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-us-pick-foot b{color:var(--bt-ink);font-weight:500}
@@ -958,7 +970,7 @@ export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-sheet>.bt-us-stats,.bt-us-sheet>.bt-us-card,.bt-us-sheet>.bt-us-pair>.bt-us-card{border-radius:0}
 .bt-us-sheet>:first-child{border-radius:16px 16px 0 0}
 .bt-us-sheet>:last-child{border-radius:0 0 16px 16px}
-.bt-us-stats{display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;border-radius:16px;border:1px solid var(--bt-line);background:var(--bt-card);animation:bt-us-in .45s var(--bt-us-ease) backwards}
+.bt-us-stats{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));border-radius:16px;border:1px solid var(--bt-line);background:var(--bt-card);animation:bt-us-in .45s var(--bt-us-ease) backwards}
 .bt-us-stat{display:flex;flex-direction:column;justify-content:flex-end;gap:6px;min-width:0;padding:16px 18px}
 .bt-us-stat+.bt-us-stat{border-left:1px solid var(--bt-line)}
 .bt-us-stat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;min-height:20px}
@@ -1052,6 +1064,10 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-profile-sub{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-us-profile-share{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-us-heat{gap:8px}
+.bt-us-heat-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-us-heat-wrap[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
+.bt-us-heat-wrap[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
+.bt-us-heat-wrap[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
 .bt-us-heat-months,.bt-us-heat-grid{display:grid;grid-template-columns:repeat(${HEAT_WEEKS},1fr);gap:3px}
 .bt-us-heat-months{height:14px;font-size:10px;line-height:14px;color:var(--bt-ink-3)}
 .bt-us-heat-months span{white-space:nowrap}
@@ -1085,16 +1101,20 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 @keyframes bt-us-pulse{50%{opacity:.25}}
 @keyframes bt-us-shine{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 @media (prefers-reduced-motion:reduce){.bt-us *,.bt-us *::before,.bt-us *::after{animation:none!important;transition:none!important}}
-/* Narrow and mid-width viewports: stats take two columns, the calendar and heat map shrink or scroll. */
-@media (max-width:780px){
-  .bt-us-stats{grid-template-columns:repeat(2,1fr)}
+/* Narrow and mid-width panes: stats take two columns, the calendar wraps, and the heat map scrolls inside its wrapper. */
+@container (max-width:680px){
+  .bt-us-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bt-us-stat{padding:12px}
+  .bt-us-stat:nth-child(odd){border-left:0}
+  .bt-us-stat:nth-child(n+3){border-top:1px solid var(--bt-line)}
   .bt-us-stat-value{font-size:19px;line-height:24px;white-space:normal;flex-wrap:wrap}
   .bt-us-stat-main .bt-us-stat-value{font-size:26px;line-height:32px}
   .bt-us-month{width:min(252px,100%)}
   .bt-us-weekdays,.bt-us-days{grid-template-columns:repeat(7,minmax(0,1fr))}
+  .bt-us-pick-foot{flex-wrap:wrap;gap:4px 16px;white-space:normal}
   .bt-us-pair{grid-template-columns:1fr}
-  .bt-us-heat{overflow-x:auto}
-  .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(8px,1fr))}
+  .bt-us-heat-wrap{overflow-x:auto;overscroll-behavior-x:contain;padding:2px 2px 6px;margin:-2px -2px -6px;scrollbar-width:thin}
+  .bt-us-heat-months,.bt-us-heat-plot{min-width:${HEAT_WEEKS * 10 + (HEAT_WEEKS - 1) * 3}px}
+  .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(10px,1fr))}
 }
 `
