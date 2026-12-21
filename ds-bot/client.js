@@ -94630,8 +94630,7 @@ function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
             finished = true;
             activeLoginId = null;
             if (!connId && answer.id && botIdRef.current && botIdRef.current !== sentBotId) {
-              await Promise.resolve(actionsRef.current.imUpdate?.(answer.id, { botId: botIdRef.current })).catch(() => {
-              });
+              await Promise.resolve(actionsRef.current.imUpdate?.(answer.id, { botId: botIdRef.current }));
             }
             if (live2) onDoneRef.current?.();
             return;
@@ -94986,9 +94985,9 @@ function DetailView({ conn, status, roster, actions, onBack }) {
     const timer3 = setTimeout(() => setConfirm(null), CONFIRM_EXPIRE_MS);
     return () => clearTimeout(timer3);
   }, [confirm]);
-  useEscape(() => setConfirm(null), confirm !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION });
-  useEscape(() => setReauth(false), reauth, { priority: ESCAPE_PRIORITY.DIALOG + 2 });
-  useEscape(onBack, true, { priority: ESCAPE_PRIORITY.DIALOG + 1 });
+  useEscape(() => setConfirm(null), !removeOpen && confirm !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION });
+  useEscape(() => setReauth(false), !removeOpen && reauth, { priority: ESCAPE_PRIORITY.DIALOG + 2 });
+  useEscape(onBack, !removeOpen, { priority: ESCAPE_PRIORITY.DIALOG + 1 });
   const ask = (key, task) => {
     if (readOnly) return;
     if (confirm !== key) {

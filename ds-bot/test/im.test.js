@@ -6801,6 +6801,13 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
           owner: { id: 'owner-1', name: 'Owner One' },
         }
       }
+      if (loginId === 'wx-4' || loginId === 'wx-5') {
+        return {
+          status: 'done',
+          connection: { settings: { baseUrl: 'https://ilink-3.weixin.qq.com/' }, secrets: { token: 'wx-tok-3' }, account: { id: 'bot-3', name: 'WeChat' } },
+          owner: { id: 'owner-2', name: 'Owner Two' },
+        }
+      }
       return {
         status: 'done',
         connection: { settings: { baseUrl: 'https://ilink-2.weixin.qq.com/' }, secrets: { token: 'wx-tok-2' }, account: { id: 'bot-2', name: 'WeChat' } },
@@ -6840,4 +6847,28 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   assert.ok(conn.chats['owner-1'], 'existing owner chat preserved')
   assert.ok(conn.chats['extra-chat'], 'existing chats preserved')
   assert.ok(conn.chats['owner-2'], 'new owner chat added')
+
+  // In-place re-auth failing cursor reset fences the connection instead of swallowing the error,
+  // and re-auth rebinding botId tracks pastBotIds & rejects deleted botId after loginWait.
+  const runtimePath = join(s.home, 'im', `${connId}.json`)
+  s.rt.imRuntimeWriteBarrier = () => { throw new Error('injected cursor reset io failure') }
+  const failStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: failStart.loginId }),
+    /injected cursor reset io failure/i,
+  )
+  assert.equal(conn.pendingCursorReset, true, 'cursor reset failure must keep pendingCursorReset fenced')
+  assert.ok(conn.pendingAccountSwap !== undefined, 'cursor reset failure must keep pendingAccountSwap fenced')
+  // Remove fault injection so recovery re-auth succeeds cleanly, clears stale cursor, and tracks pastBotIds.
+  delete s.rt.imRuntimeWriteBarrier
+  s.rt.state.bots.b = { id: 'b', name: 'Second', role: '', model: '', workspace: s.home }
+  await s.rt.save()
+  const recoverStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId, botId: 'b' })
+  await s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, botId: 'b', loginId: recoverStart.loginId })
+  assert.equal(conn.botId, 'b')
+  assert.deepEqual(conn.pastBotIds, ['a'])
+  assert.equal(conn.pendingCursorReset, undefined)
+  assert.equal(conn.pendingAccountSwap, undefined)
+  const diskRuntime = JSON.parse(readFileSync(runtimePath, 'utf8'))
+  assert.equal(diskRuntime.runtime.cursor, undefined, 'recovered QR swap durably cleared stale cursor')
 })

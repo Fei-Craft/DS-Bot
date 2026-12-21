@@ -4426,48 +4426,266 @@ export function install(rt) {
       const login = await adapter.loginWait(String(body.loginId ?? ''), env)
       if (login.status !== 'done') return { status: login.status }
       if (connId !== undefined) {
+        const requestedBotId = body.botId !== undefined && body.botId !== null && String(body.botId) !== ''
+          ? String(body.botId)
+          : undefined
         await serializedConnectionOp(connId, async () => {
           const conn = connections()[connId]
           if (conn === undefined) throw new Error('No such IM bot')
+          if (conn.platform !== platform.id) throw new Error('No such platform')
+          const liveBot = requestedBotId !== undefined ? rt.botOf(requestedBotId) : undefined
+          if (requestedBotId !== undefined && liveBot === undefined) throw new Error('Choose a Bot first')
           swappingConnections.add(conn.id)
           try {
             if (runners.has(conn.id)) await stop(conn.id)
             const prevAccountId = conn.account?.id === undefined || conn.account?.id === null ? null : String(conn.account.id)
             const nextAccountId = login.connection.account?.id === undefined || login.connection.account?.id === null ? null : String(login.connection.account.id)
             const accountChanged = prevAccountId !== nextAccountId
-            if (accountChanged || conn.pendingCursorReset === true || conn.pendingAccountSwap !== undefined) {
-              await clearSwapCursor(conn.id).catch(() => {})
-              if (accountChanged) {
-                conn.accountEpoch = (Number.isSafeInteger(conn.accountEpoch) ? conn.accountEpoch : 0) + 1
+            const needsSwapReset = accountChanged || conn.pendingCursorReset === true || conn.pendingAccountSwap !== undefined
+            const preExistingIntent = conn.pendingAccountSwap !== undefined ? { ...conn.pendingAccountSwap } : undefined
+            const previousSecrets = { ...conn.secrets }
+            const previousSecretValues = new Map()
+            const secretEntries = Object.entries(login.connection.secrets ?? {})
+            const rollbackSecrets = async () => {
+              let complete = true
+              for (const [key] of [...secretEntries].reverse()) {
+                const name = previousSecrets[key] ?? conn.secrets?.[key] ?? secretName(conn, key)
+                if (!previousSecretValues.has(name)) continue
+                const prior = previousSecretValues.get(name)
+                try {
+                  if (prior === undefined) {
+                    await rt.secretEndpoint('secret-delete', { name, durable: true, ensureAbsent: true })
+                  } else {
+                    await rt.secretEndpoint('secret-set', { name, value: prior, purpose: `${platform.name} IM bot`, scope: [], durable: true })
+                  }
+                } catch (rollbackError) {
+                  complete = false
+                  rt.warn('ds-bot: im QR re-login secret rollback failed for %s: %s', name, rollbackError)
+                }
+              }
+              return complete
+            }
+            const clearSwapIntent = async ({ rollbackComplete, intentSnapshot }) => {
+              if (!rollbackComplete) {
+                conn.pendingAccountSwap = { ...intentSnapshot }
+                return
+              }
+              try {
+                await rt.save({
+                  required: true,
+                  stage: () => {
+                    const had = Object.hasOwn(conn, 'pendingAccountSwap')
+                    const prev = conn.pendingAccountSwap
+                    if (preExistingIntent !== undefined) conn.pendingAccountSwap = { ...preExistingIntent }
+                    else delete conn.pendingAccountSwap
+                    return () => {
+                      if (had) conn.pendingAccountSwap = prev
+                      else delete conn.pendingAccountSwap
+                    }
+                  },
+                  commit: () => {
+                    if (preExistingIntent !== undefined) conn.pendingAccountSwap = { ...preExistingIntent }
+                    else delete conn.pendingAccountSwap
+                  },
+                  syncRename: true,
+                  requireDurable: true,
+                })
+              } catch (clearError) {
+                if (clearError?.published !== true) conn.pendingAccountSwap = { ...intentSnapshot }
+                rt.warn('ds-bot: im QR re-login intent clear failed for %s: %s', conn.id, clearError)
               }
             }
-            conn.secrets ??= {}
-            for (const [key, value] of Object.entries(login.connection.secrets ?? {})) {
-              const name = conn.secrets[key] ?? secretName(conn, key)
-              await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [] })
-              conn.secrets[key] = name
+
+            // Phase 1: durably record swap intent before touching any stored secret.
+            const nextEpoch = needsSwapReset
+              ? (Number.isSafeInteger(conn.accountEpoch) ? conn.accountEpoch : 0) + 1
+              : conn.accountEpoch
+            const intentSnapshot = {
+              account: nextAccountId,
+              accountEpoch: Number.isSafeInteger(nextEpoch) && nextEpoch > 0 ? nextEpoch : 1,
+              at: Date.now(),
             }
-            conn.settings = { ...(conn.settings ?? {}), ...(login.connection.settings ?? {}) }
-            conn.account = login.connection.account
-            if (bot !== undefined) conn.botId = bot.id
-            delete conn.pendingAccountSwap
-            delete conn.pendingCursorReset
+            let phase1Committed = false
+            try {
+              await rt.save({
+                required: true,
+                stage: () => {
+                  const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+                  const prev = conn.pendingAccountSwap
+                  conn.pendingAccountSwap = { ...intentSnapshot }
+                  return () => {
+                    if (hadIntent) conn.pendingAccountSwap = prev
+                    else delete conn.pendingAccountSwap
+                  }
+                },
+                commit: () => {
+                  phase1Committed = true
+                  conn.pendingAccountSwap = { ...intentSnapshot }
+                },
+                syncRename: true,
+                requireDurable: true,
+              })
+              if (!phase1Committed) throw new Error('QR re-login intent did not execute its transaction commit')
+            } catch (error) {
+              if (error?.published !== true) {
+                if (preExistingIntent !== undefined) conn.pendingAccountSwap = { ...preExistingIntent }
+                else delete conn.pendingAccountSwap
+              }
+              throw error
+            }
+
+            // Phase 2: write new secrets durably, capturing prior values for rollback.
+            try {
+              conn.secrets ??= {}
+              for (const [key, value] of secretEntries) {
+                const name = conn.secrets[key] ?? secretName(conn, key)
+                if (!previousSecretValues.has(name)) previousSecretValues.set(name, rt.secretValue(name))
+                await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [], durable: true })
+                conn.secrets[key] = name
+              }
+            } catch (error) {
+              conn.secrets = { ...previousSecrets }
+              const rollbackComplete = await rollbackSecrets()
+              await clearSwapIntent({ rollbackComplete, intentSnapshot })
+              throw error
+            }
+
+            // Phase 3: durably commit new account/settings/botId/owner and mark pendingCursorReset when needed.
+            const applyPhase3 = () => {
+              const hadEpoch = Object.hasOwn(conn, 'accountEpoch')
+              const prevEpoch = conn.accountEpoch
+              const hadAccount = Object.hasOwn(conn, 'account')
+              const prevAccount = conn.account
+              const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
+              const prevReset = conn.pendingCursorReset
+              const hadSeen = Object.hasOwn(conn, 'seenInbound')
+              const prevSeen = conn.seenInbound
+              const hadBotId = Object.hasOwn(conn, 'botId')
+              const prevBotId = conn.botId
+              const hadPastBotIds = Object.hasOwn(conn, 'pastBotIds')
+              const prevPastBotIds = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : conn.pastBotIds
+              const hadSettings = Object.hasOwn(conn, 'settings')
+              const prevSettings = conn.settings ? { ...conn.settings } : conn.settings
+              const hadPaired = Object.hasOwn(conn, 'paired')
+              const prevPaired = Array.isArray(conn.paired) ? [...conn.paired] : conn.paired
+              const hadChats = Object.hasOwn(conn, 'chats')
+              const prevChats = conn.chats ? { ...conn.chats } : conn.chats
+
+              conn.account = login.connection.account
+              conn.settings = { ...conn.settings, ...login.connection.settings }
+              if (needsSwapReset) {
+                conn.accountEpoch = nextEpoch
+                conn.pendingCursorReset = true
+                conn.seenInbound = []
+              }
+              if (liveBot !== undefined && liveBot.id !== conn.botId) {
+                if (conn.botId !== undefined) {
+                  const past = Array.isArray(conn.pastBotIds) ? conn.pastBotIds : []
+                  conn.pastBotIds = [...past.filter(existingId => existingId !== conn.botId && existingId !== liveBot.id), conn.botId].slice(-16)
+                }
+                conn.botId = liveBot.id
+              }
+              conn.paired = Array.isArray(conn.paired) ? [...conn.paired] : []
+              conn.chats = conn.chats ? { ...conn.chats } : {}
+              if (login.owner !== undefined && String(login.owner.id ?? '') !== '') {
+                if (!conn.paired.some(entry => entry.id === login.owner.id)) {
+                  conn.paired.push({ id: login.owner.id, name: login.owner.name, at: Date.now() })
+                }
+                if (conn.chats[login.owner.id] === undefined) {
+                  conn.chats[login.owner.id] = { kind: 'direct', title: login.owner.name, at: Date.now() }
+                }
+              }
+              return () => {
+                if (hadEpoch) conn.accountEpoch = prevEpoch; else delete conn.accountEpoch
+                if (hadAccount) conn.account = prevAccount; else delete conn.account
+                if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
+                if (hadSeen) conn.seenInbound = prevSeen; else delete conn.seenInbound
+                if (hadBotId) conn.botId = prevBotId; else delete conn.botId
+                if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
+                if (hadSettings) conn.settings = prevSettings; else delete conn.settings
+                if (hadPaired) conn.paired = prevPaired; else delete conn.paired
+                if (hadChats) conn.chats = prevChats; else delete conn.chats
+              }
+            }
+            let phase3Committed = false
+            try {
+              await rt.save({
+                required: true,
+                stage: () => applyPhase3(),
+                commit: () => {
+                  phase3Committed = true
+                  applyPhase3()
+                  if (needsSwapReset) {
+                    for (const key of seenInboundIds) if (key.startsWith(`${conn.id}:`)) seenInboundIds.delete(key)
+                    for (const key of seenActionIds) if (key.startsWith(`${conn.id}:`)) seenActionIds.delete(key)
+                  }
+                },
+                syncRename: true,
+                requireDurable: true,
+              })
+              if (!phase3Committed) throw new Error('QR re-login commit did not execute its transaction commit')
+            } catch (error) {
+              if (error?.published === true) {
+                recoveryAwaitingRetry.add(conn.id)
+                fenceSwap(conn, `QR re-login committed on disk but could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
+                throw error
+              }
+              conn.secrets = { ...previousSecrets }
+              conn.pendingAccountSwap = { ...intentSnapshot }
+              const rollbackComplete = await rollbackSecrets()
+              await clearSwapIntent({ rollbackComplete, intentSnapshot })
+              throw error
+            }
+
+            // Phase 4: durably clear the polling cursor when switching accounts or recovering a fenced swap.
+            if (needsSwapReset || conn.pendingCursorReset === true) {
+              try {
+                await clearSwapCursor(conn.id)
+              } catch (error) {
+                recoveryAwaitingRetry.add(conn.id)
+                fenceSwap(conn, `QR re-login is committed to its new account but the cursor reset failed (${String(error?.message ?? error).slice(0, 160)}); polling stays parked until it lands`)
+                throw error
+              }
+            }
+
+            // Phase 5: durably clear pending markers before lifting swap fences and resuming polling.
+            let phase5Committed = false
+            try {
+              await rt.save({
+                required: true,
+                stage: () => {
+                  const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
+                  const prevReset = conn.pendingCursorReset
+                  const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+                  const prevIntent = conn.pendingAccountSwap
+                  delete conn.pendingCursorReset
+                  delete conn.pendingAccountSwap
+                  return () => {
+                    if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
+                    if (hadIntent) conn.pendingAccountSwap = prevIntent; else delete conn.pendingAccountSwap
+                  }
+                },
+                commit: () => {
+                  phase5Committed = true
+                  delete conn.pendingCursorReset
+                  delete conn.pendingAccountSwap
+                },
+                syncRename: true,
+                requireDurable: true,
+              })
+              if (!phase5Committed) throw new Error('QR re-login completion did not execute its transaction commit')
+            } catch (error) {
+              if (error?.published === true) pendingDurableStateSwaps.add(conn.id)
+              recoveryAwaitingRetry.add(conn.id)
+              fenceSwap(conn, `QR re-login completion could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
+              throw error
+            }
+
             pendingDurableStateSwaps.delete(conn.id)
             recoveryAwaitingRetry.delete(conn.id)
             fencedSwaps.delete(conn.id)
             swapErrorReported.delete(conn.id)
             if (statuses.get(conn.id)?.state === 'error') statuses.delete(conn.id)
-            conn.paired ??= []
-            conn.chats ??= {}
-            if (login.owner !== undefined && String(login.owner.id ?? '') !== '') {
-              if (!conn.paired.some(entry => entry.id === login.owner.id)) {
-                conn.paired.push({ id: login.owner.id, name: login.owner.name, at: Date.now() })
-              }
-              if (conn.chats[login.owner.id] === undefined) {
-                conn.chats[login.owner.id] = { kind: 'direct', title: login.owner.name, at: Date.now() }
-              }
-            }
-            await rt.save()
           } finally {
             swappingConnections.delete(conn.id)
           }
@@ -4475,13 +4693,16 @@ export function install(rt) {
         await sync()
         return { status: 'done', id: connId }
       }
+      // Re-validate bot after the up-to-35s loginWait before persisting a new connection.
+      const freshBot = rt.botOf(bot.id)
+      if (freshBot === undefined) throw new Error('Choose a Bot first')
       // Confirmed: create the connection with the platform credentials the
       // login returned, paired with the scanning owner — no review needed.
       const conn = {
         id: `im_${randomBytes(4).toString('hex')}`,
         platform: platform.id,
         account: login.connection.account,
-        botId: bot.id,
+        botId: freshBot.id,
         settings: login.connection.settings ?? {},
         secrets: {},
         enabled: true,
