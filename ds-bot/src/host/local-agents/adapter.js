@@ -2731,9 +2731,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           requestedRoute,
           ownerStream: streamOwner,
           needsSwitch: needsSwitchNow(),
+          onQueued: (entry) => { queuedFromSendInput = entry },
         })
         if (inputResult?.started === true) attemptDispatchedToCli = true
-        if (inputResult?.queued === true) queuedFromSendInput = inputResult.queuedEntry
         if (sentInstructions) nextPromptHash = promptHash
         // ACP only counts instructions once they reach the agent with a prompt.
         if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
@@ -2749,9 +2749,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           requestedRoute,
           ownerStream: streamOwner,
           needsSwitch: needsSwitchNow(),
+          onQueued: (entry) => { queuedFromSendInput = entry },
         })
         if (instrResult?.started === true) attemptDispatchedToCli = true
-        if (instrResult?.queued === true) queuedFromSendInput = instrResult.queuedEntry
         nextPromptHash = promptHash
       }
 
@@ -3090,7 +3090,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, onQueued, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
@@ -3105,7 +3105,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(ownerStream !== undefined ? { ownerStream } : {}),
       }
       live.queue.push(entry)
-      return Promise.resolve({ started: false, queued: true, queuedEntry: entry })
+      onQueued?.(entry)
+      return Promise.resolve({ started: false, queued: true })
     }
     live.mute = false
     // A settled answer rides with the input: if this input cannot land as a steer, the
