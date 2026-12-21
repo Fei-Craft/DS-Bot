@@ -326,6 +326,30 @@ test('the real providers module keeps the sync record honest on hand saves and e
   assert.equal(rt.state.providerSync.magpie, undefined)
 })
 
+test('clearing a catalog model list invalidates sync instead of excluding its models', async t => {
+  let listing = rows('a', 'b')
+  const { rt, settings } = await startHost(t, {
+    user: { providers: { anthropic: { baseURL: 'https://gw.example.com/v1', models: [{ id: 'a' }, { id: 'b' }] } } },
+    configurable: [
+      { provider: 'anthropic', displayName: 'Anthropic', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'anthropic'], declared: false },
+    ],
+    discover: async () => listing,
+  })
+  await rt.modelRefreshRound()
+  assert.deepEqual(rt.state.providerSync.anthropic.baseline, { a: {}, b: {} })
+
+  await rt.saveProvider({ provider: 'anthropic', patch: { models: [] } })
+  assert.equal(settings.value().user.providers.anthropic.models, undefined)
+  assert.equal(rt.state.providerSync.anthropic, undefined)
+
+  listing = rows('a')
+  await rt.saveProvider({ provider: 'anthropic', patch: { models: [{ id: 'a' }] } })
+  await rt.modelRefreshRound()
+  listing = rows('a', 'b')
+  await rt.modelRefreshRound()
+  assert.deepEqual(settings.value().user.providers.anthropic.models, [{ id: 'a' }, { id: 'b' }])
+})
+
 test('manual model saves on subscription plan routes keep no sync record', async t => {
   const configurable = [
     { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },

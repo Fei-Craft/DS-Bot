@@ -2077,7 +2077,8 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           // An endpoint, protocol or catalog reset makes the sync baseline of the old
           // route worthless: what a different endpoint or catalog serves must never
           // merge into this list.
-          if (apiChanged || Object.hasOwn(cleaned, 'baseURL') || patch.models === null) rt.modelSyncInvalidate?.(provider)
+          const resetModels = Object.hasOwn(cleaned, 'models') && cleaned.models === undefined
+          if (apiChanged || Object.hasOwn(cleaned, 'baseURL') || resetModels) rt.modelSyncInvalidate?.(provider)
           // A model list saved by hand decides what automatic refresh may never bring
           // back, same as the refresh page's own save.
           else if (patch.models !== undefined) {
