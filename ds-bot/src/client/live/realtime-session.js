@@ -509,12 +509,18 @@ export function createRealtimeLiveSession({
     },
   }
 
-  const start = async () => {
+  const start = async ({ ignoreInitialMuted = false } = {}) => {
     const ownStart = ++startGen
     active = true
-    muted = getInitialMuted?.() === true
+    muted = !ignoreInitialMuted && getInitialMuted?.() === true
     suspendedByReadAloud = false
     teardownTransport()
+    if (muted) {
+      // Defer microphone acquisition and upstream Realtime connection until
+      // the user explicitly presses Unmute.
+      emitPhase('muted')
+      return
+    }
     emitPhase('connecting')
     speechController.claimLive(liveAudioOwner)
     try {
@@ -546,7 +552,7 @@ export function createRealtimeLiveSession({
     unmute() {
       if (!active) return
       if (!connected || !capture) {
-        void start()
+        void start({ ignoreInitialMuted: true })
         return
       }
       muted = false

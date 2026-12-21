@@ -1679,7 +1679,8 @@ test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilenc
   globalThis.cancelAnimationFrame = () => {}
 
   try {
-    // 1. User-explicit mute persists across restart / engine switch via getInitialMuted.
+    // 1. User-explicit mute persists across restart / engine switch via getInitialMuted,
+    //    deferring SpeechRecognition instantiation/start until unmute().
     const mutedPhases = []
     const mutedSession = createCascadeLiveSession({
       sessionId: 'b1',
@@ -1690,7 +1691,12 @@ test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilenc
     })
     await mutedSession.start()
     assert.equal(mutedPhases.at(-1), 'muted')
-    assert.equal(recs.at(-1).started, undefined)
+    assert.equal(recs.length, 0)
+    mutedSession.unmute()
+    await tick()
+    assert.equal(recs.length, 1)
+    assert.equal(recs[0].started, true)
+    assert.equal(mutedPhases.at(-1), 'listening')
     mutedSession.stop()
 
     // 2. SSE reconnect replay of an active attempt must NOT replay already-spoken sentences,
@@ -2334,6 +2340,119 @@ test('Cascade Live clears zero-text silence after user message commit and does n
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('Explicitly muted Cascade audio capture and Realtime sessions defer getUserMedia until unmute()', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRtc = globalThis.RTCPeerConnection
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  let gumCalls = 0
+  let rpcCalls = 0
+  const track = { enabled: true, stop() {} }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      language: 'en-US',
+      mediaDevices: {
+        getUserMedia: async () => {
+          gumCalls += 1
+          return { getTracks: () => [track], getAudioTracks: () => [track] }
+        },
+      },
+    },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioCtxMuted {
+    constructor() { this.sampleRate = 16000; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {} } }
+    close() { return Promise.resolve() }
+  }
+  globalThis.RTCPeerConnection = class FakePcMuted {
+    addTrack() {}
+    createDataChannel() { return { readyState: 'open', send() {}, close() {} } }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\noffer' } }
+    async setLocalDescription(d) { this.localDescription = d }
+    async setRemoteDescription(d) { this.remoteDescription = d }
+    close() {}
+  }
+  globalThis.window = { AudioContext: globalThis.AudioContext }
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    // Cascade with host speech provider: muted start MUST NOT call getUserMedia until unmute().
+    const cascadePhases = []
+    const cascade = createCascadeLiveSession({
+      sessionId: 'b-muted-audio',
+      actions: {
+        speech: () => ({
+          catalog: async () => ({
+            ok: true,
+            value: {
+              selection: { mode: 'auto', providerId: 'local' },
+              providers: [{ id: 'local', preparation: { phase: 'ready' } }],
+              maxDurationSeconds: 60,
+            },
+          }),
+          transcribe: async () => ({ ok: true, value: { text: '' } }),
+        }),
+        send: async () => {},
+        watchStream: () => () => {},
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella', asr: false } }),
+      getInitialMuted: () => true,
+      onState: p => cascadePhases.push(p),
+    })
+    await cascade.start()
+    assert.equal(cascadePhases.at(-1), 'muted')
+    assert.equal(gumCalls, 0)
+    cascade.unmute()
+    await tick()
+    assert.equal(gumCalls, 1)
+    assert.equal(cascadePhases.at(-1), 'listening')
+    cascade.stop()
+
+    // OpenAI Realtime: muted start MUST NOT call getUserMedia or createRealtimeSession until unmute().
+    const rtPhases = []
+    const rt = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b-muted-rt',
+      actions: {
+        createRealtimeSession: async () => {
+          rpcCalls += 1
+          return { provider: 'openai', answerSdp: 'v=0\r\nanswer', instructions: 'hi' }
+        },
+        send: async () => {},
+      },
+      getInitialMuted: () => true,
+      onState: p => rtPhases.push(p),
+    })
+    await rt.start()
+    assert.equal(rtPhases.at(-1), 'muted')
+    assert.equal(gumCalls, 1)
+    assert.equal(rpcCalls, 0)
+    rt.unmute()
+    await tick()
+    assert.equal(gumCalls, 2)
+    assert.equal(rpcCalls, 1)
+    rt.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.RTCPeerConnection = prevRtc
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

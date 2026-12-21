@@ -117358,10 +117358,10 @@ function createCascadeLiveSession({
       emitPhase("unsupported");
     }
   };
-  const start = async () => {
+  const start = async ({ ignoreInitialMuted = false } = {}) => {
     const ownStart = ++startGen;
     active = true;
-    muted = getInitialMuted?.() === true;
+    muted = !ignoreInitialMuted && getInitialMuted?.() === true;
     suspendedByReadAloud = false;
     turnGen += 1;
     replySilenced = false;
@@ -117382,6 +117382,10 @@ function createCascadeLiveSession({
     streamedCoverSeq = null;
     teardownIO();
     stopPlayback();
+    if (muted) {
+      emitPhase("muted");
+      return;
+    }
     emitPhase("connecting");
     speechController.claimLive(liveAudioOwner);
     speech = typeof actions?.speech === "function" ? actions.speech() : void 0;
@@ -117487,7 +117491,7 @@ function createCascadeLiveSession({
     unmute() {
       if (!active) return;
       if (!capture && !browserRec) {
-        void start();
+        void start({ ignoreInitialMuted: true });
         return;
       }
       muted = false;
@@ -118042,12 +118046,16 @@ function createRealtimeLiveSession({
       if (remoteAudio) remoteAudio.muted = false;
     }
   };
-  const start = async () => {
+  const start = async ({ ignoreInitialMuted = false } = {}) => {
     const ownStart = ++startGen;
     active = true;
-    muted = getInitialMuted?.() === true;
+    muted = !ignoreInitialMuted && getInitialMuted?.() === true;
     suspendedByReadAloud = false;
     teardownTransport();
+    if (muted) {
+      emitPhase("muted");
+      return;
+    }
     emitPhase("connecting");
     speechController.claimLive(liveAudioOwner);
     try {
@@ -118078,7 +118086,7 @@ function createRealtimeLiveSession({
     unmute() {
       if (!active) return;
       if (!connected || !capture) {
-        void start();
+        void start({ ignoreInitialMuted: true });
         return;
       }
       muted = false;

@@ -843,10 +843,10 @@ export function createCascadeLiveSession({
     }
   }
 
-  const start = async () => {
+  const start = async ({ ignoreInitialMuted = false } = {}) => {
     const ownStart = ++startGen
     active = true
-    muted = getInitialMuted?.() === true
+    muted = !ignoreInitialMuted && getInitialMuted?.() === true
     suspendedByReadAloud = false
     turnGen += 1
     replySilenced = false
@@ -868,6 +868,11 @@ export function createCascadeLiveSession({
     // Idempotent restart: always tear down any previous capture/stream before starting.
     teardownIO()
     stopPlayback()
+    if (muted) {
+      // Defer microphone acquisition / SpeechRecognition until the user explicitly unmutes.
+      emitPhase('muted')
+      return
+    }
     emitPhase('connecting')
     speechController.claimLive(liveAudioOwner)
     speech = typeof actions?.speech === 'function' ? actions.speech() : undefined
@@ -975,7 +980,7 @@ export function createCascadeLiveSession({
       // If capture/recognizer never started or was torn down after an error, restart cleanly
       // rather than falsely reporting 'listening' with no input channel.
       if (!capture && !browserRec) {
-        void start()
+        void start({ ignoreInitialMuted: true })
         return
       }
       muted = false
