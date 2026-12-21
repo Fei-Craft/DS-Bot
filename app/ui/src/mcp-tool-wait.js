@@ -49,13 +49,17 @@ export function McpToolWait({ block, sessionId, botId = null, turn = undefined, 
   // The engine records tool/call before the approval gate, so the call is not with the
   // service while the user decides. The clock starts when the approval clears.
   const callId = block?.callId ?? block?.toolCallId ?? null
+  const parentCallId = block?.parentCallId ?? null
   const callTurn = typeof block?.turn === 'number' ? block.turn : turn
+  const approvalCallIds = new Set([callId, parentCallId].filter(value => typeof value === 'string' && value !== ''))
   const approvalKey = [sessionId ?? '', botId ?? '', callId ?? name ?? '', typeof callTurn === 'number' ? callTurn : ''].join('|')
   const held = useWork(work => (work.approvals ?? []).some(entry => {
     if (!entry || entry.answerable === false || entry.roomId || entry.taskId) return false
     if (entry.sessionId && entry.sessionId !== sessionId) return false
     if (entry.callId) {
-      if (!callId || entry.callId !== callId) return false
+      // PTC child calls carry their child callId in the transcript, while the
+      // approval record can be keyed by the enclosing run_code callId.
+      if (!approvalCallIds.has(entry.callId)) return false
       if (botId && entry.botId && entry.botId !== botId) return false
       if (typeof entry.callTurn === 'number' && typeof callTurn === 'number' && entry.callTurn !== callTurn) return false
       return entry.tool === name
