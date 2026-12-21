@@ -2834,6 +2834,7 @@ export function install(rt) {
       const message = entries.find(entry => entry.chatKey === chatKey).text
       const approvalId = (cardKey.startsWith('a:') || cardKey.startsWith('p:')) ? cardKey.slice(2) : undefined
       const questionId = cardKey.startsWith('q:') ? cardKey.slice(2) : undefined
+      let revoked = false
       inFlightCards.add(inFlightCardKey(conn.id, cardKey, chatKey))
       enqueueAfterStage(conn, chatKey, {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
@@ -2848,6 +2849,14 @@ export function install(rt) {
               const origin = cardOrigin(found.sessionId, found.question)
               if (origin?.conn.id === conn.id && origin.chatKey === chatKey) return true
               sentQuestions.delete(questionId)
+              // Re-pairing grants access to future turns only. Keep this question
+              // on the Web, but leave transient transport outages retryable.
+              const saved = found.question.imOrigin
+              if (!rt.groupOwners.has(found.sessionId) && saved?.connId === conn.id && saved.chatKey === chatKey
+                && ((saved.senderId !== undefined && !paired(conn, saved.senderId)) || bindingOf(conn, chatKey) !== saved.binding)) {
+                found.question.imOrigin = null
+                revoked = true
+              }
               if (!rt.groupOwners.has(found.sessionId) && !questionImWithheld(found.sessionId, found.question)) {
                 withheldQuestions.set(questionId, { reason: 'unroutable', platform: conn.platform })
               }
@@ -2860,7 +2869,10 @@ export function install(rt) {
           },
         }),
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
-        onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
+        onDrop: async () => {
+          await unmarkCard(conn.id, cardKey, chatKey)
+          if (revoked) await rt.save()
+        },
       })
     }
   }

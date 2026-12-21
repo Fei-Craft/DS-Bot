@@ -400,6 +400,7 @@ test('unpairing while a private question waits behind another send cancels its d
   const conn = await s.addAndPair()
   await s.dm('u1', 'ask me')
   s.imTurn()
+  const paired = conn.paired
   const started = Promise.withResolvers()
   const gate = Promise.withResolvers()
   s.fake.beforeSend = async () => {
@@ -417,4 +418,14 @@ test('unpairing while a private question waits behind another send cancels its d
   await s.flush()
   assert.deepEqual(s.fake.sent.map(entry => entry.text), ['First reply'])
   assert.deepEqual((await s.questions()).a.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+  conn.paired = paired
+  await s.rt.save()
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.text), ['First reply'], 're-pairing must not resend a withheld card')
+  assert.equal((await s.questions()).a.imWithheld.reason, 'unroutable')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+  await s.ask('a', 'A new question')
+  await s.flush()
+  assert.equal(s.fake.sent.length, 2)
+  assert.match(s.fake.sent[1].text, /A new question/)
 })
