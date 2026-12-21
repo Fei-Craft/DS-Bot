@@ -900,10 +900,10 @@ test('round-2 dual-review hardening: quoted push/rm tokenizer, real DSH tools, s
   assert.equal(inspectShellRedlines('git push origin')?.action, 'git_push')
   assert.equal(inspectShellRedlines('git push origin $BRANCH')?.action, 'git_push')
   assert.equal(inspectShellRedlines('git push -u origin feat/safe-draft'), null)
-  assert.equal(inspectShellRedlines('rm -rf /Users/victim/data && rm -rf /tmp/ok')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('rm -rf /var/data/project && rm -rf /tmp/ok')?.action, 'delete_user_data')
   assert.equal(inspectShellRedlines('rm -rf /tmp/..')?.action, 'delete_user_data')
   assert.equal(inspectShellRedlines('rm -rf /tmp/safe_scratch'), null)
-  assert.equal(inspectShellRedlines('Remove-Item -Recurse -Force C:\\Users\\me')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('Remove-Item -Recurse -Force D:\\work\\project')?.action, 'delete_user_data')
 
   // 3. Real DSH tools, session-scoped turn isolation, single async dispatch per scan, and restart recovery
   const sharedHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r2-'))
