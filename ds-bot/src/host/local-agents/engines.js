@@ -829,6 +829,10 @@ export function antigravityUnifiedLoginAvailable(version) {
   return parsed !== null && compareSemver(parsed.clean, MIN_ANTIGRAVITY_UNIFIED_VERSION) >= 0
 }
 
+// An unreadable version cannot prove either Antigravity login era. Manual copy
+// hints keep the engine's current-era fallback (`agy login`); the automated flow
+// in accounts.js makes its own conservative choice because it must spawn exactly
+// one parseable command line.
 export function antigravitySignInCommand(version, fallback) {
   const parsed = parseAgySemver(version)
   if (parsed === null) return fallback

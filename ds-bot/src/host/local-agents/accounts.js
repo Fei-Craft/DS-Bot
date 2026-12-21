@@ -729,6 +729,7 @@ export class AccountManager {
         version = typeof this.deps.ensureVersionForBase === 'function'
           ? await this.deps.ensureVersionForBase(baseRoute, { fresh: true }).catch(() => undefined)
           : this.deps.versionForBase?.(baseRoute)
+        if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
       }
       const args = adapter?.loginArgs(spec, { version })
       if (adapter === undefined || args === undefined) {
@@ -1532,7 +1533,13 @@ export class AccountManager {
     if (executable === undefined) {
       return { ...base, state: 'unavailable', error: `${spec.name} is not installed` }
     }
-    const probe = await this.probeSignIn({ spec, executable }).catch(() => null)
+    let version
+    if (spec.id === 'antigravity' && typeof this.deps.ensureVersionForBase === 'function') {
+      const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
+      version = await this.deps.ensureVersionForBase(baseRoute, { fresh: Boolean(force) }).catch(() => undefined)
+      if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+    }
+    const probe = await this.probeSignIn({ spec, executable, version }).catch(() => null)
     const view = {
       ...base,
       state: probe === true ? 'signed-in' : probe === false ? 'signed-out' : 'unknown',

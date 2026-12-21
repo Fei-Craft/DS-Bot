@@ -616,6 +616,89 @@ test('manager beginLogin awaits a fresh Antigravity version probe before choosin
   assert.deepEqual(spawned[0]?.args, ['login', '--no-browser'])
 })
 
+test('manager beginLogin rejects when disposed during the Antigravity version probe and never spawns', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-agy-dispose-version-gate-'))
+  const home = join(root, 'bot-home')
+  mkdirSync(home, { recursive: true })
+  const fakeScript = join(root, 'fake-agy-exit.mjs')
+  writeFileSync(fakeScript, 'process.exit(1)\n')
+  const shim = writeCliShim(root, 'fake-agy-dispose-version-gate', fakeScript)
+  const spawned = []
+  const ensureCalls = []
+  const gate = Promise.withResolvers()
+  const manager = new AccountManager({
+    scan: async () => {},
+    specForRoute: route => engineOf(route, [], [], { home }),
+    executableForBase: base => (base === 'local-antigravity' ? shim : undefined),
+    ensureVersionForBase: async (base, options) => {
+      ensureCalls.push({ base, options })
+      await gate.promise
+      return 'agy 1.5.32'
+    },
+    invalidateRoute: async () => {},
+    probeSignIn: async () => false,
+    spawnCommand: (exe, args, opts = {}) => {
+      spawned.push({ exe, args: [...args] })
+      return spawnAgent(exe, args, opts)
+    },
+  })
+  t.after(async () => {
+    await manager.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+
+  const begin = manager.beginLogin('local-antigravity')
+  await until(async () => ensureCalls.length > 0, 2000, 'pending version probe')
+  const disposal = manager.dispose()
+  gate.resolve()
+  await assert.rejects(begin, /account manager is disposed/)
+  await disposal
+  assert.equal(spawned.length, 0, 'a disposed manager must not spawn the login child after the probe resolves')
+})
+
+test('manager readLoginStatus awaits a forced Antigravity version probe before probing sign-in', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-agy-status-version-'))
+  const events = []
+  const ensureCalls = []
+  const checks = []
+  const gate = Promise.withResolvers()
+  const manager = new AccountManager({
+    scan: async () => {},
+    specForRoute: route => engineOf(route, [], [], { home }),
+    executableForBase: base => (base === 'local-antigravity' ? '/bench/bin/agy' : undefined),
+    ensureVersionForBase: async (base, options) => {
+      ensureCalls.push({ base, options })
+      events.push('version:start')
+      await gate.promise
+      events.push('version:end')
+      return 'agy 1.5.29'
+    },
+    invalidateRoute: async () => {},
+    probeSignIn: async (_executable, check) => {
+      events.push('signin')
+      checks.push(check)
+      return true
+    },
+    spawnCommand: () => { throw new Error('unused') },
+  })
+  t.after(async () => {
+    await manager.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+
+  const reading = manager.readLoginStatus('local-antigravity', { force: true })
+  await until(async () => ensureCalls.length > 0, 2000, 'login-status version probe')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(events, ['version:start'], 'the credential probe waits for the version probe')
+  gate.resolve()
+  const view = await reading
+  assert.equal(view.state, 'signed-in')
+  assert.deepEqual(events, ['version:start', 'version:end', 'signin'])
+  assert.equal(ensureCalls[0].base, 'local-antigravity')
+  assert.equal(ensureCalls[0].options?.fresh, true)
+  assert.equal(JSON.stringify(checks[0]).includes('antigravity-unified'), false, 'the probed legacy version chooses legacy credentials')
+})
+
 test('manager credential probes use the Antigravity version chosen for login', async (t) => {
   const seen = []
   const manager = new AccountManager({

@@ -234,9 +234,20 @@ export function install(rt, {
     applyRoutes()
     return [...found.values()]
   }
-  async function probeEntryVersion(entry, { force = false, fresh = false } = {}) {
+  // Antigravity is the first engine whose credential chain itself depends on
+  // the probed CLI version. Keep that dependency explicit so the sign-in probe
+  // can wait for exactly the inputs it consumes while every other engine stays parallel.
+  const signInProbeNeedsVersion = spec => spec?.id === 'antigravity'
+  // `signedInFor` rebuilds legacy Antigravity fallback chains, so object identity
+  // cannot compare probe inputs. The chains are static data; their JSON shape is
+  // the credential-mode fingerprint a cached/in-flight answer belongs to.
+  const signInCheckFingerprint = check => JSON.stringify(check ?? null)
+
+  async function probeEntryVersion(entry, { force = false, fresh = false, probeRound } = {}) {
     if (entry === undefined) return
-    if (fresh) {
+    const spec = ENGINES[entry.route]
+    const currentCheckFingerprint = signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: entry.version }))
+    if (force || fresh) {
       // Explicit user-initiated consumers cannot trust a same-path cached version:
       // the binary may have been upgraded in place. Clear before awaiting so even
       // a transient probe failure degrades to unknown rather than resurrecting it.
@@ -246,13 +257,15 @@ export function install(rt, {
     }
     if (!force && !fresh && entry.version !== undefined) return
     if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
-    if (force || entry.versionProbe === undefined) {
+    const alreadyInRound = probeRound !== undefined && entry.versionProbeRound === probeRound && entry.versionProbe !== undefined
+    if ((force || fresh || entry.versionProbe === undefined) && !alreadyInRound) {
+      if (entry.signInFingerprintBeforeVersionProbe === undefined) entry.signInFingerprintBeforeVersionProbe = currentCheckFingerprint
+      const checkFingerprintBeforeProbe = entry.signInFingerprintBeforeVersionProbe
       const epoch = ++nextProbeEpoch
       entry.versionEpoch = epoch
       entry.versionAbort?.abort()
       const controller = new AbortController()
       entry.versionAbort = controller
-      const spec = ENGINES[entry.route]
       const probe = Promise.resolve()
         .then(() => checkVersion(entry.path, spec.version ?? ['--version'], probeEnv(spec.env ?? {}), { signal: controller.signal }))
         .catch(() => undefined)
@@ -263,11 +276,22 @@ export function install(rt, {
             entry.supportsFork = versionSupportsFork(spec.kind, result.version)
             delete entry.versionFailedAt
           } else {
-            if (force) {
+            if (force || fresh) {
               entry.version = undefined
               entry.supportsFork = false
             }
             entry.versionFailedAt = now()
+          }
+          const check = signedInFor(spec, entry.path, { platform, version: entry.version })
+          delete entry.signInFingerprintBeforeVersionProbe
+          if (signInCheckFingerprint(check) !== checkFingerprintBeforeProbe) {
+            delete entry.signedIn
+            delete entry.signedInAt
+            for (const [route, profileProbe] of profileProbes) {
+              if (splitProfileRoute(route)?.baseRoute !== entry.route) continue
+              delete profileProbe.signedIn
+              delete profileProbe.signedInAt
+            }
           }
           entry.signIn = signInFor(spec, entry.path, { platform, version: entry.version })
         })
@@ -275,16 +299,18 @@ export function install(rt, {
           if (entry.versionProbe === probe) {
             delete entry.versionProbe
             delete entry.versionAbort
+            delete entry.versionProbeRound
           }
         })
       entry.versionProbe = probe
+      entry.versionProbeRound = probeRound
     }
     while (entry.versionProbe !== undefined) {
       await entry.versionProbe
     }
   }
-  async function probeVersions({ force = false } = {}) {
-    await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force })))
+  async function probeVersions({ force = false, probeRound } = {}) {
+    await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force, probeRound })))
   }
 
   // A rare explicit consumer (guided login) asks for a version probe against the
@@ -301,13 +327,17 @@ export function install(rt, {
       if (found.get(baseRoute) === entry) return entry.version
     }
   }
-  async function probeProfileSignIn(profile, { force = false } = {}) {
+  async function probeProfileSignIn(profile, { force = false, forceVersion = false, probeRound } = {}) {
     if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return
     const route = profileRoute(profile.baseRoute, profile.id)
     const baseFound = found.get(profile.baseRoute)
     if (baseFound === undefined || !supportsProfiles(profile.baseRoute)) {
       clearProfileProbe(route)
       return
+    }
+    if (signInProbeNeedsVersion(ENGINES[profile.baseRoute])) {
+      await probeEntryVersion(baseFound, { force: forceVersion, probeRound }).catch(() => {})
+      if (found.get(profile.baseRoute) !== baseFound) return
     }
     const spec = engineSpecOf(route, [], store().profiles, { home: rt.home })
     let entry = profileProbes.get(route)
@@ -330,11 +360,14 @@ export function install(rt, {
       entry.signInAbort?.abort()
       const controller = new AbortController()
       entry.signInAbort = controller
+      const checkFingerprint = signInCheckFingerprint(check)
       const probe = Promise.resolve()
         .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform, signal: controller.signal }))
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
+          const currentCheck = signedInFor(spec, baseFound.path, { platform, version: baseFound.version })
+          if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
           entry.signedIn = result
           entry.signedInAt = now()
         })
@@ -352,10 +385,15 @@ export function install(rt, {
   }
 
   // Asked only when the list of CLIs is about to show, never at start or for a menu.
-  async function probeSignIns({ force = false } = {}) {
+  async function probeSignIns({ force = false, forceVersion = false, probeRound } = {}) {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path, { platform, version: entry.version })
+        const spec = ENGINES[entry.route]
+        if (signInProbeNeedsVersion(spec)) {
+          await probeEntryVersion(entry, { force: forceVersion, probeRound }).catch(() => {})
+          if (found.get(entry.route) !== entry) return
+        }
+        const check = signedInFor(spec, entry.path, { platform, version: entry.version })
         if (check === undefined) {
           entry.signedIn = null
           return
@@ -370,11 +408,14 @@ export function install(rt, {
           entry.signInAbort?.abort()
           const controller = new AbortController()
           entry.signInAbort = controller
+          const checkFingerprint = signInCheckFingerprint(check)
           const probe = Promise.resolve()
             .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
+              const currentCheck = signedInFor(spec, entry.path, { platform, version: entry.version })
+              if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
               entry.signedIn = result
               entry.signedInAt = now()
             })
@@ -390,12 +431,23 @@ export function install(rt, {
           await entry.signInProbe
         }
       }),
-      ...store().profiles.map(profile => probeProfileSignIn(profile, { force })),
+      ...store().profiles.map(profile => probeProfileSignIn(profile, { force, forceVersion, probeRound })),
     ])
   }
+
+  async function probeInventory({ forceSignIn = false, forceVersion = forceSignIn } = {}) {
+    // Version and sign-in probes still run concurrently; the round token only
+    // keeps the two lanes from spawning duplicate copies of the same refresh probe.
+    const probeRound = {}
+    await Promise.all([
+      probeVersions({ force: forceVersion, probeRound }),
+      probeSignIns({ force: forceSignIn, forceVersion, probeRound }),
+    ])
+  }
+
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
   async function freshList({ forceSignIn = false, forceVersion = forceSignIn } = {}) {
-    await Promise.all([probeVersions({ force: forceVersion }), probeSignIns({ force: forceSignIn })])
+    await probeInventory({ forceSignIn, forceVersion })
     return { available: supported(), detected: detected(), profiles: profilesView(), custom: customView() }
   }
 
@@ -1069,7 +1121,7 @@ export function install(rt, {
           return { quotas: Object.fromEntries(routes.map(route => [route, quotaProbes.peek(route)])) }
         }
         await scan()
-        await Promise.all([probeVersions(), probeSignIns()])
+        await probeInventory()
         const routes = Array.isArray(body?.routes)
           ? [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
           : quotaEligibleRoutes()
@@ -1340,7 +1392,7 @@ export function install(rt, {
       }
       case 'local-agent-accounts': {
         await scan()
-        await Promise.all([probeVersions(), probeSignIns()])
+        await probeInventory()
         return await accountsView()
       }
       case 'local-agent-login-begin':

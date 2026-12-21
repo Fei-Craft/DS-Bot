@@ -246,7 +246,8 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
   assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.29' }), 'agy acp --login')
   assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.30-rc.1' }), 'agy acp --login')
   assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'agy 1.5.30' }), 'agy login')
-  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'unparseable' }), 'agy login', 'unknown versions keep the current-CLI hint')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy'), 'agy login', 'a missing version keeps the current-CLI manual hint')
+  assert.equal(signInFor(ENGINES['local-antigravity'], '/usr/local/bin/agy', { version: 'unparseable' }), 'agy login', 'an unparseable version keeps the current-CLI manual hint')
   const written = []
   nav.clipboard = { writeText: async (value) => { written.push(value) } }
   props = {
@@ -311,7 +312,7 @@ async function waitForArgs(file, timeoutMs = 5000) {
   }
 }
 
-function installAntigravityLoginHarness(t, { version = 'agy 1.5.32' } = {}) {
+function installAntigravityLoginHarness(t, { version = 'agy 1.5.32', probeSignIn: signInProbe } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsb-agy-begin-version-'))
   const argsFile = join(root, 'argv.jsonl')
   const fakeScript = join(root, 'fake-agy.mjs')
@@ -336,7 +337,7 @@ process.exit(1)
   installLocalAgents(rt, {
     probeSignIn: (path, check) => {
       signInChecks.push(check)
-      return Promise.resolve(null)
+      return Promise.resolve(signInProbe?.(path, check) ?? null)
     },
     probeVersion: (path) => {
       versionProbes.push(path)
@@ -382,6 +383,13 @@ async function waitForCondition(check, label, timeoutMs = 2000) {
 
 const settleInitialScan = () => new Promise(resolve => setTimeout(resolve, 0))
 
+const unifiedCredentialProbe = (_path, check) => {
+  for (let node = check; node !== undefined; node = node.fallback) {
+    if (node.macKeychain?.account === 'antigravity-unified' || node.winCred?.target === 'gemini:antigravity-unified') return true
+  }
+  return false
+}
+
 test('the inventory sign-in probe uses a known legacy Antigravity version', async (t) => {
   const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.29' })
   await settleInitialScan()
@@ -398,6 +406,45 @@ test('the inventory sign-in probe uses a known legacy Antigravity version', asyn
   assert.deepEqual(winTargets, ['gemini:antigravity'])
 })
 
+test('a cold-start inventory probe waits for a legacy Antigravity version before trusting unified credentials', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.20', probeSignIn: unifiedCredentialProbe })
+  let releaseVersion
+  harness.setProbeHook(() => new Promise((resolve) => { releaseVersion = resolve }))
+  const pending = harness.rt.localAgentsEndpoint('local-agents', {})
+  await waitForCondition(() => harness.versionProbes.length === 1, 'cold-start version probe')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releaseVersion({ ok: true, version: 'agy 1.5.20' })
+  const list = await pending
+  const agy = list.detected.find(entry => entry.route === 'local-antigravity')
+  assert.equal(agy?.signedIn, false, 'legacy agy must not treat a leftover unified Keychain item as its own credential')
+})
+
+test('one refresh after a same-path Antigravity upgrade probes the unified credential mode', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.29', probeSignIn: unifiedCredentialProbe })
+  const initial = await harness.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(initial.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, false)
+  const probesBefore = harness.versionProbes.length
+
+  harness.setVersion('agy 1.5.32')
+  const refreshed = await harness.rt.localAgentsEndpoint('local-agent-refresh', {})
+  const agy = refreshed.detected.find(entry => entry.route === 'local-antigravity')
+  assert.equal(agy?.version, 'agy 1.5.32')
+  assert.equal(agy?.signedIn, true, 'the same refresh must use the upgraded version before choosing the credential probe')
+  assert.equal(harness.versionProbes.length, probesBefore + 1, 'the parallel version and sign-in lanes share one refresh probe')
+})
+
+test('a fresh Antigravity downgrade probe invalidates a cached unified sign-in answer', async (t) => {
+  const harness = installAntigravityLoginHarness(t, { version: 'agy 1.5.32', probeSignIn: unifiedCredentialProbe })
+  const initial = await harness.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(initial.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, true)
+
+  harness.setVersion('agy 1.5.29')
+  await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['acp', '--login'])
+  const list = await harness.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(list.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, false, 'the legacy credential mode must not keep the unified answer cached')
+})
+
 test('beginLogin probes a cold-start Antigravity version before choosing unified login', async (t) => {
   const harness = installAntigravityLoginHarness(t)
   await harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
@@ -405,20 +452,21 @@ test('beginLogin probes a cold-start Antigravity version before choosing unified
   assert.equal(harness.versionProbes.at(-1), harness.executable)
 })
 
-test('beginLogin awaits an in-flight Antigravity version probe without duplicating it', async (t) => {
+test('beginLogin supersedes an in-flight Antigravity version probe with a fresh one', async (t) => {
   const harness = installAntigravityLoginHarness(t)
   await settleInitialScan()
-  let releaseProbe
-  harness.setProbeHook(() => new Promise((resolve) => { releaseProbe = resolve }))
+  const resolvers = []
+  harness.setProbeHook(() => new Promise((resolve) => { resolvers.push(resolve) }))
   const list = harness.rt.localAgentsEndpoint('local-agents', {})
   await waitForCondition(() => harness.versionProbes.length === 1, 'inventory version probe')
 
   const begin = harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(harness.versionProbes.length, 1, 'explicit login reuses the in-flight probe')
-  releaseProbe({ ok: true, version: 'agy 1.5.32' })
+  await waitForCondition(() => harness.versionProbes.length === 2, 'fresh login version probe')
+  resolvers[0]({ ok: true, version: 'agy 1.5.29' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  resolvers[1]({ ok: true, version: 'agy 1.5.32' })
   await Promise.all([list, begin])
-  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'])
+  assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'], 'the fresh probe, never the stale in-flight one, chooses the login syntax')
 })
 
 test('beginLogin re-probes an in-place Antigravity upgrade instead of trusting the cached version', async (t) => {
@@ -437,8 +485,8 @@ test('beginLogin re-probes an in-place Antigravity upgrade instead of trusting t
 test('beginLogin reprobes the replacement entry when a scan wins the version-probe race', async (t) => {
   const harness = installAntigravityLoginHarness(t)
   await settleInitialScan()
-  const resolvers = new Map()
-  harness.setProbeHook(path => new Promise((resolve) => { resolvers.set(path, resolve) }))
+  const resolvers = []
+  harness.setProbeHook(() => new Promise((resolve) => { resolvers.push(resolve) }))
   const original = harness.executable
   const begin = harness.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-antigravity' })
   await waitForCondition(() => harness.versionProbes.length === 1, 'first version probe')
@@ -449,10 +497,12 @@ test('beginLogin reprobes the replacement entry when a scan wins the version-pro
   await waitForCondition(() => harness.versionProbes.length === 2, 'replacement version probe')
   assert.equal(harness.versionProbes[1], replacement)
 
-  resolvers.get(original)({ ok: true, version: 'agy 1.5.29' })
+  resolvers[0]({ ok: true, version: 'agy 1.5.29' })
+  await waitForCondition(() => harness.versionProbes.length === 3, 'fresh replacement version probe')
+  assert.equal(harness.versionProbes[2], replacement, 'explicit login supersedes even the replacement scan probe')
+  resolvers[1]({ ok: true, version: 'agy 1.5.29' })
   await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(harness.versionProbes.length, 2, 'the replacement scan probe is reused instead of duplicated')
-  resolvers.get(replacement)({ ok: true, version: 'agy 1.5.32' })
+  resolvers[2]({ ok: true, version: 'agy 1.5.32' })
   await Promise.all([list, begin])
   assert.deepEqual(await waitForArgs(harness.argsFile), ['login', '--no-browser'])
 })
