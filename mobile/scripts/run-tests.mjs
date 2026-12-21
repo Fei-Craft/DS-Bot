@@ -55,7 +55,12 @@ export function hasPositionalTarget(extraArgs) {
     if (arg.startsWith('-')) {
       const eq = arg.indexOf('=')
       const flagName = eq === -1 ? arg : arg.slice(0, eq)
-      if (eq === -1 && VALUE_FLAGS.has(flagName)) i += 1
+      if (eq === -1 && VALUE_FLAGS.has(flagName)) {
+        if (i + 1 >= extraArgs.length) {
+          throw new Error(`run-tests: missing value for option ${flagName}`)
+        }
+        i += 1
+      }
     } else {
       return true
     }

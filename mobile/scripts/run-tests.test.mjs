@@ -57,6 +57,17 @@ describe('mobile/scripts/run-tests.mjs argument parsing', () => {
     ])
   })
 
+  it('fails fast when a space-separated value flag is missing its value', () => {
+    assert.throws(
+      () => hasPositionalTarget(['--test-skip-pattern']),
+      /missing value for option --test-skip-pattern/,
+    )
+    assert.throws(
+      () => buildNodeArgs(['--test-only', '--test-timeout']),
+      /missing value for option --test-timeout/,
+    )
+  })
+
   it('recursively discovers tests under src/, plugins/, and scripts/', () => {
     const files = discoverTestFiles()
     assert.ok(files.some(f => f.startsWith('src/')), 'expected tests under src/')
