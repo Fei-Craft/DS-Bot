@@ -243,9 +243,10 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
     for (let i = 0; i < found.length; i += 1) {
       const tool = found[i]
       const detailed = formatDetailedTool(tool)
-      if (i === 0 || detailBytes + detailed.length <= INLINE_SCHEMA_MAX_BYTES) {
+      const bytes = Buffer.byteLength(detailed, 'utf8')
+      if (i === 0 || detailBytes + bytes <= INLINE_SCHEMA_MAX_BYTES) {
         blocks.push(detailed)
-        detailBytes += detailed.length
+        detailBytes += bytes
       } else {
         blocks.push(formatSummaryTool(tool))
         degraded += 1
