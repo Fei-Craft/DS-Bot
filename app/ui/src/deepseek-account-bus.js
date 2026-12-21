@@ -14,6 +14,7 @@ export const accountBus = (globalThis[BUS_KEY] ??= {
   epoch: 0,
   startSeq: 0,
   winSeq: 0,
+  winId: null,
   inflight: new Set(),
   held: null,
   pending: null,
@@ -120,11 +121,19 @@ export function publishDesktopAccountState(reply, meta = {}) {
     accountBus.epoch += 1
     accountBus.pending = null
     accountBus.held = null
-  } else if (
-    accountBus.pending
-    && (!nextId || nextId !== accountBus.pending || isTerminal || accountBus.sup.has(accountBus.pending))
-  ) {
-    accountBus.pending = null
+    accountBus.winId = null
+  } else {
+    if (meta?.startSeq && nextId && !isTerminal && !isIn) {
+      accountBus.winId = nextId
+    } else if (accountBus.winId && (nextId !== accountBus.winId || isTerminal || accountBus.sup.has(accountBus.winId))) {
+      accountBus.winId = null
+    }
+    if (
+      accountBus.pending
+      && (!nextId || nextId !== accountBus.pending || isTerminal || accountBus.sup.has(accountBus.pending))
+    ) {
+      accountBus.pending = null
+    }
   }
   accountBus.state = reply
   for (const listener of accountBus.subs) {

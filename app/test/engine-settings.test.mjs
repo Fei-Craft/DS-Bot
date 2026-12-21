@@ -5038,6 +5038,297 @@ test('Sign-in desktop surfaces reconcile obsolete replies, deduplicate concurren
     await new Promise(resolve => setTimeout(resolve, 15))
     harness.unmount()
   }
+
+  // 24. Closing a newer sign-in modal while an earlier Settings sign-in is in flight or held
+  //     must never advance winSeq, discard/suppress Settings' attempt, or cancel an in-flight
+  //     shared attempt; a single closed modal still cancels its orphan.
+  for (const mode of ['settings-inflight', 'settings-inflight-same-id', 'settings-held-first']) {
+    const opened = []
+    const cancelledIds = []
+    const pendingStarts = []
+    const { mod, sandbox } = loadMod(async (ep, body) => {
+      if (ep === 'engine-account-state') return { available: true, view: { status: 'signed-out', links: {}, attempt: null } }
+      if (ep === 'engine-account-signin') return new Promise((resolve) => { pendingStarts.push(resolve) })
+      if (ep === 'engine-account-cancel') {
+        cancelledIds.push(body?.attemptId)
+        return { available: true, view: { status: 'signed-out', links: {}, attempt: { id: body?.attemptId, phase: 'cancelled' } } }
+      }
+      return {}
+    })
+    sandbox.window.open = (url) => { opened.push(url) }
+    sandbox.window.location = { origin: 'http://127.0.0.1:4173' }
+    const bridge = mod.createDesktopAccountBridge({ call: (ep, body) => sandbox.__testCall(ep, body), after: p => p })
+    const stopSub = bridge.subscribeExternal()
+    const entry = bridge.signInEntry()
+    const injected = entry.inject()
+    const Modal = entry.component
+    const modalProps = {
+      useAccount: sel => sel(injected.hooks.account.getSnapshot()),
+      refresh: injected.refresh,
+      startSignIn: injected.startSignIn,
+      cancelSignIn: injected.cancelSignIn,
+      complete: () => {},
+    }
+    const settingsHarness = createHarness(mod.AccountSettingsPage, { readOnly: false })
+    const modalHarness = createHarness(Modal, modalProps)
+    settingsHarness.render({ readOnly: false })
+    modalHarness.render(modalProps)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    findAll(settingsHarness.render({ readOnly: false }), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    findAll(modalHarness.render(modalProps), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(pendingStarts.length, 2, `${mode}: both starts pending`)
+
+    const winId = mode === 'settings-inflight-same-id' ? `att-shared-${mode}` : `att-settings-${mode}`
+    const modalId = mode === 'settings-inflight-same-id' ? winId : `att-modal-${mode}`
+    const winReply = {
+      available: true,
+      view: { status: 'signed-out', links: {}, attempt: { id: winId, phase: 'waiting-browser', authorizeUrl: `https://platform.deepseek.com/dsh/authorize?s=${mode}` } },
+    }
+    const modalReply = {
+      available: true,
+      view: { status: 'signed-out', links: {}, attempt: { id: modalId, phase: 'waiting-browser', authorizeUrl: `https://platform.deepseek.com/dsh/authorize?s=modal-${mode}` } },
+    }
+    const closeModal = () => {
+      const closeBtn = findAll(modalHarness.render(modalProps), n => n.type === 'button' && n.props?.['aria-label'] === 'Close')[0]
+      closeBtn.props.onClick()
+      modalHarness.unmount()
+    }
+    if (mode === 'settings-held-first') {
+      pendingStarts[0](winReply)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      assert.deepEqual(opened, [], `${mode}: Settings reply waits while modal start is pending`)
+      closeModal()
+      pendingStarts[1](modalReply)
+    } else {
+      closeModal()
+      pendingStarts[1](modalReply)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      assert.deepEqual(cancelledIds, [], `${mode}: closed modal must not cancel while Settings start is still in flight`)
+      assert.deepEqual(opened, [], `${mode}: closed modal must not open browser`)
+      pendingStarts[0](winReply)
+    }
+    await new Promise(resolve => setTimeout(resolve, 25))
+    const expectedUrl = `https://platform.deepseek.com/dsh/authorize?s=${mode}&theme=light`
+    assert.deepEqual(cancelledIds, [], `${mode}: closing newer modal must not cancel winning Settings attempt`)
+    assert.deepEqual(opened, [expectedUrl], `${mode}: Settings attempt survives and opens browser once`)
+    assert.equal(bridge.account.getSnapshot().view?.attempt?.id, winId, `${mode}: bridge shows winning Settings attempt`)
+    const sAfter = settingsHarness.render({ readOnly: false })
+    assert.equal(findAll(sAfter, n => n.type === 'a' && n.props?.href === expectedUrl).length, 1, `${mode}: Settings renders manual link`)
+    settingsHarness.unmount()
+    stopSub()
+  }
+
+  // Already-settled Settings attempt (winId set) + concurrent modal closed returning the same
+  // attempt ID must NOT cancel or suppress Settings' active attempt.
+  {
+    const cancelledIds = []
+    let resolveModalStart
+    let hostView = { status: 'signed-out', links: {}, attempt: null }
+    const settledView = {
+      status: 'signed-out',
+      links: {},
+      attempt: { id: 'att-settled-owned-1', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=owned' },
+    }
+    const { mod, sandbox } = loadMod(async (ep, body) => {
+      if (ep === 'engine-account-state') return { available: true, view: hostView }
+      if (ep === 'engine-account-signin') {
+        if (!resolveModalStart) {
+          resolveModalStart = () => {}
+          hostView = settledView
+          return { available: true, view: settledView }
+        }
+        return new Promise((resolve) => { resolveModalStart = resolve })
+      }
+      if (ep === 'engine-account-cancel') {
+        cancelledIds.push(body?.attemptId)
+        return { available: true, view: { status: 'signed-out', links: {}, attempt: { id: body?.attemptId, phase: 'cancelled' } } }
+      }
+      return {}
+    })
+    sandbox.window.open = () => {}
+    sandbox.window.location = { origin: 'http://127.0.0.1:4173' }
+    const bridge = mod.createDesktopAccountBridge({ call: (ep, body) => sandbox.__testCall(ep, body), after: p => p })
+    const stopSub = bridge.subscribeExternal()
+    const entry = bridge.signInEntry()
+    const injected = entry.inject()
+    const Modal = entry.component
+    const modalProps = {
+      useAccount: sel => sel(injected.hooks.account.getSnapshot()),
+      refresh: injected.refresh,
+      startSignIn: injected.startSignIn,
+      cancelSignIn: injected.cancelSignIn,
+      complete: () => {},
+    }
+    const settingsHarness = createHarness(mod.AccountSettingsPage, { readOnly: false })
+    settingsHarness.render({ readOnly: false })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    findAll(settingsHarness.render({ readOnly: false }), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(bridge.account.getSnapshot().view?.attempt?.id, 'att-settled-owned-1')
+    const modalHarness = createHarness(Modal, modalProps)
+    modalHarness.render(modalProps)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const signInBtns = findAll(modalHarness.render(modalProps), n => n.type === 'button' && /Sign in/i.test(textOf(n)))
+    assert.equal(signInBtns.length, 0, 'sanity: modal shows active signingIn controls')
+    // Drive a concurrent/stale modal start directly while Settings owns att-settled-owned-1.
+    let valid = true
+    const modalStartPromise = injected.startSignIn({ isIntentValid: () => valid })
+    valid = false
+    resolveModalStart({ available: true, view: settledView })
+    await modalStartPromise
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(cancelledIds, [], 'closed stale modal must not cancel Settings-owned winId attempt')
+    assert.equal(bridge.account.getSnapshot().view?.attempt?.id, 'att-settled-owned-1')
+    modalHarness.unmount()
+    settingsHarness.unmount()
+    stopSub()
+  }
+
+  // 25. When a newer sign-in throws before creating an attempt and an earlier valid start is
+  //     promoted (Order B) or arrives later (Order A), no stale error banner lingers on either
+  //     Settings or Modal; if both fail, the error stays visible.
+  for (const scenario of [
+    'settings-throws-after-modal-held',
+    'settings-throws-before-modal-resolves',
+    'both-fail',
+    'modal-throws-after-settings-held',
+    'modal-throws-before-settings-resolves',
+  ]) {
+    const opened = []
+    const pendingStarts = []
+    const { mod, sandbox } = loadMod(async (ep) => {
+      if (ep === 'engine-account-state') return { available: true, view: { status: 'signed-out', links: {}, attempt: null } }
+      if (ep === 'engine-account-signin') return new Promise((resolve, reject) => { pendingStarts.push({ resolve, reject }) })
+      return {}
+    })
+    sandbox.window.open = (url) => { opened.push(url) }
+    sandbox.window.location = { origin: 'http://127.0.0.1:4173' }
+    const bridge = mod.createDesktopAccountBridge({ call: (ep, body) => sandbox.__testCall(ep, body), after: p => p })
+    const stopSub = bridge.subscribeExternal()
+    const entry = bridge.signInEntry()
+    const injected = entry.inject()
+    const Modal = entry.component
+    const modalProps = {
+      useAccount: sel => sel(injected.hooks.account.getSnapshot()),
+      refresh: injected.refresh,
+      startSignIn: injected.startSignIn,
+      cancelSignIn: injected.cancelSignIn,
+      complete: () => {},
+    }
+    const settingsHarness = createHarness(mod.AccountSettingsPage, { readOnly: false })
+    const modalHarness = createHarness(Modal, modalProps)
+    settingsHarness.render({ readOnly: false })
+    modalHarness.render(modalProps)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const clickSettings = () => findAll(settingsHarness.render({ readOnly: false }), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    const clickModal = () => findAll(modalHarness.render(modalProps), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    const modalStartsFirst = scenario.startsWith('settings-throws') || scenario === 'both-fail'
+    if (modalStartsFirst) {
+      clickModal()
+      clickSettings()
+    } else {
+      clickSettings()
+      clickModal()
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(pendingStarts.length, 2, `${scenario}: both starts pending`)
+
+    const winnerReply = {
+      available: true,
+      view: {
+        status: 'signed-out',
+        links: {},
+        attempt: { id: `att-recover-${scenario}`, phase: 'waiting-browser', authorizeUrl: `https://platform.deepseek.com/dsh/authorize?s=${scenario}` },
+      },
+    }
+    const expectedUrl = `https://platform.deepseek.com/dsh/authorize?s=${scenario}&theme=light`
+    if (scenario === 'settings-throws-after-modal-held' || scenario === 'modal-throws-after-settings-held') {
+      pendingStarts[0].resolve(winnerReply)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      pendingStarts[1].reject(new Error('transport dropped'))
+      await new Promise(resolve => setTimeout(resolve, 25))
+      assert.deepEqual(opened, [expectedUrl], `${scenario}: held start promotes and opens once`)
+      const targetTree = scenario === 'settings-throws-after-modal-held'
+        ? settingsHarness.render({ readOnly: false })
+        : modalHarness.render(modalProps)
+      assert.doesNotMatch(textOf(targetTree), /transport dropped/i, `${scenario}: no error banner shown when earlier start promoted`)
+      assert.match(textOf(targetTree), /Continue in your browser/i, `${scenario}: surface shows waiting-browser status`)
+    } else if (scenario === 'settings-throws-before-modal-resolves' || scenario === 'modal-throws-before-settings-resolves') {
+      pendingStarts[1].reject(new Error('transport dropped'))
+      await new Promise(resolve => setTimeout(resolve, 15))
+      const errTree = scenario === 'settings-throws-before-modal-resolves'
+        ? settingsHarness.render({ readOnly: false })
+        : modalHarness.render(modalProps)
+      assert.match(textOf(errTree), /transport dropped/i, `${scenario}: error shows while earlier start is still in flight`)
+      pendingStarts[0].resolve(winnerReply)
+      await new Promise(resolve => setTimeout(resolve, 25))
+      assert.deepEqual(opened, [expectedUrl], `${scenario}: earlier start wins and opens once`)
+      const recoveredTree = scenario === 'settings-throws-before-modal-resolves'
+        ? settingsHarness.render({ readOnly: false })
+        : (modalHarness.render(modalProps), modalHarness.render(modalProps))
+      assert.doesNotMatch(textOf(recoveredTree), /transport dropped/i, `${scenario}: stale error clears once winning attempt arrives`)
+      assert.match(textOf(recoveredTree), /Continue in your browser/i, `${scenario}: surface shows waiting-browser status`)
+    } else {
+      pendingStarts[1].reject(new Error('transport dropped'))
+      await new Promise(resolve => setTimeout(resolve, 15))
+      pendingStarts[0].reject(new Error('modal failed'))
+      await new Promise(resolve => setTimeout(resolve, 25))
+      assert.deepEqual(opened, [], `${scenario}: no browser opened when both fail`)
+      assert.match(textOf(settingsHarness.render({ readOnly: false })), /transport dropped/i, `${scenario}: error remains visible when both fail`)
+    }
+    settingsHarness.unmount()
+    modalHarness.unmount()
+    stopSub()
+  }
+
+  // Held Settings start (seq=1) + Modal start (seq=2) returning non-producing { available: false }:
+  // promotes Settings start cleanly without rendering an unavailable-account error on the modal.
+  {
+    const opened = []
+    const pendingStarts = []
+    const { mod, sandbox } = loadMod(async (ep) => {
+      if (ep === 'engine-account-state') return { available: true, view: { status: 'signed-out', links: {}, attempt: null } }
+      if (ep === 'engine-account-signin') return new Promise((resolve) => { pendingStarts.push(resolve) })
+      return {}
+    })
+    sandbox.window.open = (url) => { opened.push(url) }
+    sandbox.window.location = { origin: 'http://127.0.0.1:4173' }
+    const bridge = mod.createDesktopAccountBridge({ call: (ep, body) => sandbox.__testCall(ep, body), after: p => p })
+    const stopSub = bridge.subscribeExternal()
+    const entry = bridge.signInEntry()
+    const injected = entry.inject()
+    const Modal = entry.component
+    const modalProps = {
+      useAccount: sel => sel(injected.hooks.account.getSnapshot()),
+      refresh: injected.refresh,
+      startSignIn: injected.startSignIn,
+      cancelSignIn: injected.cancelSignIn,
+      complete: () => {},
+    }
+    const settingsHarness = createHarness(mod.AccountSettingsPage, { readOnly: false })
+    const modalHarness = createHarness(Modal, modalProps)
+    settingsHarness.render({ readOnly: false })
+    modalHarness.render(modalProps)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    findAll(settingsHarness.render({ readOnly: false }), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    findAll(modalHarness.render(modalProps), n => n.type === 'button' && /Sign in/i.test(textOf(n)))[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    pendingStarts[0]({
+      available: true,
+      view: { status: 'signed-out', links: {}, attempt: { id: 'att-settings-vs-unavail', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=vs-unavail' } },
+    })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    pendingStarts[1]({ available: false, view: null })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.deepEqual(opened, ['https://platform.deepseek.com/dsh/authorize?s=vs-unavail&theme=light'])
+    const modalTree = modalHarness.render(modalProps)
+    assert.doesNotMatch(textOf(modalTree), /not available/i, 'stale { available: false } reply after promotion must not show unavailable error')
+    assert.match(textOf(modalTree), /Continue in your browser/i)
+    settingsHarness.unmount()
+    modalHarness.unmount()
+    stopSub()
+  }
 })
 
 test('OpenDocumentAction, DefaultPermissionPresetItem, WebSearch empty schema fields, and CredentialRefRow reveal toggle', async () => {

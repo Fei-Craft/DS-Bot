@@ -225,6 +225,7 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
     }
     accountCache = mergeAccountState(accountCache, reply)
     if (mounted.current) {
+      if (meta?.startSeq || extView?.status === 'credential-stored') setError('')
       setData(prev => mergeAccountState(prev, reply))
       setLoading(false)
       syncPendingDesktopAutoOpen(reply?.view)
@@ -358,8 +359,10 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
       }
       if (commit(false) === 'load') await load()
     } catch (failure) {
-      settleSignInStart(startToken, false)
-      if (mounted.current && gen === intentGenRef.current) setError(hostText(failure?.message ?? String(failure)))
+      const didPromote = settleSignInStart(startToken, false)
+      if (!didPromote && mounted.current && gen === intentGenRef.current) {
+        setError(hostText(failure?.message ?? String(failure)))
+      }
     } finally {
       if (mounted.current) {
         setStarting(false)

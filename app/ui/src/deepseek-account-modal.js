@@ -103,6 +103,15 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
 
   useEffect(() => { setCopyState('') }, [attempt?.id, attempt?.authorizeUrl])
 
+  const prevAttemptIdRef = useRef(attempt?.id ?? null)
+  useEffect(() => {
+    const nextId = attempt?.id ?? null
+    if (nextId && nextId !== prevAttemptIdRef.current && isActivePhase(attempt?.phase)) {
+      setError('')
+    }
+    prevAttemptIdRef.current = nextId
+  }, [attempt?.id, attempt?.phase])
+
   const dismiss = useCallback(() => {
     if (committing) return
     intentGenRef.current += 1
@@ -168,6 +177,7 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
     setError('')
     ownAttemptIdRef.current = null
     ownStartSeqRef.current = 0
+    const prevWinSeq = accountBus.winSeq
     try {
       let startSeq = 0
       const startPromise = startSignIn({
@@ -182,7 +192,7 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
       if (next?.stale || next?.superseded) return
       applyStartReply(next, startSeq)
     } catch (failure) {
-      if (isIntentValid()) {
+      if (isIntentValid() && accountBus.winSeq <= prevWinSeq) {
         setError(hostText(failure?.message ?? String(failure)))
       }
     } finally {

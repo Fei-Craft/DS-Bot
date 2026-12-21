@@ -111,16 +111,16 @@ export function createDesktopAccountBridge({ call, after, work, refreshModels, l
     const finish = (promoted = false) => {
       const att = reply?.view?.attempt
       const id = att?.id
-      const curId = accountBus.state?.view?.attempt?.id
       const produced = didStartProduce(tok, reply)
       const replacedOnBus = isStartReplaced(tok, reply)
       if (isIntentValid && !isIntentValid()) {
-        if (!replacedOnBus && !hasNewerStart(tok.seq)) {
-          settleSignInStart(tok, produced)
+        const didPromote = settleSignInStart(tok, false)
+        const liveCurId = accountBus.state?.view?.attempt?.id
+        const liveReplaced = isStartReplaced(tok, reply)
+        if (!liveReplaced && !hasNewerStart(tok.seq) && !didPromote && !hasLiveStart() && (!id || id !== accountBus.winId)) {
           cancelOrphan(att, id)
-        } else {
-          settleSignInStart(tok, false)
-          if (id && id !== curId && replacedOnBus) suppressAttempt(id)
+        } else if (id && id !== liveCurId && liveReplaced) {
+          suppressAttempt(id)
         }
         return true
       }
@@ -130,7 +130,7 @@ export function createDesktopAccountBridge({ call, after, work, refreshModels, l
           bump()
           applyReply(reply)
         }
-        return false
+        return didPromote || replacedOnBus
       }
       if (replacedOnBus || accountBus.epoch !== tok.epoch || (id && accountBus.sup.has(id))) {
         settleSignInStart(tok, false)
