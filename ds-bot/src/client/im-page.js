@@ -87,6 +87,7 @@ export function failedSendsOf(status) {
 
 export function stateOf(conn, status) {
   if (!conn?.enabled) return 'off'
+  if (status?.offReason === 'missing-secrets') return 'off'
   const connStatus = status?.connection ?? status
   if (connStatus?.state === 'off' && status?.offReason) return 'off'
   return connStatus?.state === 'ready' || connStatus?.state === 'error' || connStatus?.state === 'retrying' || connStatus?.state === 'connecting'
@@ -468,7 +469,7 @@ function useRun() {
   const [error, setError] = useState(null)
   const mounted = useRef(true)
   useEffect(() => () => { mounted.current = false }, [])
-  const run = (task, onSuccess) => {
+  const run = (task, onSuccess, onError) => {
     setInflight(count => count + 1)
     setError(null)
     return Promise.resolve(task)
@@ -477,7 +478,10 @@ function useRun() {
         return true
       })
       .catch((failure) => {
-        if (mounted.current) setError(failure?.message ?? String(failure))
+        if (mounted.current) {
+          if (onError) onError(failure)
+          else setError(failure?.message ?? String(failure))
+        }
         return false
       })
       .finally(() => {
@@ -600,6 +604,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
   const [credsOpen, setCredsOpen] = useState(() => Boolean(conn.needsCredentials))
   const [reauth, setReauth] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
+  const [removeError, setRemoveError] = useState(null)
   const [removeShown, removeLeaving] = useLinger(removeOpen, 160)
   const cancelRemoveRef = useRef(null)
   const state = stateOf(conn, status)
@@ -612,6 +617,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
     setReauth(false)
     setConfirm(null)
     setRemoveOpen(false)
+    setRemoveError(null)
   }, [conn.id])
   useEffect(() => {
     if (conn.needsCredentials && !isQr) setCredsOpen(true)
@@ -634,12 +640,15 @@ function DetailView({ conn, status, roster, actions, onBack }) {
   }
   const chats = sortChats(conn.chats)
   const title = connTitle(conn, shown)
-  const closeRemove = () => { if (!busy) setRemoveOpen(false) }
+  const closeRemove = () => { if (!busy) { setRemoveOpen(false); setRemoveError(null) } }
   const confirmRemove = () => {
     if (readOnly || busy) return
+    setRemoveError(null)
     void run(actions.imRemove(conn.id), () => {
       setRemoveOpen(false)
       onBack()
+    }, (failure) => {
+      setRemoveError(failure?.message ?? String(failure))
     })
   }
 
@@ -718,7 +727,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
               h('button', { type: 'button', className: 'bt-mini bt-im-danger', 'data-confirm': confirm === `c:${key}` || undefined, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t('Remove?') : t('Remove'))))
         }))) : null,
     h('div', { className: 'bt-set-card' },
-      h('button', { type: 'button', className: 'bt-set-row bt-im-remove', disabled: busy || readOnly, onClick: () => { if (!readOnly) setRemoveOpen(true) } },
+      h('button', { type: 'button', className: 'bt-set-row bt-im-remove', disabled: busy || readOnly, onClick: () => { if (!readOnly) { setRemoveError(null); setRemoveOpen(true) } } },
         t('Remove IM bot'))),
     removeShown ? h(Dialog, {
       open: removeOpen,
@@ -733,7 +742,8 @@ function DetailView({ conn, status, roster, actions, onBack }) {
         h('button', { ref: cancelRemoveRef, type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: closeRemove }, t('Cancel')),
         h('button', { type: 'button', className: 'bt-send bt-soft-sm bt-im-danger-btn', disabled: busy || readOnly, onClick: confirmRemove }, t('Remove'))),
     },
-    h('p', { className: 'bt-im-dialog-body' }, t('Remove this IM bot? Its accounts and chats are removed too.'))) : null)
+    h('p', { className: 'bt-im-dialog-body' }, t('Remove this IM bot? Its accounts and chats are removed too.')),
+    removeError ? h('div', { className: 'bt-im-banner', role: 'alert' }, hostText(removeError)) : null) : null)
 }
 
 function BotRow({ conn, status, roster, onOpen }) {
@@ -898,6 +908,7 @@ export const IM_CSS = `
 .bt-im-menu button{gap:8px}
 .bt-im-error{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-im-banner{padding:10px 12px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:16px}
+.bt-im-dialog-body+.bt-im-banner{margin-top:10px}
 .bt-im-banner-warn{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-im-qr-row{display:flex;justify-content:center;padding:20px 16px 24px}
 .bt-im-qr-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0}

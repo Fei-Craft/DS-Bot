@@ -6871,4 +6871,39 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   assert.equal(conn.pendingAccountSwap, undefined)
   const diskRuntime = JSON.parse(readFileSync(runtimePath, 'utf8'))
   assert.equal(diskRuntime.runtime.cursor, undefined, 'recovered QR swap durably cleared stale cursor')
+
+  // Cleanly rolled-back in-place QR re-login immediately resumes the previously running adapter via sync().
+  let connectsCount = 0
+  const origConnect = adapters.weixin.connect
+  adapters.weixin.connect = (...args) => {
+    connectsCount += 1
+    return origConnect(...args)
+  }
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: false })
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: true })
+  const connectsBeforeRollback = connectsCount
+  let failNextSecret = true
+  const origSecretEndpoint = s.rt.secretEndpoint
+  s.rt.secretEndpoint = async (op, body) => {
+    if (op === 'secret-set' && failNextSecret) {
+      failNextSecret = false
+      throw new Error('injected secret store failure')
+    }
+    return origSecretEndpoint(op, body)
+  }
+  const rbStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: rbStart.loginId }),
+    /injected secret store failure/i,
+  )
+  s.rt.secretEndpoint = origSecretEndpoint
+  for (let i = 0; i < 40 && connectsCount <= connectsBeforeRollback; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(connectsCount > connectsBeforeRollback, 'clean QR rollback resumes previously running adapter immediately')
+
+  // Missing secrets emits offReason: 'missing-secrets' even if a stale transport error existed.
+  await s.rt.secretEndpoint('secret-delete', { name: conn.secrets.token })
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  assert.equal(s.rt.imStatusView()[connId]?.offReason, 'missing-secrets', 'missing-secrets surfaces cleanly even after prior errors')
 })

@@ -80,7 +80,7 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
   const imStatuses = roster.imStatus ?? {}
   const imWaiting = imConns.filter(conn => (conn.requests?.length ?? 0) > 0)
   const imRequestCount = imWaiting.reduce((sum, conn) => sum + conn.requests.length, 0)
-  const imErrored = imConns.filter(conn => conn.enabled && imStateOf(conn, imStatuses[conn.id]) === 'error')
+  const imErrored = imConns.filter(conn => conn.enabled && (imStateOf(conn, imStatuses[conn.id]) === 'error' || failedSendsOf(imStatuses[conn.id]).length > 0))
   const canOpen = typeof actions.openSession === 'function'
   if (missing.length === 0 && !needsModel && !blind && stuck.length === 0 && imRequestCount === 0 && imErrored.length === 0) return null
   return h('section', { className: 'bt-ov-attention', 'aria-label': t('Needs your attention') },
@@ -102,7 +102,7 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
       h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(ImMark, { id: conn.platform, size: 18 })),
       h('span', { className: 'bt-ov-alert-copy' },
         h('span', { className: 'bt-ov-alert-title' }, connTitle(conn)),
-        h('span', { className: 'bt-ov-alert-meta' }, imStateText(conn, imStatuses[conn.id]))),
+        h('span', { className: 'bt-ov-alert-meta' }, imStateText(conn, imStatuses[conn.id], { includeFailed: true }))),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => navigate('im') }, t('Open')))),
     // Close Settings before opening the conversation that reported the failure.
     stuck.map(bot => h('div', { key: `blocked:${bot.id}`, className: 'bt-ov-alert' },

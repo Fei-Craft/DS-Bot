@@ -266,6 +266,10 @@ test('IM helpers: connTitle never translates arbitrary account names, chatDispla
     const lockedStatus = { state: 'off', connection: { state: 'off' }, offReason: 'missing-secrets' }
     assert.equal(stateOf(conn, lockedStatus), 'off')
     assert.equal(stateText(conn, lockedStatus), '密钥已锁定')
+    // missing-secrets takes precedence even when a stale transport error remained in connection.state.
+    const staleErrLocked = { state: 'error', error: 'old socket error', connection: { state: 'error', error: 'old socket error' }, offReason: 'missing-secrets' }
+    assert.equal(stateOf(conn, staleErrLocked), 'off')
+    assert.equal(stateText(conn, staleErrLocked), '密钥已锁定')
 
     const roStatus = { state: 'off', connection: { state: 'off' }, offReason: 'read-only' }
     assert.equal(stateOf(conn, roStatus), 'off')
@@ -393,14 +397,28 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     assert.ok(dismissBtn, 'Dismiss button rendered for failed delivery')
     dismissBtn.props.onClick()
     assert.deepEqual(calls.at(-1), ['imClearFailed', 'im_fs', 'oc_unnamed'])
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
 
-    // Remove IM bot opens canonical alertdialog Dialog instead of bare double-click.
+    // Remove IM bot opens canonical alertdialog Dialog instead of bare double-click, and surfaces imRemove errors inside the dialog.
     const removeTrigger = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-im-remove'))[0]
     removeTrigger.props.onClick()
     tree = render()
     const alertDialog = findAll(tree, n => n.props?.role === 'alertdialog')[0]
     assert.ok(alertDialog, 'canonical alertdialog Dialog opened for Remove IM bot')
     assert.equal(calls.some(c => c[0] === 'imRemove'), false, 'imRemove not called until dialog confirmed')
+    const prevRemove = actions.imRemove
+    actions.imRemove = async () => { throw new Error('remove failed on disk') }
+    const confirmRemoveBtn = findAll(alertDialog, n => n.type === 'button' && textOf(n) === 'Remove')[0]
+    confirmRemoveBtn.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    const errDialog = findAll(tree, n => n.props?.role === 'alertdialog')[0]
+    assert.ok(errDialog && textOf(errDialog).includes('remove failed on disk'), 'imRemove error is visible inside the confirmation Dialog')
+    const cancelRemoveBtn = findAll(errDialog, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+    cancelRemoveBtn.props.onClick()
+    actions.imRemove = prevRemove
+    tree = render()
 
     // Back to root, then open WeChat DetailView: errored WeChat shows "Scan QR again" instead of "Try again".
     const backBtn = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
@@ -538,6 +556,36 @@ test('Settings overview, rail status, and palette surface IM requests, errors, r
       const alerts = findAll(overviewTree, n => n.props?.className === 'bt-ov-alert')
       assert.ok(alerts.some(a => textOf(a).includes('1 IM pairing request') && textOf(a).includes('Review')))
       assert.ok(alerts.some(a => textOf(a).includes('FeishuOps') && textOf(a).includes('Open')))
+
+      // Overview Attention also surfaces ready IM connections that have failed outbound deliveries.
+      const failedRoster = {
+        ...roster,
+        imStatus: {
+          ...roster.imStatus,
+          c1: {
+            state: 'error',
+            error: 'rate limited',
+            connection: { state: 'ready', at: 1 },
+            failedSends: [{ chatKey: 'u1', count: 1, error: 'rate limited', permanent: false, at: 2 }],
+          },
+        },
+      }
+      const failedOverview = harness.render(harness.React.createElement(OverviewPage, {
+        roster: failedRoster,
+        actions: { openSettings: (...args) => navigated.push(args) },
+        run: p => p,
+        icons,
+        hasProviders: false,
+        needsModel: false,
+        narrow: true,
+        homeGroups: [],
+        homeStatus: () => null,
+        onHomeOpen: () => {},
+        onNavigate: (...args) => navigated.push(args),
+      }))
+      const failedAlerts = findAll(failedOverview, n => n.props?.className === 'bt-ov-alert')
+      assert.ok(failedAlerts.some(a => textOf(a).includes('@my_bot') && textOf(a).includes('Delivery failed')),
+        'Overview Attention lists ready IM bot with failed deliveries')
 
       // 3. SettingsPages rail groupStatus('connect'): pending request count takes priority over green phoneConnected.
       const frameRef = { current: { querySelector: () => null, addEventListener() {}, removeEventListener() {} } }

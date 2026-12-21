@@ -4429,7 +4429,8 @@ export function install(rt) {
         const requestedBotId = body.botId !== undefined && body.botId !== null && String(body.botId) !== ''
           ? String(body.botId)
           : undefined
-        await serializedConnectionOp(connId, async () => {
+        try {
+          await serializedConnectionOp(connId, async () => {
           const conn = connections()[connId]
           if (conn === undefined) throw new Error('No such IM bot')
           if (conn.platform !== platform.id) throw new Error('No such platform')
@@ -4690,6 +4691,10 @@ export function install(rt) {
             swappingConnections.delete(conn.id)
           }
         })
+        } catch (error) {
+          if (!fencedSwaps.has(connId) && connections()[connId]?.enabled !== false) void sync()
+          throw error
+        }
         await sync()
         return { status: 'done', id: connId }
       }
@@ -5367,8 +5372,10 @@ export function install(rt) {
         }
       }
       const adapterState = adapter?.state ?? status.state
-      const offReason = conn !== undefined && conn.enabled !== false && !runners.has(id) && adapterState === 'off'
-        ? (rt.readOnly() !== undefined ? 'read-only' : !hasSecrets(conn) ? 'missing-secrets' : undefined)
+      const offReason = conn !== undefined && conn.enabled !== false && !runners.has(id)
+        ? (!hasSecrets(conn) ? 'missing-secrets'
+          : adapterState === 'off' && rt.readOnly() !== undefined ? 'read-only'
+            : undefined)
         : undefined
       entries.push([id, {
         state: status.state,

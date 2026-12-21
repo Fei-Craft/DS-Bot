@@ -94376,6 +94376,7 @@ function failedSendsOf(status) {
 }
 function stateOf(conn, status) {
   if (!conn?.enabled) return "off";
+  if (status?.offReason === "missing-secrets") return "off";
   const connStatus = status?.connection ?? status;
   if (connStatus?.state === "off" && status?.offReason) return "off";
   return connStatus?.state === "ready" || connStatus?.state === "error" || connStatus?.state === "retrying" || connStatus?.state === "connecting" ? connStatus.state : "connecting";
@@ -94823,14 +94824,17 @@ function useRun() {
   (0, import_react87.useEffect)(() => () => {
     mounted2.current = false;
   }, []);
-  const run2 = (task, onSuccess) => {
+  const run2 = (task, onSuccess, onError) => {
     setInflight((count) => count + 1);
     setError(null);
     return Promise.resolve(task).then((value) => {
       if (mounted2.current) onSuccess?.(value);
       return true;
     }).catch((failure) => {
-      if (mounted2.current) setError(failure?.message ?? String(failure));
+      if (mounted2.current) {
+        if (onError) onError(failure);
+        else setError(failure?.message ?? String(failure));
+      }
       return false;
     }).finally(() => {
       if (mounted2.current) setInflight((count) => Math.max(0, count - 1));
@@ -94965,6 +94969,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
   const [credsOpen, setCredsOpen] = (0, import_react87.useState)(() => Boolean(conn.needsCredentials));
   const [reauth, setReauth] = (0, import_react87.useState)(false);
   const [removeOpen, setRemoveOpen] = (0, import_react87.useState)(false);
+  const [removeError, setRemoveError] = (0, import_react87.useState)(null);
   const [removeShown, removeLeaving] = useLinger(removeOpen, 160);
   const cancelRemoveRef = (0, import_react87.useRef)(null);
   const state = stateOf(conn, status);
@@ -94976,6 +94981,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
     setReauth(false);
     setConfirm(null);
     setRemoveOpen(false);
+    setRemoveError(null);
   }, [conn.id]);
   (0, import_react87.useEffect)(() => {
     if (conn.needsCredentials && !isQr) setCredsOpen(true);
@@ -95000,13 +95006,19 @@ function DetailView({ conn, status, roster, actions, onBack }) {
   const chats = sortChats(conn.chats);
   const title = connTitle(conn, shown);
   const closeRemove = () => {
-    if (!busy) setRemoveOpen(false);
+    if (!busy) {
+      setRemoveOpen(false);
+      setRemoveError(null);
+    }
   };
   const confirmRemove = () => {
     if (readOnly || busy) return;
+    setRemoveError(null);
     void run2(actions.imRemove(conn.id), () => {
       setRemoveOpen(false);
       onBack();
+    }, (failure) => {
+      setRemoveError(failure?.message ?? String(failure));
     });
   };
   return (0, import_react87.createElement)(
@@ -95141,7 +95153,10 @@ function DetailView({ conn, status, roster, actions, onBack }) {
       (0, import_react87.createElement)(
         "button",
         { type: "button", className: "bt-set-row bt-im-remove", disabled: busy || readOnly, onClick: () => {
-          if (!readOnly) setRemoveOpen(true);
+          if (!readOnly) {
+            setRemoveError(null);
+            setRemoveOpen(true);
+          }
         } },
         t("Remove IM bot")
       )
@@ -95164,7 +95179,8 @@ function DetailView({ conn, status, roster, actions, onBack }) {
           (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm bt-im-danger-btn", disabled: busy || readOnly, onClick: confirmRemove }, t("Remove"))
         )
       },
-      (0, import_react87.createElement)("p", { className: "bt-im-dialog-body" }, t("Remove this IM bot? Its accounts and chats are removed too."))
+      (0, import_react87.createElement)("p", { className: "bt-im-dialog-body" }, t("Remove this IM bot? Its accounts and chats are removed too.")),
+      removeError ? (0, import_react87.createElement)("div", { className: "bt-im-banner", role: "alert" }, hostText(removeError)) : null
     ) : null
   );
 }
@@ -95359,6 +95375,7 @@ var IM_CSS = `
 .bt-im-menu button{gap:8px}
 .bt-im-error{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-im-banner{padding:10px 12px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:16px}
+.bt-im-dialog-body+.bt-im-banner{margin-top:10px}
 .bt-im-banner-warn{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-im-qr-row{display:flex;justify-content:center;padding:20px 16px 24px}
 .bt-im-qr-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0}
@@ -104784,7 +104801,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
   const imStatuses = roster.imStatus ?? {};
   const imWaiting = imConns.filter((conn) => (conn.requests?.length ?? 0) > 0);
   const imRequestCount = imWaiting.reduce((sum, conn) => sum + conn.requests.length, 0);
-  const imErrored = imConns.filter((conn) => conn.enabled && stateOf(conn, imStatuses[conn.id]) === "error");
+  const imErrored = imConns.filter((conn) => conn.enabled && (stateOf(conn, imStatuses[conn.id]) === "error" || failedSendsOf(imStatuses[conn.id]).length > 0));
   const canOpen = typeof actions.openSession === "function";
   if (missing.length === 0 && !needsModel && !blind && stuck.length === 0 && imRequestCount === 0 && imErrored.length === 0) return null;
   return (0, import_react103.createElement)(
@@ -104822,7 +104839,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         "span",
         { className: "bt-ov-alert-copy" },
         (0, import_react103.createElement)("span", { className: "bt-ov-alert-title" }, connTitle(conn)),
-        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, stateText(conn, imStatuses[conn.id]))
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, stateText(conn, imStatuses[conn.id], { includeFailed: true }))
       ),
       (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => navigate("im") }, t("Open"))
     )),
