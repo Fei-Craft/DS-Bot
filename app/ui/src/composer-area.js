@@ -20,7 +20,7 @@ import {
   setDraftPendingSend,
   takeDraft,
 } from '../../../ds-bot/src/client/draft-keep.js'
-import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
@@ -448,7 +448,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     }
   }, [onDraftFlagsChange])
 
-  const applyText = useCallback((nextText, { caret: nextCaret = nextText.length, resetTrigger = false, focus = false, preventScroll = false } = {}) => {
+  const applyText = useCallback((nextText, { caret: nextCaret = nextText.length, resetTrigger = false, focus = false } = {}) => {
     textRef.current = nextText
     caretRef.current = nextCaret
     setText(nextText)
@@ -462,8 +462,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       const restore = () => {
         const node = field.current
         if (!node) return
-        if (preventScroll) node.focus?.({ preventScroll: true })
-        else node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -1252,7 +1251,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     const focusComposer = () => {
       const bridge = inputBridgeRef.current
       if (!bridge) return
-      bridge.focus?.()
+      bridge.focus?.({ preventScroll: true })
       const pos = (textRef.current ?? '').length
       bridge.setSelectionRange?.(pos, pos)
     }
@@ -2216,7 +2215,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       return
     }
     const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.(selector)
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
   const openModelPicker = useCallback(() => openClassicTrigger(openModelRef, '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact'), [openClassicTrigger])
