@@ -401,3 +401,174 @@ test('same-range group rows share one in-flight group-rows request; actions inst
   for (const cleanup of cleanups) cleanup()
   assert.equal(env.timers.size, 0)
 })
+
+test('groupRowsOnce scopes in-flight dedup by quiet revision and active subscribers (#4162 Margo 1bcd424f5afa)', async () => {
+  const content = { from: 601, to: 605, replies: [] }
+  const makeStatefulEnv = async (initialView) => {
+    const bundled = await build({
+      stdin: {
+        contents: "export { ToolCell } from './src/client/cells.js'",
+        resolveDir: dirname(dirname(fileURLToPath(import.meta.url))),
+      },
+      bundle: true,
+      format: 'cjs',
+      platform: 'browser',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    })
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
+    Object.defineProperty(dom.window.document, 'hidden', { value: false, configurable: true })
+    const mod = { exports: {} }
+    let effects = []
+    const views = []
+    const stateSlots = [{ replies: [], speaking: [] }, null, initialView]
+    let slotIdx = 0
+    const react = {
+      Component: class {},
+      Fragment: Symbol('Fragment'),
+      createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
+      createContext: (initial) => {
+        const ctx = { value: initial }
+        ctx.Provider = ({ value, children }) => { ctx.value = value; return children }
+        return ctx
+      },
+      useContext: ctx => ctx.value,
+      useId: () => 'test-id',
+      useCallback: fn => fn,
+      useMemo: make => make(),
+      useRef: initial => ({ current: initial }),
+      useState: (initial) => {
+        const idx = slotIdx++
+        if (idx >= stateSlots.length) stateSlots[idx] = typeof initial === 'function' ? initial() : initial
+        return [stateSlots[idx], (value) => { stateSlots[idx] = value; if (idx === 2) views.push(value) }]
+      },
+      useEffect: effect => { effects.push(effect) },
+      useLayoutEffect: effect => { effects.push(effect) },
+      useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    }
+    const platform = {
+      react,
+      'react-dom': { createPortal: node => node },
+      '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: ({ text }) => text, writeClipboard: () => Promise.resolve(true) },
+    }
+    runInNewContext(bundled.outputFiles[0].text, {
+      module: mod,
+      exports: mod.exports,
+      window: dom.window,
+      document: dom.window.document,
+      Element: dom.window.Element,
+      HTMLElement: dom.window.HTMLElement,
+      localStorage: makeStorage(),
+      navigator: { clipboard: { writeText: () => Promise.resolve() } },
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      Blob,
+      queueMicrotask,
+      setImmediate,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => {},
+      AbortController,
+      AbortSignal,
+      btoa,
+      atob,
+      console,
+      require: (name) => {
+        if (name in platform) return platform[name]
+        throw new Error(`unexpected require ${name}`)
+      },
+    })
+    return {
+      ToolCell: mod.exports.ToolCell,
+      views,
+      renderRelay(actions, revision, callId = 'call-rev') {
+        slotIdx = 100
+        effects = []
+        const root = call('group_relay', callId, { content })
+        const roster = team({ revision })
+        const tree = mod.exports.ToolCell({
+          node: { key: 'node', data: { root }, location: { turn: { turn: 1 } } },
+          sessionId: 'room',
+          openFile: undefined,
+          useRoster: select => select(roster),
+          useUi: select => select({ reactions: {}, visits: {} }),
+          actions,
+          useHeldCards: select => select({}),
+        })
+        const relay = find(tree, node => node.type?.name === 'GroupReplies')
+        slotIdx = 0
+        effects = []
+        relay.type({ ...relay.props, useRoster: select => select(roster) })
+        const cleanups = effects.map(effect => effect()).filter(cleanup => typeof cleanup === 'function')
+        effects = []
+        return () => { for (const cleanup of cleanups) cleanup() }
+      },
+    }
+  }
+
+  // (1) Revision 5 starts R1 (pending), then revision bumps to 6 before R1 resolves:
+  //     the restarted effect must issue fresh R2 and apply R2 even if R1 resolves stale quiet.
+  const resolvers = []
+  const actions = {
+    roomProgress: async () => [],
+    groupRows: () => new Promise(resolve => { resolvers.push(resolve) }),
+  }
+  const s = await makeStatefulEnv({ rows: [{ botId: 'writer', text: 'Old' }], open: true, active: false })
+  const stopRev5 = s.renderRelay(actions, 5)
+  await flush()
+  assert.equal(resolvers.length, 1, 'revision 5 starts R1')
+  stopRev5()
+  const stopRev6 = s.renderRelay(actions, 6)
+  await flush()
+  assert.equal(resolvers.length, 2, 'revision 6 must not reuse pending R1 from revision 5')
+  resolvers[0]({ rows: [{ botId: 'writer', text: 'Old' }], open: true, active: false })
+  await flush()
+  assert.equal(s.views.length, 0, 'stale R1 must be ignored after cleanup')
+  resolvers[1]({ rows: [{ botId: 'writer', text: 'New' }], open: true, active: true })
+  await flush()
+  assert.deepEqual(s.views.at(-1), { rows: [{ botId: 'writer', text: 'New' }], open: true, active: true })
+  stopRev6()
+
+  // (2) Remount after cleanup while R1 is still pending (same revision) issues fresh R2.
+  const remountResolvers = []
+  const remountActions = {
+    roomProgress: async () => [],
+    groupRows: () => new Promise(resolve => { remountResolvers.push(resolve) }),
+  }
+  const unmountFirst = s.renderRelay(remountActions, 7)
+  await flush()
+  assert.equal(remountResolvers.length, 1)
+  unmountFirst()
+  const unmountSecond = s.renderRelay(remountActions, 7)
+  await flush()
+  assert.equal(remountResolvers.length, 2, 'remount after cleanup must not reuse abandoned R1')
+  remountResolvers[0]({ rows: [{ botId: 'writer', text: 'Abandoned' }], open: true, active: false })
+  remountResolvers[1]({ rows: [{ botId: 'writer', text: 'Fresh' }], open: true, active: true })
+  await flush()
+  assert.deepEqual(s.views.at(-1), { rows: [{ botId: 'writer', text: 'Fresh' }], open: true, active: true })
+  unmountSecond()
+
+  // (3) Two sibling rows ticking concurrently under the same quiet revision coalesce into 1 RPC.
+  // Mount both inside the same VM instance (`s`) so they share the same `groupRowsInflight` WeakMap.
+  const siblingResolvers = []
+  const siblingActions = {
+    roomProgress: async () => [],
+    groupRows: () => new Promise(resolve => { siblingResolvers.push(resolve) }),
+  }
+  const stopSibA = s.renderRelay(siblingActions, 9, 'call-s1')
+  const stopSibB = s.renderRelay(siblingActions, 9, 'call-s2')
+  await flush()
+  assert.equal(siblingResolvers.length, 1, 'siblings under the same quiet revision coalesce onto 1 RPC')
+  const beforeCoalesce = s.views.length
+  siblingResolvers[0]({ rows: [{ botId: 'writer', text: 'Coalesced' }], open: true, active: true })
+  await flush()
+  assert.equal(s.views.length - beforeCoalesce, 2, 'both active sibling subscribers receive the coalesced response')
+  assert.deepEqual(s.views.at(-1), { rows: [{ botId: 'writer', text: 'Coalesced' }], open: true, active: true })
+  stopSibA()
+  stopSibB()
+})

@@ -381,24 +381,42 @@ function subscribeRoomProgress(actions, sessionId, listener) {
   }
 }
 
-// Rows that name the same range ask the host for the same slice at the same time;
-// share the in-flight promise and drop it as soon as it settles.
+// Rows that name the same range and revision scope ask the host for the same slice
+// at the same time; share the in-flight promise only while subscribers stay active so
+// a restarted effect or remount never reuses a stale response from an earlier snapshot.
 const groupRowsInflight = new WeakMap()
-function groupRowsOnce(actions, sessionId, range) {
-  if (typeof actions?.groupRows !== 'function') return Promise.resolve(null)
+function groupRowsOnce(actions, sessionId, range, scopeKey = '') {
+  if (typeof actions?.groupRows !== 'function') {
+    return { promise: Promise.resolve(null), release() {} }
+  }
   let byKey = groupRowsInflight.get(actions)
   if (byKey === undefined) { byKey = new Map(); groupRowsInflight.set(actions, byKey) }
-  const key = `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
-  const existing = byKey.get(key)
-  if (existing !== undefined) return existing
-  const shared = Promise.resolve()
-    .then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor))
-    .finally(() => {
-      if (byKey.get(key) === shared) byKey.delete(key)
+  const key = `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}:${scopeKey}`
+  let entry = byKey.get(key)
+  const drop = () => {
+    if (byKey.get(key) === entry) {
+      byKey.delete(key)
       if (byKey.size === 0) groupRowsInflight.delete(actions)
-    })
-  byKey.set(key, shared)
-  return shared
+    }
+  }
+  if (entry === undefined) {
+    const shared = Promise.resolve()
+      .then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor))
+      .finally(drop)
+    entry = { promise: shared, refs: 0 }
+    byKey.set(key, entry)
+  }
+  entry.refs += 1
+  let released = false
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return
+      released = true
+      entry.refs -= 1
+      if (entry.refs <= 0) drop()
+    },
+  }
 }
 
 export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
@@ -442,9 +460,13 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     let timer
     let seen = ''
     let delay = 1000
+    const pendingRows = new Set()
+    const scopeKey = quietKey === undefined ? '' : `quiet:${quietKey}`
     const tick = async () => {
+      const req = groupRowsOnce(actions, sessionId, range, scopeKey)
+      pendingRows.add(req)
       try {
-        const next = await groupRowsOnce(actions, sessionId, range)
+        const next = await req.promise
         if (stop) return
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1000
@@ -458,11 +480,19 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       } catch {
         if (stop) return
         delay = Math.min(delay * 2, 30_000)
+      } finally {
+        pendingRows.delete(req)
+        req.release()
       }
       timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
     }
     void tick()
-    return () => { stop = true; clearTimeout(timer) }
+    return () => {
+      stop = true
+      clearTimeout(timer)
+      for (const req of pendingRows) req.release()
+      pendingRows.clear()
+    }
   }, [rowsKey, quietKey])
   let replies = live.replies
   let broken = false

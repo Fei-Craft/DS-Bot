@@ -80722,22 +80722,40 @@ function subscribeRoomProgress(actions, sessionId, listener) {
   };
 }
 var groupRowsInflight = /* @__PURE__ */ new WeakMap();
-function groupRowsOnce(actions, sessionId, range) {
-  if (typeof actions?.groupRows !== "function") return Promise.resolve(null);
+function groupRowsOnce(actions, sessionId, range, scopeKey = "") {
+  if (typeof actions?.groupRows !== "function") {
+    return { promise: Promise.resolve(null), release() {
+    } };
+  }
   let byKey = groupRowsInflight.get(actions);
   if (byKey === void 0) {
     byKey = /* @__PURE__ */ new Map();
     groupRowsInflight.set(actions, byKey);
   }
-  const key = `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}`;
-  const existing = byKey.get(key);
-  if (existing !== void 0) return existing;
-  const shared2 = Promise.resolve().then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor)).finally(() => {
-    if (byKey.get(key) === shared2) byKey.delete(key);
-    if (byKey.size === 0) groupRowsInflight.delete(actions);
-  });
-  byKey.set(key, shared2);
-  return shared2;
+  const key = `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}:${scopeKey}`;
+  let entry = byKey.get(key);
+  const drop = () => {
+    if (byKey.get(key) === entry) {
+      byKey.delete(key);
+      if (byKey.size === 0) groupRowsInflight.delete(actions);
+    }
+  };
+  if (entry === void 0) {
+    const shared2 = Promise.resolve().then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor)).finally(drop);
+    entry = { promise: shared2, refs: 0 };
+    byKey.set(key, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
+      if (entry.refs <= 0) drop();
+    }
+  };
 }
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
@@ -80791,9 +80809,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let timer3;
     let seen = "";
     let delay = 1e3;
+    const pendingRows = /* @__PURE__ */ new Set();
+    const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick = async () => {
+      const req = groupRowsOnce(actions, sessionId, range, scopeKey);
+      pendingRows.add(req);
       try {
-        const next = await groupRowsOnce(actions, sessionId, range);
+        const next = await req.promise;
         if (stop) return;
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1e3;
@@ -80810,6 +80832,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       } catch {
         if (stop) return;
         delay = Math.min(delay * 2, 3e4);
+      } finally {
+        pendingRows.delete(req);
+        req.release();
       }
       timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
@@ -80817,6 +80842,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     return () => {
       stop = true;
       clearTimeout(timer3);
+      for (const req of pendingRows) req.release();
+      pendingRows.clear();
     };
   }, [rowsKey, quietKey]);
   let replies = live2.replies;
