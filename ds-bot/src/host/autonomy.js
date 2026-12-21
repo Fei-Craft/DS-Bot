@@ -596,20 +596,20 @@ export function install(rt) {
       if (delivery.status === 'queued' || delivery.status === 'running') {
         enqueueActiveTurn(entryShape)
         reconciled += 1
-      } else if (delivery.status === 'completed') {
+      } else if (delivery.status === 'completed' || delivery.status === 'yielded') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
         reconciled += 1
       } else if (delivery.status === 'failed') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: delivery.error ?? 'turn_failed_before_restart' })
         reconciled += 1
-      } else if (delivery.status === 'aborted') {
+      } else if (delivery.status === 'aborted' || delivery.status === 'canceled' || delivery.status === 'cancelled') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'stopped', error: 'aborted_before_restart' })
         reconciled += 1
       } else if (delivery.status === 'bot_deleted') {
         conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'bot_deleted', updated_at = ? WHERE id = ?")
           .run(nowMs, row.id)
         reconciled += 1
-      } else {
+      } else if (delivery.status === 'not_found') {
         // Confirmed missing from durable DSH delivery state (`not_found`): safe to restore
         // human-approved proposals to Inbox (even during quiet hours) and stop unprompted rows.
         if (approvedByHuman) {
@@ -620,6 +620,10 @@ export function install(rt) {
             .run(nowMs, row.id)
         }
         reconciled += 1
+      } else {
+        // Unrecognized delivery status: treat conservatively as uncertain rather than `not_found`
+        // so restart reconciliation never reopens or duplicates active/finished work.
+        hadUncertainRow = true
       }
     }
     if (hadUncertainRow) reconciledStartup = false
@@ -1544,7 +1548,7 @@ export function install(rt) {
       if (!force && policy.cooldownMs > 0) {
         const lastRow = conn.prepare(`
           SELECT MAX(updated_at) AS last_at FROM opportunities
-          WHERE bot_id = ? AND delivery_type = 'unprompted' AND status IN ('delivered', 'running', 'approved_running')
+          WHERE bot_id = ? AND delivery_type = 'unprompted' AND status IN ('delivered', 'running')
         `).get(bot.id)
         const lastAt = Number(lastRow?.last_at ?? 0)
         if (lastAt > 0 && (postNowMs - lastAt) < policy.cooldownMs) {
@@ -2023,8 +2027,11 @@ export function install(rt) {
     const nowMs = now()
     const botId = typeof patch.botId === 'string' && patch.botId.trim() !== '' ? patch.botId.trim() : null
 
-    // Validate ALL fields & preconditions BEFORE mutating `state.prefs` or SQLite so a
-    // rejected request never leaves partially mutated settings in memory.
+    // Validate ALL fields & preconditions (including botId existence for EVERY bot-scoped action)
+    // BEFORE mutating `state.prefs` or SQLite so a rejected request leaves ZERO partial side effects.
+    if (botId !== null && !rt.botOf(botId)) {
+      throw notFound('Bot not found')
+    }
     let nextDefaultAutonomy
     if (patch.defaultAutonomy !== undefined) {
       nextDefaultAutonomy = normalizeAutonomy(patch.defaultAutonomy)
@@ -2074,70 +2081,81 @@ export function install(rt) {
       rt.assertTeamWriteLease(rt.teamWriteLease(), 'autonomy-policy')
     }
 
-    // Execute SQLite / Bot updates first, then snapshot `state.prefs` & `state.revision`
-    // IMMEDIATELY before mutating `state.prefs` so a failed `rt.save()` rolls back `state.prefs`
-    // cleanly without rewinding `state.revision` behind an already-persisted `rt.updateBot()`!
-    const effectivePolicyForActions = nextPolicy ?? currentPolicy()
-
-    // Controllable recovery actions (never silent!)
-    if (patch.resumeQuietHoursOnce === true) {
-      const until = nextQuietHoursWindowEnd(effectivePolicyForActions.quietHours, nowMs)
-      if (until > nowMs) {
-        const conn = ensureDb({ write: true })
-        const scope = botId ? `bot:${botId}` : 'team'
-        conn.prepare(`
-          INSERT INTO runtime_overrides (scope, quiet_override_until, updated_at)
-          VALUES (?, ?, ?)
-          ON CONFLICT(scope) DO UPDATE SET quiet_override_until = excluded.quiet_override_until, updated_at = excluded.updated_at
-        `).run(scope, until, nowMs)
-      }
-      if (botId) {
-        const meta = runtimeBotState.get(botId)
-        if (meta?.pausedReason === 'quiet_hours') meta.pausedReason = null
-      }
-    }
-    if (patch.resetBudget === true) {
-      const conn = ensureDb({ write: true })
-      if (botId) {
-        conn.prepare("DELETE FROM budget_events WHERE bot_id = ? AND day_key = ? AND delivery_type = 'unprompted'")
-          .run(botId, dayKeyOf(nowMs))
-      } else {
-        conn.prepare("DELETE FROM budget_events WHERE day_key = ? AND delivery_type = 'unprompted'")
-          .run(dayKeyOf(nowMs))
-      }
-      for (const [id, meta] of runtimeBotState) {
-        if ((!botId || id === botId) && meta?.pausedReason === 'budget_exhausted') meta.pausedReason = null
-      }
-    }
-
-    if (patch.resetOscillation === true) {
-      const conn = ensureDb({ write: true })
-      if (botId) conn.prepare('DELETE FROM oscillation_state WHERE bot_id = ?').run(botId)
-      else conn.prepare('DELETE FROM oscillation_state').run()
-      for (const [id, meta] of runtimeBotState) {
-        if ((!botId || id === botId) && meta?.pausedReason === 'oscillation_locked') meta.pausedReason = null
-      }
-    }
-
-    if (resetCategoryKey) {
-      const conn = ensureDb({ write: true })
-      conn.prepare(`
-        UPDATE category_preferences SET consecutive_dismisses = 0, demoted_to = NULL, updated_at = ?
-        WHERE bot_id = ? AND category = ?
-      `).run(nowMs, botId, resetCategoryKey)
-    }
-
+    // Execute Bot update first (async), then commit all SQLite recovery actions atomically
+    // inside a single transaction, then snapshot `state.prefs` & `state.revision` IMMEDIATELY
+    // before mutating `state.prefs` so a failed `rt.save()` rolls back `state.prefs` cleanly
+    // without rewinding `state.revision` behind an already-persisted `rt.updateBot()`!
     if (trustRecToApply) {
       await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
     }
 
-    if (dismissTrustId) {
+    const effectivePolicyForActions = nextPolicy ?? currentPolicy()
+    const hasSqliteMutations = patch.resumeQuietHoursOnce === true
+      || patch.resetBudget === true
+      || patch.resetOscillation === true
+      || Boolean(resetCategoryKey)
+      || Boolean(dismissTrustId)
+    if (hasSqliteMutations) {
       const conn = ensureDb({ write: true })
-      conn.prepare(`
-        INSERT INTO trust_dismissed (bot_id, rec_id, dismissed_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(bot_id, rec_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
-      `).run(botId, dismissTrustId, nowMs)
+      conn.exec('BEGIN IMMEDIATE')
+      try {
+        // Controllable recovery actions (never silent!)
+        if (patch.resumeQuietHoursOnce === true) {
+          const until = nextQuietHoursWindowEnd(effectivePolicyForActions.quietHours, nowMs)
+          if (until > nowMs) {
+            const scope = botId ? `bot:${botId}` : 'team'
+            conn.prepare(`
+              INSERT INTO runtime_overrides (scope, quiet_override_until, updated_at)
+              VALUES (?, ?, ?)
+              ON CONFLICT(scope) DO UPDATE SET quiet_override_until = excluded.quiet_override_until, updated_at = excluded.updated_at
+            `).run(scope, until, nowMs)
+          }
+        }
+        if (patch.resetBudget === true) {
+          if (botId) {
+            conn.prepare("DELETE FROM budget_events WHERE bot_id = ? AND day_key = ? AND delivery_type = 'unprompted'")
+              .run(botId, dayKeyOf(nowMs))
+          } else {
+            conn.prepare("DELETE FROM budget_events WHERE day_key = ? AND delivery_type = 'unprompted'")
+              .run(dayKeyOf(nowMs))
+          }
+        }
+        if (patch.resetOscillation === true) {
+          if (botId) conn.prepare('DELETE FROM oscillation_state WHERE bot_id = ?').run(botId)
+          else conn.prepare('DELETE FROM oscillation_state').run()
+        }
+        if (resetCategoryKey) {
+          conn.prepare(`
+            UPDATE category_preferences SET consecutive_dismisses = 0, demoted_to = NULL, updated_at = ?
+            WHERE bot_id = ? AND category = ?
+          `).run(nowMs, botId, resetCategoryKey)
+        }
+        if (dismissTrustId) {
+          conn.prepare(`
+            INSERT INTO trust_dismissed (bot_id, rec_id, dismissed_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(bot_id, rec_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
+          `).run(botId, dismissTrustId, nowMs)
+        }
+        conn.exec('COMMIT')
+      } catch (err) {
+        try { conn.exec('ROLLBACK') } catch {}
+        throw err
+      }
+      if (patch.resumeQuietHoursOnce === true && botId) {
+        const meta = runtimeBotState.get(botId)
+        if (meta?.pausedReason === 'quiet_hours') meta.pausedReason = null
+      }
+      if (patch.resetBudget === true) {
+        for (const [id, meta] of runtimeBotState) {
+          if ((!botId || id === botId) && meta?.pausedReason === 'budget_exhausted') meta.pausedReason = null
+        }
+      }
+      if (patch.resetOscillation === true) {
+        for (const [id, meta] of runtimeBotState) {
+          if ((!botId || id === botId) && meta?.pausedReason === 'oscillation_locked') meta.pausedReason = null
+        }
+      }
     }
 
     const hadDefaultAutonomy = Object.hasOwn(state.prefs, 'defaultAutonomy')
@@ -2344,11 +2362,12 @@ export function install(rt) {
   // (BOTH unprompted AND proposal-approved turns: approving a proposal authorizes running
   // the task, NEVER a blanket waiver of L3 redlines like pushing main, escaping workspace,
   // deleting user data, spending money, or sending external messages!).
+  // Evaluates L3 redlines BEFORE `await next()` so constitutionally forbidden tool calls
+  // fail fast without triggering downstream user approval prompts or reviewer LLM calls;
+  // `sessionCwdBySession` updates only AFTER `await next()` returns `{ kind: 'allow' }`.
   ctx.on?.('tools/pre-execute', async (exec, next) => {
-    const decision = await next()
-    if (decision?.kind !== 'allow') return decision
     const callerSessionId = exec?.agent?.id
-    if (!callerSessionId) return decision
+    if (!callerSessionId) return next()
     // Resolve active autonomy context either directly on this session OR via any parentSession chain
     // (defense-in-depth alongside blocking `subagent` / `subagent_fork` during autonomy turns).
     let effectiveSid = callerSessionId
@@ -2368,6 +2387,8 @@ export function install(rt) {
       }
     }
     if (!botId || !active) {
+      const decision = await next()
+      if (decision?.kind !== 'allow') return decision
       // Track allowed `working_directory` changes even during non-autonomy turns so a
       // subsequent autonomy turn on the same persistent session resolves relative paths accurately.
       const nonAutoName = String(exec.name ?? '').trim().toLowerCase()
@@ -2384,7 +2405,6 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     const sessionCwd = resolveLiveSessionCwd(exec, bot)
     const reqs = extractToolActionRequests(exec.name, exec.arguments, { sessionCwd })
-    if (reqs.length === 0) return decision
     for (const req of reqs) {
       // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
       const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false })
@@ -2402,7 +2422,9 @@ export function install(rt) {
         return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
       }
     }
-    // Update tracked session cwd when an allowed `working_directory` tool runs inside workspace roots.
+    const decision = await next()
+    if (decision?.kind !== 'allow') return decision
+    // Update tracked session cwd ONLY after downstream middleware/approvals also allow execution.
     const toolNameLower = String(exec.name ?? '').trim().toLowerCase()
     if (WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== '') {
       sessionCwdBySession.set(callerSessionId, reqs[0].targetPath)

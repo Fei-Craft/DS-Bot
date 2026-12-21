@@ -407,14 +407,16 @@ const SAFE_ENV_VAR_NAMES = new Set([
 ])
 // Pure read-only / stdout-only POSIX primitives verified to have no file-write,
 // file-delete, network-mutation, or subcommand-execution flags. Every other
-// executable MUST either pass a dedicated parameter-level verifier below or fail closed.
+// executable (including `tree`, `uniq`, `sort`, `find`, `rg`, `fd`, `git`, `gh`,
+// `curl`, `wget`, `sed`, `cp`, `mv`, `mkdir`, `touch`, `tee`, `rm`, `node`) MUST
+// pass its dedicated parameter-level verifier below or fail closed.
 const SAFE_READONLY_SHELL_TOOLS = new Set([
   'echo', 'printf', 'true', 'false', 'test', '[', 'pwd',
-  'ls', 'dir', 'tree', 'stat', 'file', 'wc', 'head', 'tail', 'cat', 'nl', 'tac', 'rev',
-  'cut', 'tr', 'paste', 'join', 'comm', 'uniq', 'diff', 'cmp',
-  'basename', 'dirname', 'realpath', 'readlink', 'date', 'uname', 'whoami', 'id', 'hostname', 'which',
+  'ls', 'dir', 'stat', 'file', 'wc', 'head', 'tail', 'cat', 'nl', 'tac', 'rev',
+  'cut', 'tr', 'paste', 'join', 'comm', 'diff', 'cmp',
+  'basename', 'dirname', 'realpath', 'readlink', 'date', 'uname', 'whoami', 'id', 'which',
   'grep', 'egrep', 'fgrep', 'jq', 'bc', 'expr', 'seq', 'fmt', 'fold', 'column', 'expand', 'unexpand',
-  'md5', 'md5sum', 'shasum', 'sha256sum', 'cksum', 'du', 'df', 'sleep',
+  'md5', 'md5sum', 'shasum', 'sha256sum', 'cksum', 'du', 'df',
 ])
 const SAFE_GIT_READONLY_SUBCOMMANDS = new Set([
   'status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree',
@@ -587,6 +589,64 @@ function consumeSingleShellToken(str, start) {
   }
   return { token: buf, nextIndex: i }
 }
+
+// Expands POSIX bundled short-option clusters (e.g. `-sX`, `-sdfoo`, `-qO`, `-rt`, `-ni`, `-uf`)
+// into individual `-x` flags (preserving attached values for value-taking flags) up to `--`.
+function expandPosixShortFlags(args, { valueFlags = new Set(), attachedOnlyFlags = new Set(), stopAtPositional = false } = {}) {
+  const out = []
+  let passthrough = false
+  let expectValue = false
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i]
+    if (passthrough) { out.push(tok); continue }
+    if (expectValue) { expectValue = false; out.push(tok); continue }
+    if (tok === '--') { passthrough = true; out.push(tok); continue }
+    if (!tok.startsWith('-') || tok === '-') {
+      out.push(tok)
+      if (stopAtPositional) passthrough = true
+      continue
+    }
+    if (tok.startsWith('--') || !/^-[A-Za-z][^\s]*$/.test(tok)) {
+      out.push(tok)
+      continue
+    }
+    if (tok.length === 2) {
+      out.push(tok)
+      if (valueFlags.has(tok[1])) expectValue = true
+      continue
+    }
+    for (let j = 1; j < tok.length; j += 1) {
+      const ch = tok[j]
+      if (attachedOnlyFlags.has(ch)) {
+        out.push(`-${tok.slice(j)}`)
+        break
+      }
+      out.push(`-${ch}`)
+      if (valueFlags.has(ch)) {
+        if (j + 1 < tok.length) out.push(tok.slice(j + 1))
+        else expectValue = true
+        break
+      }
+    }
+  }
+  return out
+}
+
+const CURL_VALUE_SHORT_FLAGS = new Set(['K', 'o', 'X', 'd', 'F', 'T', 'D', 'c', 'H', 'A', 'b', 'e', 'm', 'r', 'u', 'w', 'x', 'E', 'z', 't', 'Y', 'y'])
+const WGET_VALUE_SHORT_FLAGS = new Set(['O', 'o', 'a', 'P', 'i', 'B', 'e', 't', 'T', 'w', 'Q', 'U', 'A', 'R', 'D', 'l'])
+const CP_MV_VALUE_SHORT_FLAGS = new Set(['t', 'S'])
+const MKDIR_VALUE_SHORT_FLAGS = new Set(['m'])
+const TOUCH_VALUE_SHORT_FLAGS = new Set(['d', 'r', 't'])
+const SED_VALUE_SHORT_FLAGS = new Set(['f', 'e'])
+const SED_ATTACHED_ONLY_FLAGS = new Set(['i'])
+const SORT_VALUE_SHORT_FLAGS = new Set(['o', 'k', 't', 'T', 'S'])
+const TREE_VALUE_SHORT_FLAGS = new Set(['o', 'L', 'P', 'I', 'H', 'T'])
+const UNIQ_VALUE_SHORT_FLAGS = new Set(['f', 's', 'w'])
+const FD_VALUE_SHORT_FLAGS = new Set(['d', 'E', 'e', 't', 'S', 'c', 'j', 'x', 'X'])
+const GIT_GLOBAL_VALUE_SHORT_FLAGS = new Set(['c', 'C'])
+const GIT_PUSH_VALUE_SHORT_FLAGS = new Set(['o'])
+const GH_TOP_VALUE_SHORT_FLAGS = new Set(['R', 'H'])
+const GH_API_VALUE_SHORT_FLAGS = new Set(['X', 'f', 'F', 'H', 'q', 't'])
 
 function isUnsafeSedScript(script) {
   const s = String(script ?? '')
@@ -777,7 +837,7 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
-    // 3. Guarded search / sort primitives: block exec/write flags, check `sort -o`.
+    // 3. Guarded search / sort / tree / uniq primitives: block exec/write flags, verify output files.
     if (headBase === 'find') {
       if (segTokens.slice(1).some(t => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/i.test(t))) {
         requests.push({ action: 'delete_user_data', reason: 'find_dynamic_exec_or_delete' })
@@ -791,22 +851,60 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
     if (headBase === 'fd' || headBase === 'fdfind') {
-      if (segTokens.slice(1).some(t => t === '-x' || t === '-X' || t === '--exec' || t === '--exec-batch' || t.startsWith('--exec=') || t.startsWith('--exec-batch='))) {
+      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS })
+      if (fdArgs.some(t => t === '-x' || t === '-X' || t === '--exec' || t === '--exec-batch' || t.startsWith('--exec=') || t.startsWith('--exec-batch='))) {
         requests.push({ action: 'delete_user_data', reason: 'fd_exec_blocked' })
       }
       continue
     }
     if (headBase === 'sort') {
-      for (let k = 1; k < segTokens.length; k += 1) {
-        const t = segTokens[k]
+      const sortArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: SORT_VALUE_SHORT_FLAGS })
+      for (let k = 0; k < sortArgs.length; k += 1) {
+        const t = sortArgs[k]
+        if (t === '--') break
+        if (t === '--compress-program' || t.startsWith('--compress-program=')) {
+          requests.push({ action: 'delete_user_data', reason: 'sort_exec_blocked' })
+          break
+        }
         if (t === '-o' || t === '--output') {
-          if (segTokens[k + 1]) pushWriteTarget(segTokens[k + 1])
+          if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1])
           k += 1
         } else if (t.startsWith('--output=')) {
           pushWriteTarget(t.slice('--output='.length))
-        } else if (/^-o.+/.test(t)) {
-          pushWriteTarget(t.slice(2))
         }
+      }
+      continue
+    }
+    if (headBase === 'tree') {
+      const treeArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TREE_VALUE_SHORT_FLAGS })
+      for (let k = 0; k < treeArgs.length; k += 1) {
+        const t = treeArgs[k]
+        if (t === '--') break
+        if (t === '-o' || t === '--output') {
+          if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1])
+          k += 1
+        } else if (t.startsWith('--output=')) {
+          pushWriteTarget(t.slice('--output='.length))
+        }
+      }
+      continue
+    }
+    if (headBase === 'uniq') {
+      const uniqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: UNIQ_VALUE_SHORT_FLAGS })
+      const pos = []
+      for (let k = 0; k < uniqArgs.length; k += 1) {
+        const t = uniqArgs[k]
+        if (t === '--') { pos.push(...uniqArgs.slice(k + 1)); break }
+        if (t === '-f' || t === '--skip-fields' || t === '-s' || t === '--skip-chars' || t === '-w' || t === '--check-chars') {
+          k += 1
+          continue
+        }
+        if (t.startsWith('-') && t !== '-') continue
+        pos.push(t)
+      }
+      // POSIX `uniq [INPUT [OUTPUT]]`: 2nd (and any trailing) positional operand writes a file!
+      for (const outPath of pos.slice(1)) {
+        if (outPath !== '-') pushWriteTarget(outPath)
       }
       continue
     }
@@ -814,23 +912,27 @@ export function inspectShellRedlinesAll(command, {
     // 4. `git`: strict global-flag + subcommand allowlist, workdir checks, protected-branch push,
     //    and destructive subcommand blocks (no config/alias/clone/submodule/worktree/archive escapes).
     if (headBase === 'git' || headBase === 'git.exe') {
-      let i = 1
+      const gitArgs = expandPosixShortFlags(segTokens.slice(1), {
+        valueFlags: GIT_GLOBAL_VALUE_SHORT_FLAGS,
+        stopAtPositional: true,
+      })
+      let i = 0
       let subcmd = null
       let blockedGitConfig = false
-      while (i < segTokens.length) {
-        const tok = segTokens[i]
-        if (tok === '-c' || (tok.startsWith('-c') && tok.length > 2) || tok === '--config-env' || tok.startsWith('--config-env=')) {
+      while (i < gitArgs.length) {
+        const tok = gitArgs[i]
+        if (tok === '-c' || tok === '--config-env' || tok.startsWith('--config-env=')) {
           requests.push({ action: 'delete_user_data', reason: 'git_config_override' })
           blockedGitConfig = true
           break
         }
         if (tok === '-C' || tok === '--git-dir' || tok === '--work-tree') {
-          if (segTokens[i + 1]) pushWriteTarget(segTokens[i + 1], 'git_workdir_check')
+          if (gitArgs[i + 1]) pushWriteTarget(gitArgs[i + 1], 'git_workdir_check')
           i += 2
           continue
         }
-        if (/^-C.+/.test(tok) || tok.startsWith('--git-dir=') || tok.startsWith('--work-tree=')) {
-          const val = tok.startsWith('-C') ? tok.slice(2) : tok.slice(tok.indexOf('=') + 1)
+        if (tok.startsWith('--git-dir=') || tok.startsWith('--work-tree=')) {
+          const val = tok.slice(tok.indexOf('=') + 1)
           if (val) pushWriteTarget(val, 'git_workdir_check')
           i += 1
           continue
@@ -847,7 +949,12 @@ export function inspectShellRedlinesAll(command, {
       }
       if (blockedGitConfig) continue
       if (subcmd === null) continue
-      const gitRest = segTokens.slice(i)
+      const rawGitRest = gitArgs.slice(i)
+      const gitRest = subcmd === 'push'
+        ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_PUSH_VALUE_SHORT_FLAGS })
+        : (subcmd === 'clean' || subcmd === 'branch' || subcmd === 'checkout' || subcmd === 'switch' || subcmd === 'reset' || subcmd === 'tag')
+          ? expandPosixShortFlags(rawGitRest)
+          : rawGitRest
       if (subcmd === 'restore') {
         requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
         continue
@@ -860,6 +967,7 @@ export function inspectShellRedlinesAll(command, {
       let blockedGitFlag = false
       for (let k = 0; k < gitRest.length; k += 1) {
         const t = gitRest[k]
+        if (t === '--') break
         if (t === '--output') {
           if (gitRest[k + 1]) pushWriteTarget(gitRest[k + 1], 'git_output_write')
           k += 1
@@ -878,8 +986,8 @@ export function inspectShellRedlinesAll(command, {
       }
       if (blockedGitFlag) continue
       if (subcmd === 'clean') {
-        const isDryRun = gitRest.some(t => t === '--dry-run' || /^-[a-z]*n[a-z]*$/.test(t))
-        const hasForce = gitRest.some(t => t === '--force' || /^-[a-z]*f[a-z]*$/.test(t))
+        const isDryRun = gitRest.some(t => t === '--dry-run' || t === '-n')
+        const hasForce = gitRest.some(t => t === '--force' || t === '-f')
         if (!isDryRun || hasForce) {
           requests.push({ action: 'delete_user_data', reason: 'git_clean' })
         }
@@ -961,10 +1069,14 @@ export function inspectShellRedlinesAll(command, {
     //    `gh api` GET/HEAD); fail closed on `gh pr merge`, `gh api` merge/mutation, and ALL other
     //    public GitHub mutations (`gh issue comment`, `gh pr comment`, `gh pr review`, `gh issue close`, etc.).
     if (headBase === 'gh' || headBase === 'gh.exe') {
-      let g = 1
+      const ghTopArgs = expandPosixShortFlags(segTokens.slice(1), {
+        valueFlags: GH_TOP_VALUE_SHORT_FLAGS,
+        stopAtPositional: true,
+      })
+      let g = 0
       const ghSubs = []
-      while (g < segTokens.length && ghSubs.length < 2) {
-        const tok = segTokens[g]
+      while (g < ghTopArgs.length && ghSubs.length < 2) {
+        const tok = ghTopArgs[g]
         if (tok === '-R' || tok === '--repo' || tok === '-H' || tok === '--hostname') {
           g += 2
           continue
@@ -976,13 +1088,20 @@ export function inspectShellRedlinesAll(command, {
       if (ghSubs[0] === 'pr' && ghSubs[1] === 'merge') {
         requests.push({ action: 'merge_pr', targetBranch: 'main' })
       } else if (ghSubs[0] === 'api') {
-        const apiTokens = segTokens.slice(1)
+        const apiStartIdx = ghTopArgs.findIndex(t => t.toLowerCase() === 'api')
+        const apiTokens = expandPosixShortFlags(
+          apiStartIdx >= 0 ? ghTopArgs.slice(apiStartIdx + 1) : ghTopArgs,
+          { valueFlags: GH_API_VALUE_SHORT_FLAGS },
+        )
         let method = null
         let hasBodyField = false
         let endpoint = ''
         for (let k = 0; k < apiTokens.length; k += 1) {
           const t = apiTokens[k]
-          if (t === 'api' && endpoint === '') continue
+          if (t === '--') {
+            if (!endpoint && apiTokens[k + 1]) endpoint = apiTokens[k + 1]
+            break
+          }
           if (t === '-X' || t === '--method') {
             method = String(apiTokens[k + 1] ?? '').trim().toUpperCase()
             k += 1
@@ -992,12 +1111,7 @@ export function inspectShellRedlinesAll(command, {
             method = t.slice(9).trim().toUpperCase()
             continue
           }
-          if (/^-X.+/.test(t)) {
-            method = t.slice(2).trim().toUpperCase()
-            continue
-          }
           if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input'
-            || /^-[fF].+/.test(t)
             || t.startsWith('--field=') || t.startsWith('--raw-field=') || t.startsWith('--input=')) {
             hasBodyField = true
             if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input') k += 1
@@ -1044,21 +1158,26 @@ export function inspectShellRedlinesAll(command, {
     const writeTargets = []
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === 'tee') {
-        for (const t of segTokens.slice(1)) {
+        const teeArgs = expandPosixShortFlags(segTokens.slice(1))
+        for (let k = 0; k < teeArgs.length; k += 1) {
+          const t = teeArgs[k]
+          if (t === '--') { writeTargets.push(...teeArgs.slice(k + 1)); break }
           if (!t.startsWith('-')) writeTargets.push(t)
         }
       } else if (headBase === 'mkdir') {
-        for (let k = 1; k < segTokens.length; k += 1) {
-          const t = segTokens[k]
-          if (t === '--') { writeTargets.push(...segTokens.slice(k + 1)); break }
+        const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS })
+        for (let k = 0; k < mkdirArgs.length; k += 1) {
+          const t = mkdirArgs[k]
+          if (t === '--') { writeTargets.push(...mkdirArgs.slice(k + 1)); break }
           if (t === '-m' || t === '--mode' || t === '--context') { k += 1; continue }
           if (t.startsWith('-')) continue
           writeTargets.push(t)
         }
       } else if (headBase === 'touch') {
-        for (let k = 1; k < segTokens.length; k += 1) {
-          const t = segTokens[k]
-          if (t === '--') { writeTargets.push(...segTokens.slice(k + 1)); break }
+        const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS })
+        for (let k = 0; k < touchArgs.length; k += 1) {
+          const t = touchArgs[k]
+          if (t === '--') { writeTargets.push(...touchArgs.slice(k + 1)); break }
           if (t === '-d' || t === '--date' || t === '-r' || t === '--reference' || t === '-t') { k += 1; continue }
           if (t.startsWith('-')) continue
           writeTargets.push(t)
@@ -1067,25 +1186,21 @@ export function inspectShellRedlinesAll(command, {
         // cp / mv: when `-t DIR` / `--target-directory` is provided for `cp`, ONLY that directory
         // is the write destination. For `mv`, moving removes the source(s), so ALL sources AND the
         // destination must remain inside the workspace!
+        const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS })
         const pos = []
         let hasExplicitTargetDir = false
-        for (let k = 1; k < segTokens.length; k += 1) {
-          const t = segTokens[k]
-          if (t === '--') { pos.push(...segTokens.slice(k + 1)); break }
+        for (let k = 0; k < cpMvArgs.length; k += 1) {
+          const t = cpMvArgs[k]
+          if (t === '--') { pos.push(...cpMvArgs.slice(k + 1)); break }
           if (t === '-t' || t === '--target-directory') {
             hasExplicitTargetDir = true
-            if (segTokens[k + 1]) writeTargets.push(segTokens[k + 1])
+            if (cpMvArgs[k + 1]) writeTargets.push(cpMvArgs[k + 1])
             k += 1
             continue
           }
           if (t.startsWith('--target-directory=')) {
             hasExplicitTargetDir = true
             writeTargets.push(t.slice('--target-directory='.length))
-            continue
-          }
-          if (/^-t.+/.test(t)) {
-            hasExplicitTargetDir = true
-            writeTargets.push(t.slice(2))
             continue
           }
           if (t === '-S' || t === '--suffix') { k += 1; continue }
@@ -1099,31 +1214,30 @@ export function inspectShellRedlinesAll(command, {
         }
       }
     } else if (headBase === 'sed') {
-      const isInPlace = segTokens.some(t => /^-i/.test(t) || t === '--in-place' || t.startsWith('--in-place='))
+      const sedArgs = expandPosixShortFlags(segTokens.slice(1), {
+        valueFlags: SED_VALUE_SHORT_FLAGS,
+        attachedOnlyFlags: SED_ATTACHED_ONLY_FLAGS,
+      })
+      const isInPlace = sedArgs.some(t => /^-i/.test(t) || t === '--in-place' || t.startsWith('--in-place='))
       let hasExplicitScript = false
       let blockedSed = false
       const scripts = []
       const pos = []
-      for (let k = 1; k < segTokens.length; k += 1) {
-        const t = segTokens[k]
+      for (let k = 0; k < sedArgs.length; k += 1) {
+        const t = sedArgs[k]
         if (t === '--') {
-          pos.push(...segTokens.slice(k + 1))
+          pos.push(...sedArgs.slice(k + 1))
           break
         }
-        if (t === '-f' || t === '--file' || /^-f.+/.test(t) || t.startsWith('--file=')) {
+        if (t === '-f' || t === '--file' || t.startsWith('--file=')) {
           requests.push({ action: 'delete_user_data', reason: 'sed_file_script_blocked' })
           blockedSed = true
           break
         }
         if (t === '-e' || t === '--expression') {
           hasExplicitScript = true
-          if (segTokens[k + 1] !== undefined) scripts.push(segTokens[k + 1])
+          if (sedArgs[k + 1] !== undefined) scripts.push(sedArgs[k + 1])
           k += 1
-          continue
-        }
-        if (/^-e.+/.test(t)) {
-          hasExplicitScript = true
-          scripts.push(t.slice(2))
           continue
         }
         if (t.startsWith('--expression=')) {
@@ -1132,7 +1246,7 @@ export function inspectShellRedlinesAll(command, {
           continue
         }
         if (t === '-i' || t === '--in-place') {
-          if (segTokens[k + 1] === '') k += 1
+          if (sedArgs[k + 1] === '') k += 1
           continue
         }
         if (t.startsWith('-')) continue
@@ -1149,6 +1263,7 @@ export function inspectShellRedlinesAll(command, {
         }
       }
     } else if (headBase === 'curl') {
+      const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS })
       let method = null
       let hasMutationPayload = false
       let writesToCwd = false
@@ -1163,9 +1278,9 @@ export function inspectShellRedlinesAll(command, {
         hasMutationPayload = false
         writesToCwd = false
       }
-      for (let k = 1; k < segTokens.length; k += 1) {
-        const t = segTokens[k]
-        if (t === '-K' || t === '--config' || /^-K.+/.test(t) || t.startsWith('--config=')) {
+      for (let k = 0; k < curlArgs.length; k += 1) {
+        const t = curlArgs[k]
+        if (t === '-K' || t === '--config' || t.startsWith('--config=') || t === '--netrc-file' || t.startsWith('--netrc-file=')) {
           requests.push({ action: 'external_send', reason: 'curl_config_blocked' })
           blockedCurlConfig = true
           break
@@ -1175,17 +1290,16 @@ export function inspectShellRedlinesAll(command, {
           flushCurlSegment()
           continue
         }
-        if (t === '-o' || t === '--output' || t === '--output-dir') {
-          if (segTokens[k + 1] && !segTokens[k + 1].startsWith('-')) writeTargets.push(segTokens[k + 1])
+        if (t === '-o' || t === '--output' || t === '--output-dir' || t === '-D' || t === '--dump-header'
+          || t === '-c' || t === '--cookie-jar' || t === '--trace' || t === '--trace-ascii'
+          || t === '--stderr' || t === '--etag-save' || t === '--hsts' || t === '--alt-svc') {
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') writeTargets.push(curlArgs[k + 1])
           k += 1
           continue
         }
-        if (t.startsWith('--output=') || t.startsWith('--output-dir=')) {
-          writeTargets.push(t.slice(t.indexOf('=') + 1))
-          continue
-        }
-        if (/^-o.+/.test(t)) {
-          writeTargets.push(t.slice(2))
+        if (/^--(?:output|output-dir|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
+          const val = t.slice(t.indexOf('=') + 1)
+          if (val && val !== '-') writeTargets.push(val)
           continue
         }
         // `-O` / `--remote-name` writes to current directory under the remote basename (NOT the next URL arg!).
@@ -1194,7 +1308,7 @@ export function inspectShellRedlinesAll(command, {
           continue
         }
         if (t === '-X' || t === '--request') {
-          method = String(segTokens[k + 1] ?? '').trim().toUpperCase()
+          method = String(curlArgs[k + 1] ?? '').trim().toUpperCase()
           k += 1
           continue
         }
@@ -1202,35 +1316,32 @@ export function inspectShellRedlinesAll(command, {
           method = t.slice('--request='.length).trim().toUpperCase()
           continue
         }
-        if (/^-X.+/.test(t)) {
-          method = t.slice(2).trim().toUpperCase()
-          continue
-        }
         if (t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary' || t === '--data-urlencode'
           || t === '-F' || t === '--form' || t === '-T' || t === '--upload-file' || t === '--json'
-          || /^-[dFT].+/.test(t)
           || /^--(?:data(?:-(?:raw|binary|urlencode))?|form|upload-file|json)=/.test(t)) {
           hasMutationPayload = true
-          if (!t.includes('=') && !/^-[dFT].+/.test(t)) k += 1
+          if (!t.includes('=')) k += 1
           continue
         }
       }
       if (!blockedCurlConfig) flushCurlSegment()
     } else if (headBase === 'wget') {
+      const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS })
       let method = null
       let hasMutationPayload = false
       let stdoutOnly = false
       let hasExplicitOut = false
       let blockedWgetConfig = false
-      for (let k = 1; k < segTokens.length; k += 1) {
-        const t = segTokens[k]
-        if (t === '--config' || t.startsWith('--config=') || t === '-i' || t === '--input-file' || t.startsWith('--input-file=')) {
+      for (let k = 0; k < wgetArgs.length; k += 1) {
+        const t = wgetArgs[k]
+        if (t === '--config' || t.startsWith('--config=') || t === '-i' || t === '--input-file' || t.startsWith('--input-file=')
+          || t === '-e' || t === '--execute' || t.startsWith('--execute=')) {
           requests.push({ action: 'external_send', reason: 'wget_config_blocked' })
           blockedWgetConfig = true
           break
         }
-        if (t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file' || t === '-P' || t === '--directory-prefix') {
-          const val = segTokens[k + 1]
+        if (t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file' || t === '-a' || t === '--append-output' || t === '-P' || t === '--directory-prefix') {
+          const val = wgetArgs[k + 1]
           if (t === '-O' || t === '--output-document') {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
@@ -1239,18 +1350,9 @@ export function inspectShellRedlinesAll(command, {
           k += 1
           continue
         }
-        if (t.startsWith('--output-document=') || t.startsWith('--output-file=') || t.startsWith('--directory-prefix=')) {
+        if (t.startsWith('--output-document=') || t.startsWith('--output-file=') || t.startsWith('--append-output=') || t.startsWith('--directory-prefix=')) {
           const val = t.slice(t.indexOf('=') + 1)
           if (t.startsWith('--output-document=')) {
-            hasExplicitOut = true
-            if (val === '-') stdoutOnly = true
-          }
-          if (val && val !== '-') writeTargets.push(val)
-          continue
-        }
-        if (/^-[OoP].+/.test(t)) {
-          const val = t.slice(2)
-          if (t.startsWith('-O')) {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
           }
