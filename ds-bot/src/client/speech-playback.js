@@ -583,6 +583,7 @@ function createSpeechController() {
   const state = createSource({ activeKey: null, status: 'idle' })
   let activeQueue = null
   let liveOwner = null
+  let liveClaimAt = 0
   let seq = 0
 
   const set = (activeKey, status) => {
@@ -617,8 +618,10 @@ function createSpeechController() {
     stop: stopMessage,
     claimLive(owner) {
       stopMessage(undefined, { resume: false })
+      liveClaimAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
       liveOwner = owner
     },
+    lastLiveClaimAt: () => liveClaimAt,
     releaseLive(owner) {
       if (liveOwner === owner) liveOwner = null
     },

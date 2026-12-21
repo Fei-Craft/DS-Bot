@@ -1005,6 +1005,9 @@ export function apply(ctx) {
                     sessionId,
                     item: { kind: 'bot', text: closed, turn: maxTurn, ...(settledAttempt ? { attemptId: settledAttempt } : {}) },
                   })
+                  if (settledAttempt !== null) {
+                    listener('stream', { sessionId, attemptId: settledAttempt, phase: 'end' })
+                  }
                 }
               }
               if (!emittedSettled && activeAttempt !== null) {

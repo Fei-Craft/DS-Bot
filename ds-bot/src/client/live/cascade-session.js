@@ -100,7 +100,7 @@ export function createCascadeLiveSession({
     const prev = speechQueue
     speechQueue = null
     prev?.stop()
-    if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText) || activeAttemptId !== null)) {
+    if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText))) {
       replySilenced = true
       const covered = plainSpeakableText(lastStreamRaw) || streamedCoverText
       if (activeAttemptId !== null) {
@@ -461,6 +461,13 @@ export function createCascadeLiveSession({
           silencedAttemptId = null
           silencedCoverText = ''
         }
+        if (activeAttemptId === itemAttemptId) {
+          streamInFlight = false
+          lastStreamRaw = ''
+          activeAttemptId = null
+          activeReplyTurn = false
+          splitter.reset()
+        }
         return
       }
       const cleanPreview = text && !SILENT_SENTINEL.test(text) ? plainSpeakableText(text) : ''
@@ -599,6 +606,7 @@ export function createCascadeLiveSession({
         const leftover = streamedCoverText.slice(idx + cleanBlock.length).trim()
         streamedCoverText = leftover
         streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null
+        if (!leftover) activeAttemptId = null
         remaining = []
       } else if (
         cleanBlock
@@ -622,6 +630,7 @@ export function createCascadeLiveSession({
         }
         streamedCoverText = ''
         streamedCoverSeq = null
+        activeAttemptId = null
         if (tailToSpeak) {
           splitter.reset()
           remaining = splitter.flush(tailToSpeak)
@@ -632,6 +641,7 @@ export function createCascadeLiveSession({
         // splitter per block so block 2+ in a multi-block turn are never dropped.
         streamedCoverText = ''
         streamedCoverSeq = null
+        activeAttemptId = null
         splitter.reset()
         remaining = splitter.flush(cleanBlock)
         splitter.reset()

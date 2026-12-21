@@ -2004,6 +2004,25 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     await tick()
     assert.equal(spoken.length, beforePostEnd + 1)
 
+    // 2e. After a normal streamed reply settles, toggling mute/unmute (or Read Aloud) while idle
+    //     MUST NOT latch replySilenced and drop a subsequent non-streamed reply!
+    emit('stream', { sessionId: 'b1', attemptId: 'settled-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'settled-1', text: 'Normal streamed reply.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'settled-1', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 94, text: 'Normal streamed reply.' } })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    session.mute()
+    session.unmute()
+    recs[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Run quick check' } }] })
+    await tick()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 95, text: 'Non-streamed check passed.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Non-streamed check passed.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
     // 3. Aborted speechQueue's finish() callback MUST NOT clobber newer 'thinking' phase after submitSpoken!
     const phasesAfterAbort = []
     let sendResolve

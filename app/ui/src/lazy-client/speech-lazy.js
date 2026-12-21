@@ -79,6 +79,7 @@ export const speechController = {
       return
     }
     const own = ++pendingGen
+    const clickedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     pendingKey = options?.key ?? null
     if (loadedMod?.speechController) {
       pendingKey = null
@@ -90,6 +91,10 @@ export const speechController = {
       bindReal(mod)
       if (own !== pendingGen) return
       pendingKey = null
+      // If Live voice claimed audio AFTER this Read Aloud click while the speech chunk
+      // was loading, let Live keep ownership instead of asynchronously interrupting it.
+      const lastLive = mod.speechController?.lastLiveClaimAt?.() ?? 0
+      if (lastLive > clickedAt) return
       mod.speechController?.toggleMessage(options)
     }).catch(() => {
       if (own !== pendingGen) return

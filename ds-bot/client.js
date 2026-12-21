@@ -52618,6 +52618,7 @@ function createSpeechController() {
   const state = createSource({ activeKey: null, status: "idle" });
   let activeQueue = null;
   let liveOwner = null;
+  let liveClaimAt = 0;
   let seq = 0;
   const set = (activeKey, status) => {
     const prev = state.getSnapshot();
@@ -52647,8 +52648,10 @@ function createSpeechController() {
     stop: stopMessage,
     claimLive(owner) {
       stopMessage(void 0, { resume: false });
+      liveClaimAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       liveOwner = owner;
     },
+    lastLiveClaimAt: () => liveClaimAt,
     releaseLive(owner) {
       if (liveOwner === owner) liveOwner = null;
     },
@@ -116662,7 +116665,7 @@ function createCascadeLiveSession({
     const prev = speechQueue;
     speechQueue = null;
     prev?.stop();
-    if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText) || activeAttemptId !== null)) {
+    if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText))) {
       replySilenced = true;
       const covered = plainSpeakableText(lastStreamRaw) || streamedCoverText;
       if (activeAttemptId !== null) {
@@ -116989,6 +116992,13 @@ function createCascadeLiveSession({
           silencedAttemptId = null;
           silencedCoverText = "";
         }
+        if (activeAttemptId === itemAttemptId) {
+          streamInFlight = false;
+          lastStreamRaw = "";
+          activeAttemptId = null;
+          activeReplyTurn = false;
+          splitter.reset();
+        }
         return;
       }
       const cleanPreview = text && !SILENT_SENTINEL.test(text) ? plainSpeakableText(text) : "";
@@ -117105,6 +117115,7 @@ function createCascadeLiveSession({
         const leftover = streamedCoverText.slice(idx + cleanBlock.length).trim();
         streamedCoverText = leftover;
         streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null;
+        if (!leftover) activeAttemptId = null;
         remaining = [];
       } else if (cleanBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && cleanBlock.startsWith(streamedCoverText)) {
         const rawSuffix = cleanBlock.slice(streamedCoverText.length);
@@ -117120,6 +117131,7 @@ function createCascadeLiveSession({
         }
         streamedCoverText = "";
         streamedCoverSeq = null;
+        activeAttemptId = null;
         if (tailToSpeak) {
           splitter.reset();
           remaining = splitter.flush(tailToSpeak);
@@ -117128,6 +117140,7 @@ function createCascadeLiveSession({
       } else if (cleanBlock) {
         streamedCoverText = "";
         streamedCoverSeq = null;
+        activeAttemptId = null;
         splitter.reset();
         remaining = splitter.flush(cleanBlock);
         splitter.reset();
@@ -132381,6 +132394,9 @@ ${rules.join("\n")}` : rules.join("\n");
                     sessionId,
                     item: { kind: "bot", text: closed, turn: maxTurn, ...settledAttempt ? { attemptId: settledAttempt } : {} }
                   });
+                  if (settledAttempt !== null) {
+                    listener("stream", { sessionId, attemptId: settledAttempt, phase: "end" });
+                  }
                 }
               }
               if (!emittedSettled && activeAttempt !== null) {
