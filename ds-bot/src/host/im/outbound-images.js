@@ -483,11 +483,46 @@ const safeFilename = (rawPath, mediaType, index) => {
   return /\.[a-z0-9]+$/i.test(base) ? base : `${base}.${ext}`
 }
 
-const cleanRewrittenText = (text) => text
-  .replace(/\r\n/g, '\n')
-  .replace(/[ \t]+\n/g, '\n')
-  .replace(/\n{3,}/g, '\n\n')
-  .trim()
+const cleanRewrittenText = (text) => {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  const out = []
+  let fence = null
+  let blankRun = 0
+  for (const rawLine of lines) {
+    if (fence !== null) {
+      // Preserve code inside fenced blocks verbatim: indentation, trailing
+      // whitespace, and intentional multi-blank-line spacing (e.g. PEP 8).
+      out.push(rawLine)
+      const close = /^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})[ \t]*$/.exec(rawLine)
+      if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len) {
+        fence = null
+        blankRun = 0
+      }
+      continue
+    }
+    const open = /^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine)
+    if (open !== null && (open[1][0] === '~' || !open[2].includes('`'))) {
+      fence = { ch: open[1][0], len: open[1].length }
+      blankRun = 0
+      out.push(rawLine)
+      continue
+    }
+    if (/^[ \t]*$/.test(rawLine)) {
+      blankRun += 1
+      if (blankRun <= 1) out.push('')
+      continue
+    }
+    blankRun = 0
+    // Keep CommonMark two-space hard line breaks (`  \n`) and leading indentation intact.
+    const cleaned = rawLine.endsWith('  ') ? rawLine : rawLine.replace(/[ \t]+$/, '')
+    out.push(cleaned)
+  }
+  let start = 0
+  let end = out.length
+  while (start < end && out[start] === '') start += 1
+  while (end > start && out[end - 1] === '') end -= 1
+  return out.slice(start, end).join('\n')
+}
 
 // Resolves local image references via `resolveImage(path)` and local deliverable
 // document links via `resolveFile(path)`, strips successfully resolved tags from

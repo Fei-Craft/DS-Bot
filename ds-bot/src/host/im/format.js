@@ -101,36 +101,118 @@ function stripInlineFormatting(line) {
 
 const inlinePlain = line => withCodeSpans(line, code => code, stripInlineFormatting)
 
+const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
+const LIST_ITEM_PREFIX = /^( {0,3})(?:[-+*]|\d{1,9}[.)])([ \t]+|$)/
+
+function lineIndentCols(line) {
+  let cols = 0
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === ' ') cols += 1
+    else if (line[i] === '\t') cols += 4 - (cols % 4)
+    else break
+  }
+  return cols
+}
+
+function stripUpToSpaces(line, maxSpaces) {
+  if (maxSpaces <= 0) return line
+  let cut = 0
+  while (cut < maxSpaces && cut < line.length && line[cut] === ' ') cut += 1
+  return cut === 0 ? line : line.slice(cut)
+}
+
 // One Markdown document as blocks: fenced code stays a block of its own so chunking
-// can keep it whole; the rest splits on blank lines.
+// can keep it whole; the rest splits on blank lines. Supports CommonMark 0-3 leading
+// spaces and both backtick and tilde fences, while bounding list-nested fences to the
+// list item so an unclosed fence inside a list never pairs with a later independent fence.
 function blocks(markdown) {
   const out = []
   const lines = String(markdown).split('\n')
   let at = 0
   let buffer = []
+  const listIndents = []
+  let containerFence = null
   const flush = () => {
     if (buffer.length > 0) out.push({ kind: 'text', lines: buffer })
     buffer = []
   }
   while (at < lines.length) {
     const line = lines[at]
-    const fence = /^(`{3,})([^`]*)$/.exec(line)
-    if (fence !== null) {
-      flush()
-      const [, marker, info] = fence
-      let close = at + 1
-      while (close < lines.length) {
-        const ending = /^(`{3,})\s*$/.exec(lines[close])
-        if (ending !== null && ending[1].length >= marker.length) break
-        close += 1
+    if (containerFence !== null) {
+      if (line.trim() === '') {
+        flush()
+      } else {
+        buffer.push(line)
+        const close = CONTAINER_FENCE_CLOSE.exec(line)
+        if (close !== null && close[1][0] === containerFence.ch && close[1].length >= containerFence.len) {
+          containerFence = null
+        }
       }
-      // The rest of the info string is metadata, for example "js title=demo.js".
-      out.push({ kind: 'code', lang: info.trim().split(/\s+/, 1)[0], lines: lines.slice(at + 1, close), open: true })
-      at = close + 1
+      at += 1
       continue
     }
-    if (line.trim() === '') flush()
-    else buffer.push(line)
+    const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line)
+    const isBacktick = fence !== null && fence[2][0] === '`'
+    if (fence !== null && (!isBacktick || !fence[3].includes('`'))) {
+      flush()
+      const [, indentStr, marker, info] = fence
+      const indent = indentStr.length
+      while (listIndents.length > 0 && indent < listIndents.at(-1)) listIndents.pop()
+      const boundedListIndent = listIndents.length > 0 ? listIndents.at(-1) : 0
+      let close = at + 1
+      let closedByFence = false
+      let sawBlank = false
+      let blankStart = -1
+      while (close < lines.length) {
+        const candidate = lines[close]
+        const ending = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(candidate)
+        if (ending !== null && ending[1][0] === marker[0] && ending[1].length >= marker.length) {
+          closedByFence = true
+          break
+        }
+        if (boundedListIndent > 0) {
+          if (candidate.trim() === '') {
+            if (!sawBlank) blankStart = close
+            sawBlank = true
+          } else if (sawBlank && lineIndentCols(candidate) < boundedListIndent) {
+            close = blankStart
+            while (listIndents.length > 0 && lineIndentCols(candidate) < listIndents.at(-1)) listIndents.pop()
+            break
+          } else {
+            sawBlank = false
+          }
+        }
+        close += 1
+      }
+      const body = lines.slice(at + 1, close).map(entry => stripUpToSpaces(entry, indent))
+      // The rest of the info string is metadata, for example "js title=demo.js".
+      out.push({ kind: 'code', lang: info.trim().split(/\s+/, 1)[0], lines: body, open: true })
+      at = closedByFence ? close + 1 : close
+      continue
+    }
+    if (line.trim() === '') {
+      flush()
+    } else {
+      const cols = lineIndentCols(line)
+      if (buffer.length === 0) {
+        while (listIndents.length > 0 && cols < listIndents.at(-1)) listIndents.pop()
+      }
+      if (!THEMATIC_BREAK.test(line)) {
+        const item = LIST_ITEM_PREFIX.exec(line)
+        if (item !== null) {
+          const markerCols = lineIndentCols(item[1]) + (item[0].length - item[1].length - item[2].length)
+          const padCols = item[2].length === 0 ? 1 : lineIndentCols(item[2])
+          const nextIndent = markerCols + (padCols >= 5 ? 1 : padCols)
+          while (listIndents.length > 0 && nextIndent <= listIndents.at(-1)) listIndents.pop()
+          listIndents.push(nextIndent)
+        }
+      }
+      const openedContainer = CONTAINER_FENCE_OPEN.exec(line)
+      if (openedContainer !== null && (openedContainer[3][0] === '~' || !openedContainer[4].includes('`'))) {
+        containerFence = { ch: openedContainer[3][0], len: openedContainer[3].length }
+      }
+      buffer.push(line)
+    }
     at += 1
   }
   flush()
@@ -145,7 +227,9 @@ const renderPlain = block => (block.kind === 'code' ? block.lines.join('\n') : b
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)\s*$/
 const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
 const TABLE_DELIMITER = /^:?-+:?$/
-const FENCE_LIKE = /^\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*)*(?:`{3,}[^`]*$|~{3,})/
+const CONTAINER_FENCE_OPEN = /^((?:\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*))+)([ \t]*)(`{3,}|~{3,})(.*)$/
+const INDENTED_FENCE_OPEN = /^( {4,}|\t+)(`{3,}|~{3,})(.*)$/
+const CONTAINER_FENCE_CLOSE = /^(?:\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*))*\s*(`{3,}|~{3,})[ \t]*$/
 
 function tableCells(line) {
   if (/^ {0,3}[\t>]|^ {4}/.test(line) || ATX_HEADING.test(line)) return undefined
@@ -173,9 +257,10 @@ function tableRow(line, header) {
 
 const renderLine = line => ({ html: inlineHtml(line), text: inlinePlain(line) })
 
-function telegramLines(lines, formatBefore, limit) {
+function telegramLines(lines, formattable, limit) {
   const rendered = []
-  const tableLine = at => at < formatBefore ? lines[at] : ''
+  const canFormat = at => at < lines.length && formattable[at] === true
+  const tableLine = at => (canFormat(at) ? lines[at] : '')
   const fits = ({ html, text }) => points(html) <= limit && points(text) <= limit
   const renderTableRow = (headers, row) => headers.map((header, index) => {
     const label = row === undefined ? header : header + ':'
@@ -187,7 +272,7 @@ function telegramLines(lines, formatBefore, limit) {
   })
   for (let at = 0; at < lines.length; at += 1) {
     const line = lines[at]
-    if (at >= formatBefore) {
+    if (!canFormat(at)) {
       rendered.push(renderLine(line))
       continue
     }
@@ -208,12 +293,21 @@ function telegramLines(lines, formatBefore, limit) {
             row = tableRow(tableLine(at + 1), header)
           }
           const original = lines.slice(start, at + 1).map(renderLine)
+          const convertedRows = rows.map((cells, index) => ({
+            html: cells.map(cell => cell.html).join('\n'),
+            text: cells.map(cell => cell.text).join('\n'),
+            ...(index > 0 ? { blankBefore: true } : {}),
+          }))
           const converted = {
-            html: rows.map(cells => cells.map(cell => cell.html).join('\n')).join('\n\n'),
-            text: rows.map(cells => cells.map(cell => cell.text).join('\n')).join('\n\n'),
+            html: convertedRows.map(entry => entry.html).join('\n\n'),
+            text: convertedRows.map(entry => entry.text).join('\n\n'),
           }
-          if (fits(converted) && original.every(fits)) rendered.push(converted)
-          else for (const raw of original) rendered.push(raw)
+          if (original.every(fits) && convertedRows.every(fits)) {
+            if (fits(converted)) rendered.push(converted)
+            else for (const entry of convertedRows) rendered.push(entry)
+          } else {
+            for (const raw of original) rendered.push(raw)
+          }
           continue
         }
       }
@@ -441,11 +535,12 @@ function forceCut(block, limit, lines) {
       html = ''
       text = ''
     }
-    for (const { html: lineHtml, text: lineText } of lines) {
-      const candidate = html === '' ? lineHtml : `${html}\n${lineHtml}`
+    for (const { html: lineHtml, text: lineText, blankBefore } of lines) {
+      const sep = html === '' ? '' : (blankBefore ? '\n\n' : '\n')
+      const candidate = `${html}${sep}${lineHtml}`
       if (points(candidate) <= limit) {
         html = candidate
-        text = text === '' ? lineText : `${text}\n${lineText}`
+        text = `${text}${sep}${lineText}`
         continue
       }
       flush()
@@ -520,11 +615,73 @@ function withoutBlankEdges(text) {
   return end < lines.length && body.endsWith('\r') ? body.slice(0, -1) : body
 }
 
+const measureLength = (text, unit) => (unit === 'utf16' ? text.length : points(text))
+
+function activeMarkdownFence(text) {
+  let fence = null
+  let lineStart = 0
+  while (lineStart < text.length) {
+    const nl = text.indexOf('\n', lineStart)
+    const rawEnd = nl === -1 ? text.length : nl
+    const lineEnd = rawEnd > lineStart && text[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd
+    const line = text.slice(lineStart, lineEnd)
+    if (fence === null) {
+      const open = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line)
+      if (open !== null && (open[2][0] === '~' || !open[3].includes('`'))) {
+        fence = {
+          ch: open[2][0],
+          len: open[2].length,
+          openLine: line,
+          closeLine: `${open[1]}${open[2]}`,
+          start: lineStart,
+          bodyStart: nl === -1 ? text.length : nl + 1,
+        }
+      }
+    } else {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+      if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len) {
+        fence = null
+      }
+    }
+    if (nl === -1) break
+    lineStart = nl + 1
+  }
+  return fence
+}
+
+function findMarkdownFenceEnd(text, from, fence) {
+  let lineStart = from
+  while (lineStart < text.length) {
+    const nl = text.indexOf('\n', lineStart)
+    const rawEnd = nl === -1 ? text.length : nl
+    const lineEnd = rawEnd > lineStart && text[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd
+    const line = text.slice(lineStart, lineEnd)
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+    if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len) {
+      return rawEnd
+    }
+    if (nl === -1) break
+    lineStart = nl + 1
+  }
+  return text.length
+}
+
+function consumeLeadingClosingFence(text, fence) {
+  const nl = text.indexOf('\n')
+  const rawEnd = nl === -1 ? text.length : nl
+  const lineEnd = rawEnd > 0 && text[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd
+  const line = text.slice(0, lineEnd)
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+  if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len) {
+    return nl === -1 ? '' : text.slice(nl + 1)
+  }
+  return null
+}
+
 // Chunks of one Markdown message, each under `limit` rendered characters. Block
-// boundaries are kept where possible; a fence is only split when it alone is too big.
-// Plain markdown chunks at a byte-pair limit: paragraphs and lines first, a
-// hard cut at the limit for one over-long run. For platforms that take
-// markdown as-is (Discord, QQ, WeCom, DingTalk, Slack has its own converter).
+// boundaries are kept where possible; a fence is only split when it alone is too big,
+// closing with its matching marker and reopening with its original info string.
+// For platforms that take markdown as-is (Discord, QQ, WeCom, DingTalk, Slack has its own converter).
 export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
   const chunks = []
   // Trim before cutting, so the first chunk cannot open and the last cannot close on
@@ -535,6 +692,13 @@ export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
   // What is left has to fit the budget the caller asked for: code points, or UTF-16
   // units as well when the platform counts those.
   const fits = (text) => points(text) <= limit && (unit !== 'utf16' || text.length <= limit)
+  const rawCut = (text, budget) => {
+    const idx = unit === 'utf16' ? unitsWithin(text, budget) : codeUnitIndex(text, budget)
+    if (idx > 0 || text.length === 0) return idx
+    // Guard against zero-progress loop when `limit` is smaller than the first code point
+    // (e.g. limit=1 with unit='utf16' on a surrogate pair).
+    return text.codePointAt(0) > 0xffff ? 2 : 1
+  }
   while (rest !== '') {
     // A message that ended on blanks and a stray space holds nothing left to send; the
     // transport would post an empty message for it.
@@ -544,7 +708,7 @@ export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
     // the cut index has to be converted: taken straight from the limit it lands one unit
     // early for every astral character before it, which splits an emoji in half. A
     // platform that counts units instead (Discord) gets a cut measured in them.
-    let at = unit === 'utf16' ? unitsWithin(rest, limit) : codeUnitIndex(rest, limit)
+    let at = rawCut(rest, limit)
     // The halfway mark of the same budget, in the same units: a separator early in the
     // budget is not worth preferring over a cut that uses it. A platform that counts units
     // already has its budget in them, so half of it is that number; converting half the
@@ -557,6 +721,43 @@ export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
     else {
       const space = rest.lastIndexOf(' ', at)
       if (space > half) at = space
+    }
+    const fence = activeMarkdownFence(rest.slice(0, at))
+    if (fence !== null) {
+      const closeSuffix = `\n${fence.closeLine}`
+      const reopenPrefix = `${fence.openLine}\n`
+      const closeCost = measureLength(closeSuffix, unit)
+      const reopenCost = measureLength(reopenPrefix, unit)
+      const canBreakBeforeFence = fence.start > 0 && rest.slice(0, fence.start).trim() !== ''
+      const wholeFenceEnd = canBreakBeforeFence ? findMarkdownFenceEnd(rest, fence.bodyStart, fence) : -1
+      const wholeFenceFits = canBreakBeforeFence && fits(rest.slice(fence.start, wholeFenceEnd))
+      const innerBudget = limit - closeCost
+      const canSplitFence = innerBudget > 0 && reopenCost + closeCost < limit
+      if (wholeFenceFits) {
+        at = fence.start
+      } else if (canSplitFence) {
+        let splitAt = rawCut(rest, innerBudget)
+        if (splitAt > fence.bodyStart) {
+          const innerHalf = unit === 'utf16' ? Math.floor(innerBudget / 2) : codeUnitIndex(rest, Math.floor(innerBudget / 2))
+          const innerNewline = rest.lastIndexOf('\n', splitAt)
+          if (innerNewline > fence.bodyStart) {
+            splitAt = innerNewline
+          } else {
+            const innerSpace = rest.lastIndexOf(' ', splitAt)
+            if (innerSpace > innerHalf && innerSpace > fence.bodyStart) splitAt = innerSpace
+          }
+          let bodyHead = rest.slice(0, splitAt)
+          if (rest[splitAt] === '\n' && bodyHead.endsWith('\r')) bodyHead = bodyHead.slice(0, -1)
+          chunks.push(`${bodyHead}${closeSuffix}`)
+          const nextBody = rest[splitAt] === '\n' ? rest.slice(splitAt + 1) : rest.slice(splitAt)
+          const afterClose = consumeLeadingClosingFence(nextBody, fence)
+          rest = afterClose !== null ? trimBlankLines(afterClose, 'start') : `${reopenPrefix}${nextBody}`
+          continue
+        }
+        if (canBreakBeforeFence) at = fence.start
+      } else if (canBreakBeforeFence) {
+        at = fence.start
+      }
     }
     let head = rest.slice(0, at)
     // A cut inside a CRLF leaves the `\r` on this side of the boundary; a cut just after
@@ -631,9 +832,36 @@ function unitsWithin(text, limit) {
   return at
 }
 
+function matchContainerFenceOpen(line) {
+  const container = CONTAINER_FENCE_OPEN.exec(line)
+  if (container !== null) {
+    const marker = container[3]
+    const info = container[4]
+    if (marker[0] === '`' && info.includes('`')) return null
+    return { ch: marker[0], len: marker.length, container: true }
+  }
+  const indented = INDENTED_FENCE_OPEN.exec(line)
+  if (indented !== null) {
+    const marker = indented[2]
+    const info = indented[3]
+    if (marker[0] === '`' && info.includes('`')) return null
+    return { ch: marker[0], len: marker.length, container: false }
+  }
+  return null
+}
+
+function joinTelegramLines(list, field) {
+  let out = ''
+  for (const entry of list) {
+    if (out !== '') out += entry.blankBefore ? '\n\n' : '\n'
+    out += entry[field]
+  }
+  return out
+}
+
 export function chunkTelegram(markdown, limit = 4096) {
   const chunks = []
-  let formatProse = true
+  let containerFence = null
   let html = ''
   let text = ''
   const flush = () => {
@@ -645,12 +873,36 @@ export function chunkTelegram(markdown, limit = 4096) {
   for (const block of blocks(markdown)) {
     let lines = []
     if (block.kind === 'text') {
-      const fence = formatProse ? block.lines.findIndex(line => FENCE_LIKE.test(line)) : 0
-      formatProse = fence === -1
-      lines = telegramLines(block.lines, formatProse ? block.lines.length : fence, limit)
+      const formattable = Array.from({ length: block.lines.length }, () => true)
+      for (let i = 0; i < block.lines.length; i += 1) {
+        const line = block.lines[i]
+        if (containerFence !== null) {
+          formattable[i] = false
+          const close = CONTAINER_FENCE_CLOSE.exec(line)
+          if (close !== null && close[1][0] === containerFence.ch && close[1].length >= containerFence.len) {
+            containerFence = null
+          }
+          continue
+        }
+        const opened = matchContainerFenceOpen(line)
+        if (opened !== null) {
+          formattable[i] = false
+          // Only track a multi-line fence for list/blockquote containers; a bare
+          // 4-space indented fence line is CommonMark indented code (not a fence).
+          if (opened.container || block.lines.slice(i + 1).some(later => {
+            const close = CONTAINER_FENCE_CLOSE.exec(later)
+            return close !== null && close[1][0] === opened.ch && close[1].length >= opened.len
+          })) {
+            containerFence = opened
+          }
+        }
+      }
+      lines = telegramLines(block.lines, formattable, limit)
+    } else {
+      containerFence = null
     }
-    const blockHtml = block.kind === 'code' ? renderCodeHtml(block) : lines.map(line => line.html).join('\n')
-    const blockText = block.kind === 'code' ? renderPlain(block) : lines.map(line => line.text).join('\n')
+    const blockHtml = block.kind === 'code' ? renderCodeHtml(block) : joinTelegramLines(lines, 'html')
+    const blockText = block.kind === 'code' ? renderPlain(block) : joinTelegramLines(lines, 'text')
     const candidate = html === '' ? blockHtml : `${html}\n${blockHtml}`
     if (points(candidate) <= limit) {
       html = candidate
