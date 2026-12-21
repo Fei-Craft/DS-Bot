@@ -8301,9 +8301,16 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     t.after(stop)
     await rt.load()
 
+    // First install cleanly via official registry spec so trustedOfficialBundles is populated (omitted source).
+    const officialInstall = await call('plugins-install', { spec: `${pkg}@0.3.0-rc.1`, enableAfterInstall: false })
+    assert.equal(officialInstall.ok, true, JSON.stringify(officialInstall.error))
+    assert.ok(rt.state.plugins.trustedOfficialBundles[pkg], 'official registry install must populate trustedOfficialBundles')
+
+    // Overwriting with a non-registry file: spec (same version, omitted bundle.source) must revoke stale trustedOfficialBundles.
     const localInstall = await call('plugins-install', { spec: `file:${profileDir}`, enableAfterInstall: false })
     assert.equal(localInstall.ok, true, JSON.stringify(localInstall.error))
-    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'non-registry file: installSpec must NEVER populate trustedOfficialBundles even when bundle.source is omitted')
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'non-registry file: overwrite must revoke stale trustedOfficialBundles even when bundle.source is omitted')
+    assert.equal(rt.state.plugins.managedBundles[pkg], true, 'non-registry file: overwrite must mark bundle as DS Bot managed')
 
     const updateRes = await call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0-rc.2' })
     assert.equal(updateRes.ok, false, 'pre-update disable returning overridden must refuse before updateBundle')

@@ -4659,6 +4659,7 @@ function oversizedConsentMessage(hashError) {
   // If a mutation throws mid-flight after mutating DSH state, schedule a coalesced
   // reconcile once the outermost host mutation unwinds so state self-heals.
   let hostMutationDepth = 0
+  let hostMutationTracksExternalEvents = 0
   let hostMutationFailed = false
   let hostMutationExternalChanged = false
   let pmLockCallInFlight = 0
@@ -5509,14 +5510,18 @@ function oversizedConsentMessage(hashError) {
     // (local path, tarball, git, alias) into `trustedOfficialBundles`: pnpm may report
     // attempted `registries` even when existing bytes were left untouched, and a
     // pluginManager that omits `bundle.source` must never launder local/git installs.
+    // A mutating non-registry overwrite must also revoke any prior official provenance.
+    const isPlainSpec = isPlainOfficialRegistrySpec(installSpec, actualPkg)
     const installVerifiedDownload = !installUntrusted
       && (result?.application === 'applied' || result?.application === 'overridden' || result?.application === 'restart-required')
       && result?.changed !== false
-      && isPlainOfficialRegistrySpec(installSpec, actualPkg)
+      && isPlainSpec
     if (installUntrusted) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, true)
     } else if (installVerifiedDownload) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, false)
+    } else if (result?.changed !== false && !isPlainSpec) {
+      delete store.trustedOfficialBundles[actualPkg]
     }
     markManagedBundle(actualPkg, installedBundleNow)
     lastSyncSignature = fingerprint(store)
@@ -6080,13 +6085,17 @@ function oversizedConsentMessage(hashError) {
       const prevCustom = own(store.customRegistries, bundle.name)
       const prevTrusted = own(store.trustedOfficialBundles, bundle.name)
       const prevManaged = own(store.managedBundles, bundle.name)
+      const isPlainUpdateSpec = isPlainOfficialRegistrySpec(`${bundle.name}@${targetVersion}`, bundle.name)
       const updateVerifiedDownload = !updateUntrusted
         && (app === 'applied' || app === 'overridden' || app === 'restart-required')
         && res?.result?.changed !== false
+        && isPlainUpdateSpec
       if (updateUntrusted) {
         recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, true)
       } else if (updateVerifiedDownload) {
         recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, false)
+      } else if (res?.result?.changed !== false && !isPlainUpdateSpec) {
+        delete store.trustedOfficialBundles[bundle.name]
       }
       if (own(store.customRegistries, bundle.name) !== prevCustom
         || own(store.managedBundles, bundle.name) !== prevManaged
@@ -6810,7 +6819,10 @@ function oversizedConsentMessage(hashError) {
       }
       return
     }
-    if (hostMutationDepth > 0) return
+    if (hostMutationDepth > 0) {
+      if (hostMutationTracksExternalEvents > 0) hostMutationExternalChanged = true
+      return
+    }
     if (pmChangedInFlight) {
       pmChangedDirty = true
       return
@@ -6970,107 +6982,112 @@ function oversizedConsentMessage(hashError) {
   // calling `pm.setBundleEnabled(pkgName, true)`, wrapped in `withHostMutation`.
   async function enableDshBundleGated(pkgName, { bundle: hintBundle = null, manage = false } = {}) {
     return withHostMutation(async () => {
-      ensureWritable()
-      const cleanPkg = String(pkgName ?? '').trim()
-      if (!cleanPkg) throw Object.assign(new Error('Plugin package name is required.'), { code: 'bot/invalid' })
-      if (cleanPkg === RESERVED_CUA_BUNDLE) {
-        throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
-      }
-      const pm = pluginManager()
-      if (!pm || typeof pm.setBundleEnabled !== 'function') {
-        throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
-      }
-      await rt.load()
-      await Promise.all([refreshBundles(), killListStore.load()])
-      await applyCatalogKillLists(await hydrateCatalog())
-      const catalogEntries = peekCatalog().entries
-      const bundle = cachedBundles.get(cleanPkg) ?? hintBundle ?? null
-      assertBundlePlatformSupported(bundle)
-
-      const targetId = fallbackBundleKeyFor(cleanPkg, catalogEntries)
-      const entry = findKnownEntry(targetId, catalogEntries) ?? findCatalogDshByPackage(cleanPkg, catalogEntries)
-      const rawSpec = securitySpecForTarget(targetId)
-      const rawSpecPkg = rawSpec ? specPackageOf(targetId, rawSpec) : null
-      const spec = rawSpec && rawSpec.activationKind !== 'builtin' && rawSpec.activationKind !== 'mcp'
-        && (!rawSpecPkg || rawSpecPkg === cleanPkg)
-        ? (rawSpec.activationKind === 'dsh' && !rawSpec.bundle && bundle ? { ...rawSpec, bundle } : rawSpec)
-        : { activationKind: 'dsh', entry, bundle }
-      const nativeId = spec?.descriptor?.id ?? findNativeForPackage(cleanPkg)?.id ?? null
-
-      const hostTrusted = isHostTrustedBundle(bundle)
-      let gate = null
-      let preInputs = null
-
-      if (hostTrusted) {
-        const check = await evaluateHostTrustedKill(targetId, spec, bundle)
-        if (check.blocked) {
-          runtimeStatus.set(`plugin:${targetId}`, { status: check.blocked.status, error: check.blocked.error })
-          throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
+      hostMutationTracksExternalEvents += 1
+      try {
+        ensureWritable()
+        const cleanPkg = String(pkgName ?? '').trim()
+        if (!cleanPkg) throw Object.assign(new Error('Plugin package name is required.'), { code: 'bot/invalid' })
+        if (cleanPkg === RESERVED_CUA_BUNDLE) {
+          throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
         }
-        preInputs = check.inputs
-      } else {
-        // Every non-host-trusted activation initiated through DS Bot must pass the full
-        // resolvability, directory-integrity, and consent gate — even when the bundle was
-        // previously unmanaged in a shared DSH host (including out-of-band `official: true`
-        // profile bundles lacking positive DS Bot official-registry provenance).
-        if (!isBundleResolvable(bundle)) {
-          runtimeStatus.set(`plugin:${targetId}`, {
-            status: 'unverifiable',
-            error: `Plugin "${cleanPkg}" is not installed or cannot be verified.`,
-          })
-          throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
+        const pm = pluginManager()
+        if (!pm || typeof pm.setBundleEnabled !== 'function') {
+          throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
         }
-        gate = await activationSecurityCheck(targetId, spec)
-        if (gate?.blocked) {
-          runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
-          throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
-        }
-        preInputs = gate?.inputs ?? {
-          kind: spec?.activationKind === 'provider' ? 'provider' : 'dsh',
-          packageName: cleanPkg,
-          nativeId,
-          version: bundle?.version ?? null,
-          contentHash: null,
-          hashError: null,
-          shippedWithApp: bundle?.availability === 'installation',
-        }
-      }
+        await rt.load()
+        await Promise.all([refreshBundles(), killListStore.load()])
+        await applyCatalogKillLists(await hydrateCatalog())
+        const catalogEntries = peekCatalog().entries
+        const bundle = cachedBundles.get(cleanPkg) ?? hintBundle ?? null
+        assertBundlePlatformSupported(bundle)
 
-      const finalInputs = await ensureHashInputsBeforeEnable(targetId, spec, preInputs, {
-        packageName: cleanPkg,
-        nativeId: preInputs?.nativeId ?? nativeId,
-      })
-      const lateBlock = syncKillBlockBeforeEnable(targetId, spec, finalInputs, {
-        packageName: cleanPkg,
-        nativeId: finalInputs?.nativeId ?? preInputs?.nativeId ?? nativeId,
-      })
-      if (lateBlock) {
-        runtimeStatus.set(`plugin:${targetId}`, { status: lateBlock.status, error: lateBlock.error })
-        throw Object.assign(new Error(lateBlock.error), { code: 'bot/refused' })
-      }
+        const targetId = fallbackBundleKeyFor(cleanPkg, catalogEntries)
+        const entry = findKnownEntry(targetId, catalogEntries) ?? findCatalogDshByPackage(cleanPkg, catalogEntries)
+        const rawSpec = securitySpecForTarget(targetId)
+        const rawSpecPkg = rawSpec ? specPackageOf(targetId, rawSpec) : null
+        const spec = rawSpec && rawSpec.activationKind !== 'builtin' && rawSpec.activationKind !== 'mcp'
+          && (!rawSpecPkg || rawSpecPkg === cleanPkg)
+          ? (rawSpec.activationKind === 'dsh' && !rawSpec.bundle && bundle ? { ...rawSpec, bundle } : rawSpec)
+          : { activationKind: 'dsh', entry, bundle }
+        const nativeId = spec?.descriptor?.id ?? findNativeForPackage(cleanPkg)?.id ?? null
 
-      const res = await withReconcilePmMutation(() => pm.setBundleEnabled(cleanPkg, true))
-      if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
-        const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
-        if (gate && shouldRecordOwnership) {
-          recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
-        }
-        clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
-        enforcementDisabled.delete(cleanPkg)
-        if (res.application === 'restart-required') {
-          pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+        const hostTrusted = isHostTrustedBundle(bundle)
+        let gate = null
+        let preInputs = null
+
+        if (hostTrusted) {
+          const check = await evaluateHostTrustedKill(targetId, spec, bundle)
+          if (check.blocked) {
+            runtimeStatus.set(`plugin:${targetId}`, { status: check.blocked.status, error: check.blocked.error })
+            throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
+          }
+          preInputs = check.inputs
         } else {
-          pendingRestartPackages.delete(cleanPkg)
+          // Every non-host-trusted activation initiated through DS Bot must pass the full
+          // resolvability, directory-integrity, and consent gate — even when the bundle was
+          // previously unmanaged in a shared DSH host (including out-of-band `official: true`
+          // profile bundles lacking positive DS Bot official-registry provenance).
+          if (!isBundleResolvable(bundle)) {
+            runtimeStatus.set(`plugin:${targetId}`, {
+              status: 'unverifiable',
+              error: `Plugin "${cleanPkg}" is not installed or cannot be verified.`,
+            })
+            throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
+          }
+          gate = await activationSecurityCheck(targetId, spec)
+          if (gate?.blocked) {
+            runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
+            throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
+          }
+          preInputs = gate?.inputs ?? {
+            kind: spec?.activationKind === 'provider' ? 'provider' : 'dsh',
+            packageName: cleanPkg,
+            nativeId,
+            version: bundle?.version ?? null,
+            contentHash: null,
+            hashError: null,
+            shippedWithApp: bundle?.availability === 'installation',
+          }
         }
-        if (!hostTrusted && manage === true) {
-          const store = pluginStore()
-          markManagedBundle(cleanPkg, bundle)
-          lastSyncSignature = fingerprint(store)
-          await rt.save()
+
+        const finalInputs = await ensureHashInputsBeforeEnable(targetId, spec, preInputs, {
+          packageName: cleanPkg,
+          nativeId: preInputs?.nativeId ?? nativeId,
+        })
+        const lateBlock = syncKillBlockBeforeEnable(targetId, spec, finalInputs, {
+          packageName: cleanPkg,
+          nativeId: finalInputs?.nativeId ?? preInputs?.nativeId ?? nativeId,
+        })
+        if (lateBlock) {
+          runtimeStatus.set(`plugin:${targetId}`, { status: lateBlock.status, error: lateBlock.error })
+          throw Object.assign(new Error(lateBlock.error), { code: 'bot/refused' })
         }
+
+        const res = await withReconcilePmMutation(() => pm.setBundleEnabled(cleanPkg, true))
+        if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
+          const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
+          if (gate && shouldRecordOwnership) {
+            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? cleanPkg)
+          }
+          clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
+          enforcementDisabled.delete(cleanPkg)
+          if (res.application === 'restart-required') {
+            pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          } else {
+            pendingRestartPackages.delete(cleanPkg)
+          }
+          if (!hostTrusted && manage === true) {
+            const store = pluginStore()
+            markManagedBundle(cleanPkg, bundle)
+            lastSyncSignature = fingerprint(store)
+            await rt.save()
+          }
+        }
+        await refreshBundles()
+        return res
+      } finally {
+        hostMutationTracksExternalEvents -= 1
       }
-      await refreshBundles()
-      return res
     })
   }
 
