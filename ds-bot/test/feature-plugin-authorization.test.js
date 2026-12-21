@@ -51,6 +51,40 @@ for (const channel of ['remote', 'api', 'im', 'bot']) {
   })
 }
 
+function pluginStateVariants(input) {
+  return [
+    ['missing', { current: null }],
+    ['disabled', { current: { ...input.current, enabled: false } }],
+    ['terminated', { current: { ...input.current, terminated: true } }],
+    ['stale generation', { current: { ...input.current, generation: 5 } }],
+    ['stale revision', { current: { ...input.current, revision: 'r2' } }],
+    ['stale scope', { current: { ...input.current, component: 'other' } }],
+    ['ungranted', { grant: null }],
+    ['invalid grant', { grant: {} }],
+    ['member denied', { session: { ...input.session, memberAllowed: false } }],
+  ]
+}
+
+for (const channel of ['remote', 'api', 'im', 'bot']) {
+  test(channel + ' cannot infer plugin state from local-only requests', () => {
+    for (const session of [{ intent: 'grant' }, { privacy: 'share' }]) {
+      const input = facts({ ...session, channel })
+      for (const [state, variants] of pluginStateVariants(input)) {
+        assert.deepEqual(decide({ ...input, ...variants }), deny('local-only'), state)
+      }
+    }
+  })
+}
+
+test('a privacy-blocked request cannot infer plugin state from the refusal', () => {
+  for (const intent of ['execute', 'grant']) {
+    const input = facts({ intent, privacy: 'blocked' })
+    for (const [state, variants] of pluginStateVariants(input)) {
+      assert.deepEqual(decide({ ...input, ...variants }), deny('private'), state)
+    }
+  }
+})
+
 test('a Main Bot cannot infer a private member’s grant from the refusal', () => {
   const input = facts({ ...select, actor: main, privateBot: true })
   assert.deepEqual(decide({ ...input, grant: null }), deny('forbidden-selection'))
