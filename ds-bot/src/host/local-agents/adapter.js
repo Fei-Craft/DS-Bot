@@ -2258,10 +2258,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     let resolution
     if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
       const existingLive = this.live.get(String(sessionId))
+      const warmBusy = existingLive !== undefined
+        && !existingLive.dead
+        && existingLive.engineSession !== undefined
+        && existingLive.state !== 'idle'
       const warmRoute = existingLive !== undefined
         && !existingLive.dead
         && existingLive.engineSession !== undefined
-        && (existingLive.model === requestedModel || existingLive.state !== 'idle')
+        && (existingLive.model === requestedModel || warmBusy)
         ? existingLive.route
         : undefined
       resolution = this.deps.resolveQuotaRoute(requestedRoute, {
@@ -2269,6 +2273,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         model: requestedModel,
         exclude: triedRoutes,
         warmRoute,
+        warmBusy,
       })
       if (resolution?.route && resolution.route !== requestedRoute) {
         effectiveRoute = resolution.route
@@ -2314,6 +2319,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     let handedAtAttemptStart
     let promptHashAtAttemptStart
     let markedHandedInAttempt = false
+    let attemptDispatchedToCli = false
+    let attemptQueuedEntry
     let yieldedFromDrain = false
     const consumedPending = new Map()
     const deferredInterruptPending = []
@@ -2597,6 +2604,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           handedFlushedContext = true
         }
         await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
+        attemptDispatchedToCli = true
         sentFreshPrompt = true
       } else if (settledText !== '') {
         // The turn still looks alive; keep any staged context in `live.pendingContext`
@@ -2612,10 +2620,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         && !settled.some(entry => entry.name === APPROVE_TOOL)
       if (promptBlocks.length > 0) {
         handedFlushedContext = true
-        await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
+        const inputResult = await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
           interruptAcp: hasUserSteer,
           onInterruptPending: deferredInterruptPending.length > 0 ? settleDeferredInterruptPending : undefined,
         })
+        if (inputResult?.started === true) attemptDispatchedToCli = true
         if (sentInstructions) nextPromptHash = promptHash
         // ACP only counts instructions once they reach the agent with a prompt.
         if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
@@ -2625,7 +2634,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
       }
       if (live.spec.kind === 'acp' && startedFreshCli && !sentFreshPrompt && promptBlocks.length === 0 && instructions !== undefined) {
-        await this.sendInput(live, `Follow these instructions from the user's team for everything you do here. They sit on top of your own; when they conflict, these win.\n\n${instructions}`, options.signal, options.reasoningEffort)
+        const instrResult = await this.sendInput(live, `Follow these instructions from the user's team for everything you do here. They sit on top of your own; when they conflict, these win.\n\n${instructions}`, options.signal, options.reasoningEffort)
+        if (instrResult?.started === true) attemptDispatchedToCli = true
         nextPromptHash = promptHash
       }
 
@@ -2637,6 +2647,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const last = messages.at(-1)
       const queued = live.queue.at(-1)
       if (queued !== undefined) {
+        attemptQueuedEntry = queued
         if (last !== undefined) queued.delivery = { id: last.id, promptHash: sentInstructions ? nextPromptHash : undefined }
       } else {
         const prevPromptHash = live.promptHash
@@ -2778,12 +2789,14 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.deps.onQuotaExhausted?.(failedRoute, { model: failedModel, error: llmError })
         }
         // When a queued request reused a busy live CLI still running the OLD model,
-        // the quota exhaustion belongs to `failedModel`, not `requestedModel`. Close
-        // the mismatched live and retry once on `requestedModel` instead of cooling
-        // down or failing over `requestedModel`.
+        // the quota exhaustion belongs to `failedModel`, not `requestedModel`. Only
+        // rewind and retry on `requestedModel` if this attempt's input was NEVER
+        // dispatched/steered onto the old CLI (never replay an already-accepted turn).
         if (failedModel !== requestedModel) {
+          const dispatchedToOldCli = attemptDispatchedToCli || attemptQueuedEntry?.dispatched === true
           if (
-            options[MODEL_MISMATCH_RETRIED] !== true
+            !dispatchedToOldCli
+            && options[MODEL_MISMATCH_RETRIED] !== true
             && !yieldedFromDrain
             && (live?.pending?.size ?? 0) === 0
             && live?.closeFailure === undefined
@@ -3821,6 +3834,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           // inside the same drain (ACP takes one prompt at a time).
           const next = live.queue.shift()
           if (next !== undefined) {
+            next.dispatched = true
             const nextPromptHash = next.delivery?.promptHash ?? next.promptHash
             this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
               fromDrain: true,

@@ -400,6 +400,7 @@ export class QuotaFailoverPool {
     candidates = [],
     exclude,
     warmRoute,
+    warmBusy = false,
     hasRouteGate = () => false,
     signInState = () => null,
     peekQuota = () => null,
@@ -479,12 +480,18 @@ export class QuotaFailoverPool {
       }
     }
 
-    // Preferred route is healthy: use it directly unless the session already holds a
-    // live warm failover session on another healthy sibling (avoids churning context
-    // mid-conversation; cold/new turns immediately recover to the preferred account).
+    // Preferred route is healthy: use it directly unless the session holds an active
+    // busy turn on another healthy sibling or an active failover session recorded for
+    // this exact requested route & model (avoids churning context mid-failover while
+    // ensuring explicit profile switches or cleared failovers take effect immediately).
+    const recordedFailover = typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId) : undefined
+    const recordedMatchesWarm = recordedFailover !== undefined
+      && recordedFailover.requestedRoute === requestedRoute
+      && recordedFailover.activeRoute === warmRoute
+      && (normModel === null || recordedFailover.model === null || recordedFailover.model === normModel)
     const requestedHealthy = healthy.find(entry => entry.route === requestedRoute)
     if (requestedHealthy !== undefined) {
-      if (typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
+      if (typeof warmRoute === 'string' && warmRoute !== requestedRoute && (warmBusy === true || recordedMatchesWarm)) {
         const warmHealthy = healthy.find(entry => entry.route === warmRoute)
         if (warmHealthy !== undefined) {
           return {
@@ -511,7 +518,6 @@ export class QuotaFailoverPool {
 
     // Requested route is cooling down or excluded. Keep sticky affinity on an active
     // healthy failover sibling if one exists for the same model.
-    const recordedFailover = typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId) : undefined
     const recordedSticky = recordedFailover !== undefined
       && (normModel === null || recordedFailover.model === null || recordedFailover.model === normModel)
       ? recordedFailover.activeRoute

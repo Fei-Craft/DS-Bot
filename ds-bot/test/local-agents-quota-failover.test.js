@@ -1699,3 +1699,155 @@ test('switching models while a cross-account failover sibling is still busy pres
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('explicitly switching to another healthy same-engine account profile with the same model takes effect immediately instead of being hijacked by warmRoute', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-same-model-profile-switch-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
+  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const records = new Map()
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+      session.push({ type: 'text', text: `answered-by-${route}` })
+      session.push({ type: 'done' })
+    }),
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Turn 1 opens a warm idle CLI on local-antigravity using model 'default'.
+    const t1 = await collectStream(adapter.stream({
+      sessionId: 'profile-switch-sess',
+      provider: 'local-antigravity',
+      model: 'default',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    }))
+    assert.equal(t1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'answered-by-local-antigravity')
+    assert.equal(adapter.live.get('profile-switch-sess')?.route, 'local-antigravity')
+
+    // User switches Bot to local-antigravity@agy2 keeping the same model ('default').
+    pool.clearSessionFailover('profile-switch-sess')
+    const t2 = await collectStream(adapter.stream({
+      sessionId: 'profile-switch-sess',
+      provider: 'local-antigravity@agy2',
+      model: 'default',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'use agy2 now' }] },
+      ],
+    }))
+    assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'answered-by-local-antigravity@agy2')
+    assert.equal(adapter.live.get('profile-switch-sess')?.route, 'local-antigravity@agy2')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('busy steerable live that already accepted a steer on old model does not replay it onto the newly requested model after LOCAL_AGENT_QUOTA', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-steer-no-replay-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const profiles = []
+  const records = new Map()
+  const openedModels = []
+  let steered = 0
+  let activeOldSession
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        openedModels.push(model)
+        activeOldSession = session
+        session.push({ type: 'text', text: 'turn-1-ok' })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => true
+      eng.steer = async (session) => {
+        steered += 1
+        session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+      }
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-codex-cli'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Establish warm Codex live on gpt-5.3-codex.
+    await collectStream(adapter.stream({
+      sessionId: 'steer-sess',
+      provider: 'local-codex-cli',
+      model: 'gpt-5.3-codex',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+    }))
+    const busyLive = adapter.live.get('steer-sess')
+    assert.equal(busyLive?.model, 'gpt-5.3-codex')
+    busyLive.state = 'running'
+
+    // User switches to gpt-5.4 while old Codex turn is running; steer is accepted by the old CLI
+    // and then the old CLI hits LOCAL_AGENT_QUOTA. Must cool down ONLY gpt-5.3-codex and MUST NOT
+    // rewind handed or replay m2 onto gpt-5.4.
+    await assert.rejects(
+      collectStream(adapter.stream({
+        sessionId: 'steer-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.4',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'non-idempotent steer' }] },
+        ],
+      })),
+      err => err?.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(steered, 1)
+    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.3-codex' }), true, 'old model must be cooled down')
+    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), false, 'new model must NOT be cooled down')
+    assert.deepEqual(openedModels, ['gpt-5.3-codex'], 'accepted steer must NEVER be auto-replayed onto the new model')
+    assert.equal(records.get('steer-sess')?.handedId, 'm2', 'handed cursor must stay at m2 after accepted steer')
+    assert.ok(activeOldSession)
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
