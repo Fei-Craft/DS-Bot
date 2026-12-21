@@ -117,8 +117,8 @@
 .dsb-plan-card-note[data-tone=error]{background:var(--bt-danger-soft);color:var(--bt-danger)}
 
 /* Desktop Queue Dock alignment for both Bot and Classic composers. */
-.bt-queue-dock.dsb-queue-dock{width:100%;max-width:min(992px,100%);margin:0 auto 8px;padding:0}
-.bt-queue-dock.dsb-queue-dock.dsb-queue-classic{max-width:min(780px,100%)}
+.bt-queue-dock.dsb-queue-dock{width:100%;max-width:var(--dsb-composer-w,min(812px,100%));margin:0 auto 8px;padding:0}
+.bt-queue-dock.dsb-queue-dock.dsb-queue-classic{--dsb-composer-w:min(780px,100%)}
 .dsb-queue-dock .bt-queue-panel{border-radius:16px;border-bottom:1px solid var(--bt-line);background:var(--bt-card)}
 .dsb-queue-dock .bt-queue-panel:before{display:none}
 .bt-queue-actions.dsb-queue-actions{gap:4px}
