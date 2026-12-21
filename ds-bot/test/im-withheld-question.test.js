@@ -211,20 +211,51 @@ test('withheld Feishu private question after earlier withheld text in the same t
   assert.equal(warnings[0][1], 'unknown IM request')
 })
 
-test('withheld Feishu private question when origin becomes unroutable mid-turn explains unroutable state', async (t) => {
+for (const change of ['unpairing', 'rebinding']) {
+  test(`a private question stays on Web after ${change} and restoring the original chat (#4337)`, async t => {
+    const s = await start()
+    t.after(s.stop)
+    const one = await s.addAndPair(['u1'])
+
+    await s.dm('u1', 'please ask me')
+    s.imTurn('a')
+    const paired = one.paired
+    const chat = one.chats['dm-u1']
+    const target = chat.target
+    if (change === 'unpairing') one.paired = []
+    else chat.target = { botId: 'b' }
+    await s.ask('a', 'Proceed?')
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await s.flush()
+
+    assert.deepEqual(s.fake.sent, [])
+    assert.deepEqual((await s.questions()).a?.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+
+    one.paired = paired
+    chat.target = target
+    await s.rt.save()
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], 'restoring the route must not revive a withheld question')
+    assert.equal((await s.questions()).a.imWithheld.reason, 'unroutable')
+    assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+  })
+}
+
+test('a stopped Feishu runner alone does not revoke a pending private question (#4337)', async t => {
   const s = await start()
   t.after(s.stop)
-  const one = await s.addAndPair(['u1'])
-
+  const conn = await s.addAndPair()
   await s.dm('u1', 'please ask me')
   s.imTurn('a')
-  one.paired = []
-  await s.ask('a', 'Proceed?')
-  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  await s.ask('a', 'Retry on reconnect?')
   await s.flush()
-
   assert.deepEqual(s.fake.sent, [])
-  assert.deepEqual((await s.questions()).a?.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+  assert.equal(s.rt.state.questions.a.imOrigin?.chatKey, 'dm-u1')
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.chat.key), ['dm-u1'])
+  assert.match(s.fake.sent[0].text, /Retry on reconnect/)
 })
 
 test('withheld Feishu private question on an API turn that also received an IM message explains api-turn', async (t) => {

@@ -1265,6 +1265,19 @@ export function install(rt) {
     return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
   }
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
+  // Revocation is final for this private question, even if the chat is
+  // paired again later. A missing runner alone is only a transport outage.
+  const revokeQuestionRoute = (sessionId, question) => {
+    const saved = question.imOrigin
+    if (!saved?.connId || !saved.chatKey || rt.groupOwners.has(sessionId)) return false
+    const conn = connections()[saved.connId]
+    if (!conn || ((saved.senderId === undefined || paired(conn, saved.senderId))
+      && bindingOf(conn, saved.chatKey) === saved.binding)) return false
+    question.imOrigin = null
+    sentQuestions.delete(question.id)
+    withheldQuestions.set(question.id, { reason: 'unroutable', platform: conn.platform })
+    return true
+  }
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
     if (owner === undefined) {
@@ -2849,14 +2862,7 @@ export function install(rt) {
               const origin = cardOrigin(found.sessionId, found.question)
               if (origin?.conn.id === conn.id && origin.chatKey === chatKey) return true
               sentQuestions.delete(questionId)
-              // Re-pairing grants access to future turns only. Keep this question
-              // on the Web, but leave transient transport outages retryable.
-              const saved = found.question.imOrigin
-              if (!rt.groupOwners.has(found.sessionId) && saved?.connId === conn.id && saved.chatKey === chatKey
-                && ((saved.senderId !== undefined && !paired(conn, saved.senderId)) || bindingOf(conn, chatKey) !== saved.binding)) {
-                found.question.imOrigin = null
-                revoked = true
-              }
+              revoked = revokeQuestionRoute(found.sessionId, found.question)
               if (!rt.groupOwners.has(found.sessionId) && !questionImWithheld(found.sessionId, found.question)) {
                 withheldQuestions.set(questionId, { reason: 'unroutable', platform: conn.platform })
               }
@@ -2879,6 +2885,16 @@ export function install(rt) {
 
   const dispatchCards = async () => {
     if (rt.readOnly() !== undefined) return
+    // Check before the first await. An invalid route never reaches the
+    // send queue, and may have been restored by the next dispatch.
+    let revoked = false
+    for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+      const saved = question.imOrigin
+      if (sentQuestions.has(question.id)
+        && !inFlightCards.has(inFlightCardKey(saved?.connId, `q:${question.id}`, saved?.chatKey))) continue
+      if (revokeQuestionRoute(sessionId, question)) revoked = true
+    }
+    if (revoked) await rt.save()
     for (const conn of Object.values(connections())) {
       const runner = runners.get(conn.id)
       if (runner === undefined) continue
