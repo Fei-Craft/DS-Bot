@@ -238,7 +238,22 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
       }
     }
     const blocks = []
-    for (const tool of found) blocks.push(formatDetailedTool(tool))
+    let detailBytes = 0
+    let degraded = 0
+    for (let i = 0; i < found.length; i += 1) {
+      const tool = found[i]
+      const detailed = formatDetailedTool(tool)
+      if (i === 0 || detailBytes + detailed.length <= INLINE_SCHEMA_MAX_BYTES) {
+        blocks.push(detailed)
+        detailBytes += detailed.length
+      } else {
+        blocks.push(formatSummaryTool(tool))
+        degraded += 1
+      }
+    }
+    if (degraded > 0) {
+      blocks.push(`(${degraded} additional matched ${degraded === 1 ? 'tool' : 'tools'} shown as summaries to stay within the schema byte budget; call mcp_search with fewer names to inspect full parameter schemas.)`)
+    }
     if (missing.length > 0) {
       const suggestions = []
       for (const wanted of missing) {
@@ -693,21 +708,42 @@ export function install(rt) {
         // DSH 0.3.0 `ToolCallParent` is `{ token, host? }`: inherit `exec.host`
         // when the outer call is host-bound, or let a host-bound MCP tool
         // resolve its target host when `mcp_call` itself ran locally.
-        const inheritedHost = exec.host !== undefined
-          ? exec.host
-          : (targetDef.host !== 'explicit'
-              && targetDef.host !== 'independent'
-              && typeof targetDef.resolveHost === 'function'
-              ? targetDef.resolveHost(callArgs, {
-                  callId: nestedCallId,
-                  rootCallId: nestedRootCallId,
-                  name: targetName,
-                  arguments: callArgs,
-                  ...(exec.agent === undefined ? {} : { agent: exec.agent }),
-                  ...(exec.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
-                  signal: exec.signal,
-                })
-              : undefined)
+        let inheritedHost = exec.host
+        if (
+          inheritedHost === undefined
+          && targetDef.host !== 'explicit'
+          && targetDef.host !== 'independent'
+          && typeof targetDef.resolveHost === 'function'
+        ) {
+          const requiredKeys = Array.isArray(targetDef.parameters?.required) ? targetDef.parameters.required : []
+          const missingRequired = requiredKeys.some(key => !Object.hasOwn(callArgs, key))
+          // If required parameters are already missing, let `ToolExecutionPipeline.prepare`
+          // run guards and schema validation first (it will reject with ToolArgsError
+          // before dispatch) instead of invoking `resolveHost` on malformed args.
+          if (!missingRequired) {
+            try {
+              const resolved = targetDef.resolveHost(callArgs, {
+                callId: nestedCallId,
+                rootCallId: nestedRootCallId,
+                name: targetName,
+                arguments: callArgs,
+                ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+                ...(exec.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
+                signal: exec.signal,
+              })
+              if (resolved !== undefined && typeof resolved?.then === 'function') {
+                throw new TypeError(`Tool "${targetName}" resolveHost must return synchronously, not a Promise.`)
+              }
+              inheritedHost = resolved
+            } catch (error) {
+              const msg = error instanceof Error ? error.message : String(error)
+              if (looksLikeArgsError(undefined, msg) && targetDef.parameters) {
+                throw new Error(`${msg}\n\nExpected parameters for ${targetName}: ${JSON.stringify(inlineToolSchemaRefs(targetDef.parameters))}`)
+              }
+              throw error
+            }
+          }
+        }
         nestedParent = {
           token: exec.token ?? exec.callId,
           ...(inheritedHost === undefined ? {} : { host: inheritedHost }),
@@ -849,10 +885,16 @@ export function install(rt) {
 
   const discardLazyMcpSlot = (assembleContext, slot) => {
     if (!slot || slot.claimed) return
-    clearSlotTimer(slot)
-    slotsByToken.delete(slot.token)
     if (assembleContext && typeof assembleContext === 'object' && assemblySlots.get(assembleContext) === slot) {
       assemblySlots.delete(assembleContext)
+    }
+    // Only delete from `slotsByToken` if no snapshot was recorded yet; if an
+    // earlier assembly already populated this slot and holds `slot.token` on
+    // `assembly.variables.ds_bot_connector_scope`, let its claim or sweep timer
+    // clean it up instead of breaking its pending token claim.
+    if (slot.snapshot === undefined) {
+      clearSlotTimer(slot)
+      slotsByToken.delete(slot.token)
     }
   }
 

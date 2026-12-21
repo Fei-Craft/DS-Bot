@@ -1552,4 +1552,107 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   const coldSlot = rt.beginLazyMcpAssembly(coldCtx)
   const coldKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], coldSlot)
   assert.deepEqual(coldKept.map(tool => tool.name), ['read'], 'cold-prefix 0-MCP step retires meta tools immediately')
+
+  // 27. `scopeTeamTools` with a missed/expired token never steals a later concurrent
+  //     assembly's `assemblySlots` entry after `await next()`.
+  const stealAgent = {
+    id: 'a',
+    session: { id: 'a' },
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+  const stealCtx = { agent: stealAgent, scope: stealAgent }
+  let releaseStealA
+  let notifyStealANext
+  const stealANextReached = new Promise(resolve => { notifyStealANext = resolve })
+  const stealPromiseA = assembleHook(
+    { tools: [coreTool], sections: [], contexts: [], variables: { ds_bot_connector_scope: 'lazy:expired-token' } },
+    stealCtx,
+    () => new Promise((resolve) => {
+      releaseStealA = () => resolve({ tools: [coreTool], sections: [], contexts: [] })
+      notifyStealANext()
+    }),
+  )
+  await stealANextReached
+  // While A is suspended after missing its explicit token, B begins on `stealCtx`:
+  const stealSlotB = rt.beginLazyMcpAssembly(stealCtx)
+  rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, linearTool], stealSlotB)
+  releaseStealA()
+  await stealPromiseA
+  // B's slot must still be intact and unclaimed!
+  const claimedB = rt.claimLazyMcpSnapshot(stealCtx, stealSlotB.token)
+  assert.deepEqual(
+    claimedB?.mcpTools?.map(tool => tool.name),
+    ['mcp__linear__list'],
+    'Assembly A with missed explicit token does not steal Assembly B slot after await',
+  )
+
+  // 28. Exact-name `mcp_search({ names: [...] })` enforces INLINE_SCHEMA_MAX_BYTES budget
+  //     and degrades overflow tools to summaries instead of flooding context.
+  const hugeTools = Array.from({ length: 12 }, (_, idx) => ({
+    name: `mcp__huge__op_${idx}`,
+    description: `Huge operation ${idx}`,
+    parameters: {
+      type: 'object',
+      properties: Object.fromEntries(
+        Array.from({ length: 40 }, (__, field) => [
+          `field_${field}`,
+          { type: 'string', description: 'Detailed schema description '.repeat(3) },
+        ]),
+      ),
+    },
+  }))
+  const exactBudgetRes = searchMcpTools(hugeTools, { names: hugeTools.map(tool => tool.name) })
+  assert.match(
+    exactBudgetRes,
+    /shown as summaries to stay within the schema byte budget/,
+    'exact-name mcp_search degrades overflow schemas to summaries within byte budget',
+  )
+  assert.ok(exactBudgetRes.length < 32_000, 'exact-name mcp_search response stays bounded')
+
+  // 29. `mcp_call` skips `resolveHost` when required params are missing so `ToolExecutionPipeline`
+  //     handles schema validation/hints first, and rejects async (Promise-returning) `resolveHost`.
+  let resolveHostInvoked = false
+  const reqHostMcp = Object.assign(defineTool({
+    name: 'mcp__linear__ping',
+    description: 'Requires path',
+    parameters: { path: { type: 'string', required: true, description: 'Target path' } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  }), {
+    host: 'bound',
+    resolveHost: () => { resolveHostInvoked = true; return remoteHost },
+  })
+  dsh030Ctx.tools.get = name => (name === 'mcp__linear__ping' ? reqHostMcp : undefined)
+  const reqStep = { agent: { id: 'a' }, declarations: [reqHostMcp], declares: def => def === reqHostMcp }
+  await assert.rejects(
+    () => mcpCall030.execute(
+      { name: 'mcp__linear__ping', arguments: {} },
+      { callId: 'c-req-host', token: outerToken030, agent: { id: 'a', session: { id: 'a' } }, toolStep: reqStep, signal: new AbortController().signal },
+    ),
+    /Expected parameters for mcp__linear__ping/,
+    'missing required param reaches pipeline schema validation and emits schema hint before resolveHost',
+  )
+  assert.equal(resolveHostInvoked, false, 'resolveHost not called when required params are missing')
+
+  const asyncHostMcp = Object.assign(defineTool({
+    name: 'mcp__linear__ping',
+    description: 'Async resolveHost bug',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  }), {
+    host: 'bound',
+    resolveHost: async () => remoteHost,
+  })
+  dsh030Ctx.tools.get = name => (name === 'mcp__linear__ping' ? asyncHostMcp : undefined)
+  const asyncHostStep = { agent: { id: 'a' }, declarations: [asyncHostMcp], declares: def => def === asyncHostMcp }
+  await assert.rejects(
+    () => mcpCall030.execute(
+      { name: 'mcp__linear__ping', arguments: {} },
+      { callId: 'c-async-host', token: outerToken030, agent: { id: 'a', session: { id: 'a' } }, toolStep: asyncHostStep, signal: new AbortController().signal },
+    ),
+    /must return synchronously/,
+    'async resolveHost returning a Promise is rejected fail-closed',
+  )
+  dsh030Ctx.tools.get = prevGet030
 })
