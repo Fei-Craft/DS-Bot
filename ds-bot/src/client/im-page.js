@@ -2,14 +2,14 @@
 // the IM bots already added, then a grid of platforms. A platform opens its own view
 // with setup steps and the form; an added IM bot opens a view with its Bot, accounts
 // and chats.
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import qrcode from 'qrcode-generator'
 import { IM_PLATFORMS } from '../shared/im-platforms.js'
 import { MARKS } from './connector-marks.js'
 import { MaskedInput } from './secret-card.js'
 import { Switch } from './bot-settings.js'
-import { Segmented } from './motion.js'
+import { Segmented, stepMenuFocus } from './motion.js'
 import { BotAvatar } from './mark.js'
 import { Caret, useAnchoredMenu } from './model-menu.js'
 import { CheckIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
@@ -93,23 +93,63 @@ const Tick = ({ on }) => h('span', { className: 'bt-model-tick', 'aria-hidden': 
 // Who an IM bot or an IM group talks to: a Bot, or with `rooms` also a group chat.
 function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = false }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu()
+  const [query, setQuery] = useState('')
+  const search = useRef(null)
+  const list = useRef(null)
   const bot = value?.botId !== undefined ? roster.bots.find(entry => entry.id === value.botId) : undefined
   const room = value?.roomId !== undefined ? roster.rooms.find(entry => entry.id === value.roomId) : undefined
-  const pick = (next) => { close(); onPick(next) }
+  const groupChats = rooms ? roster.rooms : []
+  const searchable = roster.bots.length + groupChats.length > 1
+  // Reopening during the exit can reuse the same input, so focus follows the open state.
+  useLayoutEffect(() => {
+    if (isOpen && searchable) search.current?.focus({ preventScroll: true })
+  }, [isOpen, searchable])
+  const needle = query.trim().toLowerCase()
+  const matches = entry => entry.name.toLowerCase().includes(needle)
+  const visibleBots = needle === '' ? roster.bots : roster.bots.filter(matches)
+  const visibleRooms = needle === '' ? groupChats : groupChats.filter(matches)
+  const canUnbind = rooms && needle === ''
+  const toggle = () => {
+    if (isOpen) { close(); return }
+    setQuery('')
+    if (list.current) list.current.scrollTop = 0
+    open()
+  }
+  const pick = (next) => {
+    close()
+    button.current?.focus()
+    onPick(next)
+  }
   const shown = bot ? h(BotAvatar, { bot, size: 20, badge: false, live: false }) : room ? h('span', { className: 'bt-im-room' }, h(ChatsIcon)) : null
   return h(Fragment, null,
-    h('button', { ref: button, type: 'button', className: 'bt-model-trigger bt-im-target', 'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': label, disabled, onClick: () => (isOpen ? close() : open()) },
+    h('button', { ref: button, type: 'button', className: 'bt-model-trigger bt-im-target', 'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': label, disabled, onClick: toggle },
       shown,
       h('span', { className: 'bt-model-name' }, bot?.name ?? room?.name ?? t('Not bound')),
       h(Caret)),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-im-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': label, style: shownPlace, 'data-leaving': leaving || undefined },
-      rooms ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': !bot && !room, onClick: () => pick(null) }, h('span', { className: 'bt-menu-label' }, t('Not bound')), h(Tick, { on: !bot && !room })) : null,
-      rooms ? h('div', { className: 'bt-model-group', role: 'presentation' }, t('Bots')) : null,
-      roster.bots.map(entry => h('button', { key: entry.id, type: 'button', role: 'menuitemradio', 'aria-checked': entry.id === bot?.id, onClick: () => pick({ botId: entry.id }) },
-        h(BotAvatar, { bot: entry, size: 20, badge: false, live: false }), h('span', { className: 'bt-menu-label' }, entry.name), h(Tick, { on: entry.id === bot?.id }))),
-      rooms && roster.rooms.length > 0 ? h('div', { className: 'bt-model-group', role: 'presentation' }, t('Group chats')) : null,
-      rooms ? roster.rooms.map(entry => h('button', { key: entry.id, type: 'button', role: 'menuitemradio', 'aria-checked': entry.id === room?.id, onClick: () => pick({ roomId: entry.id }) },
-        h('span', { className: 'bt-im-room' }, h(ChatsIcon)), h('span', { className: 'bt-menu-label' }, entry.name), h(Tick, { on: entry.id === room?.id }))) : null), document.body) : null)
+      searchable ? h('div', { className: 'bt-model-search', role: 'presentation' }, h('input', {
+        ref: search,
+        type: 'search', className: 'bt-input bt-model-search-input', 'aria-label': t('Search'),
+        placeholder: rooms ? t('Search') : t('Search Bots…'),
+        value: query, autoComplete: 'off', spellCheck: false,
+        onChange: event => {
+          setQuery(event.target.value)
+          if (list.current) list.current.scrollTop = 0
+        },
+        onKeyDown: (event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') stepMenuFocus(menu.current, event, event.currentTarget)
+        },
+      })) : null,
+      h('div', { ref: list, className: 'bt-model-scroll' },
+        canUnbind ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': !bot && !room, onClick: () => pick(null) }, h('span', { className: 'bt-menu-label' }, t('Not bound')), h(Tick, { on: !bot && !room })) : null,
+        rooms && visibleBots.length > 0 ? h('div', { className: 'bt-model-group', role: 'presentation' }, t('Bots')) : null,
+        visibleBots.map(entry => h('button', { key: entry.id, type: 'button', role: 'menuitemradio', 'aria-checked': entry.id === bot?.id, onClick: () => pick({ botId: entry.id }) },
+          h(BotAvatar, { bot: entry, size: 20, badge: false, live: false }), h('span', { className: 'bt-menu-label' }, entry.name), h(Tick, { on: entry.id === bot?.id }))),
+        visibleRooms.length > 0 ? h('div', { className: 'bt-model-group', role: 'presentation' }, t('Group chats')) : null,
+        visibleRooms.map(entry => h('button', { key: entry.id, type: 'button', role: 'menuitemradio', 'aria-checked': entry.id === room?.id, onClick: () => pick({ roomId: entry.id }) },
+          h('span', { className: 'bt-im-room' }, h(ChatsIcon)), h('span', { className: 'bt-menu-label' }, entry.name), h(Tick, { on: entry.id === room?.id }))),
+        !canUnbind && visibleBots.length + visibleRooms.length === 0 ? h('div', { className: 'bt-model-none', role: 'status' }, t('No matches')) : null)), document.body) : null)
 }
 
 function Row({ label, children, className }) {
@@ -327,23 +367,25 @@ function BotRow({ conn, status, roster, onOpen }) {
     h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))
 }
 
-function PlatformTile({ platform, count, onOpen, disabled = false }) {
+function PlatformTile({ platform, count, onOpen, disabled = false, hint = null }) {
   return h('div', { className: 'bt-app', 'data-state': count > 0 ? 'ready' : 'off' },
     h('button', { type: 'button', className: 'bt-app-main', disabled, onClick: onOpen },
       h(ImMark, { id: platform.id }),
       h('span', { className: 'bt-app-text' },
         h('span', { className: 'bt-app-name' }, t(platform.name)),
-        count > 0 ? h('span', { className: 'bt-app-status' }, t('{count} added', { count })) : null)),
+        count > 0 ? h('span', { className: 'bt-app-status' }, t('{count} added', { count })) : hint ? h('span', { className: 'bt-app-status' }, hint) : null)),
     h('button', { type: 'button', className: 'bt-app-btn', disabled, onClick: onOpen }, t('Connect')))
 }
 
-export function ImPage({ roster, actions }) {
+// `only`: one platform by itself, for the Settings input.
+export function ImPage({ roster, actions, only = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const [view, setView] = useState(null)
   const { busy, error, run } = useRun()
-  const list = roster.im?.connections ?? []
+  const wanted = id => only === null || id === only
+  const list = (roster.im?.connections ?? []).filter(conn => wanted(conn.platform))
   const statuses = roster.imStatus ?? {}
-  const platforms = (roster.im?.platforms ?? []).map(platformOf)
+  const platforms = (roster.im?.platforms ?? []).filter(wanted).map(platformOf)
   const back = () => setView(null)
 
   if (view?.add && !readOnly) return h(AddView, { key: view.add, platform: view.add, roster, actions, onBack: back })
@@ -357,12 +399,12 @@ export function ImPage({ roster, actions }) {
       h('h3', null, t('Waiting for approval')),
       h('div', { className: 'bt-set-card bt-im-attn' }, waiting.map(conn => h(Requests, { key: conn.id, conn, run, busy, actions, readOnly, withSource: true })))) : null,
     list.length > 0 ? h('section', { className: 'bt-set-section' },
-      h('h3', null, t('Your IM bots')),
+      only !== null ? null : h('h3', null, t('Your IM bots')),
       h('div', { className: 'bt-set-card' }, list.map(conn => h(BotRow, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => setView({ conn: conn.id }) })))) : null,
     h('section', { className: 'bt-app-section', 'data-tour': 'im-platforms' },
-      h('div', { className: 'bt-app-section-head' }, h('h3', null, list.length > 0 ? t('Add an IM bot') : t('Choose a platform'))),
+      only !== null ? null : h('div', { className: 'bt-app-section-head' }, h('h3', null, list.length > 0 ? t('Add an IM bot') : t('Choose a platform'))),
       h('div', { className: 'bt-app-grid' }, platforms.map(platform => h(PlatformTile, {
-        key: platform.id, platform, count: list.filter(conn => conn.platform === platform.id).length, disabled: readOnly, onOpen: () => { if (!readOnly) setView({ add: platform.id }) },
+        key: platform.id, platform, count: list.filter(conn => conn.platform === platform.id).length, disabled: readOnly, hint: only !== null ? t('IM') : null, onOpen: () => { if (!readOnly) setView({ add: platform.id }) },
       })))))
 }
 

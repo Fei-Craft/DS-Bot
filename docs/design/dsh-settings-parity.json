@@ -6,11 +6,11 @@
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/schema.js",
           "pattern": "id: 'agent-loop'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/diagnostics.js",
           "pattern": "export function EngineDiagnosticsSection"
         }
       ]
@@ -20,11 +20,11 @@
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/schema.js",
           "pattern": "id: 'shell'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/diagnostics.js",
           "pattern": "export function EngineDiagnosticsSection"
         }
       ]
@@ -34,11 +34,11 @@
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics (Classic Agent mode)",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/schema.js",
           "pattern": "SUBAGENT_CONFIG_GROUP"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/diagnostics.js",
           "pattern": "export function EngineDiagnosticsSection"
         }
       ],
@@ -49,7 +49,7 @@
       "location": "Settings -> Tools -> Web search",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/web-search.js",
           "pattern": "export function WebSearchSettingsPage"
         },
         {
@@ -60,10 +60,21 @@
     },
     "settings.action::open-document::dsh-client-ui-settings-general": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "engine-settings-open-file"
-      }
+      "location": "Settings header -> Open settings file",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "export function OpenDocumentAction"
+        },
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "id: 'open-document'"
+        },
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "engine-settings-open-file"
+        }
+      ]
     },
     "settings.close::(no-id)::dsh-client-ui-settings-general": {
       "status": "excluded",
@@ -86,7 +97,7 @@
     "settings.general.item::composer-enter::dsh-client-ui-conversation": {
       "status": "implemented",
       "anchor": {
-        "file": "ds-bot/src/client/settings.js",
+        "file": "ds-bot/src/client/settings-part.js",
         "pattern": "Enter sends message"
       }
     },
@@ -107,10 +118,25 @@
     },
     "settings.general.item::font-size::dsh-client-ui-theme": {
       "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/appearance-page.js",
-        "pattern": "appearance.fontSize"
-      }
+      "location": "Settings -> Appearance -> Font size & Line height",
+      "anchors": [
+        {
+          "file": "ds-bot/src/client/appearance-page.js",
+          "pattern": "appearance.fontSize"
+        },
+        {
+          "file": "ds-bot/src/client/appearance.js",
+          "pattern": "--bt-line-height:"
+        },
+        {
+          "file": "app/vite.config.js",
+          "pattern": "scaleCss(code)"
+        },
+        {
+          "file": "app/ui/src/app.css",
+          "pattern": "font-size:var(--bt-content-fs,14px)"
+        }
+      ]
     },
     "settings.general.item::language::dsh-client-locale": {
       "status": "implemented",
@@ -132,10 +158,17 @@
     },
     "settings.general.item::permission::dsh-client-ui-permission-presets": {
       "status": "implemented",
-      "anchor": {
-        "file": "ds-bot/src/client/approval-settings.js",
-        "pattern": "export function ApprovalSettings"
-      }
+      "location": "Settings -> General -> New Bots -> Default permissions",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "id: 'permission'"
+        },
+        {
+          "file": "app/ui/src/engine-settings/presets.js",
+          "pattern": "export function DefaultPermissionPresetItem"
+        }
+      ]
     },
     "settings.general.item::shortcuts::dsh-client-ui-shortcuts": {
       "status": "implemented",
@@ -169,7 +202,7 @@
     "settings.models.sign-in::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/deepseek-account.js",
+        "file": "app/ui/src/deepseek-account-modal.js",
         "pattern": "function DesktopDeepSeekSignInModal"
       },
       "note": "Provided by the Models settings page and DesktopDeepSeekSignInModal."
@@ -191,11 +224,11 @@
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/inventory.js",
           "pattern": "function PluginInventorySection"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/diagnostics.js",
           "pattern": "export function EngineDiagnosticsSection"
         }
       ]
@@ -205,26 +238,26 @@
       "location": "Settings -> Account",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/account.js",
           "pattern": "export function AccountSettingsPage"
         },
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'app' }"
         }
       ]
     },
     "settings.section::agent-presets::dsh-client-ui-agent-preset": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/presets.js",
         "pattern": "export function AgentPresetsSettingsPage"
       }
     },
     "settings.section::general::dsh-client-ui-settings-general": {
       "status": "implemented",
       "anchor": {
-        "file": "ds-bot/src/client/settings.js",
+        "file": "ds-bot/src/client/settings-part.js",
         "pattern": "function GeneralPage"
       }
     },
@@ -239,7 +272,7 @@
     "settings.section::plugins::dsh-client-ui-settings-plugins": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/plugins.js",
         "pattern": "export function PluginsSettingsPage"
       }
     },
@@ -252,49 +285,49 @@
     "dsh-web::searchProvider": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "searchProvider"
       }
     },
     "dsh-web::fetchProvider": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "fetchProvider"
       }
     },
     "dsh-web-deepseek-api::count": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "'web-deepseek-api:count'"
       }
     },
     "dsh-web-deepseek-api::searchRequestsPerSecond": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "searchRequestsPerSecond"
       }
     },
     "dsh-web-deepseek-api::sendOriginalQuestion": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "sendOriginalQuestion"
       }
     },
     "dsh-web-deepseek-api::searchBilling": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "searchBilling"
       }
     },
     "dsh-web-deepseek-api::fetchBilling": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "fetchBilling"
       }
     },
@@ -302,7 +335,7 @@
       "status": "implemented",
       "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/web-search.js",
         "pattern": "searchBaseURL"
       },
       "note": "Surfaced as a custom-endpoint indicator in Settings -> Tools -> Web search without exposing internal DSH namespace names."
@@ -311,7 +344,7 @@
       "status": "implemented",
       "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/web-search.js",
         "pattern": "searchApiKeyEnv"
       },
       "note": "Surfaced in Settings -> Tools -> Web search with credential allowlist protection."
@@ -320,7 +353,7 @@
       "status": "implemented",
       "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/web-search.js",
         "pattern": "fetchBaseURL"
       },
       "note": "Surfaced as a custom-endpoint indicator in Settings -> Tools -> Web search without exposing internal DSH namespace names."
@@ -329,57 +362,87 @@
       "status": "implemented",
       "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/web-search.js",
         "pattern": "fetchApiKeyEnv"
       },
       "note": "Surfaced in Settings -> Tools -> Web search with credential allowlist protection."
     },
     "dsh-web-search-deepseek::apiKey": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "apiKey: 'API key'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "fallbackField: legacySecretField"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "data-credential-toggle"
+        }
+      ]
     },
     "dsh-web-search-deepseek::apiKeyEnv": {
       "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "apiKeyEnv"
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "'web-search-deepseek:apiKeyEnv'"
       }
     },
     "dsh-web-search-deepseek::baseURL": {
       "status": "implemented",
+      "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "baseURL: 'Base URL'"
+        "file": "app/ui/src/engine-settings/web-search.js",
+        "pattern": "'web-search-deepseek:baseURL'"
       }
     },
     "dsh-web-search-deepseek::model": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "model: 'Model'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "legacyFieldNames.has('model')"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "'web-search-deepseek:model'"
+        }
+      ]
     },
     "dsh-web-search-deepseek::apiVersion": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "apiVersion: 'API version'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "legacyFieldNames.has('apiVersion')"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "'web-search-deepseek:apiVersion'"
+        }
+      ]
     },
     "dsh-web-search-deepseek::maxTokens": {
       "status": "implemented",
-      "anchor": {
-        "file": "app/ui/src/engine-settings.js",
-        "pattern": "maxTokens: 'Max tokens'"
-      }
+      "location": "Settings -> Tools -> Web search",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "legacyFieldNames.has('maxTokens')"
+        },
+        {
+          "file": "app/ui/src/engine-settings/web-search.js",
+          "pattern": "'web-search-deepseek:maxTokens'"
+        }
+      ]
     },
     "dsh-web-search-deepseek::maxUses": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "'web-search-deepseek:maxUses'"
       }
     },
@@ -410,14 +473,14 @@
     "dsh-agent-preset-registry::selectedDefault": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/presets.js",
         "pattern": "export function AgentPresetsSettingsPage"
       }
     },
     "dsh-subagent::maxDepth": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxDepth"
       },
       "note": "Exposed in Classic Agent mode via SubagentDetailForm; intentionally disabled by policy in Bot mode."
@@ -425,7 +488,7 @@
     "dsh-subagent::maxActiveSubagents": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxActiveSubagents"
       },
       "note": "Exposed in Classic Agent mode via SubagentDetailForm; intentionally disabled by policy in Bot mode."
@@ -435,7 +498,7 @@
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         },
         {
@@ -450,7 +513,7 @@
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         },
         {
@@ -472,14 +535,14 @@
     "dsh-agent-loop::maxParallelToolCalls": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxParallelToolCalls: 'Max parallel tool calls'"
       }
     },
     "dsh-agent-loop::agents": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "kind: 'config-file'"
       },
       "note": "Complex per-agent map surfaced via config-file editing action in StagedSchemaGroupForm."
@@ -487,184 +550,202 @@
     "dsh-bash-sandbox::cwd": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "cwd: 'Working directory'"
       }
     },
     "dsh-bash-sandbox::timeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "timeoutMs: 'Timeout (ms)'"
       }
     },
     "dsh-bash-sandbox::maxTimeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
       }
     },
     "dsh-bash-sandbox::maxOutputBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxOutputBytes: 'Max output bytes'"
       }
     },
     "dsh-bash-sandbox::maxSpillBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxSpillBytes: 'Max spill bytes'"
       }
     },
     "dsh-bash-sandbox::graceMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "graceMs: 'Shutdown grace (ms)'"
       }
     },
     "dsh-bash-local::cwd": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "cwd: 'Working directory'"
       }
     },
     "dsh-bash-local::timeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "timeoutMs: 'Timeout (ms)'"
       }
     },
     "dsh-bash-local::maxTimeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
       }
     },
     "dsh-bash-local::maxOutputBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxOutputBytes: 'Max output bytes'"
       }
     },
     "dsh-bash-local::maxSpillBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxSpillBytes: 'Max spill bytes'"
       }
     },
     "dsh-bash-local::graceMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "graceMs: 'Shutdown grace (ms)'"
       }
     },
     "dsh-pwsh-sandbox::cwd": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "cwd: 'Working directory'"
       }
     },
     "dsh-pwsh-sandbox::timeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "timeoutMs: 'Timeout (ms)'"
       }
     },
     "dsh-pwsh-sandbox::maxTimeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
       }
     },
     "dsh-pwsh-sandbox::maxOutputBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxOutputBytes: 'Max output bytes'"
       }
     },
     "dsh-pwsh-sandbox::maxSpillBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxSpillBytes: 'Max spill bytes'"
       }
     },
     "dsh-pwsh-sandbox::graceMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "graceMs: 'Shutdown grace (ms)'"
       }
     },
     "dsh-pwsh-sandbox::pwshPath": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "pwshPath: 'PowerShell path'"
       }
     },
     "dsh-pwsh-local::cwd": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "cwd: 'Working directory'"
       }
     },
     "dsh-pwsh-local::timeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "timeoutMs: 'Timeout (ms)'"
       }
     },
     "dsh-pwsh-local::maxTimeoutMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxTimeoutMs: 'Max timeout (ms)'"
       }
     },
     "dsh-pwsh-local::maxOutputBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxOutputBytes: 'Max output bytes'"
       }
     },
     "dsh-pwsh-local::maxSpillBytes": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "maxSpillBytes: 'Max spill bytes'"
       }
     },
     "dsh-pwsh-local::graceMs": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "graceMs: 'Shutdown grace (ms)'"
       }
     },
     "dsh-pwsh-local::pwshPath": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/schema.js",
         "pattern": "pwshPath: 'PowerShell path'"
       }
+    },
+    "dsh-permission-presets::defaultPreset": {
+      "status": "implemented",
+      "location": "Settings -> General -> New Bots -> Default permissions",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings/presets.js",
+          "pattern": "export function DefaultPermissionPresetItem"
+        },
+        {
+          "file": "app/ui/src/engine-settings/presets.js",
+          "pattern": "path: ['defaultPreset']"
+        }
+      ]
+    },
+    "dsh-permission-presets::presets": {
+      "status": "excluded",
+      "reason": "Static non-volatile permission preset table in config.yaml; runtime default selection is stored in defaultPreset via DefaultPermissionPresetItem."
     },
     "dsh-session-log-deepseek::enabled": {
       "status": "implemented",
@@ -743,10 +824,6 @@
       "status": "excluded",
       "reason": "MCP server registry owned by DS Bot's Connectors / MCP settings page (connectors-page.js)."
     },
-    "dsh-permission-presets": {
-      "status": "excluded",
-      "reason": "Permission presets owned by DS Bot's Approvals settings page, covered by slot settings.general.item::permission::dsh-client-ui-permission-presets."
-    },
     "dsh-plugin-market": {
       "status": "excluded",
       "reason": "Plugin marketplace index configuration; Desktop manages installed plugins in PluginsSettingsPage and leaves custom market indexes in config.yaml."
@@ -766,7 +843,7 @@
           "pattern": "id: 'web-search'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/web-search.js",
           "pattern": "export function WebSearchSettingsPage"
         },
         {
@@ -781,14 +858,14 @@
       "anchors": [
         {
           "file": "ds-bot/src/client/settings.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'app' }"
         },
         {
           "file": "ds-bot/src/client/settings-palette.js",
           "pattern": "id: 'account'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/account.js",
           "pattern": "export function AccountSettingsPage"
         }
       ]
@@ -806,7 +883,7 @@
           "pattern": "id: 'engine-diagnostics'"
         },
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/diagnostics.js",
           "pattern": "export function EngineDiagnosticsSection"
         },
         {
@@ -820,11 +897,11 @@
       "location": "Settings -> General -> Basics -> Default model",
       "anchors": [
         {
-          "file": "app/ui/src/engine-settings.js",
+          "file": "app/ui/src/engine-settings/schema.js",
           "pattern": "'agent-default-model'"
         },
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         }
       ]
@@ -833,7 +910,7 @@
       "status": "implemented",
       "location": "Settings -> Tools -> Web search",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/web-search.js",
         "pattern": "engine-credentials-describe"
       }
     },
@@ -841,7 +918,7 @@
       "status": "implemented",
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/form.js",
         "pattern": "dsb-engine-reset-all"
       }
     },
@@ -849,7 +926,7 @@
       "status": "implemented",
       "location": "Settings -> Account / Tools -> Web search / Plugins -> Advanced -> Engine diagnostics",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/form.js",
         "pattern": "function ReadOnlyBanner"
       }
     },
@@ -865,7 +942,7 @@
       "status": "implemented",
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/inventory.js",
         "pattern": "data-plugin-scope"
       }
     },
@@ -873,7 +950,7 @@
       "status": "implemented",
       "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/inventory.js",
         "pattern": "data-jump-preset"
       }
     },
@@ -881,7 +958,7 @@
       "status": "implemented",
       "location": "Settings -> Account",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/account.js",
         "pattern": "export function formatAccountBalance"
       }
     },
@@ -889,7 +966,7 @@
       "status": "implemented",
       "location": "Settings -> Account",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/account.js",
         "pattern": "data-account-bonus"
       }
     },
@@ -897,7 +974,7 @@
       "status": "implemented",
       "location": "Settings -> Account",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/account.js",
         "pattern": "data-copy-signin-link"
       }
     },
@@ -905,7 +982,7 @@
       "status": "implemented",
       "location": "Settings -> Account",
       "anchor": {
-        "file": "app/ui/src/engine-settings.js",
+        "file": "app/ui/src/engine-settings/account.js",
         "pattern": "data-platform-api-keys"
       }
     },
@@ -916,6 +993,34 @@
         "file": "ds-bot/src/host/engine-settings.js",
         "pattern": "case 'account-running-tasks':"
       }
+    },
+    "general.notifications-row": {
+      "status": "implemented",
+      "location": "Settings -> General -> Advanced -> Notifications",
+      "anchors": [
+        {
+          "file": "app/ui/src/engine-settings-bridge.js",
+          "pattern": "id: 'notifications'"
+        },
+        {
+          "file": "ds-bot/src/client/settings-palette.js",
+          "pattern": "id: 'notifications'"
+        }
+      ]
+    },
+    "presets.localized-builtin-copy": {
+      "status": "implemented",
+      "location": "Create Bot / Bot Settings -> Agent preset",
+      "anchors": [
+        {
+          "file": "app/ui/src/locale.js",
+          "pattern": "export function registerBuiltinPresetLocales"
+        },
+        {
+          "file": "app/ui/src/main.js",
+          "pattern": "registerBuiltinPresetLocales(appLocale)"
+        }
+      ]
     }
   }
 }

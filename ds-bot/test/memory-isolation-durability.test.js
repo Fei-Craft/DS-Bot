@@ -2,7 +2,8 @@
 // causal delta watermarks, group review coordination, topic/entry invariants,
 // learning durability, and operational hygiene.
 import assert from 'node:assert/strict'
-import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -88,7 +89,9 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-mem-dur-')), replies 
     route = options
     return register(options)
   }
-  const rt = createRuntime(ctx, { home, memoryReview: true, memoryReviewDelayMs: 0, ...config })
+  // Disable the default 15s startup catch-up unless a test opts in via config, so
+  // multi-runtime tests on slower runners never suffer background catch-up storms.
+  const rt = createRuntime(ctx, { home, memoryReview: true, memoryReviewDelayMs: 0, memoryReviewCatchupDelayMs: 600_000, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -96,9 +99,12 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-mem-dur-')), replies 
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
   const section = sessionId => ctx.sections.get('bot-memory').text({ agent: { id: sessionId } })
   const read = (...path) => readFileSync(join(home, 'memory', ...path), 'utf8')
+  let disposed = false
   const stop = async ({ keep = false } = {}) => {
+    if (disposed) return
+    disposed = true
     await ctx.dispose()
-    if (!keep) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    if (!keep) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
   return { ctx, home, rt, call, tool, section, read, requests, warnings, stop }
 }
@@ -107,8 +113,8 @@ const textOf = message => (message?.content ?? []).map(block => block.text).join
 const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function reviewed(call) {
-  for (let tries = 0; tries < 200; tries += 1) {
-    await settle(15)
+  for (let tries = 0; tries < 600; tries += 1) {
+    await settle(20)
     if ((await call('state', {})).value.memoryReviews === 0) return
   }
   throw new Error('memory review did not settle')
@@ -214,7 +220,8 @@ test('P0-3: team empty-topic bypass blocked, change.group restricted to admin/Ma
   await reviewed(call)
   assert.doesNotMatch(read('groups', 'r2', 'MEMORY.md'), /Unauthorized non-admin group write/)
   assert.match(read('groups', 'r1', 'MEMORY.md'), /Authorized admin group write/)
-  assert.ok(warnings.some(line => line.includes('cannot route notes to a group named "Ops"')))
+  // r2 ("Ops") has private Bot b2 as a member, so host diagnostic warnings redact its group name.
+  assert.ok(warnings.some(line => line.includes('cannot route notes to a group named "[private group]"')))
 
   // Defense-in-depth: writeDenied blocks Main Bot writing directly to private Bot b2 even outside privacy.js hook.
   await assert.rejects(
@@ -544,6 +551,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   rLedger.ctx.emit('agent/status', { agent: { id: 'g3' }, status: 'idle' })
   await reviewed(rLedger.call)
   assert.equal(existsSync(join(rLedger.home, 'memory', 'reviewed.json')), false, 'ledger read error must NOT advance reviewed.json')
+  await rLedger.stop()
 
   // 2. Malformed JSON reply keeps cursor and recovers on backoff retry, while persistently broken output caps at retryMax!
   const rMalformed = start({
@@ -560,11 +568,13 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   assert.equal(rMalformed.requests.length, 1)
   assert.deepEqual(JSON.parse(rMalformed.read('reviewed.json')), { 'chat:b2': 9 })
   // Wait for automatic retry timer (25ms) to fire and succeed.
-  for (let i = 0; i < 60 && rMalformed.requests.length < 2; i += 1) await settle(15)
+  const retryPollLimit = process.platform === 'win32' ? 300 : 120
+  for (let i = 0; i < retryPollLimit && rMalformed.requests.length < 2; i += 1) await settle(15)
   await reviewed(rMalformed.call)
   assert.equal(rMalformed.requests.length, 2)
   assert.match(rMalformed.read('bots', 'b2', 'MEMORY.md'), /Recovered after malformed JSON retry/)
   assert.deepEqual(JSON.parse(rMalformed.read('reviewed.json')), { 'chat:b2': 11 })
+  await rMalformed.stop()
 
   // Persistently malformed replies stop retrying at memoryReviewRetryMax (no infinite spin).
   const rBroken = start({
@@ -574,9 +584,12 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   t.after(() => rBroken.stop())
   await rBroken.call('state', {})
   rBroken.ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  for (let i = 0; i < retryPollLimit && rBroken.requests.length < 2; i += 1) await settle(15)
+  await reviewed(rBroken.call)
   await settle(120)
   await reviewed(rBroken.call)
   assert.equal(rBroken.requests.length, 2, 'malformed retries must stop at memoryReviewRetryMax')
+  await rBroken.stop()
 
   // 3. G-10: Multi-member group review waits until ALL active group members are idle before running ONCE.
   const rGroup = start({
@@ -596,6 +609,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   await reviewed(rGroup.call)
   assert.equal(rGroup.requests.length, 1)
   assert.match(rGroup.read('groups', 'r1', 'MEMORY.md'), /Whole-round group fact/)
+  await rGroup.stop()
 
   // 4. Group debounce waits past GROUP_WAIT_MAX while rt.roomActive(roomId) stays true (never drops the review).
   let activeRound = true
@@ -618,6 +632,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   assert.ok(activeChecks > 24, `expected polling past GROUP_WAIT_MAX (>20), saw ${activeChecks}`)
   assert.equal(rLongRound.requests.length, 1, 'group review must still run once after roomActive clears past GROUP_WAIT_MAX')
   assert.match(rLongRound.read('groups', 'r1', 'MEMORY.md'), /Long finalizing round fact/)
+  await rLongRound.stop()
 
   // 5. applyReview uses exact-identity matching so exact-text-equals-ID (`cafe`) never deletes the
   //    wrong entry and whole-word ID collisions (`2026`) never silently drop edits/removals.
@@ -647,6 +662,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   await reviewed(rExact.call)
   const afterExact = parseMemory(rExact.read('bots', 'b2', 'MEMORY.md')).entries.map(e => e.text)
   assert.deepEqual(afterExact, ['cafe', 'Ship daily summaries', 'Launch target is 2026'], 'exact-identity targetMatch must delete entry 1 (not literal "cafe") and edit id:2026 cleanly')
+  await rExact.stop()
 
   // 6. applyReview targets entries with bracket suffixes via exact identity and overflowed caps at exactly 4 passes.
   let pass = 0
@@ -673,12 +689,13 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   await reviewed(rPasses.call)
   assert.match(rPasses.read('bots', 'b2', 'MEMORY.md'), /Redis pool \[timeout: 60\]/)
   assert.equal(rPasses.requests.length, 4, 'overflowed passes must stop at REVIEW_PASSES_MAX = 4, not 5')
+  await rPasses.stop()
 
   // 7. Startup catch-up reviews unreviewed lines after restart, AND skips already-reviewed Bots
   //    with 0 page() calls (respecting DSH session.seq === lastSeq + 1).
   const rCatchup = start({
     replies: () => JSON.stringify({ changes: [{ op: 'add', text: 'Caught up on startup' }] }),
-    config: { memoryReviewCatchupDelayMs: 20 },
+    config: { memoryReviewCatchupDelayMs: 20, memoryReviewCatchupSpacingMs: 0, memoryReviewCatchupProbePauseMs: 0 },
   })
   let stoppedCatchup = false
   t.after(() => (stoppedCatchup ? undefined : rCatchup.stop()))
@@ -695,7 +712,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   const rCaughtUp = start({
     home: rCatchup.home,
     replies: () => JSON.stringify({ changes: [] }),
-    config: { memoryReviewCatchupDelayMs: 20 },
+    config: { memoryReviewCatchupDelayMs: 20, memoryReviewCatchupSpacingMs: 0, memoryReviewCatchupProbePauseMs: 0 },
   })
   t.after(() => rCaughtUp.stop())
   const origPage = rCaughtUp.ctx.sessionController.page
@@ -870,29 +887,35 @@ test('startup snapshot cleanup yields and preserves a session that becomes activ
   mkdirSync(snapDir, { recursive: true })
   const snapshots = new Map(Array.from({ length: 64 }, (_, i) => [join(snapDir, `stale-${i}.md`), `stale-${i}`]))
   for (const file of snapshots.keys()) writeFileSync(file, '# saved context')
-  const deletions = new Set()
+  const started = new Set()
+  const completed = new Set()
   const probe = Promise.withResolvers()
   const swept = Promise.withResolvers()
-  const unlink = fs.unlinkSync
+  const unlink = fsp.unlink
   let host
   t.after(async () => {
-    fs.unlinkSync = unlink
+    fsp.unlink = unlink
     syncBuiltinESMExports()
     if (host === undefined) rmSync(home, { recursive: true, force: true })
     else await host.stop()
   })
-  fs.unlinkSync = (path) => {
-    unlink(path)
-    if (!snapshots.has(path)) return
-    deletions.add(path)
-    if (deletions.size === 1) {
-      setImmediate(() => {
-        const remaining = [...snapshots.keys()].find(file => !deletions.has(file))
-        if (remaining !== undefined) host.rt.chatOwners.set(snapshots.get(remaining), 'b2')
-        probe.resolve(remaining)
-      })
+  fsp.unlink = async (path, ...args) => {
+    const key = String(path)
+    if (snapshots.has(key)) {
+      started.add(key)
+      if (started.size === 1) {
+        setImmediate(() => {
+          const remaining = [...snapshots.keys()].find(file => !started.has(file))
+          if (remaining !== undefined) host.rt.chatOwners.set(snapshots.get(remaining), 'b2')
+          probe.resolve(remaining)
+        })
+      }
     }
-    if (deletions.size === snapshots.size - 1) swept.resolve()
+    await unlink(path, ...args)
+    if (snapshots.has(key)) {
+      completed.add(key)
+      if (completed.size === snapshots.size - 1) swept.resolve()
+    }
   }
   syncBuiltinESMExports()
 

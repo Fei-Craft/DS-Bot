@@ -11,12 +11,14 @@
 // any Session forked or spawned under them), to a group chat's own Session, or to the
 // rest of DSH ("other").
 import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { serviceOf } from './services.js'
+import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -35,6 +37,51 @@ const RESCAN_AFTER_MS = 5_000
 const SEAL_AFTER_MS = 60_000
 // Calls are summed per quarter hour, which every time zone offset divides.
 const SLOT_MS = 15 * 60_000
+const WAL_BUSY_TIMEOUT_MS = 5000
+const WAL_AUTOCHECKPOINT_PAGES = 250
+const WAL_TRUNCATE_PAGES = 250
+const WAL_JOURNAL_SIZE_LIMIT = WAL_TRUNCATE_PAGES * 4096
+const WAL_CHECKPOINT_INTERVAL_MS = 10 * 60_000
+const WAL_CHECKPOINT_WRITES = 50
+
+function checkpointWal(db, { truncate = false, closing = false, truncateAtPages = WAL_TRUNCATE_PAGES, walPath } = {}) {
+  if (db === undefined || db === null) return undefined
+  try {
+    if (closing) {
+      try { db.exec('PRAGMA busy_timeout = 0') } catch {}
+      try {
+        const res = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+        if (res?.busy === 0) return res
+      } catch {}
+      try {
+        return db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
+      } catch {
+        return undefined
+      }
+    }
+    const passive = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
+    const walOversized = () => {
+      if (typeof walPath !== 'string' || walPath === '') return false
+      try {
+        return statSync(walPath).size >= truncateAtPages * 4096
+      } catch {
+        return false
+      }
+    }
+    const shouldTruncate = truncate || (passive?.busy === 0 && (Number(passive?.log ?? 0) >= truncateAtPages || walOversized()))
+    if (!shouldTruncate) return passive
+    try {
+      db.exec('PRAGMA busy_timeout = 0')
+      return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() ?? passive
+    } catch {
+      return passive
+    } finally {
+      try { db.exec(`PRAGMA busy_timeout = ${WAL_BUSY_TIMEOUT_MS}`) } catch {}
+    }
+  } catch {
+    return undefined
+  }
+}
 
 const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0)
 const callCount = value => (Number.isSafeInteger(value) && value > 0 ? value : 1)
@@ -205,6 +252,7 @@ function memoryLedger() {
       }
     },
     add: row => calls.set(row.key, { ...row, live: true }),
+    owner: session => owners.get(session),
     owners: () => new Map(owners),
     setOwner: (session, owner) => owners.set(session, owner),
     kinds: () => new Map(kinds),
@@ -214,6 +262,23 @@ function memoryLedger() {
       for (const row of calls.values()) addTo(groups, row)
       return [...groups.values()]
     },
+    groupsInSlots(startSlot, endSlot) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (slot < startSlot || slot >= endSlot) continue
+        const key = `${row.session}\n${row.provider}`
+        const acc = byKey.get(key) ?? { session: row.session, provider: row.provider, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
+    checkpoint() { return undefined },
     close() {},
   }
 }
@@ -223,9 +288,13 @@ export function sqliteLedger(DatabaseSync, path) {
   try {
     // Desktop and Web may share one DSH home; the other writer holds the lock
     // briefly, and the timeout must be armed before the WAL pragma can block.
-    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec(`PRAGMA busy_timeout = ${WAL_BUSY_TIMEOUT_MS}`)
     db.exec('PRAGMA journal_mode = WAL')
-    db.exec('PRAGMA synchronous = NORMAL')
+    // Keep FULL WAL durability for usage.sqlite: metered auxiliary and local-agent
+    // calls (plus deleted Bot names) cannot be fully rebuilt from Session logs.
+    db.exec('PRAGMA synchronous = FULL')
+    db.exec(`PRAGMA wal_autocheckpoint = ${WAL_AUTOCHECKPOINT_PAGES}`)
+    db.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT}`)
     const version = db.prepare('PRAGMA user_version').get().user_version
     const hasRevisionColumn = () => db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision')
     if (version !== LEDGER_VERSION || !hasRevisionColumn()) {
@@ -291,13 +360,17 @@ export function sqliteLedger(DatabaseSync, path) {
     const allMarks = db.prepare('SELECT session, through, fold, sealed, listed, revision FROM marks')
     const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed, listed, revision) VALUES (?, ?, ?, ?, ?, ?)')
     const delMark = db.prepare('DELETE FROM marks WHERE session = ?')
+    const getOwner = db.prepare('SELECT owner, name FROM owners WHERE session = ?')
     const allOwners = db.prepare('SELECT session, owner, name FROM owners')
     const putOwner = db.prepare('INSERT OR REPLACE INTO owners (session, owner, name) VALUES (?, ?, ?)')
     const allKinds = db.prepare('SELECT session, kind FROM kinds')
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const grouped = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots ORDER BY session, provider, model, kind, slot')
+    const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
+    const walPath = `${path}-wal`
+    checkpointWal(db, { walPath })
     return {
       mark(session) {
         const row = getMark.get(session)
@@ -357,12 +430,29 @@ export function sqliteLedger(DatabaseSync, path) {
         }
       },
       add: row => insert(row, true),
+      owner(session) {
+        const row = getOwner.get(session)
+        return row === undefined ? undefined : { owner: row.owner, name: row.name }
+      },
       owners: () => new Map(allOwners.all().map(row => [row.session, { owner: row.owner, name: row.name }])),
       setOwner: (session, owner) => putOwner.run(session, owner.owner, owner.name),
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
       setKind: (session, kind) => putKind.run(session, kind),
       groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot) })),
-      close: () => db.close(),
+      groupsInSlots: (startSlot, endSlot) => groupedInSlots.all(startSlot, endSlot).map(row => ({
+        session: row.session,
+        provider: row.provider,
+        input: Number(row.input) || 0,
+        cacheRead: Number(row.cacheRead) || 0,
+        cacheWrite: Number(row.cacheWrite) || 0,
+        output: Number(row.output) || 0,
+        calls: Number(row.calls) || 0,
+      })),
+      checkpoint: opts => checkpointWal(db, { walPath, ...opts }),
+      close: () => {
+        checkpointWal(db, { closing: true })
+        db.close()
+      },
     }
   } catch (error) {
     db.close()
@@ -486,40 +576,78 @@ export function install(rt) {
     })
     return job
   }
-  ctx.effect(() => () => {
-    // Persist any usage already observed by active metered streams before closing the DB.
-    if (ledger !== undefined) {
-      for (const meter of activeMeters) meter.flush(ledger)
+  const TRACKED_SESSION_IDS_MAX = 512
+  const sendOwner = Symbol('ds-bot:usage-sends')
+  const idleUnloadedSessions = new Set()
+  const trackBounded = (set, id) => {
+    if (set.has(id)) return
+    if (set.size >= TRACKED_SESSION_IDS_MAX) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
     }
-    activeMeters.clear()
-    disposed = true
-    for (const timer of turnSyncTimers.values()) clearTimeout(timer)
-    turnSyncTimers.clear()
-    turnSyncing.clear()
-    turnSyncPending.clear()
-    turnSyncAbort.abort()
-    scanAbort?.abort()
-    scanAbort = undefined
-    const pending = opening
-    opening = undefined
-    ledger?.close()
-    ledger = undefined
-    early.length = 0
-    listed = []
-    journaled.clear()
-    unreadable.clear()
-    corruptRevisions.clear()
-    return pending?.then(() => {
+    set.add(id)
+  }
+
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      if (!disposed && scanning === undefined && ledger !== undefined) ledger.checkpoint?.({ truncate: true })
+    }, WAL_CHECKPOINT_INTERVAL_MS)
+    timer.unref?.()
+    return () => {
+      clearInterval(timer)
+      // Persist any usage already observed by active metered streams before closing the DB.
+      if (ledger !== undefined) {
+        for (const meter of activeMeters) meter.flush(ledger)
+      }
+      activeMeters.clear()
+      disposed = true
+      for (const timer of turnSyncTimers.values()) clearTimeout(timer)
+      turnSyncTimers.clear()
+      turnSyncing.clear()
+      turnSyncPending.clear()
+      turnSyncAbort.abort()
+      scanAbort?.abort()
+      scanAbort = undefined
+      const pending = opening
+      opening = undefined
       ledger?.close()
       ledger = undefined
-    }, () => {})
+      early.length = 0
+      listed = []
+      ownershipCache = undefined
+      journaled.clear()
+      unreadable.clear()
+      corruptRevisions.clear()
+      clearPendingSentRequestsByOwner(sendOwner)
+      idleUnloadedSessions.clear()
+      return pending?.then(() => {
+        ledger?.close()
+        ledger = undefined
+      }, () => {})
+    }
   }, 'ds-bot: usage ledger')
 
-  // Who each Session's calls belong to, from the team as it is now. Sessions forked or
-  // spawned under one belong to the same owner, and a parent the team has lost
-  // (a deleted Bot) still passes its journaled owner down the chain.
-  function liveOwners(listed, stored) {
+  const JOURNALED_MAX = 5_000
+  const UNREADABLE_MAX = 2_000
+  let listed = []
+  let listedVersion = 0
+  let scanning
+  let scannedAt = 0
+  let ownershipCache
+
+  const currentOwnershipRev = () => rt.ownershipRevision?.() ?? (state.revision ?? 0)
+
+  // Who each Session's calls belong to, from the team as it is now, along with the
+  // parent map for listed child Sessions and the set of Sessions speaking in group
+  // chats. Cached against the ownership revision and `listedVersion` so routine
+  // non-ownership workspace saves do not rebuild these maps.
+  function ownershipSnapshot() {
+    const rev = currentOwnershipRev()
+    if (ownershipCache !== undefined && ownershipCache.rev === rev && ownershipCache.listedVersion === listedVersion) {
+      return ownershipCache
+    }
     const owners = new Map()
+    const groupSessions = new Set()
     const botOwner = bot => ({ owner: bot.id, name: bot.name })
     for (const bot of Object.values(state.bots)) {
       // Every part of the Bot's own chat: the foreground chain, and the parts opened
@@ -530,9 +658,15 @@ export function install(rt) {
     for (const room of Object.values(state.rooms)) {
       for (const sessionId of [rt.sessionOfRoom(room), ...(room.parts ?? []).map(segment => segment.sessionId)].filter(Boolean)) owners.set(sessionId, { owner: `room:${room.id}`, name: room.name })
       const memberOwner = botId => ({ owner: botId, name: rt.botOf(botId)?.name ?? '' })
-      for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) owners.set(sessionId, memberOwner(botId))
+      for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) {
+        owners.set(sessionId, memberOwner(botId))
+        groupSessions.add(sessionId)
+      }
       for (const [botId, segments] of Object.entries(room.segments ?? {})) {
-        for (const segment of segments) owners.set(segment.sessionId, memberOwner(botId))
+        for (const segment of segments) {
+          owners.set(segment.sessionId, memberOwner(botId))
+          groupSessions.add(segment.sessionId)
+        }
       }
     }
     // The DSH Agent is part of the team: its Sessions count beside the Bots, not
@@ -540,29 +674,37 @@ export function install(rt) {
     for (const agent of Object.values(state.agents ?? {})) {
       for (const sessionId of agent.sessions ?? []) owners.set(sessionId, { owner: `agent:${agent.id}`, name: agent.name })
     }
-    const parents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    const parents = new Map()
+    for (const item of listed ?? []) {
+      if (item?.parentSessionId) parents.set(item.sessionId, item.parentSessionId)
+    }
     for (const sessionId of parents.keys()) {
       let root = sessionId
       for (let depth = 0; parents.has(root) && depth < 32; depth += 1) root = parents.get(root)
       if (owners.has(sessionId)) continue
-      const found = owners.get(root) ?? stored?.get(root)
+      const found = owners.get(root)
       if (found !== undefined) owners.set(sessionId, found)
     }
-    return owners
+    ownershipCache = { rev, listedVersion, owners, parents, groupSessions }
+    return ownershipCache
   }
 
-  const JOURNALED_MAX = 5_000
-  const UNREADABLE_MAX = 2_000
-  let listed = []
-  let listedVersion = 0
-  let scanning
-  let scannedAt = 0
-
-  // Sessions that speak inside a group chat, from the rooms as they are now.
-  const inGroup = () => new Set(Object.values(state.rooms).flatMap(room => [
-    ...Object.values(room.sessions ?? {}),
-    ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
-  ]))
+  // Resolves deleted-parent inheritance from stored SQLite owners on top of the
+  // cached live owner snapshot without mutating the cached base map.
+  function liveOwnersWithStored(snapshot, stored) {
+    if (snapshot.parents.size === 0 || stored === undefined || stored.size === 0) return snapshot.owners
+    let merged
+    for (const sessionId of snapshot.parents.keys()) {
+      if (snapshot.owners.has(sessionId)) continue
+      let root = sessionId
+      for (let depth = 0; snapshot.parents.has(root) && depth < 32; depth += 1) root = snapshot.parents.get(root)
+      const found = stored.get(root)
+      if (found === undefined) continue
+      merged ??= new Map(snapshot.owners)
+      merged.set(sessionId, found)
+    }
+    return merged ?? snapshot.owners
+  }
 
   // DSH reads a subagent Session only through its parent's address; the parent
   // need not exist any more. One with no parent on record cannot be read.
@@ -791,7 +933,9 @@ export function install(rt) {
             const id = header?.id
             if (typeof id !== 'string' || id === '') continue
             let cached
-            if (typeof projectionCache?.cachedSnapshot === 'function') {
+            if (typeof projectionRegistry?.getProjectionsFromCache === 'function') {
+              try { cached = projectionRegistry.getProjectionsFromCache(header, summaryKeys) } catch { /* ignore unready cache */ }
+            } else if (typeof projectionCache?.cachedSnapshot === 'function') {
               try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore unready cache */ }
             }
             const metadata = cached?.values?.sessionListMetadata
@@ -867,6 +1011,7 @@ export function install(rt) {
           .filter(item => item?.parentSessionId)
           .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
         listedVersion += 1
+        ownershipCache = undefined
       }
       const persistedRevisions = new Map()
       const persistedIds = new Set()
@@ -877,7 +1022,8 @@ export function install(rt) {
         if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
       }
       const stored = book.owners()
-      const owners = liveOwners(listed, stored)
+      const snapshot = ownershipSnapshot()
+      const owners = liveOwnersWithStored(snapshot, stored)
       for (const [sessionId, owner] of owners) {
         const before = stored.get(sessionId)
         if (owner.name !== '' && (before?.owner !== owner.owner || before?.name !== owner.name)) book.setOwner(sessionId, owner)
@@ -885,7 +1031,7 @@ export function install(rt) {
       // Group membership vanishes with the room, but a call that happened in a
       // group chat must stay one, so the kind is remembered like the owner is.
       const storedKinds = book.kinds()
-      for (const sessionId of inGroup()) if (storedKinds.get(sessionId) !== 'group') book.setKind(sessionId, 'group')
+      for (const sessionId of snapshot.groupSessions) if (storedKinds.get(sessionId) !== 'group') book.setKind(sessionId, 'group')
       const ended = new Set()
       const longAgo = Date.now() - SEAL_AFTER_MS
       for (const bot of Object.values(state.bots)) for (const segment of bot.segments ?? []) if (segment.endedAt < longAgo && rt.isRetiring?.(segment.sessionId) !== true) ended.add(segment.sessionId)
@@ -1042,6 +1188,7 @@ export function install(rt) {
           cut > 0 ? ' before the scan ran out of time' : '',
           failed.length > 0 ? `: ${failed.map(([sessionId]) => sessionId).join(', ')} (first error: ${failed[0][1]})` : '')
       }
+      book.checkpoint?.({ truncate: true })
     })().finally(() => {
       if (!disposed) scannedAt = Date.now()
       if (scanAbort === abort) scanAbort = undefined
@@ -1062,7 +1209,8 @@ export function install(rt) {
     const opened = disposed ? memoryLedger() : await openLedger()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
     const stored = book.owners()
-    const live = liveOwners(listed, stored)
+    const snapshot = ownershipSnapshot()
+    const live = liveOwnersWithStored(snapshot, stored)
     const hourOf = hourKeys(typeof timeZone === 'string' ? timeZone : undefined)
     // A deleted Bot or group keeps the name it had when its calls were last read.
     const describe = (key, name) => {
@@ -1112,7 +1260,7 @@ export function install(rt) {
       }
       return kindIndex.get(kind)
     }
-    const groupSessions = inGroup()
+    const groupSessions = snapshot.groupSessions
     const buckets = new Map()
     const storedKinds = book.kinds()
     for (const group of book.groups()) {
@@ -1161,12 +1309,15 @@ export function install(rt) {
   }
   const journal = (book, sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    const rev = state.revision ?? 0
+    const rev = currentOwnershipRev()
     const cached = journaled.get(sessionId)
     if (cached !== undefined && cached.rev === rev && cached.listedVersion === listedVersion) return
-    let owner = liveOwners(listed).get(sessionId)
-    if (owner === undefined && listed.some(item => item.sessionId === sessionId)) {
-      owner = liveOwners(listed, book.owners()).get(sessionId)
+    const snapshot = ownershipSnapshot()
+    let owner = snapshot.owners.get(sessionId)
+    if (owner === undefined && snapshot.parents.has(sessionId)) {
+      let root = sessionId
+      for (let depth = 0; snapshot.parents.has(root) && depth < 32; depth += 1) root = snapshot.parents.get(root)
+      owner = snapshot.owners.get(root) ?? (typeof book.owner === 'function' ? book.owner(root) : book.owners().get(root))
     }
     let stamp = cached?.stamp
     if (owner !== undefined && owner.name !== '') {
@@ -1177,7 +1328,7 @@ export function install(rt) {
       }
     }
     let group = cached?.group === true
-    if (!group && inGroup().has(sessionId)) {
+    if (!group && snapshot.groupSessions.has(sessionId)) {
       group = true
       book.setKind(sessionId, 'group')
     }
@@ -1189,7 +1340,7 @@ export function install(rt) {
   const noteSession = (sessionId) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const cached = journaled.get(sessionId)
-    if (ledger !== undefined && rt.hasLoaded?.() !== false && cached !== undefined && cached.rev === (state.revision ?? 0) && cached.listedVersion === listedVersion) return
+    if (ledger !== undefined && rt.hasLoaded?.() !== false && cached !== undefined && cached.rev === currentOwnershipRev() && cached.listedVersion === listedVersion) return
     void (async () => {
       await rt.load()
       if (disposed) return
@@ -1198,12 +1349,20 @@ export function install(rt) {
       try { journal(book, sessionId) } catch (error) { rt.warn('ds-bot: usage could not journal %s: %s', sessionId, error) }
     })()
   }
+  let liveWritesSinceCheckpoint = 0
   function record({ sessionId, kind, provider, model, usage }) {
     if (disposed) return
     noteSession(sessionId)
     const row = { key: `live:${randomUUID()}`, session: sessionId ?? '', time: Date.now(), provider: provider ?? '', model: model ?? '', kind, ...tokensOf(usage) }
     if (ledger !== undefined) {
-      try { ledger.add(row) } catch (error) { rt.warn('ds-bot: usage could not record a call: %s', error) }
+      try {
+        ledger.add(row)
+        liveWritesSinceCheckpoint += 1
+        if (liveWritesSinceCheckpoint >= WAL_CHECKPOINT_WRITES) {
+          liveWritesSinceCheckpoint = 0
+          ledger.checkpoint?.()
+        }
+      } catch (error) { rt.warn('ds-bot: usage could not record a call: %s', error) }
       return
     }
     early.push(row)
@@ -1213,12 +1372,30 @@ export function install(rt) {
   // A request listener that rewrites a request starts it over, so the same usage chunk
   // can pass here twice; it counts once.
   const counted = new WeakSet()
+  // Handoff notes and steward decisions keep their own wire `purpose` so gateways
+  // that intercept compaction checkpoints never reject them (#2884), while still
+  // metering under `'compaction'` ("Compaction and handoff") without tagging
+  // conversation-faithful notes as `ownRequest` (which would bypass `images.js`).
+  const meterKindOf = (tag, purpose) => (
+    tag?.kind ?? (purpose === 'handoff' || purpose === 'steward' ? 'compaction' : (purpose ?? 'other'))
+  )
   // A Session's own requests are in its log; every other request is metered here.
+  // This is the last `llm/stream` listener, so a Session request seen here carries
+  // every hook's rewrite (only the adapter's own projection follows): its prompt
+  // prefix is noted for cache-retention evidence.
   ctx.on('llm/stream', (options, next) => {
+    if (disposed) return next()
     const tag = tags.get(options.messages)
     const logicalSessionId = rt.originalSessionId?.(options) ?? options.sessionId
     if (tag === undefined && logicalSessionId !== undefined && options.purpose === undefined) {
       noteSession(logicalSessionId)
+      idleUnloadedSessions.delete(logicalSessionId)
+      const liveSeq = serviceOf(ctx, 'sessions')?.get?.(logicalSessionId)?.seq
+      noteSentRequest(
+        logicalSessionId,
+        options,
+        liveSeq !== undefined ? { atSeq: liveSeq, owner: sendOwner } : { owner: sendOwner },
+      )
       return next()
     }
     return (async function* meter() {
@@ -1234,7 +1411,7 @@ export function install(rt) {
             time: Date.now(),
             provider: options.provider ?? '',
             model: options.model ?? '',
-            kind: tag?.kind ?? options.purpose ?? 'other',
+            kind: meterKindOf(tag, options.purpose),
             ...tokensOf(usage),
           }
           try { target.add(row) } catch (error) { rt.warn('ds-bot: usage could not record a call: %s', error) }
@@ -1253,7 +1430,7 @@ export function install(rt) {
         activeMeters.delete(entry)
         if (!flushed && usage !== undefined) {
           flushed = true
-          record({ sessionId: tag?.sessionId ?? logicalSessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage })
+          record({ sessionId: tag?.sessionId ?? logicalSessionId, kind: meterKindOf(tag, options.purpose), provider: options.provider, model: options.model, usage })
         }
       }
     })()
@@ -1301,12 +1478,97 @@ export function install(rt) {
     turnSyncTimers.set(sessionId, timer)
   }
   ctx.on?.('session/event', (session, event) => {
-    if (event?.type !== 'turn/end' || typeof session?.id !== 'string' || session.id === '') return
+    if (typeof session?.id !== 'string' || session.id === '') return
+    // When a step or turn ends, every request it sent has either logged its answer
+    // (the answer consumed its noted send) or settled without one; reclaim the
+    // pending prefix digests of those failed requests at once instead of letting
+    // them sit in memory until some later answer happens to arrive. Settlement
+    // follows the causal step lifecycle, not the wall clock, so a stepped-back
+    // clock cannot strand a send stamped in the future.
+    if (event?.type === 'step/end' || event?.type === 'turn/end') {
+      settleSentRequests(session.id, event.time)
+    }
+    if (event?.type !== 'turn/end') return
     if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
     scheduleTurnSync(session.id)
   })
 
+  // Pending request digests leave with a Session that no longer answers in memory.
+  // How much of the tiny evidence goes with it depends on why it left: only a
+  // recoverable idle unload (which fires `onSessionReleased('idle-unload')` before
+  // `handle.dispose()`) or an Agent restart under a still-live Session preserves the
+  // answered baseline across reload; ordinary `session/disposed`, archiving, deletion,
+  // retirement, and part replacement release the entire entry.
+  rt.onSessionReleased?.((sessionId, { reason } = {}) => {
+    if (reason === 'idle-unload') {
+      trackBounded(idleUnloadedSessions, sessionId)
+      clearPendingSentRequests(sessionId)
+    } else {
+      idleUnloadedSessions.delete(sessionId)
+      releaseSentRequests(sessionId)
+    }
+  })
+  ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
+    idleUnloadedSessions.delete(sessionId)
+    releaseSentRequests(sessionId)
+  })
+  ctx.on?.('session/disposed', (session) => {
+    const id = session?.id
+    if (typeof id !== 'string' || id === '') return
+    if (idleUnloadedSessions.delete(id)) {
+      clearPendingSentRequests(id)
+    } else {
+      releaseSentRequests(id)
+    }
+  })
+  ctx.on?.('agent/disposed', ({ agent } = {}) => {
+    const id = agent?.id ?? agent?.session?.id
+    if (typeof id !== 'string' || id === '') return
+    const liveSession = serviceOf(ctx, 'sessions')?.get?.(id) !== undefined
+    if (idleUnloadedSessions.has(id) || liveSession) {
+      clearPendingSentRequests(id)
+    } else {
+      releaseSentRequests(id)
+    }
+  })
+
+  // Read-only per-session/provider totals for one UTC calendar day, omitting model
+  // names so anonymous telemetry can aggregate coarse provider traffic safely.
+  async function usageDayRows(dayUtc) {
+    if (disposed || typeof dayUtc !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dayUtc)) return []
+    const startMs = Date.parse(`${dayUtc}T00:00:00Z`)
+    if (!Number.isFinite(startMs)) return []
+    const startSlot = Math.floor(startMs / SLOT_MS)
+    const endSlot = startSlot + Math.round(86_400_000 / SLOT_MS)
+    let book
+    try {
+      const opened = await openLedger()
+      if (disposed || opened !== ledger) return []
+      book = opened
+    } catch {
+      return []
+    }
+    const stored = book.owners()
+    const snapshot = ownershipSnapshot()
+    const live = liveOwnersWithStored(snapshot, stored)
+    const rows = book.groupsInSlots(startSlot, endSlot)
+    return rows.map((row) => {
+      const found = live.get(row.session) ?? stored.get(row.session)
+      return {
+        session: row.session,
+        owner: found?.owner ?? '',
+        provider: row.provider,
+        input: row.input,
+        cacheRead: row.cacheRead,
+        cacheWrite: row.cacheWrite,
+        output: row.output,
+        calls: row.calls,
+      }
+    })
+  }
+
   // A request DS Bot makes of a local agent CLI outside the model stream.
   const recordUsage = entry => record(entry)
-  Object.assign(rt, { usageView, tagUsage, carryUsageTag, ownRequest, recordUsage })
+  const checkpointUsageLedger = opts => (disposed ? undefined : ledger?.checkpoint?.(opts))
+  Object.assign(rt, { usageView, usageDayRows, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
 }
