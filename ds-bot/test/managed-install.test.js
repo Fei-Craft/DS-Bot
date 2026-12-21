@@ -165,8 +165,10 @@ test('grants bind a live component and revision and concurrent decisions cannot 
     await assert.rejects(store.setGrants({ ...current(first), grants: [{ ...scope, ...change }] }), /Invalid/)
   }
   const request = { ...current(first), grants: [scope] }
-  const [won, lost] = await Promise.allSettled([store.setGrants(request), open().setGrants(request)])
+  const [a, b] = await Promise.allSettled([store.setGrants(request), open().setGrants(request)])
+  const [won, lost] = a.status === 'fulfilled' ? [a, b] : [b, a]
   assert.equal(won.status, 'fulfilled')
+  assert.equal(lost.status, 'rejected')
   assert.match(lost.reason.message, /Stale/)
   const revoked = await store.setGrants({ ...current(won.value), grants: [] })
   assert.deepEqual(await open().recover(), [revoked])
