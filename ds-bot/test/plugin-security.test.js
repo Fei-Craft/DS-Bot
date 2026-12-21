@@ -8306,16 +8306,177 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     assert.equal(officialInstall.ok, true, JSON.stringify(officialInstall.error))
     assert.ok(rt.state.plugins.trustedOfficialBundles[pkg], 'official registry install must populate trustedOfficialBundles')
 
-    // Overwriting with a non-registry file: spec (same version, omitted bundle.source) must revoke stale trustedOfficialBundles.
+    // Overwriting with a non-registry file: spec (same version, omitted bundle.source) must revoke stale trustedOfficialBundles AND set customRegistries taint.
     const localInstall = await call('plugins-install', { spec: `file:${profileDir}`, enableAfterInstall: false })
     assert.equal(localInstall.ok, true, JSON.stringify(localInstall.error))
     assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'non-registry file: overwrite must revoke stale trustedOfficialBundles even when bundle.source is omitted')
+    assert.equal(rt.state.plugins.customRegistries[pkg], true, 'non-registry file: overwrite must taint customRegistries even when bundle.source is omitted')
     assert.equal(rt.state.plugins.managedBundles[pkg], true, 'non-registry file: overwrite must mark bundle as DS Bot managed')
 
     const updateRes = await call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0-rc.2' })
     assert.equal(updateRes.ok, false, 'pre-update disable returning overridden must refuse before updateBundle')
     assert.equal(updateRes.error?.code, 'bot/refused')
     assert.equal(updateCalls, 0, 'updateBundle must NEVER run when pre-update disable was overridden')
+  }
+
+  // 7. Omitted-source official bundle overwritten via file: must NOT be laundered back into
+  //    trustedOfficialBundles by either a failed-update restore OR a subsequent update while
+  //    bundle.source remains omitted.
+  {
+    const pkg = '@deepseek-ai/dsh-subagent-codex'
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-margo-omit-source-'))
+    mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+    writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+    t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const bundle = {
+      name: pkg,
+      version: '0.3.0-rc.1',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: true,
+    }
+    let failUpdate = true
+    const { rt, call, stop } = startRuntime({
+      config: { ownWindow: false },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...bundle }] },
+          async registries() { return { resolved: 'https://registry.npmjs.org/' } },
+          async installBundle() {
+            return { application: 'applied', changed: true, bundle: pkg, registries: ['https://registry.npmjs.org/'] }
+          },
+          async setBundleEnabled(name, enabled) {
+            bundle.enabled = enabled
+            return { changed: true, application: 'applied', target: name, enabled }
+          },
+          async updateBundle(name, version) {
+            if (failUpdate) {
+              return {
+                result: { application: 'failed', target: name, error: { diagnostic: 'boom' } },
+                restore: { application: 'applied', changed: true, target: name, registries: ['https://registry.npmjs.org/'] },
+              }
+            }
+            bundle.version = version
+            return {
+              result: { application: 'applied', changed: true, target: name, version, registries: ['https://registry.npmjs.org/'] },
+            }
+          },
+        },
+        profileContext: { name: 'dsh-shared', dir: profileDir },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+
+    await call('plugins-install', { spec: `${pkg}@0.3.0-rc.1`, enableAfterInstall: false })
+    assert.ok(rt.state.plugins.trustedOfficialBundles[pkg])
+
+    await call('plugins-install', { spec: `file:${profileDir}`, enableAfterInstall: false })
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined)
+    assert.equal(rt.state.plugins.customRegistries[pkg], true)
+    assert.equal(rt.state.plugins.managedBundles[pkg], true)
+
+    // Failed update + restore reporting official registries with omitted source must NEVER re-promote.
+    const failedUpd = await call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0-rc.2' })
+    assert.equal(failedUpd.ok, false)
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'restore with omitted source must NOT re-promote local overwrite to trustedOfficialBundles')
+    assert.equal(rt.state.plugins.customRegistries[pkg], true, 'restore with omitted source must keep customRegistries taint')
+    assert.equal(rt.state.plugins.managedBundles[pkg], true, 'restore with omitted source must keep managedBundles')
+
+    // Successful update while listBundles still omits source must also fail closed and NOT launder.
+    failUpdate = false
+    const okUpd = await call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0-rc.2' })
+    assert.equal(okUpd.ok, true, JSON.stringify(okUpd.error))
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'update with omitted source must NOT promote to trustedOfficialBundles')
+    assert.equal(rt.state.plugins.customRegistries[pkg], true, 'update with omitted source must keep customRegistries taint')
+    assert.equal(rt.state.plugins.managedBundles[pkg], true, 'update with omitted source must keep managedBundles')
+  }
+
+  // 8. removePluginInternal:
+  //    (a) removing a custom entry pointing to a non-removable installation-shipped host bundle
+  //        must NOT disable the host bundle in the shared profile;
+  //    (b) queued disable (restart-required) on a non-removable official profile bundle must
+  //        preserve its verified trustedOfficialBundles provenance.
+  {
+    const shippedPkg = '@deepseek-ai/dsh-host-menu'
+    const officialNonRemovablePkg = '@deepseek-ai/dsh-pinned-official'
+    const bundles = [
+      {
+        name: shippedPkg,
+        version: '1.0.0',
+        availability: 'installation',
+        installed: true,
+        enabled: true,
+        removable: false,
+        official: true,
+      },
+      {
+        name: officialNonRemovablePkg,
+        version: '1.0.0',
+        source: `${officialNonRemovablePkg}@1.0.0`,
+        availability: 'profile',
+        installed: true,
+        enabled: true,
+        removable: false,
+        official: true,
+      },
+    ]
+    const toggles = []
+    const { rt, call, stop } = startRuntime({
+      config: { ownWindow: false },
+      state: {
+        version: 1,
+        plugins: {
+          custom: {
+            [`dsh:${shippedPkg}`]: {
+              id: `dsh:${shippedPkg}`,
+              name: 'Custom Host Menu',
+              kind: 'dsh',
+              packageName: shippedPkg,
+              install: { spec: shippedPkg, packageName: shippedPkg },
+            },
+            [`dsh:${officialNonRemovablePkg}`]: {
+              id: `dsh:${officialNonRemovablePkg}`,
+              name: 'Pinned Official',
+              kind: 'dsh',
+              packageName: officialNonRemovablePkg,
+              install: { spec: `${officialNonRemovablePkg}@1.0.0`, packageName: officialNonRemovablePkg },
+            },
+          },
+          trustedOfficialBundles: {
+            [officialNonRemovablePkg]: { version: '1.0.0', source: `${officialNonRemovablePkg}@1.0.0` },
+          },
+        },
+      },
+      services: {
+        pluginManager: {
+          async listBundles() { return bundles.map(b => ({ ...b })) },
+          async setBundleEnabled(name, enabled) {
+            toggles.push([name, enabled])
+            return { changed: true, application: 'restart-required', restartReason: 'no-hmr', target: name, enabled }
+          },
+        },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+
+    const rmShipped = await call('plugins-remove', { id: `dsh:${shippedPkg}` })
+    assert.equal(rmShipped.ok, true, JSON.stringify(rmShipped.error))
+    assert.deepEqual(toggles, [], 'removing custom entry for installation-shipped bundle must NEVER disable it in the host profile')
+    assert.equal(rt.state.plugins.custom[`dsh:${shippedPkg}`], undefined)
+
+    const rmPinnedOfficial = await call('plugins-remove', { id: `dsh:${officialNonRemovablePkg}` })
+    assert.equal(rmPinnedOfficial.ok, true, JSON.stringify(rmPinnedOfficial.error))
+    assert.deepEqual(toggles, [[officialNonRemovablePkg, false]])
+    assert.deepEqual(
+      rt.state.plugins.trustedOfficialBundles[officialNonRemovablePkg],
+      { version: '1.0.0', source: `${officialNonRemovablePkg}@1.0.0` },
+      'queued disable (non-removable fallback) must preserve verified trustedOfficialBundles provenance',
+    )
   }
 
   // 6. R7-P1: stale trustedOfficialBundles entries are cleared on restart-required removal

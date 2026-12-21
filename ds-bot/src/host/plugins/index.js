@@ -284,6 +284,18 @@ function isOfficialRegistrySource(bundle) {
   return true
 }
 
+// Stricter provenance check for `update`/`restore` promotion: requires live
+// `bundle.source` or `bundle.installTarget.spec` to be present AND a plain
+// official registry spec for `bundle.name`, so a minimal `pluginManager` that
+// omits `source` cannot launder a locally overwritten `file:`/`link:` bundle
+// back into `trustedOfficialBundles`.
+function hasExplicitOfficialRegistrySource(bundle) {
+  const source = bundle?.source == null ? '' : String(bundle.source).trim()
+  const targetSpec = bundle?.installTarget?.spec == null ? '' : String(bundle.installTarget.spec).trim()
+  if (!source && !targetSpec) return false
+  return isOfficialRegistrySource(bundle)
+}
+
 // Official first-party DSH bundles (e.g. `@deepseek-ai/dsh-subagent-codex`,
 // `@deepseek-ai/dsh-subagent-claude-code`) are marked `official: true` by DSH's own
 // plugin manager even when installed into the profile (`availability: 'profile'`),
@@ -5516,12 +5528,10 @@ function oversizedConsentMessage(hashError) {
       && (result?.application === 'applied' || result?.application === 'overridden' || result?.application === 'restart-required')
       && result?.changed !== false
       && isPlainSpec
-    if (installUntrusted) {
+    if (installUntrusted || (result?.changed !== false && !isPlainSpec)) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, true)
     } else if (installVerifiedDownload) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, false)
-    } else if (result?.changed !== false && !isPlainSpec) {
-      delete store.trustedOfficialBundles[actualPkg]
     }
     markManagedBundle(actualPkg, installedBundleNow)
     lastSyncSignature = fingerprint(store)
@@ -5815,6 +5825,7 @@ function oversizedConsentMessage(hashError) {
       let removedPkg = null
       let removalResult = null
       let actuallyRemovedFromProfile = false
+      let attemptedBundleRemoval = false
       let prefixes = cleanPrefixes(entry?.toolPrefixes)
       if (entry?.kind === 'dsh' || targetId.startsWith('dsh:') || isIsolatedPkgId) {
         const rawRemovePkg = targetId.replace(/^dsh(?:-pkg)?:/, '')
@@ -5844,6 +5855,7 @@ function oversizedConsentMessage(hashError) {
           }
         } else {
           if (bundle?.removable && pm && typeof pm.removeBundle === 'function') {
+            attemptedBundleRemoval = true
             removalResult = await pm.removeBundle(pkgName)
             if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
               throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not remove plugin.'), { code: 'bot/refused' })
@@ -5857,7 +5869,14 @@ function oversizedConsentMessage(hashError) {
                 actuallyRemovedFromProfile = true
               }
             }
-          } else if (bundle?.enabled && pm && typeof pm.setBundleEnabled === 'function' && !isPackageNeededByActiveUse(pkgName, { excludeSlot: entry?.slot ?? findRetiredSlotBundle(pkgName)?.slot ?? null })) {
+          } else if (
+            bundle?.enabled
+            && !isSystemBundle(bundle, peekCatalog().entries)
+            && !(isInstallationShippedBundle(bundle) && (Boolean(custom) || bundle.official === true))
+            && pm
+            && typeof pm.setBundleEnabled === 'function'
+            && !isPackageNeededByActiveUse(pkgName, { excludeSlot: entry?.slot ?? findRetiredSlotBundle(pkgName)?.slot ?? null })
+          ) {
             removalResult = await pm.setBundleEnabled(pkgName, false)
             if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
               throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not disable plugin.'), { code: 'bot/refused' })
@@ -5893,9 +5912,10 @@ function oversizedConsentMessage(hashError) {
         if (actuallyRemovedFromProfile) {
           delete store.customRegistries[removedPkg]
           delete store.trustedOfficialBundles[removedPkg]
-        } else if (removalResult?.application === 'restart-required') {
-          // Revoke positive official provenance immediately when removal is queued for
-          // restart, while conservatively retaining `customRegistries` until removal finishes.
+        } else if (attemptedBundleRemoval && removalResult?.application === 'restart-required') {
+          // Revoke positive official provenance immediately when actual uninstall is queued
+          // for restart, while preserving provenance on disable-only fallback and retaining
+          // `customRegistries` conservatively until removal finishes.
           delete store.trustedOfficialBundles[removedPkg]
         }
       }
@@ -6000,6 +6020,7 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
+    const hadVerifiedOfficialBeforeUpdate = hasVerifiedOfficialProvenance(bundle)
     const res = await pm.updateBundle(bundle.name, targetVersion)
     const app = res?.result?.application
     if (app === 'failed' || app === 'cancelled') {
@@ -6019,10 +6040,17 @@ function oversizedConsentMessage(hashError) {
             const prevCustom = own(store.customRegistries, bundle.name)
             const prevTrusted = own(store.trustedOfficialBundles, bundle.name)
             const prevManaged = own(store.managedBundles, bundle.name)
+            const restoreExplicitSource = hasExplicitOfficialRegistrySource(restoredBundleNow)
             if (restoreUntrusted) {
               recordOfficialRegistryProvenance(store, bundle.name, restoredBundleNow, true)
-            } else if (res.restore.application === 'applied' || res.restore.application === 'overridden' || res.restore.application === 'restart-required') {
+            } else if (
+              hadVerifiedOfficialBeforeUpdate
+              && restoreExplicitSource
+              && (res.restore.application === 'applied' || res.restore.application === 'overridden' || res.restore.application === 'restart-required')
+            ) {
               recordOfficialRegistryProvenance(store, bundle.name, restoredBundleNow, false)
+            } else if (!restoreExplicitSource) {
+              delete store.trustedOfficialBundles[bundle.name]
             }
             if (own(store.customRegistries, bundle.name) !== prevCustom
               || own(store.managedBundles, bundle.name) !== prevManaged
@@ -6086,15 +6114,17 @@ function oversizedConsentMessage(hashError) {
       const prevTrusted = own(store.trustedOfficialBundles, bundle.name)
       const prevManaged = own(store.managedBundles, bundle.name)
       const isPlainUpdateSpec = isPlainOfficialRegistrySpec(`${bundle.name}@${targetVersion}`, bundle.name)
+      const hasExplicitUpdateSource = hasExplicitOfficialRegistrySource(updatedBundleNow)
       const updateVerifiedDownload = !updateUntrusted
         && (app === 'applied' || app === 'overridden' || app === 'restart-required')
         && res?.result?.changed !== false
         && isPlainUpdateSpec
-      if (updateUntrusted) {
+        && hasExplicitUpdateSource
+      if (updateUntrusted || (res?.result?.changed !== false && !isPlainUpdateSpec)) {
         recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, true)
       } else if (updateVerifiedDownload) {
         recordOfficialRegistryProvenance(store, bundle.name, updatedBundleNow, false)
-      } else if (res?.result?.changed !== false && !isPlainUpdateSpec) {
+      } else if (res?.result?.changed !== false && !hasExplicitUpdateSource) {
         delete store.trustedOfficialBundles[bundle.name]
       }
       if (own(store.customRegistries, bundle.name) !== prevCustom
@@ -7012,6 +7042,7 @@ function oversizedConsentMessage(hashError) {
         const nativeId = spec?.descriptor?.id ?? findNativeForPackage(cleanPkg)?.id ?? null
 
         const hostTrusted = isHostTrustedBundle(bundle)
+        const consentGoverned = manage === true || isDsBotManagedBundle(bundle, catalogEntries)
         let gate = null
         let preInputs = null
 
@@ -7023,10 +7054,13 @@ function oversizedConsentMessage(hashError) {
           }
           preInputs = check.inputs
         } else {
-          // Every non-host-trusted activation initiated through DS Bot must pass the full
-          // resolvability, directory-integrity, and consent gate — even when the bundle was
-          // previously unmanaged in a shared DSH host (including out-of-band `official: true`
-          // profile bundles lacking positive DS Bot official-registry provenance).
+          // Every non-host-trusted activation initiated through DS Bot must verify
+          // resolvability, directory integrity, manifest validity, and kill-list rules.
+          // For one-shot unmanaged helper enables in a shared DSH host (`manage: false`
+          // and `!isDsBotManagedBundle`, e.g. `schedule-enable`), do not refuse on stale
+          // legacy `consent-required` fingerprints — otherwise the user would be routed
+          // through `plugins-consent`, permanently adopting the host bundle into
+          // `managedBundles`.
           if (!isBundleResolvable(bundle)) {
             runtimeStatus.set(`plugin:${targetId}`, {
               status: 'unverifiable',
@@ -7035,7 +7069,7 @@ function oversizedConsentMessage(hashError) {
             throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
           }
           gate = await activationSecurityCheck(targetId, spec)
-          if (gate?.blocked) {
+          if (gate?.blocked && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
             runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
             throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
           }

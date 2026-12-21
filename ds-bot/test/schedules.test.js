@@ -2588,4 +2588,76 @@ test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or has
     assert.equal(bundleEnabled, true, 'DS Bot reconcile must not disable host-upgraded unmanaged automation bundle')
     assert.deepEqual(bundleCalls, [[pkg, true]], 'reconcile must not call setBundleEnabled on unmanaged host bundle')
   }
+
+  // Case E: in a shared DSH host, stale legacy consent fingerprint on an unmanaged host automation
+  // bundle must NOT block one-shot schedule-enable (which would otherwise force plugins-consent
+  // approval and permanently adopt the bundle into managedBundles).
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-margo-sched-stale-consent-'))
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-margo-sched-profile-'))
+    const pkgDir = join(profileDir, 'node_modules', ...pkg.split('/'))
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'dsh-shared-profile', dependencies: { [pkg]: '0.2.2' } }))
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.2' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+    let bundleEnabled = false
+    let bundleVersion = '0.2.2'
+    const bundleCalls = []
+    const pluginManager = {
+      async listPlugins() { return [] },
+      async listBundles() {
+        return [{
+          name: pkg,
+          version: bundleVersion,
+          source: `${pkg}@${bundleVersion}`,
+          availability: 'profile',
+          installed: true,
+          enabled: bundleEnabled,
+          removable: true,
+          official: true,
+        }]
+      },
+      async setBundleEnabled(name, next) {
+        bundleCalls.push([name, next])
+        bundleEnabled = next
+        return { changed: true, application: 'applied' }
+      },
+    }
+    const ctx = fakeContext({
+      services: {
+        pluginManager,
+        profileContext: { name: 'dsh-shared', dir: profileDir, installAnchor: join(profileDir, 'package.json') },
+      },
+    })
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+    const rt = createRuntime(ctx, { home, ownWindow: false, pluginFetch: async () => { throw new Error('offline in test') } })
+    const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    await rt.load()
+    rt.state.plugins.consent[`dsh:${pkg}`] = {
+      fingerprint: 'stale-legacy-0-4-13-fingerprint',
+      grantedAt: '2026-12-01T00:00:00.000Z',
+      packageName: pkg,
+    }
+    await rt.save()
+
+    const enableRes = await call('schedule-enable')
+    assert.equal(enableRes.ok, true, JSON.stringify(enableRes.error))
+    assert.deepEqual(bundleCalls, [[pkg, true]])
+    assert.equal(rt.state.plugins?.managedBundles?.[pkg], undefined, 'schedule-enable past stale consent must NOT adopt unmanaged host bundle into managedBundles')
+
+    // Subsequent host upgrade must still remain enabled and untouched by reconcileAll.
+    bundleVersion = '0.2.3'
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.3' }))
+    writeFileSync(join(pkgDir, 'index.js'), 'export const v = 3\n')
+    await rt.plugins.reconcileAll()
+    assert.equal(bundleEnabled, true, 'host-upgraded unmanaged bundle must stay enabled after stale-consent schedule-enable')
+    assert.deepEqual(bundleCalls, [[pkg, true]])
+  }
 })
