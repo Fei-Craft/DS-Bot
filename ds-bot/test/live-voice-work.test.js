@@ -1537,7 +1537,7 @@ test('Read Aloud started during Live connecting mutes mic capture upon resolutio
         createRealtimeSession: async () => ({ answerSdp: 'v=0\r\n', instructions: 'hi' }),
         send: async () => {},
       },
-      onPhase: p => phases.push(p),
+      onState: p => phases.push(p),
     })
 
     const startPromise = session.start()
@@ -1561,9 +1561,26 @@ test('Read Aloud started during Live connecting mutes mic capture upon resolutio
     // While Read Aloud is active, OpenAI speech_started / audio_transcript.delta must NOT flip phase.
     channels[0].onopen?.()
     const phaseBefore = phases.at(-1)
+    assert.equal(phaseBefore, 'listening')
     channels[0].onmessage?.({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) })
     channels[0].onmessage?.({ data: JSON.stringify({ type: 'response.audio_transcript.delta', delta: 'hi' }) })
     assert.equal(phases.at(-1), phaseBefore)
+    assert.ok(!phases.includes('hearing') && !phases.includes('speaking'))
+
+    // Muted session receiving an in-flight toolCall MUST stay in 'muted' phase (never desync UI).
+    session.mute()
+    assert.equal(phases.at(-1), 'muted')
+    channels[0].onmessage?.({
+      data: JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        call_id: 'c1',
+        name: 'read_work_status',
+        arguments: '{}',
+      }),
+    })
+    await tick()
+    assert.equal(phases.at(-1), 'muted')
+    session.unmute()
 
     // When Read Aloud finishes, Live resumes mic & remote audio cleanly.
     FakeAudio.all[0].end()
@@ -2541,6 +2558,121 @@ test('Explicitly muted Cascade audio capture and Realtime sessions defer getUser
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
     globalThis.RTCPeerConnection = prevRtc
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('Cascade queued announcements keep speaking phase across queue reuse, late retired Turn A stays silenced after Turn B settles, and VAD finishes under steady moderate noise', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevSynthUtterance = globalThis.SpeechSynthesisUtterance
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  // 1. VAD finishes cleanly under sustained hysteresis-band noise (quietThreshold <= level < loudThreshold).
+  const vad = createAdaptiveVad({ minLoud: 0.08, quietMs: 900 })
+  for (let t = 0; t < 500; t += 50) assert.equal(vad.step(0.01, t), 'waiting')
+  assert.equal(vad.step(0.2, 600), 'speech')
+  let state = 'speech'
+  for (let t = 650; t <= 3000; t += 50) {
+    state = vad.step(0.06, t)
+    if (state === 'done') break
+  }
+  assert.equal(state, 'done')
+
+  // 2. Queued announcements under synchronous system speechSynthesis MUST keep phase === 'speaking'
+  //    when Cycle 1's q.finish().then() microtask runs after onState('idle') -> flushAnnouncement().
+  const utterances = []
+  globalThis.SpeechSynthesisUtterance = class FakeUtterance {
+    constructor(text) { this.text = text }
+  }
+  const recs = []
+  class FakeRec {
+    constructor() { recs.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = {
+    SpeechRecognition: FakeRec,
+    speechSynthesis: {
+      speak(u) { utterances.push(u) },
+      cancel() {},
+      getVoices() { return [] },
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const phases = []
+    const listeners = new Set()
+    const emit = (ev, data) => { for (const fn of listeners) fn(ev, data) }
+    const session = createCascadeLiveSession({
+      sessionId: 'b-cycle',
+      actions: {
+        send: async () => {},
+        watchStream: (_sid, fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+      },
+      getPrefs: () => ({}),
+      getRunning: () => false,
+      onState: p => phases.push(p),
+    })
+    await session.start()
+    session.notifyWorkEvent('First approval waiting.')
+    session.notifyWorkEvent('Second approval waiting.')
+    session.notifyWorkEvent('Third approval waiting.')
+    assert.equal(utterances.length, 1)
+    assert.equal(phases.at(-1), 'speaking')
+
+    // Complete Announcement #1 -> onState('idle') synchronously starts Announcement #2;
+    // Cycle 1's finish().then() microtask MUST NOT clobber phase or prematurely dequeue #3!
+    utterances[0].onend?.()
+    await tick()
+    assert.equal(utterances.length, 2)
+    assert.equal(utterances[1].text, 'Second approval waiting.')
+    assert.equal(phases.at(-1), 'speaking')
+
+    utterances[1].onend?.()
+    await tick()
+    assert.equal(utterances.length, 3)
+    assert.equal(utterances[2].text, 'Third approval waiting.')
+    assert.equal(phases.at(-1), 'speaking')
+    utterances[2].onend?.()
+    await tick()
+    assert.equal(phases.at(-1), 'listening')
+
+    // 3. Late settled Turn A arriving AFTER Turn B settles MUST remain silenced (not replayed).
+    const beforeSteerCount = utterances.length
+    emit('stream', { sessionId: 'b-cycle', attemptId: 'turn-A', phase: 'start' })
+    emit('stream', { sessionId: 'b-cycle', attemptId: 'turn-A', text: 'Old Turn A long plan underway. ' })
+    await tick()
+    assert.equal(utterances.length, beforeSteerCount + 1)
+    // Turn B starts (external or voice steer), retires Turn A, and settles FIRST!
+    emit('stream', { sessionId: 'b-cycle', attemptId: 'turn-B', phase: 'start' })
+    emit('stream', { sessionId: 'b-cycle', attemptId: 'turn-B', text: 'New Turn B finished.' })
+    emit('stream', { sessionId: 'b-cycle', attemptId: 'turn-B', phase: 'end' })
+    emit('message', { sessionId: 'b-cycle', item: { kind: 'bot', seq: 50, text: 'New Turn B finished.' } })
+    await tick()
+    assert.equal(utterances.at(-1).text, 'New Turn B finished.')
+    utterances.at(-1).onend?.()
+    await tick()
+    const afterTurnB = utterances.length
+    // Now Turn A's late settled message arrives AFTER Turn B settled (without attemptId AND with attemptId)!
+    emit('message', { sessionId: 'b-cycle', item: { kind: 'bot', seq: 49, text: 'Old Turn A long plan underway. Extra tail.' } })
+    await tick()
+    assert.equal(utterances.length, afterTurnB)
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    if (prevSynthUtterance === undefined) delete globalThis.SpeechSynthesisUtterance
+    else globalThis.SpeechSynthesisUtterance = prevSynthUtterance
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

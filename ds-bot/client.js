@@ -116225,12 +116225,14 @@ function createAdaptiveVad({
         quietSince = 0;
         return "speech";
       }
-      if (clamped < quietThreshold) {
-        quietSince ||= now3;
-        if (now3 - quietSince >= quietMs) {
-          resetTurn();
-          return "done";
-        }
+      if (clamped >= quietThreshold && clamped > floor) {
+        floor = Math.min(maxNoiseFloor, floor + (clamped - floor) * NOISE_DRIFT_UP);
+      }
+      quietSince ||= now3;
+      const endMs = clamped < quietThreshold ? quietMs : Math.round(quietMs * 1.4);
+      if (now3 - quietSince >= endMs) {
+        resetTurn();
+        return "done";
       }
       return "speech";
     }
@@ -116659,6 +116661,7 @@ function createCascadeLiveSession({
   let silencedCoverText = "";
   let pendingZeroTextSilence = false;
   let turnTtsFailed = false;
+  let queueCycle = 0;
   let lastStreamRaw = "";
   let streamedCoverText = "";
   let streamedCoverSeq = null;
@@ -116691,6 +116694,7 @@ function createCascadeLiveSession({
     onState?.(next);
   };
   const stopPlayback = ({ silenceCurrent = false } = {}) => {
+    queueCycle += 1;
     const prev = speechQueue;
     speechQueue = null;
     prev?.stop();
@@ -116805,11 +116809,12 @@ function createCascadeLiveSession({
     if (!next) return;
     const q2 = ensureQueue();
     if (!q2) return;
+    const ownCycle = ++queueCycle;
     spokenWindow = "";
     emitPhase("speaking");
     q2.enqueue(next);
     void q2.finish().then((outcome) => {
-      if (!active || outcome === "aborted" || speechQueue !== q2) return;
+      if (!active || outcome === "aborted" || speechQueue !== q2 || ownCycle !== queueCycle || q2.isActive() || q2.isBusy()) return;
       if (outcome === "failed") onNote?.("Couldn't read the reply");
       if (phase === "speaking") emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
       flushAnnouncement();
@@ -116867,7 +116872,7 @@ function createCascadeLiveSession({
         ...running ? { mode: "steer" } : {},
         liveContext
       });
-      if (active && !recordingUtterance) flushAnnouncement();
+      if (active && !recordingUtterance && activeTranscribes.size <= 1) flushAnnouncement();
     } catch (error) {
       activeReplyTurn = false;
       awaitingNewAttempt = false;
@@ -117138,8 +117143,9 @@ function createCascadeLiveSession({
         splitter.reset();
         return;
       }
-      silencedCoverText = "";
-      retiredAttempts.clear();
+      for (const [id, cover] of retiredAttempts) {
+        if (cover && cover.length < 12) retiredAttempts.set(id, "");
+      }
       let remaining = [];
       if (activeReplyTurn) {
         remaining = splitter.flush(text);
@@ -117184,8 +117190,9 @@ function createCascadeLiveSession({
         splitter.reset();
       }
       const settleQueue = (q2) => {
+        const ownCycle = ++queueCycle;
         void q2.finish().then((outcome) => {
-          if (!active || outcome === "aborted" || speechQueue !== q2) return;
+          if (!active || outcome === "aborted" || speechQueue !== q2 || ownCycle !== queueCycle || q2.isActive() || q2.isBusy()) return;
           if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
             emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
           }
@@ -117363,6 +117370,7 @@ function createCascadeLiveSession({
       }
       bindStream();
       emitPhase(muted ? "muted" : "listening");
+      if (!muted) flushAnnouncement();
     } catch {
       browserRec = null;
       emitPhase("unsupported");
@@ -117424,6 +117432,7 @@ function createCascadeLiveSession({
         if (muted || suspendedByReadAloud) capture.setMuted(true);
         bindStream();
         emitPhase(muted ? "muted" : "listening");
+        if (!muted) flushAnnouncement();
         startLevelMeter();
         return;
       } catch (error) {
@@ -117824,7 +117833,7 @@ function createRealtimeLiveSession({
       } else if (msg.type === "response.done") {
         if (phase === "speaking" || phase === "thinking") emitPhase(muted ? "muted" : "listening");
       } else if (msg.type === "response.function_call_arguments.done") {
-        emitPhase("thinking");
+        if (!muted) emitPhase("thinking");
         void executeBridgeTool(msg.name, msg.arguments).catch((err) => {
           const message = err?.message ?? String(err);
           onNote?.(message);
@@ -117968,7 +117977,7 @@ function createRealtimeLiveSession({
         if (Array.isArray(calls) && calls.length > 0) {
           geminiTurnInFlight = false;
           silencedGeminiTurn = false;
-          emitPhase("thinking");
+          if (!muted) emitPhase("thinking");
           void Promise.all(calls.map(async (call2) => ({
             id: call2.id,
             name: call2.name,

@@ -152,12 +152,18 @@ export function createAdaptiveVad({
         quietSince = 0
         return 'speech'
       }
-      if (clamped < quietThreshold) {
-        quietSince ||= now
-        if (now - quietSince >= quietMs) {
-          resetTurn()
-          return 'done'
-        }
+      // Below speech threshold: advance silence timing even inside the hysteresis
+      // band (quietThreshold <= clamped < loudThreshold) with a modest hangover and
+      // gentle upward noise-floor adaptation so steady fan/keyboard noise never stalls
+      // an utterance until maxDurationSeconds.
+      if (clamped >= quietThreshold && clamped > floor) {
+        floor = Math.min(maxNoiseFloor, floor + (clamped - floor) * NOISE_DRIFT_UP)
+      }
+      quietSince ||= now
+      const endMs = clamped < quietThreshold ? quietMs : Math.round(quietMs * 1.4)
+      if (now - quietSince >= endMs) {
+        resetTurn()
+        return 'done'
       }
       return 'speech'
     },

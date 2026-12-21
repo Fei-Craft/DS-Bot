@@ -271,7 +271,7 @@ export function createRealtimeLiveSession({
       } else if (msg.type === 'response.done') {
         if (phase === 'speaking' || phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
       } else if (msg.type === 'response.function_call_arguments.done') {
-        emitPhase('thinking')
+        if (!muted) emitPhase('thinking')
         void executeBridgeTool(msg.name, msg.arguments)
           .catch((err) => {
             const message = err?.message ?? String(err)
@@ -425,7 +425,7 @@ export function createRealtimeLiveSession({
         if (Array.isArray(calls) && calls.length > 0) {
           geminiTurnInFlight = false
           silencedGeminiTurn = false
-          emitPhase('thinking')
+          if (!muted) emitPhase('thinking')
           void Promise.all(calls.map(async (call) => ({
             id: call.id,
             name: call.name,

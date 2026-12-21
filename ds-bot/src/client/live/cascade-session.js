@@ -57,6 +57,7 @@ export function createCascadeLiveSession({
   let silencedCoverText = ''
   let pendingZeroTextSilence = false
   let turnTtsFailed = false
+  let queueCycle = 0
   let lastStreamRaw = ''
   let streamedCoverText = ''
   let streamedCoverSeq = null
@@ -97,6 +98,7 @@ export function createCascadeLiveSession({
   const stopPlayback = ({ silenceCurrent = false } = {}) => {
     // Detach speechQueue BEFORE calling stop() so synchronous onState('idle') callbacks
     // from the stopped queue can never re-enter flushAnnouncement() and orphan a live queue.
+    queueCycle += 1
     const prev = speechQueue
     speechQueue = null
     prev?.stop()
@@ -214,11 +216,12 @@ export function createCascadeLiveSession({
     if (!next) return
     const q = ensureQueue()
     if (!q) return
+    const ownCycle = ++queueCycle
     spokenWindow = ''
     emitPhase('speaking')
     q.enqueue(next)
     void q.finish().then((outcome) => {
-      if (!active || outcome === 'aborted' || speechQueue !== q) return
+      if (!active || outcome === 'aborted' || speechQueue !== q || ownCycle !== queueCycle || q.isActive() || q.isBusy()) return
       if (outcome === 'failed') onNote?.("Couldn't read the reply")
       if (phase === 'speaking') emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
       flushAnnouncement()
@@ -281,7 +284,7 @@ export function createCascadeLiveSession({
         ...(running ? { mode: 'steer' } : {}),
         liveContext,
       })
-      if (active && !recordingUtterance) flushAnnouncement()
+      if (active && !recordingUtterance && activeTranscribes.size <= 1) flushAnnouncement()
     } catch (error) {
       activeReplyTurn = false
       awaitingNewAttempt = false
@@ -593,10 +596,13 @@ export function createCascadeLiveSession({
         splitter.reset()
         return
       }
-      // Once a real newer reply settles cleanly, drop any stale aborted retired covers
-      // (whose turns never emitted a settled message) so they can never match future turns.
-      silencedCoverText = ''
-      retiredAttempts.clear()
+      // Keep retiredAttempts intact (bounded to 32 entries and deleted on settled match)
+      // so a late Turn A settled message arriving AFTER Turn B settles is still suppressed.
+      // Only clear short (<12 char) fallback covers on unrelated settled turns so an old
+      // aborted short token never collides with a later brief reply.
+      for (const [id, cover] of retiredAttempts) {
+        if (cover && cover.length < 12) retiredAttempts.set(id, '')
+      }
       let remaining = []
       if (activeReplyTurn) {
         remaining = splitter.flush(text)
@@ -659,8 +665,9 @@ export function createCascadeLiveSession({
         splitter.reset()
       }
       const settleQueue = (q) => {
+        const ownCycle = ++queueCycle
         void q.finish().then((outcome) => {
-          if (!active || outcome === 'aborted' || speechQueue !== q) return
+          if (!active || outcome === 'aborted' || speechQueue !== q || ownCycle !== queueCycle || q.isActive() || q.isBusy()) return
           if (!recordingUtterance && (phase === 'speaking' || phase === 'thinking')) {
             emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
           }
@@ -847,6 +854,7 @@ export function createCascadeLiveSession({
       }
       bindStream()
       emitPhase(muted ? 'muted' : 'listening')
+      if (!muted) flushAnnouncement()
     } catch {
       browserRec = null
       emitPhase('unsupported')
@@ -908,6 +916,7 @@ export function createCascadeLiveSession({
         if (muted || suspendedByReadAloud) capture.setMuted(true)
         bindStream()
         emitPhase(muted ? 'muted' : 'listening')
+        if (!muted) flushAnnouncement()
         startLevelMeter()
         return
       } catch (error) {
