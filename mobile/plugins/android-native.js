@@ -114,6 +114,7 @@ function patchManifest(manifest) {
   // English and Chinese only, so an Arabic or Hebrew phone must not mirror the
   // app: the drawer and its gestures are laid out from the left, and RTL put
   // the panel off that edge and cut it across the screen.
+  app.$ ??= {}
   app.$['android:supportsRtl'] = 'false'
 
   const providers = ensureList(app, 'provider')
