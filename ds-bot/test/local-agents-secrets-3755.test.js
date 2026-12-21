@@ -1404,7 +1404,9 @@ test('P2-1: list_secrets, request_secret, savedNote, and adapter instructions st
   // Model-backed Bot in the same group receives opaque group references usable via vault_shell,
   // keeping raw secret names and purposes masked.
   const groupModelListed = await listTool.execute({}, { agent: { id: 'g-m1', session: { id: 'g-m1' } } })
-  assert.match(groupModelListed, /you may use it as \$DSH_SECRET_0REF_[0-9A-F]{16} via vault_shell/)
+  assert.match(groupModelListed, process.platform === 'win32'
+    ? /you may use it as \$env:DSH_SECRET_0REF_[0-9A-F]{16} via vault_shell/
+    : /you may use it as \$DSH_SECRET_0REF_[0-9A-F]{16} via vault_shell/)
   assert.doesNotMatch(groupModelListed, /ALREADY_TOKEN/)
 
   // 2b) Group background task calling request_secret on an already-saved key must respect group local-agent status.

@@ -9,7 +9,7 @@ import { isAbsolute, join } from 'node:path'
 import { approveEscalation, ESCALATION_TARGETS, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
-import { VAULT_SHELL_TOOL } from './constants.js'
+import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
 import { secretWaitTargetOf, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
@@ -24,10 +24,7 @@ export const GROUP_SCHEDULE_LOCKED = 'The vault is locked or unavailable. Open S
 
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 export const ENV_PREFIX = 'DSH_SECRET_'
-export const ENV_FILE_PREFIX = 'DSH_SECRET_FILE_'
-// Canonical names must start with a letter immediately after their prefix.
-export const ENV_REF_PREFIX = 'DSH_SECRET_0REF_'
-export const ENV_FILE_REF_PREFIX = 'DSH_SECRET_0REF_FILE_'
+export const ENV_FILE_PREFIX = SECRET_FILE_ENV_PREFIX
 // A short value (a PIN, a short password) would also hit ordinary words if it were
 // replaced wherever it appears, so below WHOLE_VALUE it is replaced only where it
 // stands alone: no letter or digit right before or after it.
@@ -37,6 +34,11 @@ export const MAX_VALUE = 16384
 const MAX_REQUESTS = 20
 const MAX_EPHEMERAL_REDACTIONS = 256
 const MAX_GROUP_SECRET_REFS = 2048
+const GROUP_SECRET_REF = new RegExp(`\\b(?:${Object.values(GROUP_SECRET_REF_PREFIXES).flat().join('|')})[0-9A-F]{16}\\b`, 'gi')
+const GROUP_SECRET_REF_UNAVAILABLE = 'A group vault reference is unavailable. Refresh it with list_secrets or request_secret, then retry vault_shell.'
+const GROUP_SECRET_REF_FOREGROUND = 'Use vault_shell to run this vault command in the foreground.'
+const groupRefTokens = command => typeof command === 'string' ? command.match(GROUP_SECRET_REF) ?? [] : []
+const hasReferencedGroupRef = command => groupRefTokens(command).length > 0
 const USED_SAVE_MS = 5000
 const DELIVERIES = new Set(['vault', 'ref', 'file'])
 const SHELL_ENV_TOOLS = new Set(['bash', 'pwsh', 'terminal_open', 'terminal_send', VAULT_SHELL_TOOL])
@@ -1114,9 +1116,11 @@ export function install(rt) {
     return `$${envName(name)} in bash, or $env:${envName(name)} in PowerShell`
   }
 
-  const groupAnswerText = (status, botId, request) => status === 'canceled'
+  const groupAnswerText = (status, botId, request, { issueRef = true } = {}) => status === 'canceled'
     ? 'The user canceled your private request. Do not ask again unless the user brings it up; carry on without it or explain what is blocked without naming the key.'
-    : groupKeyReady('The key you requested privately is ready.', { botId, roomId: request?.roomId, name: request?.name })
+    : issueRef
+      ? groupKeyReady('The key you requested privately is ready.', { botId, roomId: request?.roomId, name: request?.name })
+      : 'The key you requested privately is ready. If your vault reference is unavailable, refresh it with list_secrets or request_secret.'
 
   const groupAnswerWait = (db, request) => db?.listWaits({ kind: 'secret', targetId: `secret:${request.id}`, limit: 1 })[0]
 
@@ -1141,13 +1145,16 @@ export function install(rt) {
       || (wait !== undefined && (!work || TERMINAL_WORK_STATUSES.has(work.status)))) {
       throw new Error('The group work for this request is gone')
     }
-    const text = groupAnswerText(request.status, botId, request)
+    let text
     const key = `secret:${request.id}`
     const resume = async () => {
       const priorSession = request.answerSessionId ?? (recover ? request.sessionId : undefined)
       if (priorSession !== undefined) {
         const delivery = await rt.queryDeliveryStatus(priorSession, { idempotencyKey: key })
-        if (delivery?.consumed === true || ['queued', 'running', 'completed', 'yielded'].includes(delivery?.status)) return false
+        if (delivery?.consumed === true || ['queued', 'running', 'completed', 'yielded'].includes(delivery?.status)) {
+          text ??= groupAnswerText(request.status, botId, request, { issueRef: false })
+          return false
+        }
       }
       request.answerSessionId = sessionId
       await rt.save({ required: true })
@@ -1157,6 +1164,7 @@ export function install(rt) {
         const attempt = db.recordDirectDeliveryAttempt({ workId: work.workId, idempotencyKey: key, sessionId })
         if (TERMINAL_WORK_STATUSES.has(attempt.status)) throw new Error('The group work for this request is gone')
       }
+      text ??= groupAnswerText(request.status, botId, request)
       let enqueued = false
       await rt.deliver({
         toId: botId, role: 'secret', text, sessionId, roomId: request.roomId, work: work?.workId, idempotencyKey: key,
@@ -1373,8 +1381,8 @@ export function install(rt) {
     if (status === 'saved' || status === 'allowed') request.scope = secrets.get(request.name)?.scope ?? 'all'
   }
 
-  function cancelGroupSecretRequests(roomId, botId, sessionIds) {
-    pruneGroupSecretRefs(entry => entry.botId === botId && entry.roomId === roomId)
+  function cancelGroupSecretRequests(roomId, botId, sessionIds, { membershipEnded = false } = {}) {
+    if (membershipEnded) pruneGroupSecretRefs(entry => entry.botId === botId && entry.roomId === roomId)
     for (const request of rt.own(state.secretRequests, botId) ?? []) {
       if (request.roomId !== roomId || !sessionIds.includes(request.sessionId)
         || (request.status !== 'pending' && request.answerPending !== true)) continue
@@ -1499,6 +1507,7 @@ export function install(rt) {
       writingPreviousPlaintext = undefined
       changed()
     }
+    pruneGroupSecretRefs(entry => entry.secretName === name && !canUse(secrets.get(name), entry.botId))
     const notes = []
     if (request?.status === 'pending') onPersisted(notes)
     reconcile(name, notes, request)
@@ -1669,11 +1678,12 @@ export function install(rt) {
       if (secretKeyReferenced(command, key, { caseInsensitive })) names.add(secret.name)
     }
     if (roomId !== undefined) {
-      for (const [refKey, entry] of groupSecretRefsByKey) {
-        if (entry.botId !== botId || entry.roomId !== roomId || entry.mode !== mode) continue
+      for (const token of groupRefTokens(command)) {
+        const entry = groupSecretRefsByKey.get(caseInsensitive ? token.toUpperCase() : token)
+        if (entry?.botId !== botId || entry.roomId !== roomId || entry.mode !== mode) continue
         const secret = secrets.get(entry.secretName)
         if (secret?.kind !== 'external' || !canUse(secret, botId)) continue
-        if (secretKeyReferenced(command, refKey, { caseInsensitive })) names.add(secret.name)
+        names.add(secret.name)
       }
     }
     return [...names]
@@ -1976,7 +1986,6 @@ export function install(rt) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
       }
-      pruneGroupSecretRefs(entry => entry.secretName === name && !canUse(secrets.get(name), entry.botId))
       await commit(name, existing, undefined, undefined, { durable: body.durable === true })
       return secretView(secrets.get(name))
     },
@@ -2024,7 +2033,6 @@ export function install(rt) {
       if (body.scope !== undefined) secret.scope = cleanScope(body.scope)
       if (typeof body.purpose === 'string') secret.purpose = body.purpose.trim().slice(0, 300)
       secrets.set(name, secret)
-      pruneGroupSecretRefs(entry => entry.secretName === name && !canUse(secret, entry.botId))
       await commit(name, existing)
       return secretView(secret)
     },
@@ -2057,7 +2065,6 @@ export function install(rt) {
         retireSecretValue(existing)
       }
       secrets.delete(name)
-      pruneGroupSecretRefs(entry => entry.secretName === name)
       if (existing.kind === 'external') {
         invalidateRefIfUnused(existing.providerId, existing.reference)
       }
@@ -2303,8 +2310,9 @@ export function install(rt) {
       groupSecretRefsByKey.delete(existing)
       groupSecretRefKeysByBinding.delete(binding)
     }
-    const prefix = mode === 'file' ? ENV_FILE_REF_PREFIX : ENV_REF_PREFIX
+    const prefixes = mode === 'file' ? GROUP_SECRET_REF_PREFIXES.file : GROUP_SECRET_REF_PREFIXES.env
     for (let attempt = 0; attempt < 32; attempt += 1) {
+      const prefix = prefixes[attempt % prefixes.length]
       const candidate = `${prefix}${randomBytes(8).toString('hex').toUpperCase()}`
       if (groupSecretRefsByKey.has(candidate)) continue
       if (typeof mask === 'function' && mask(candidate) !== candidate) continue
@@ -2327,51 +2335,43 @@ export function install(rt) {
   }
   const activeGroupMemberSession = exec => executionIds(exec)
     .find(id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true)
-  const hasReferencedGroupRef = (botId, roomId, command, { caseInsensitive = false } = {}) => {
-    if (typeof botId !== 'string' || typeof roomId !== 'string' || typeof command !== 'string' || command === '') return false
-    const mode = shellMode()
-    for (const [refKey, entry] of groupSecretRefsByKey) {
-      if (entry.botId !== botId || entry.roomId !== roomId || entry.mode !== mode) continue
-      const secret = secrets.get(entry.secretName)
-      if (!canUse(secret, botId)) continue
-      if (secret.kind !== 'external' && typeof resolvedValueOf(secret) !== 'string') continue
-      if (secretKeyReferenced(command, refKey, { caseInsensitive })) return true
-    }
-    return false
-  }
   const resolveGroupRefEnv = (exec, command = '', { caseInsensitive = false } = {}) => {
-    if (store.locked || blocked !== undefined) return {}
-    if (exec?.name !== VAULT_SHELL_TOOL || exec?.arguments?.run_in_background === true) return {}
+    const refs = new Set(groupRefTokens(command).map(key => caseInsensitive ? key.toUpperCase() : key))
+    if (refs.size === 0) return {}
+    if (store.locked || blocked !== undefined || exec?.name !== VAULT_SHELL_TOOL || exec?.arguments?.run_in_background === true) {
+      throw new Error(GROUP_SECRET_REF_UNAVAILABLE)
+    }
     const sessionId = activeGroupMemberSession(exec)
-    if (sessionId === undefined) return {}
-    const roomId = rt.groupOwners.get(sessionId)?.roomId
+    const roomId = sessionId === undefined ? undefined : rt.groupOwners.get(sessionId)?.roomId
     const botId = resolveBotId(exec)
-    if (botId === undefined || roomId === undefined || rt.botOf(botId) === undefined) return {}
-    if (typeof rt.roomOf === 'function' && !rt.roomOf(roomId)?.members?.includes(botId)) return {}
+    if (botId === undefined || roomId === undefined || rt.botOf(botId) === undefined || !rt.roomOf(roomId)?.members?.includes(botId)) {
+      throw new Error(GROUP_SECRET_REF_UNAVAILABLE)
+    }
     const mode = shellMode()
     const values = {}
-    let used = false
-    for (const [refKey, entry] of groupSecretRefsByKey) {
-      if (entry.botId !== botId || entry.roomId !== roomId || entry.mode !== mode) continue
+    const used = new Set()
+    for (const refKey of refs) {
+      const entry = groupSecretRefsByKey.get(refKey)
+      if (entry?.botId !== botId || entry.roomId !== roomId || entry.mode !== mode) throw new Error(GROUP_SECRET_REF_UNAVAILABLE)
       const secret = secrets.get(entry.secretName)
-      if (!canUse(secret, botId)) continue
+      if (!canUse(secret, botId)) throw new Error(GROUP_SECRET_REF_UNAVAILABLE)
       const secretVal = resolvedValueOf(secret)
-      if (typeof secretVal !== 'string') continue
-      if (!secretKeyReferenced(command, refKey, { caseInsensitive })) continue
+      if (typeof secretVal !== 'string') throw new Error(GROUP_SECRET_REF_UNAVAILABLE)
       if (mode === 'file') {
         try {
           values[refKey] = secretRefs.ensureShellFileSync(botId, secret.name, secretVal)
         } catch (error) {
           rt.warn('ds-bot: could not write secret file for %s: %s', secret.name, reason(error))
-          continue
+          throw new Error(GROUP_SECRET_REF_UNAVAILABLE)
         }
       } else {
         values[refKey] = secretVal
       }
-      secret.lastUsedAt = Date.now()
-      used = true
+      used.add(secret)
     }
-    if (used) noteUsed()
+    const now = Date.now()
+    for (const secret of used) secret.lastUsedAt = now
+    noteUsed()
     return values
   }
 
@@ -2564,7 +2564,7 @@ export function install(rt) {
           if (groupRoomId === undefined) return `you may use it in your own chat or a foreground group session via ${VAULT_SHELL_TOOL}`
           const refKey = issueGroupSecretRef(self, groupRoomId, secret.name)
           if (refKey === undefined) return 'you may use it in your own chat'
-          return `you may use it as $${refKey} via ${VAULT_SHELL_TOOL}`
+          return `you may use it as ${process.platform === 'win32' ? '$env:' : '$'}${refKey} via ${VAULT_SHELL_TOOL}`
         }
         return `you may use it as ${varFor(secret.name)}`
       }
@@ -2591,6 +2591,10 @@ export function install(rt) {
       if (nativeAgentLaunches.has(exec.name) || (exec.arguments?.run_in_background === true && (exec.name === 'terminal_send' || exec.name === 'workflow'))) {
         throw new Error('This tool cannot start asynchronous work in a group while the vault is locked.')
       }
+    }
+    if (groupId !== undefined && shell && hasReferencedGroupRef(exec.arguments?.command)) {
+      if (exec.name !== VAULT_SHELL_TOOL) throw new Error(GROUP_SECRET_REF_FOREGROUND)
+      if (exec.arguments?.run_in_background === true) throw new Error('Run vault commands in the foreground.')
     }
     if (hasExternalSecrets && shell && typeof exec?.arguments?.command === 'string') {
       const caseInsensitive = exec?.name === 'pwsh' || process.platform === 'win32'
@@ -2735,7 +2739,11 @@ export function install(rt) {
     })()
   })
 
-  function resolveEnv(botForSession, declaredKeys, command = '', { referencedOnly = false, caseInsensitive = false, refusal, groupRoomId } = {}) {
+  function resolveEnv(botForSession, declaredKeys, command = '', { referencedOnly = false, caseInsensitive = false, refusal } = {}) {
+    if (referencedOnly && refusal !== undefined && hasReferencedGroupRef(command)) {
+      const denied = refusal()
+      if (denied !== undefined) throw new Error(denied)
+    }
     if (rt.hasLoaded?.() === false) void rt.load()
     if (loaded === null || loadedReadOnly || readOnlyNow() || blocked !== undefined || syncPending) {
       if (shouldReload()) {
@@ -2777,11 +2785,6 @@ export function install(rt) {
         used = true
       }
     }
-    if (referencedOnly && refusal !== undefined && groupRoomId !== undefined
-      && hasReferencedGroupRef(botId, groupRoomId, command, { caseInsensitive })) {
-      const denied = refusal()
-      if (denied !== undefined) throw new Error(denied)
-    }
     if (used) noteUsed()
     return values
   }
@@ -2817,9 +2820,8 @@ export function install(rt) {
             typeof execution.arguments?.command === 'string' ? execution.arguments.command : '', {
               referencedOnly: true,
               caseInsensitive: execution?.name === 'pwsh' || process.platform === 'win32',
-              groupRoomId: groupRoomOf(executionIds(execution).find(isGroupSession)),
               refusal: () => !isGroupExecution(execution) ? undefined : execution.name !== VAULT_SHELL_TOOL
-                ? `Use ${VAULT_SHELL_TOOL} to run this vault command in the foreground.`
+                ? GROUP_SECRET_REF_FOREGROUND
                 : execution.arguments?.run_in_background === true ? 'Run vault commands in the foreground.' : undefined,
             }),
         })

@@ -47,6 +47,11 @@ export const DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS = 120_000
 export const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
 export const DELIVERY_SLOW_LOG_MS = 1_000
 export const VAULT_SHELL_TOOL = 'vault_shell'
+export const SECRET_FILE_ENV_PREFIX = 'DSH_SECRET_FILE_'
+export const GROUP_SECRET_REF_PREFIXES = Object.freeze({
+  env: Object.freeze(['DSH_SECRET_0REF_', 'BOT_VAULT_REF_']),
+  file: Object.freeze(['DSH_SECRET_0REF_FILE_', 'BOT_VAULT_FILE_REF_']),
+})
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
 // A result that arrives after the user gave up waiting for it: it settled once

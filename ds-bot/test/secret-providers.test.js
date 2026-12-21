@@ -1119,7 +1119,7 @@ test('group vault_shell resolves uncached external secrets referenced via opaque
 
   const listed = await runViaPipeline(listTool, {})
   assert.equal(fakeOp.readCalls().length, 0, 'listing secrets must not resolve external secrets')
-  const refKey = listed.value.match(/\$(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
+  const refKey = listed.value.match(/\$(?:env:)?(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
   assert.ok(refKey, `expected opaque ref for external secret in: ${listed.value}`)
 
   const bash = {
@@ -1134,6 +1134,13 @@ test('group vault_shell resolves uncached external secrets referenced via opaque
   assert.equal(captured[0].dshEnv[refKey], wanted)
   assert.equal(res.value.includes(wanted), false)
   assert.match(res.value, /got=\[secret\]/)
+
+  fakeOp.setState({ failInject: true, failRead: true })
+  await rt.secretEndpoint('secret-refresh-external', { resolve: false })
+  await assert.rejects(() => runViaPipeline(vaultShellTool, { command: `: "$${refKey}"`, description: 'use unavailable external ref' }),
+    /Refresh it with list_secrets or request_secret/)
+  assert.equal(fakeOp.readCalls().length, 3)
+  assert.equal(captured.length, 1, 'an unresolved ref must not execute the shell')
 })
 
 test('secret-refresh-external (resolve=false and resolve=true) and resolveExternalForBot notify rt.secretsChanged and recycle warm local-agent sessions (#3755)', async (t) => {

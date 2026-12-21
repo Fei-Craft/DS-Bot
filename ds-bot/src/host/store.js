@@ -1947,7 +1947,7 @@ export function install(rt) {
     }
     const segments = room.segments?.[botId] ?? []
     const segIds = segments.map(segment => segment?.sessionId).filter(Boolean)
-    rt.cancelGroupSecretRequests?.(room.id, botId, sessionId === undefined ? segIds : [...segIds, sessionId])
+    rt.cancelGroupSecretRequests?.(room.id, botId, sessionId === undefined ? segIds : [...segIds, sessionId], { membershipEnded: true })
     for (const segId of segIds) {
       delete state.switching[segId]
       rt.renewMemory?.(segId)
