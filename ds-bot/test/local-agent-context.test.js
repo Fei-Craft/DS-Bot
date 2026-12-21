@@ -860,6 +860,98 @@ test('#4223: native Codex and Claude usage samples still rely on explicit compac
   }
 })
 
+test('#4223 Margo-1: unconfirmed silent compaction rolls back cleanly on unread failure and commits on confirmation', () => {
+  // (a) Unconfirmed drop followed by rollbackUnread leaves compactions, callbacks, promptHash, memory, and baseline intact.
+  const rolled = compactionProbe({ promptHash: 'H', compactions: 0 })
+  const oldMemory = { id: 'm1', kind: 'ds-bot-own-memory', text: 'stale memory' }
+  rolled.usage(509_863)
+  Object.assign(rolled.live, {
+    promptHash: 'H',
+    promptHashBefore: 'H',
+    handed: 2,
+    handedBefore: 1,
+    flushedContext: [oldMemory],
+    pendingContext: [],
+    pendingAttempt: { blocks: [] },
+    turnConfirmed: false,
+    handedRolledBack: false,
+  })
+  rolled.usage(53_457)
+  assert.equal(rolled.live.compactions, 0, 'unconfirmed drop must not increment compactions yet')
+  assert.deepEqual(rolled.callbacks, [], 'unconfirmed drop must not fire onCompaction yet')
+  assert.equal(rolled.live.promptHash, 'H')
+  assert.ok(rolled.live.deferredInferredCompaction !== undefined)
+
+  rolled.adapter.rollbackUnread(rolled.live, 's1')
+  assert.equal(rolled.live.compactions, 0)
+  assert.deepEqual(rolled.callbacks, [])
+  assert.equal(rolled.live.promptHash, 'H')
+  assert.equal(rolled.live.handed, 1)
+  assert.deepEqual(rolled.live.pendingContext, [oldMemory])
+  assert.equal(rolled.live.deferredInferredCompaction, undefined)
+  assert.equal(rolled.live.lastContextSample?.used, 509_863, 'pre-drop usage baseline must be restored on rollback')
+
+  // (b) Confirming event (text or done) commits the deferred inferred compaction exactly once.
+  for (const confirmEvent of [{ type: 'text', text: 'ok' }, { type: 'done' }]) {
+    const confirmed = compactionProbe({ promptHash: 'H', compactions: 0 })
+    confirmed.usage(509_863)
+    Object.assign(confirmed.live, {
+      promptHash: 'H',
+      promptHashBefore: 'H',
+      handed: 2,
+      handedBefore: 1,
+      flushedContext: [oldMemory],
+      pendingContext: [{ kind: 'ds-bot-own-memory', text: 'pending' }],
+      pendingAttempt: { blocks: [] },
+      turnConfirmed: false,
+      dispatched: true,
+    })
+    confirmed.usage(53_457)
+    assert.equal(confirmed.live.compactions, 0, confirmEvent.type)
+    confirmed.live.push(confirmEvent)
+    assert.equal(confirmed.live.compactions, 1, confirmEvent.type)
+    assert.deepEqual(confirmed.callbacks, [1], confirmEvent.type)
+    assert.equal(confirmed.live.promptHash, undefined, confirmEvent.type)
+    assert.deepEqual(confirmed.live.pendingContext, [], confirmEvent.type)
+    assert.equal(confirmed.live.deferredInferredCompaction, undefined, confirmEvent.type)
+  }
+})
+
+test('#4223 Margo-2: late-compaction dedup closes after regrowth or next turn and preserves usage baseline', () => {
+  // (a) Regrowth below the old peak (53_457 -> 300_000 < 509_863) must allow a second explicit completed compaction.
+  const regrowth = compactionProbe()
+  regrowth.usage(509_863)
+  regrowth.usage(53_457)
+  assert.equal(regrowth.live.compactions, 1)
+  regrowth.usage(300_000)
+  regrowth.explicit('completed')
+  assert.equal(regrowth.live.compactions, 2, 'second explicit completed compaction after regrowth must count')
+  assert.deepEqual(regrowth.callbacks, [1, 2])
+
+  // (b) Deduping an immediate trailing explicit completion must keep lastContextSample so a later drop still infers.
+  const preserved = compactionProbe()
+  preserved.usage(509_863)
+  preserved.usage(53_457)
+  assert.equal(preserved.live.compactions, 1)
+  preserved.explicit('completed')
+  assert.equal(preserved.live.compactions, 1, 'immediate trailing completion must deduplicate')
+  assert.equal(preserved.live.lastContextSample?.used, 53_457, 'dedup must preserve lastContextSample baseline')
+  preserved.usage(300_000)
+  preserved.usage(53_000)
+  assert.equal(preserved.live.compactions, 2, 'second silent drop after deduped notification must infer')
+  assert.deepEqual(preserved.callbacks, [1, 2])
+
+  // (c) Advancing promptSeq clears the dedup window even before usage grows.
+  const nextTurn = compactionProbe()
+  nextTurn.usage(509_863)
+  nextTurn.usage(53_457)
+  assert.equal(nextTurn.live.compactions, 1)
+  nextTurn.live.engineSession.promptSeq = 1
+  nextTurn.explicit('completed')
+  assert.equal(nextTurn.live.compactions, 2, 'new turn explicit completion must not be swallowed')
+  assert.deepEqual(nextTurn.callbacks, [1, 2])
+})
+
 test('dispose() unblocks when a non-isolated ACP ask() is stuck waiting in engine.open()', async (t) => {
   const hangOpenScript = `
     let buf = ''

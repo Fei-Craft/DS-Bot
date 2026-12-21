@@ -254,35 +254,58 @@ const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value :
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
+const LATE_COMPACTION_JITTER_MIN = 25_000
+
+const withinLateCompactionWindow = (sample, used = sample?.used) => (
+  sample?.inferredTrough !== undefined
+  && used !== undefined
+  && used <= sample.inferredTrough + Math.max(LATE_COMPACTION_JITTER_MIN, sample.inferredTrough * 0.5)
+  && (sample.inferredPeak === undefined || used < sample.inferredPeak)
+)
+
+const clearLateCompactionWindow = (live) => {
+  const sample = live?.lastContextSample
+  if (sample === undefined) return
+  delete sample.inferredPeak
+  delete sample.inferredTrough
+  delete sample.inferredPromptSeq
+}
+
 // Some ACP agents only report usage after condensing. Compare live readings
 // from the same model, never a saved record or a replay during session/load.
+// Returns the pre-drop sample when a steep drop is inferred, or undefined.
 function trackAcpUsage(live, used, size) {
   const session = live.engineSession
-  if (session === undefined || live.compacting !== undefined) return false
+  if (session === undefined || live.compacting !== undefined) return undefined
   const prev = live.lastContextSample
   const model = live.model
   // Partial model changes advance the generation. Full config snapshots can
   // replace the selected model without advancing it.
   const generation = session.modelChangeGeneration
   const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
+  const promptSeq = session.promptSeq ?? 0
   const comparable = prev !== undefined && live.context?.stale !== true
     && prev.model === model && prev.generation === generation && prev.selected === selected
     && (prev.size === undefined || prev.size === size)
   if (used === undefined) {
     if (!comparable) live.lastContextSample = undefined
-    return false
+    return undefined
   }
   const sample = { used, size, model, generation, selected }
   live.lastContextSample = sample
-  if (!comparable) return false
+  if (!comparable) return undefined
   const drop = prev.used - used
   if (used > 0 && drop >= 100_000 && drop >= prev.used * 0.5) {
-    sample.inferredPeak = prev.used
-    return true
+    return prev
   }
-  // A completion can trail the drop until usage recovers to the old peak.
-  if (prev.inferredPeak !== undefined && used < prev.inferredPeak) sample.inferredPeak = prev.inferredPeak
-  return false
+  // Keep late-completion dedup strictly within the immediate post-drop window of
+  // the same prompt so a later explicit compaction before the old peak still counts.
+  if (prev.inferredPromptSeq === promptSeq && withinLateCompactionWindow(prev, used)) {
+    sample.inferredPeak = prev.inferredPeak
+    sample.inferredTrough = prev.inferredTrough
+    sample.inferredPromptSeq = prev.inferredPromptSeq
+  }
+  return undefined
 }
 
 export class LocalAgentAdapter extends LlmAdapter {
@@ -936,6 +959,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       preDispatchAbort: undefined,
       steerPreDispatchAbort: undefined,
       pendingAttempt: undefined,
+      deferredInferredCompaction: undefined,
       staleRecovery: undefined,
       handedRolledBack: false,
       idle: undefined,
@@ -1034,7 +1058,19 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.handedBefore
         delete live.promptHashBefore
         live.flushedContext = undefined
-        if (hadFlushed) {
+        const deferred = live.deferredInferredCompaction
+        live.deferredInferredCompaction = undefined
+        if (deferred !== undefined) {
+          if (live.lastContextSample !== undefined && withinLateCompactionWindow({
+            inferredTrough: deferred.trough,
+            inferredPeak: deferred.peak,
+          }, live.lastContextSample.used)) {
+            live.lastContextSample.inferredPeak = deferred.peak
+            live.lastContextSample.inferredTrough = deferred.trough
+            live.lastContextSample.inferredPromptSeq = deferred.promptSeq
+          }
+          this.recordCompletedCompaction(live)
+        } else if (hadFlushed) {
           live.contextDirty = false
           this.deps.saveRecord(live.sessionId, this.recordOf(live))
         }
@@ -1146,6 +1182,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.rollbackUnread(existing, sessionId)
           existing.engineSession = undefined
           existing.lastContextSample = undefined
+          existing.deferredInferredCompaction = undefined
           existing.pumpToken = {}
           // The queue belongs to the process that is gone: the retry starts clean
           // instead of reading its exit as the new turn's failure.
@@ -1326,7 +1363,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
-      const inferred = live.spec.kind === 'acp' && trackAcpUsage(live, used, size)
+      const inferredFrom = live.spec.kind === 'acp' ? trackAcpUsage(live, used, size) : undefined
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1340,15 +1377,37 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.windows.set(windowKey(live.route, live.model), reported)
         this.deps.saveWindow?.(live.route, live.model, reported)
       }
-      if (inferred) return this.recordCompletedCompaction(live)
+      if (inferredFrom !== undefined) {
+        const promptSeq = live.engineSession?.promptSeq ?? 0
+        if (live.pendingAttempt !== undefined && live.turnConfirmed !== true) {
+          // Defer recording until a turn-confirming event arrives so an unread rollback
+          // never leaves compactions, epoch, or memory out of sync with promptHash.
+          live.deferredInferredCompaction = {
+            prevSample: live.deferredInferredCompaction?.prevSample ?? inferredFrom,
+            trough: used,
+            peak: inferredFrom.used,
+            promptSeq,
+          }
+        } else {
+          if (live.lastContextSample !== undefined) {
+            live.lastContextSample.inferredPeak = inferredFrom.used
+            live.lastContextSample.inferredTrough = used
+            live.lastContextSample.inferredPromptSeq = promptSeq
+          }
+          return this.recordCompletedCompaction(live)
+        }
+      }
       live.contextDirty = true
       this.deps.patchRecord?.(live.sessionId, { context: live.context })
       return
     }
     if (event?.type !== 'compaction') return
-    const inferredPeak = live.lastContextSample?.inferredPeak
-    live.lastContextSample = undefined
+    const sample = live.lastContextSample
+    const hasLateDedup = sample?.inferredPromptSeq === (live.engineSession?.promptSeq ?? 0)
+      && withinLateCompactionWindow(sample)
     if (event.status === 'started') {
+      live.lastContextSample = undefined
+      live.deferredInferredCompaction = undefined
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
       return
@@ -1356,10 +1415,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     const during = live.compacting
     live.compacting = undefined
     if (event.status !== 'completed') {
+      live.lastContextSample = undefined
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    if (during === undefined && inferredPeak !== undefined) return
+    if (during === undefined && hasLateDedup) {
+      // Clear only the dedup window so a subsequent real usage drop keeps its baseline.
+      clearLateCompactionWindow(live)
+      return
+    }
+    live.deferredInferredCompaction = undefined
+    live.lastContextSample = undefined
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
   }
@@ -1966,6 +2032,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.flushedContext = undefined
       }
     }
+    const discardDeferredCompaction = () => {
+      if (live.deferredInferredCompaction === undefined) return
+      live.lastContextSample = live.deferredInferredCompaction.prevSample
+      live.deferredInferredCompaction = undefined
+    }
     if (live.spec.kind === 'claude') {
       const session = live.engineSession
       if (session?.dead === true && session.cliSessionId === undefined && session.rolledBack !== true) {
@@ -2021,10 +2092,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.handed = live.handedBefore
       if (Object.hasOwn(live, 'promptHashBefore')) live.promptHash = live.promptHashBefore
       restoreContext()
+      discardDeferredCompaction()
       live.contextDirty = false
       this.deps.saveRecord(sessionId, this.recordOf(live))
     } else if (live.turnConfirmed === false && Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
       restoreContext()
+      discardDeferredCompaction()
+    } else if (live.turnConfirmed === false && live.deferredInferredCompaction !== undefined) {
+      discardDeferredCompaction()
     }
   }
 
@@ -3067,6 +3142,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.turnConfirmed = false
     live.dispatched = false
     live.startPromptSeq = live.engineSession?.promptSeq ?? 0
+    clearLateCompactionWindow(live)
     if (!preserveReadOnlyRetry) {
       live.autoRefused = []
       live.textAfterAutoRefusal = false
@@ -3890,6 +3966,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.dispatched = false
       live.turnConfirmed = false
       live.startPromptSeq = live.engineSession?.promptSeq ?? 0
+      clearLateCompactionWindow(live)
       // Devin says "Context compacted" after the compaction ends, when no prompt runs.
       live.mute = true
       const preDispatch = new AbortController()
@@ -4524,6 +4601,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           resumeDropped = true
           inflight.resumeDropped = true
           live.lastContextSample = undefined
+          live.deferredInferredCompaction = undefined
           live.context = live.context?.size === undefined ? undefined : { size: live.context.size }
           live.compactions = 0
           live.promptHash = undefined
