@@ -728,7 +728,7 @@ test('in paged mode, the close button is locked while a save is under way and ke
   assert.equal(ui.closed(), 1)
 })
 
-test('typing in paged Settings does not call getComputedStyle(document.body) during render, and resize refreshes offsets', async (t) => {
+test('paged Settings reads chrome offsets lazily on initial render, not while typing, and refreshes on resize', async (t) => {
   const original = globalThis.getComputedStyle
   let bodyReads = 0
   const spy = (node, ...rest) => {
@@ -743,7 +743,7 @@ test('typing in paged Settings does not call getComputedStyle(document.body) dur
   })
   const ui = await open({ page: 'appearance' })
   await ui.wait(30)
-  assert.ok(bodyReads >= 1, 'initial mount effect reads chrome offsets')
+  assert.ok(bodyReads >= 1, 'initial render lazily reads chrome offsets')
   bodyReads = 0
   for (const text of ['f', 'fo', 'fon', 'font']) {
     await ui.type(text)
@@ -912,4 +912,77 @@ test('unmounting Settings while async saves or fetches are in flight causes no p
   })
   assert.equal(postUnmountSetStates, 0, 'no React state setters are called after unmount')
   assert.deepEqual(consoleErrors, [])
+})
+
+test('unmounting LiveSettings while useLive.run and LocationsSection.pickTeam are in flight causes no post-unmount updates', async (t) => {
+  let rejectPrefs
+  let resolveTeam
+  const teamNotified = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    teamWorkspaceChanged: team => teamNotified.push(team),
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  t.after(() => { onStateUpdate = null })
+
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: {
+      openSettings() {},
+      closeSettings() {},
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setPrefs: () => new Promise((_, reject) => { rejectPrefs = () => reject(new Error('prefs failed')) }),
+      setTeamWorkspace: path => new Promise((done) => { resolveTeam = () => done({ team: path }) }),
+    },
+    dsh: { items: [], sections: [], renderSlot: () => null },
+  }
+
+  await act(async () => {
+    root.render(React.createElement(LiveSettings, {
+      hits: [
+        { page: 'general', settingId: 'enter-send', title: 'Enter sends message' },
+        { page: 'general', settingId: 'team-workspace', title: 'Team workspace' },
+      ],
+      env,
+    }))
+    await new Promise(done => setTimeout(done, 20))
+  })
+
+  // Trigger useLive.run via a switch on the live General page.
+  await act(async () => {
+    host.querySelector('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(typeof rejectPrefs, 'function', 'live switch triggers useLive.run(setPrefs)')
+
+  // Trigger LocationsSection.pickTeam (also wrapped in useLive.run) via FolderMenu.
+  await act(async () => {
+    host.querySelector('[data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(nextOption, 'FolderMenu lists alternate workspace folder')
+  await act(async () => {
+    nextOption.click()
+  })
+  assert.equal(typeof resolveTeam, 'function', 'selecting a workspace triggers LocationsSection.pickTeam')
+
+  // Unmount LiveSettings while both async calls are still in flight.
+  await act(async () => { root.unmount() })
+
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  await act(async () => {
+    rejectPrefs()
+    resolveTeam()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(teamNotified, ['/work-next'], 'teamWorkspaceChanged still fires when pickTeam settles')
+  assert.equal(postUnmountSetStates, 0, 'no React state setters run after LiveSettings unmounts')
 })
