@@ -654,7 +654,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
 
   return h(Subview, { title, onBack },
     error ? h('div', { className: 'bt-im-banner', role: 'alert' }, hostText(error)) : null,
-    conn.needsCredentials ? h('div', { className: 'bt-im-banner bt-im-banner-warn', role: 'alert' }, t('Re-enter all credentials to reconnect.')) : null,
+    conn.needsCredentials ? h('div', { className: 'bt-im-banner bt-im-banner-warn', role: 'alert' }, isQr ? t('Scan the QR code again to reconnect.') : t('Re-enter all credentials to reconnect.')) : null,
     h('div', { className: 'bt-set-card' },
       h('div', { className: 'bt-set-row bt-im-head', 'data-state': state },
         h(ImMark, { id: conn.platform, size: 40 }),

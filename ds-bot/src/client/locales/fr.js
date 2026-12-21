@@ -2500,6 +2500,7 @@ export const FR = {
   "Credentials": "Identifiants",
   "Unchanged": "Inchangé",
   "Re-enter all credentials to reconnect.": "Saisissez de nouveau tous les identifiants pour reconnecter.",
+  "Scan the QR code again to reconnect.": "Scannez de nouveau le code QR pour reconnecter.",
   "Needs update": "Mise à jour requise",
   "Scan QR again": "Scanner le QR à nouveau",
   "QR login": "Connexion par QR",

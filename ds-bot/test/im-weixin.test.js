@@ -421,7 +421,7 @@ test('connect opens the session with msg/notifystart before polling', async (t) 
 
 test('the QR login requests carry the same client identity', async () => {
   const fake = await fakeIlink()
-  fake.replies.statuses = ['confirmed']
+  fake.replies.statuses = [{ status: 'confirmed', bot_token: 'wx-tok', ilink_bot_id: 'bot-1', ilink_user_id: 'owner-1' }]
   const { loginId } = await weixin.loginStart(env(fake))
   await weixin.loginWait(loginId, env(fake))
   for (const path of ['/ilink/bot/get_bot_qrcode', '/ilink/bot/get_qrcode_status']) {
@@ -1438,4 +1438,22 @@ test('loginCancel removes loginId and aborts an in-flight loginWait poll cleanly
   assert.deepEqual(result, { status: 'expired' })
   await abortedSignal
   assert.equal(reqAborted, true, 'in-flight get_qrcode_status request was aborted')
+})
+
+test('loginWait rejects confirmed QR responses missing required bot_token, ilink_bot_id, or ilink_user_id', async (t) => {
+  for (const payload of [
+    { status: 'confirmed', bot_token: '', ilink_bot_id: 'bot-1', ilink_user_id: 'owner-1' },
+    { status: 'confirmed', ilink_bot_id: 'bot-1', ilink_user_id: 'owner-1' },
+    { status: 'confirmed', bot_token: 'wx-tok', ilink_bot_id: '   ', ilink_user_id: 'owner-1' },
+    { status: 'confirmed', bot_token: 'wx-tok', ilink_bot_id: 'bot-1', ilink_user_id: '' },
+  ]) {
+    const fake = await fakeIlink()
+    t.after(() => fake.close())
+    fake.replies.statuses = [payload]
+    const { loginId } = await weixin.loginStart(env(fake))
+    await assert.rejects(
+      () => weixin.loginWait(loginId, env(fake)),
+      error => /valid credentials/i.test(error?.message ?? '') && error.permanent === true,
+    )
+  }
 })

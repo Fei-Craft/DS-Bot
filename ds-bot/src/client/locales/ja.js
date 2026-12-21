@@ -2500,6 +2500,7 @@ export const JA = {
   "Credentials": "認証情報",
   "Unchanged": "変更なし",
   "Re-enter all credentials to reconnect.": "再接続するにはすべての認証情報を入力し直してください。",
+  "Scan the QR code again to reconnect.": "再接続するには QR コードをもう一度スキャンしてください。",
   "Needs update": "更新が必要",
   "Scan QR again": "QR コードを再スキャン",
   "QR login": "QR ログイン",

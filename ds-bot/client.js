@@ -409,6 +409,7 @@ var init_zh = __esm({
       Credentials: "凭据",
       Unchanged: "保持不变",
       "Re-enter all credentials to reconnect.": "请重新填写所有凭据以恢复连接。",
+      "Scan the QR code again to reconnect.": "请重新扫码以恢复连接。",
       "Needs update": "需要更新",
       "Scan QR again": "重新扫码",
       "QR login": "扫码登录",
@@ -6867,6 +6868,7 @@ var init_ja = __esm({
       "Credentials": "認証情報",
       "Unchanged": "変更なし",
       "Re-enter all credentials to reconnect.": "再接続するにはすべての認証情報を入力し直してください。",
+      "Scan the QR code again to reconnect.": "再接続するには QR コードをもう一度スキャンしてください。",
       "Needs update": "更新が必要",
       "Scan QR again": "QR コードを再スキャン",
       "QR login": "QR ログイン",
@@ -11628,6 +11630,7 @@ var init_ko = __esm({
       Credentials: "인증 정보",
       Unchanged: "변경 없음",
       "Re-enter all credentials to reconnect.": "다시 연결하려면 모든 인증 정보를 다시 입력하세요.",
+      "Scan the QR code again to reconnect.": "다시 연결하려면 QR 코드를 다시 스캔하세요.",
       "Needs update": "업데이트 필요",
       "Scan QR again": "QR 코드 다시 스캔",
       "QR login": "QR 로그인",
@@ -16391,6 +16394,7 @@ var init_es = __esm({
       Credentials: "Credenciales",
       Unchanged: "Sin cambios",
       "Re-enter all credentials to reconnect.": "Vuelve a introducir todas las credenciales para reconectar.",
+      "Scan the QR code again to reconnect.": "Vuelve a escanear el código QR para reconectar.",
       "Needs update": "Necesita actualización",
       "Scan QR again": "Volver a escanear QR",
       "QR login": "Inicio con QR",
@@ -21111,6 +21115,7 @@ var init_fr = __esm({
       "Credentials": "Identifiants",
       "Unchanged": "Inchangé",
       "Re-enter all credentials to reconnect.": "Saisissez de nouveau tous les identifiants pour reconnecter.",
+      "Scan the QR code again to reconnect.": "Scannez de nouveau le code QR pour reconnecter.",
       "Needs update": "Mise à jour requise",
       "Scan QR again": "Scanner le QR à nouveau",
       "QR login": "Connexion par QR",
@@ -25872,6 +25877,7 @@ var init_de = __esm({
       Credentials: "Zugangsdaten",
       Unchanged: "Unverändert",
       "Re-enter all credentials to reconnect.": "Gib alle Zugangsdaten erneut ein, um die Verbindung wiederherzustellen.",
+      "Scan the QR code again to reconnect.": "Scanne den QR-Code erneut, um die Verbindung wiederherzustellen.",
       "Needs update": "Aktualisierung erforderlich",
       "Scan QR again": "QR-Code erneut scannen",
       "QR login": "QR-Anmeldung",
@@ -46602,9 +46608,9 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
 /* Scroll-edge fade masks for overflowed inner scroll layers. */
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-model-scroll)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-model-scroll)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-model-scroll)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=top],.bt-model-scroll[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=bottom],.bt-model-scroll[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=both],.bt-model-scroll[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-settings-anchors[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
@@ -95025,7 +95031,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
     Subview2,
     { title, onBack },
     error ? (0, import_react87.createElement)("div", { className: "bt-im-banner", role: "alert" }, hostText(error)) : null,
-    conn.needsCredentials ? (0, import_react87.createElement)("div", { className: "bt-im-banner bt-im-banner-warn", role: "alert" }, t("Re-enter all credentials to reconnect.")) : null,
+    conn.needsCredentials ? (0, import_react87.createElement)("div", { className: "bt-im-banner bt-im-banner-warn", role: "alert" }, isQr ? t("Scan the QR code again to reconnect.") : t("Re-enter all credentials to reconnect.")) : null,
     (0, import_react87.createElement)(
       "div",
       { className: "bt-set-card" },

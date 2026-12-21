@@ -4492,7 +4492,13 @@ export function install(rt) {
                   requireDurable: true,
                 })
               } catch (clearError) {
-                if (clearError?.published !== true) conn.pendingAccountSwap = { ...intentSnapshot }
+                if (clearError?.published === true) {
+                  pendingDurableStateSwaps.add(conn.id)
+                  recoveryAwaitingRetry.add(conn.id)
+                  fenceSwap(conn, `the rolled-back QR re-login could not be proven durable: ${String(clearError?.cause?.message ?? clearError?.message ?? clearError).slice(0, 160)}`)
+                  return
+                }
+                conn.pendingAccountSwap = { ...intentSnapshot }
                 rt.warn('ds-bot: im QR re-login intent clear failed for %s: %s', conn.id, clearError)
               }
             }
@@ -4551,7 +4557,9 @@ export function install(rt) {
               throw error
             }
 
-            // Phase 3: durably commit new account/settings/botId/owner and mark pendingCursorReset when needed.
+            // Phase 3: durably commit new account/settings/botId/owner; when no cursor reset is
+            // required (same-account session refresh), atomically clear `pendingAccountSwap` here
+            // so `im-retry` can confirm durability without leaving an orphaned swap marker.
             const applyPhase3 = () => {
               const hadEpoch = Object.hasOwn(conn, 'accountEpoch')
               const prevEpoch = conn.accountEpoch
@@ -4559,6 +4567,8 @@ export function install(rt) {
               const prevAccount = conn.account
               const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
               const prevReset = conn.pendingCursorReset
+              const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+              const prevIntent = conn.pendingAccountSwap
               const hadSeen = Object.hasOwn(conn, 'seenInbound')
               const prevSeen = conn.seenInbound
               const hadBotId = Object.hasOwn(conn, 'botId')
@@ -4578,6 +4588,8 @@ export function install(rt) {
                 conn.accountEpoch = nextEpoch
                 conn.pendingCursorReset = true
                 conn.seenInbound = []
+              } else {
+                delete conn.pendingAccountSwap
               }
               if (liveBot !== undefined && liveBot.id !== conn.botId) {
                 if (conn.botId !== undefined) {
@@ -4600,6 +4612,7 @@ export function install(rt) {
                 if (hadEpoch) conn.accountEpoch = prevEpoch; else delete conn.accountEpoch
                 if (hadAccount) conn.account = prevAccount; else delete conn.account
                 if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
+                if (hadIntent) conn.pendingAccountSwap = prevIntent; else delete conn.pendingAccountSwap
                 if (hadSeen) conn.seenInbound = prevSeen; else delete conn.seenInbound
                 if (hadBotId) conn.botId = prevBotId; else delete conn.botId
                 if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
@@ -4627,6 +4640,7 @@ export function install(rt) {
               if (!phase3Committed) throw new Error('QR re-login commit did not execute its transaction commit')
             } catch (error) {
               if (error?.published === true) {
+                if (!needsSwapReset) pendingDurableStateSwaps.add(conn.id)
                 recoveryAwaitingRetry.add(conn.id)
                 fenceSwap(conn, `QR re-login committed on disk but could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
                 throw error
@@ -4638,7 +4652,7 @@ export function install(rt) {
               throw error
             }
 
-            // Phase 4: durably clear the polling cursor when switching accounts or recovering a fenced swap.
+            // Phase 4 & Phase 5: only when switching accounts or clearing an existing cursor reset.
             if (needsSwapReset || conn.pendingCursorReset === true) {
               try {
                 await clearSwapCursor(conn.id)
@@ -4647,39 +4661,39 @@ export function install(rt) {
                 fenceSwap(conn, `QR re-login is committed to its new account but the cursor reset failed (${String(error?.message ?? error).slice(0, 160)}); polling stays parked until it lands`)
                 throw error
               }
-            }
 
-            // Phase 5: durably clear pending markers before lifting swap fences and resuming polling.
-            let phase5Committed = false
-            try {
-              await rt.save({
-                required: true,
-                stage: () => {
-                  const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
-                  const prevReset = conn.pendingCursorReset
-                  const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
-                  const prevIntent = conn.pendingAccountSwap
-                  delete conn.pendingCursorReset
-                  delete conn.pendingAccountSwap
-                  return () => {
-                    if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
-                    if (hadIntent) conn.pendingAccountSwap = prevIntent; else delete conn.pendingAccountSwap
-                  }
-                },
-                commit: () => {
-                  phase5Committed = true
-                  delete conn.pendingCursorReset
-                  delete conn.pendingAccountSwap
-                },
-                syncRename: true,
-                requireDurable: true,
-              })
-              if (!phase5Committed) throw new Error('QR re-login completion did not execute its transaction commit')
-            } catch (error) {
-              if (error?.published === true) pendingDurableStateSwaps.add(conn.id)
-              recoveryAwaitingRetry.add(conn.id)
-              fenceSwap(conn, `QR re-login completion could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
-              throw error
+              // Phase 5: durably clear pending markers before lifting swap fences and resuming polling.
+              let phase5Committed = false
+              try {
+                await rt.save({
+                  required: true,
+                  stage: () => {
+                    const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
+                    const prevReset = conn.pendingCursorReset
+                    const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+                    const prevIntent = conn.pendingAccountSwap
+                    delete conn.pendingCursorReset
+                    delete conn.pendingAccountSwap
+                    return () => {
+                      if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
+                      if (hadIntent) conn.pendingAccountSwap = prevIntent; else delete conn.pendingAccountSwap
+                    }
+                  },
+                  commit: () => {
+                    phase5Committed = true
+                    delete conn.pendingCursorReset
+                    delete conn.pendingAccountSwap
+                  },
+                  syncRename: true,
+                  requireDurable: true,
+                })
+                if (!phase5Committed) throw new Error('QR re-login completion did not execute its transaction commit')
+              } catch (error) {
+                if (error?.published === true) pendingDurableStateSwaps.add(conn.id)
+                recoveryAwaitingRetry.add(conn.id)
+                fenceSwap(conn, `QR re-login completion could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
+                throw error
+              }
             }
 
             pendingDurableStateSwaps.delete(conn.id)
@@ -4692,7 +4706,12 @@ export function install(rt) {
           }
         })
         } catch (error) {
-          if (!fencedSwaps.has(connId) && connections()[connId]?.enabled !== false) void sync()
+          const liveConn = connections()[connId]
+          if (!fencedSwaps.has(connId) && !pendingDurableStateSwaps.has(connId)
+            && liveConn?.pendingAccountSwap === undefined && liveConn?.pendingCursorReset !== true
+            && liveConn?.enabled !== false) {
+            void sync()
+          }
           throw error
         }
         await sync()

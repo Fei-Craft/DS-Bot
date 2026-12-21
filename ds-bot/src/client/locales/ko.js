@@ -2533,6 +2533,7 @@ export const KO = {
   Credentials: '인증 정보',
   Unchanged: '변경 없음',
   'Re-enter all credentials to reconnect.': '다시 연결하려면 모든 인증 정보를 다시 입력하세요.',
+  'Scan the QR code again to reconnect.': '다시 연결하려면 QR 코드를 다시 스캔하세요.',
   'Needs update': '업데이트 필요',
   'Scan QR again': 'QR 코드 다시 스캔',
   'QR login': 'QR 로그인',

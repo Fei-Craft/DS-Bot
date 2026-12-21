@@ -420,13 +420,23 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     actions.imRemove = prevRemove
     tree = render()
 
-    // Back to root, then open WeChat DetailView: errored WeChat shows "Scan QR again" instead of "Try again".
+    // Back to root, then open WeChat DetailView: errored WeChat shows "Scan QR again" instead of "Try again",
+    // and when fenced with needsCredentials=true shows QR-specific banner copy (not credential-form copy).
     const backBtn = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
     backBtn.props.onClick()
-    tree = render()
+    const wxNeedsCredsRoster = {
+      ...roster,
+      im: {
+        ...roster.im,
+        connections: roster.im.connections.map(c => (c.id === 'im_wx' ? { ...c, needsCredentials: true } : c)),
+      },
+    }
+    tree = render(wxNeedsCredsRoster)
     const wxRow = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-im-bot'))[1]
     wxRow.props.onClick()
-    tree = render()
+    tree = render(wxNeedsCredsRoster)
+    assert.match(textOf(tree), /Scan the QR code again to reconnect\./)
+    assert.doesNotMatch(textOf(tree), /Re-enter all credentials to reconnect\./)
     assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Try again').length, 0, 'errored WeChat does not offer futile Try again')
     const rescanBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Scan QR again')[0]
     assert.ok(rescanBtn, 'errored WeChat offers Scan QR again')

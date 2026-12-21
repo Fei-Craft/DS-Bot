@@ -6906,4 +6906,79 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   await s.rt.secretEndpoint('secret-delete', { name: conn.secrets.token })
   await s.rt.imEndpoint('im-retry', { id: connId })
   assert.equal(s.rt.imStatusView()[connId]?.offReason, 'missing-secrets', 'missing-secrets surfaces cleanly even after prior errors')
+
+  // Same-account QR re-login clears pendingAccountSwap atomically in Phase 3 so a published:true
+  // durability failure recovers cleanly via im-retry instead of stranding pendingAccountSwap forever.
+  await s.rt.secretEndpoint('secret-set', { name: conn.secrets.token, value: 'wx-tok-restored', purpose: 'WeChat IM bot', scope: [] })
+  const sameAccountId = conn.account.id
+  const origLoginWait = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-same.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-same' },
+      account: { id: sameAccountId, name: 'WeChat' },
+    },
+    owner: { id: 'owner-same', name: 'owner-same' },
+  })
+  const realSave = s.rt.save
+  let durableSaves = 0
+  s.rt.save = async (opts) => {
+    const res = await realSave(opts)
+    // Inject published:true fsync error on Phase 3 (the 2nd durable save inside im-login-wait).
+    if (opts?.requireDurable === true) {
+      durableSaves += 1
+      if (durableSaves === 2) {
+        throw Object.assign(new Error('dir fsync failed'), { code: 'EDURABILITY', published: true })
+      }
+    }
+    return res
+  }
+  const sameStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: sameStart.loginId }),
+    err => err?.published === true,
+  )
+  assert.equal(conn.pendingAccountSwap, undefined, 'same-account Phase 3 cleared pendingAccountSwap atomically before publish')
+  s.rt.save = realSave
+  const connectsBeforeRetry = connectsCount
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  for (let i = 0; i < 40 && connectsCount <= connectsBeforeRetry; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(connectsCount > connectsBeforeRetry, 'im-retry recovers same-account published:true QR re-login cleanly')
+
+  // Rollback clearSwapIntent published:true fsync failure fences polling instead of restarting immediately.
+  let failRollbackSecret = true
+  const origSec = s.rt.secretEndpoint
+  s.rt.secretEndpoint = async (op, body) => {
+    if (op === 'secret-set' && failRollbackSecret) {
+      failRollbackSecret = false
+      throw new Error('phase2 secret fail')
+    }
+    return origSec(op, body)
+  }
+  let clearDurableSaves = 0
+  s.rt.save = async (opts) => {
+    const res = await realSave(opts)
+    // 1st durable save = Phase 1 intent; 2nd durable save = clearSwapIntent after Phase 2 rollback.
+    if (opts?.requireDurable === true) {
+      clearDurableSaves += 1
+      if (clearDurableSaves === 2) {
+        throw Object.assign(new Error('clearSwapIntent dir fsync failed'), { code: 'EDURABILITY', published: true })
+      }
+    }
+    return res
+  }
+  const connectsBeforeClearFail = connectsCount
+  const clearFailStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: clearFailStart.loginId }),
+    /phase2 secret fail/,
+  )
+  s.rt.save = realSave
+  s.rt.secretEndpoint = origSec
+  adapters.weixin.loginWait = origLoginWait
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(connectsCount, connectsBeforeClearFail, 'published:true clearSwapIntent fsync failure keeps polling fenced until explicit retry')
 })

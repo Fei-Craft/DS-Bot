@@ -253,14 +253,21 @@ export default {
       }
       baseUrl = accepted
     }
+    const token = typeof body.bot_token === 'string' ? body.bot_token.trim() : ''
+    const botId = typeof body.ilink_bot_id === 'string' ? body.ilink_bot_id.trim() : ''
+    const ownerId = typeof body.ilink_user_id === 'string' ? body.ilink_user_id.trim() : ''
+    if (token === '' || botId === '' || ownerId === '') {
+      env.log?.warn?.('ds-bot im: weixin QR login confirmed without required credentials')
+      throw fail('WeChat login did not return valid credentials', { permanent: true })
+    }
     return {
       status: 'done',
       connection: {
         settings: { baseUrl },
-        secrets: { token: String(body.bot_token ?? '') },
-        account: { id: String(body.ilink_bot_id ?? ''), name: 'WeChat' },
+        secrets: { token },
+        account: { id: botId, name: 'WeChat' },
       },
-      owner: { id: String(body.ilink_user_id ?? ''), name: String(body.ilink_user_id ?? '') },
+      owner: { id: ownerId, name: ownerId },
     }
   },
 

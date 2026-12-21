@@ -2533,6 +2533,7 @@ export const DE = {
   Credentials: 'Zugangsdaten',
   Unchanged: 'Unverändert',
   'Re-enter all credentials to reconnect.': 'Gib alle Zugangsdaten erneut ein, um die Verbindung wiederherzustellen.',
+  'Scan the QR code again to reconnect.': 'Scanne den QR-Code erneut, um die Verbindung wiederherzustellen.',
   'Needs update': 'Aktualisierung erforderlich',
   'Scan QR again': 'QR-Code erneut scannen',
   'QR login': 'QR-Anmeldung',

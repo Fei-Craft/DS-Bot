@@ -361,6 +361,7 @@ export const ZH = {
   Credentials: '凭据',
   Unchanged: '保持不变',
   'Re-enter all credentials to reconnect.': '请重新填写所有凭据以恢复连接。',
+  'Scan the QR code again to reconnect.': '请重新扫码以恢复连接。',
   'Needs update': '需要更新',
   'Scan QR again': '重新扫码',
   'QR login': '扫码登录',
