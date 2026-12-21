@@ -637,6 +637,88 @@ test('model summaries and entries scrub credentials and Windows paths after a lo
   assert.doesNotMatch(readFileSync(join(home, 'logs', 'diagnostics.jsonl'), 'utf8'), /samplevalue|samplequery|private-dir/)
 })
 
+test('diagnostics keep catalog CLI providers, hide colliding custom local-* providers, and align Models/legacy redaction (#3813)', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-hardening-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const rt = host(home)
+
+  // 1. Public DSH catalog provider nested under a built-in CLI stays visible.
+  const copilotRef = 'local-opencode/github-copilot/gpt-5'
+  rt.state.bots.a.model = copilotRef
+  rt.noteFailure({ provider: 'local-opencode', model: copilotRef, text: `Switch failed for ${copilotRef}` })
+  let report = await rt.diagnostics.report()
+  assert.equal(report.entries[0].model, copilotRef)
+  assert.equal(report.facts.models, copilotRef)
+
+  // 2. Derived private refs are matched case-insensitively and hidden in facts.models as well.
+  rt.state.bots.a = {
+    model: 'openrouter/corp-gateway/internal-model',
+    appliedModel: 'local-opencode/OpenRouter/corp-gateway/internal-model',
+  }
+  rt.noteFailure({
+    text: 'Derived ref failed: openrouter/corp-gateway/internal-model',
+    modelRef: 'openrouter/corp-gateway/internal-model',
+  })
+  report = await rt.diagnostics.report()
+  assert.equal(report.entries[0].modelRef, 'custom/[hidden]')
+  assert.equal(report.facts.models, 'custom/[hidden]')
+  assert.doesNotMatch(JSON.stringify(report), /corp-gateway|internal-model/i)
+
+  // 3. stripLocalProfiles preserves longer tokens (emails/versions) while stripping profile suffixes at sentence boundaries.
+  assert.equal(
+    cleanText('mail local-codex-cli@work.example.com ver local-opencode@1.2.3 ok local-codex-cli@sample_1.', { home: '' }),
+    'mail local-codex-cli@work.example.com ver local-opencode@1.2.3 ok local-codex-cli.',
+  )
+
+  // 4. Custom llm-pi-ai provider colliding with a built-in local-* route name stays hidden.
+  rt.ctx.llm = {
+    listConfigurableProviders: () => [{ provider: 'local-antigravity', declared: true, settingsNs: 'llm-pi-ai' }],
+  }
+  rt.state.bots.a = { model: 'local-antigravity/corp-internal-v2' }
+  rt.noteFailure({
+    provider: 'local-antigravity',
+    model: 'local-antigravity/corp-internal-v2',
+    text: 'Custom provider local-antigravity failed on corp-internal-v2',
+  })
+  report = await rt.diagnostics.report()
+  assert.equal(report.entries[0].provider, 'custom/[hidden]')
+  assert.equal(report.entries[0].model, 'custom/[hidden]')
+  assert.equal(report.facts.models, 'custom/[hidden]')
+  assert.doesNotMatch(JSON.stringify(report), /corp-internal-v2/)
+  await rt.stop()
+
+  // 5. Legacy logs with [bot-home]/custom-dir, ~/secret-acct, or Bot-only profile default dirs are rescrubbed.
+  const legacyHome = mkdtempSync(join(tmpdir(), 'ds-bot-diag-legacy-dirs-'))
+  t.after(() => rmSync(legacyHome, { recursive: true, force: true, maxRetries: 5 }))
+  const log = join(legacyHome, 'logs', 'diagnostics.jsonl')
+  await fsp.mkdir(join(legacyHome, 'logs'), { recursive: true })
+  const customInBot = join(legacyHome, 'secret-in-bot')
+  const customInUser = join(homedir(), 'secret-acct-test-only')
+  const legacyLines = [
+    { time: Date.now() - 3, level: 'warn', source: 'host', text: 'failed at [bot-home]/secret-in-bot/config.json' },
+    { time: Date.now() - 2, level: 'warn', source: 'host', text: 'failed at ~/secret-acct-test-only/config.json' },
+    { time: Date.now() - 1, level: 'warn', source: 'host', text: 'failed at [bot-home]/cli-profiles/codex-cli-legacy/config.json' },
+  ]
+  await fsp.writeFile(log, legacyLines.map(item => JSON.stringify(item)).join('\n') + '\n')
+  const restarted = host(legacyHome, {
+    state: {
+      bots: { a: { id: 'a', name: 'Chief', model: 'local-codex-cli@legacy/gpt-5' } },
+      mainBotIds: ['a'],
+      rooms: {},
+      localAgents: {
+        profiles: [
+          { baseRoute: 'local-antigravity', id: 'p1', configDir: customInBot },
+          { baseRoute: 'local-claude-code', id: 'p2', configDir: customInUser },
+        ],
+      },
+    },
+  })
+  const restored = await restarted.diagnostics.report()
+  await restarted.stop()
+  for (const entry of restored.entries) assert.equal(entry.text, 'failed at [dsh-profile]/config.json')
+  assert.doesNotMatch(JSON.stringify(restored), /secret-in-bot|secret-acct-test-only|codex-cli-legacy/)
+})
+
 test('an entry from a custom provider hides a model that starts with a known provider prefix', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-custom-prefixed-model-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
