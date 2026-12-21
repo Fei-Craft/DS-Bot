@@ -7040,6 +7040,48 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   assert.equal(conn.paired.some(entry => entry.id === 'owner-rb'), false, 'Phase 3 rollback still removes the new owner added by the failed tx')
   assert.equal(conn.chats['remove-chat'], undefined, 'Phase 3 rollback must not resurrect concurrently removed chat')
   assert.equal(conn.chats['owner-rb'], undefined, 'Phase 3 rollback still removes the new owner chat added by the failed tx')
+
+  // New QR connection creation failing rt.save() must NOT leave a ghost connection or orphan secret in memory.
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  const countBeforeGhost = Object.keys(s.rt.state.im.connections).length
+  const origWaitGhost = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-ghost.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-ghost' },
+      account: { id: 'bot-ghost', name: 'WeChat' },
+    },
+    owner: { id: 'owner-ghost', name: 'Owner Ghost' },
+  })
+  s.rt.save = async (opts) => {
+    const undo = opts?.stage?.()
+    undo?.()
+    throw new Error('injected new QR save failure')
+  }
+  const ghostStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', botId: 'a' })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', botId: 'a', loginId: ghostStart.loginId }),
+    /injected new QR save failure/i,
+  )
+  assert.equal(Object.keys(s.rt.state.im.connections).length, countBeforeGhost, 'failed QR create leaves no ghost connection')
+  s.rt.save = realSave
+  adapters.weixin.loginWait = origWaitGhost
+
+  // Ordinary im-update (enabled toggle) failing rt.save() must roll back live conn.enabled so reconcile never starts it.
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: false })
+  assert.equal(conn.enabled, false)
+  s.rt.save = async (opts) => {
+    const undo = opts?.stage?.()
+    undo?.()
+    throw new Error('injected enable save failure')
+  }
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-update', { id: connId, enabled: true }),
+    /injected enable save failure/i,
+  )
+  assert.equal(conn.enabled, false, 'failed im-update rolls back conn.enabled cleanly')
+  s.rt.save = realSave
 })
 
 test('im-retry scopes to chatKey when provided and im-clear-failed does not re-queue dismissed cards', async (t) => {

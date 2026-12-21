@@ -3540,21 +3540,38 @@ export function install(rt) {
       nextBotId = bot.id
     }
     const nextEnabled = body.enabled !== undefined ? body.enabled === true : undefined
+    const hadPrevAccount = Object.hasOwn(conn, 'account')
+    const prevAccountSnap = conn.account
+    const hadPrevSettings = Object.hasOwn(conn, 'settings')
+    const prevSettingsSnap = conn.settings ? { ...conn.settings } : conn.settings
     let mutationsStaged = false
     const applyStagedMutations = () => {
-      if (mutationsStaged) return
+      if (mutationsStaged) return () => {}
       mutationsStaged = true
+      const hadBotId = Object.hasOwn(conn, 'botId')
+      const prevBotId = conn.botId
+      const hadPastBotIds = Object.hasOwn(conn, 'pastBotIds')
+      const prevPastBotIds = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : conn.pastBotIds
+      const hadEnabled = Object.hasOwn(conn, 'enabled')
+      const prevEnabled = conn.enabled
       if (nextBotId !== undefined && nextBotId !== conn.botId) {
         if (typeof conn.botId === 'string' && conn.botId !== '') {
-          const past = Array.isArray(conn.pastBotIds) ? conn.pastBotIds : (conn.pastBotIds = [])
+          const past = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : []
           const idx = past.indexOf(conn.botId)
           if (idx !== -1) past.splice(idx, 1)
           past.push(conn.botId)
           while (past.length > 16) past.shift()
+          conn.pastBotIds = past
         }
         conn.botId = nextBotId
       }
       if (nextEnabled !== undefined) conn.enabled = nextEnabled
+      return () => {
+        mutationsStaged = false
+        if (hadBotId) conn.botId = prevBotId; else delete conn.botId
+        if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
+        if (hadEnabled) conn.enabled = prevEnabled; else delete conn.enabled
+      }
     }
     let swapCompletedDurably = false
     if (body.fields !== undefined) {
@@ -4082,8 +4099,19 @@ export function install(rt) {
       fencedSwaps.delete(conn.id)
       swapErrorReported.delete(conn.id)
     } else {
-      applyStagedMutations()
-      await rt.save()
+      try {
+        await rt.save({
+          required: true,
+          stage: () => applyStagedMutations(),
+          commit: () => { applyStagedMutations() },
+        })
+      } catch (error) {
+        if (error?.published !== true) {
+          if (hadPrevAccount) conn.account = prevAccountSnap; else delete conn.account
+          if (hadPrevSettings) conn.settings = prevSettingsSnap; else delete conn.settings
+        }
+        throw error
+      }
     }
     if (runners.has(conn.id)) await stop(conn.id)
     return conn
@@ -4389,8 +4417,11 @@ export function install(rt) {
         if (pending !== undefined) pending.firstRetained = undefined
         setSendStatus(conn.id, chatKey, undefined)
       }
-      if (body.chatKey !== undefined && body.chatKey !== null) {
-        clearChat(String(body.chatKey))
+      const targetChatKey = body.chatKey !== undefined && body.chatKey !== null && String(body.chatKey) !== ''
+        ? String(body.chatKey)
+        : undefined
+      if (targetChatKey !== undefined) {
+        clearChat(targetChatKey)
       } else {
         const keys = new Set([
           ...(chats?.keys() ?? []),
@@ -4784,13 +4815,32 @@ export function install(rt) {
         chats: login.owner === undefined ? {} : { [login.owner.id]: { kind: 'direct', title: login.owner.name, at: Date.now() } },
         createdAt: Date.now(),
       }
-      for (const [key, value] of Object.entries(login.connection.secrets ?? {})) {
-        const name = secretName(conn, key)
-        await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [] })
-        conn.secrets[key] = name
+      const writtenSecrets = []
+      try {
+        for (const [key, value] of Object.entries(login.connection.secrets ?? {})) {
+          const name = secretName(conn, key)
+          await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [] })
+          conn.secrets[key] = name
+          writtenSecrets.push(name)
+        }
+        await rt.save({
+          required: true,
+          stage: () => {
+            const conns = connections()
+            conns[conn.id] = conn
+            return () => { delete conns[conn.id] }
+          },
+          commit: () => { connections()[conn.id] = conn },
+        })
+      } catch (error) {
+        if (error?.published !== true) {
+          delete connections()[conn.id]
+          for (const name of writtenSecrets) {
+            await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
+          }
+        }
+        throw error
       }
-      connections()[conn.id] = conn
-      await rt.save()
       await sync()
       return { status: 'done', id: conn.id }
     },

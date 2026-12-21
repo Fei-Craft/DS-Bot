@@ -94638,7 +94638,8 @@ function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
             finished = true;
             activeLoginId = null;
             if (!connId && answer.id && botIdRef.current && botIdRef.current !== sentBotId) {
-              await Promise.resolve(actionsRef.current.imUpdate?.(answer.id, { botId: botIdRef.current }));
+              await Promise.resolve(actionsRef.current.imUpdate?.(answer.id, { botId: botIdRef.current })).catch(() => {
+              });
             }
             if (live2) onDoneRef.current?.();
             return;
