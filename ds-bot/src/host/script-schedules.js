@@ -16,6 +16,7 @@ import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { removeFileWithRetry, replaceFile, writeFileFlushed } from './files.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
+import { serviceOf } from './services.js'
 
 export const SCRIPT_TASK_PREFIX = 'sc_'
 export const SCRIPT_SCHEDULES_FILE = 'script-schedules.json'
@@ -50,7 +51,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'schedule_create', 'schedule_edit', 'schedule_delete', 'schedule_list', 'schedule_view',
   'group_schedule_create', 'schedule_script',
   'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'note_bot',
-  'create_group', 'update_group', 'delete_group', 'group_relay',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_relay',
   'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message',
   'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'prepare_ds_bot_issue',
   'request_secret', 'request_connector', 'retry_connector',
@@ -137,7 +138,7 @@ function wrapHardenedProgram(script, programFormat) {
     script,
     '}).call(undefined);',
   ].join('\n')
-  return programFormat === 'function-body'
+  return (programFormat ?? 'function-body') === 'function-body'
     ? lockedBody
     : `await (async () => {\n${lockedBody}\n})()`
 }
@@ -665,7 +666,7 @@ export function createScriptSchedules(rt) {
   // `run_code` private-Bot/host-file/escape scanner on `tools/execute`).
   async function checkScriptPolicy(script, title, agent, signal) {
     if (typeof ctx.waterfall !== 'function') return
-    const toolsSvc = ctx.get?.('tools') ?? ctx.tools
+    const toolsSvc = serviceOf(ctx, 'tools')
     const carrier = toolsSvc !== undefined && agent !== undefined ? scopeTarget(toolsSvc, agent) : toolsSvc
     const exec = {
       callId: `sc-policy:${randomUUID()}`,
@@ -691,7 +692,7 @@ export function createScriptSchedules(rt) {
   }
 
   function buildToolBindings(agent, sessionId, isGroup, signal) {
-    const toolsSvc = ctx.get?.('tools') ?? ctx.tools
+    const toolsSvc = serviceOf(ctx, 'tools')
     const listTools = typeof toolsSvc?.definitions === 'function'
       ? () => toolsSvc.definitions(agent)
       : (typeof toolsSvc?.getAll === 'function' ? () => toolsSvc.getAll(agent) : undefined)

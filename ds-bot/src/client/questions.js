@@ -464,7 +464,8 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
       h(PendingQuestion, { key: JSON.stringify([sessionId, question.id]), sessionId, question, actions, inline: true, enterToSend: sendsOnEnter(roster.prefs), bare: true }))
   }
   if (closed === undefined) return h(CellEmpty, { className: 'bt-q-gone' })
-  const asked = { question: arg('question') ?? '', detail: arg('detail'), options: argValue('options') ?? [], multiSelect: argValue('multiSelect') === true }
+  const rawOptions = argValue('options')
+  const asked = { question: arg('question') ?? '', detail: arg('detail'), options: Array.isArray(rawOptions) ? rawOptions : [], multiSelect: argValue('multiSelect') === true }
   return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(SettledQuestion, { question: asked, closed }))
 }
 
