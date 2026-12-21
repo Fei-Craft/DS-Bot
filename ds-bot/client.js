@@ -114,7 +114,9 @@ var init_zh = __esm({
       "X query output exceeded the maximum size limit.": "X 查询返回内容超出大小上限。",
       "Code mode": "代码模式",
       "Code mode: {mode}": "代码模式：{mode}",
-      "Follow the profile setting (off unless enabled).": "跟随配置默认设置（未启用时关闭）。",
+      "Follow the profile setting (Layered by default).": "跟随配置默认设置（默认分层并发）。",
+      Layered: "分层并发",
+      "Batch core tools in run_code; discover MCP on demand.": "高频工具在 run_code 中并行编排；长尾 MCP 按需发现。",
       "Call each tool directly.": "直接逐个调用工具。",
       Hybrid: "混合",
       "Direct tools plus run_code; MCP tools run inside scripts.": "常用工具直调与 run_code 并存；MCP 工具在脚本中运行。",
@@ -130,6 +132,11 @@ var init_zh = __esm({
       "Script failed": "脚本执行失败",
       "Script finished": "脚本已完成",
       "Waiting for script…": "正在等待脚本…",
+      "Searched tools": "已检索工具",
+      "Searched tools: {query}": "已检索工具：{query}",
+      "Searching tools…": "正在检索工具…",
+      "Searching tools: {query}…": "正在检索工具：{query}…",
+      "Couldn't search tools": "无法检索工具",
       "Starting": "正在启动",
       "Ended": "已结束",
       "View {name}’s group activity": "查看 {name} 的群活动",
@@ -4400,7 +4407,9 @@ var init_ja = __esm({
       "X query output exceeded the maximum size limit.": "X の検索結果が最大サイズを超えました。",
       "Code mode": "コードモード",
       "Code mode: {mode}": "コードモード：{mode}",
-      "Follow the profile setting (off unless enabled).": "プロファイル設定に従います（有効化されない限りオフ）。",
+      "Follow the profile setting (Layered by default).": "プロファイル設定に従います（デフォルトはレイヤー）。",
+      Layered: "レイヤー",
+      "Batch core tools in run_code; discover MCP on demand.": "主要ツールは run_code で並列実行し、MCP はオンデマンドで検索します。",
       "Call each tool directly.": "各ツールを直接呼び出します。",
       Hybrid: "ハイブリッド",
       "Direct tools plus run_code; MCP tools run inside scripts.": "直接ツールと run_code を併用し、MCP ツールはスクリプト内で実行します。",
@@ -4416,6 +4425,11 @@ var init_ja = __esm({
       "Script failed": "スクリプトが失敗しました",
       "Script finished": "スクリプトが完了しました",
       "Waiting for script…": "スクリプトを待機中…",
+      "Searched tools": "ツールを検索しました",
+      "Searched tools: {query}": "ツールを検索しました：{query}",
+      "Searching tools…": "ツールを検索中…",
+      "Searching tools: {query}…": "ツールを検索中：{query}…",
+      "Couldn't search tools": "ツールを検索できませんでした",
       "Starting": "開始中",
       "Ended": "終了",
       "View {name}’s group activity": "{name} のグループ活動を表示",
@@ -9086,7 +9100,9 @@ var init_ko = __esm({
       "X query output exceeded the maximum size limit.": "X 검색 결과가 최대 크기 제한을 초과했습니다.",
       "Code mode": "코드 모드",
       "Code mode: {mode}": "코드 모드: {mode}",
-      "Follow the profile setting (off unless enabled).": "프로필 설정을 따릅니다(활성화하지 않으면 끔).",
+      "Follow the profile setting (Layered by default).": "프로필 설정을 따릅니다(기본값: 계층형).",
+      Layered: "계층형",
+      "Batch core tools in run_code; discover MCP on demand.": "핵심 도구는 run_code로 일괄 실행하고 MCP는 필요 시 검색합니다.",
       "Call each tool directly.": "각 도구를 직접 호출합니다.",
       Hybrid: "하이브리드",
       "Direct tools plus run_code; MCP tools run inside scripts.": "직접 도구와 run_code를 함께 사용하며 MCP 도구는 스크립트 안에서 실행됩니다.",
@@ -9102,6 +9118,11 @@ var init_ko = __esm({
       "Script failed": "스크립트 실패",
       "Script finished": "스크립트 완료",
       "Waiting for script…": "스크립트 대기 중…",
+      "Searched tools": "도구를 검색했습니다",
+      "Searched tools: {query}": "도구 검색: {query}",
+      "Searching tools…": "도구 검색 중…",
+      "Searching tools: {query}…": "도구 검색 중: {query}…",
+      "Couldn't search tools": "도구를 검색하지 못했습니다",
       "Starting": "시작 중",
       "Ended": "종료됨",
       "View {name}’s group activity": "{name}의 그룹 활동 보기",
@@ -13817,7 +13838,9 @@ var init_es = __esm({
       "X query output exceeded the maximum size limit.": "La salida de la consulta de X superó el límite máximo de tamaño.",
       "Code mode": "Modo código",
       "Code mode: {mode}": "Modo código: {mode}",
-      "Follow the profile setting (off unless enabled).": "Sigue la configuración del perfil (desactivado salvo que se active).",
+      "Follow the profile setting (Layered by default).": "Sigue la configuración del perfil (Por capas por defecto).",
+      Layered: "Por capas",
+      "Batch core tools in run_code; discover MCP on demand.": "Agrupa herramientas base en run_code; descubre MCP bajo demanda.",
       "Call each tool directly.": "Llama a cada herramienta directamente.",
       Hybrid: "Híbrido",
       "Direct tools plus run_code; MCP tools run inside scripts.": "Herramientas directas más run_code; las herramientas MCP se ejecutan dentro de scripts.",
@@ -13833,6 +13856,11 @@ var init_es = __esm({
       "Script failed": "El script falló",
       "Script finished": "Script finalizado",
       "Waiting for script…": "Esperando al script…",
+      "Searched tools": "Herramientas buscadas",
+      "Searched tools: {query}": "Herramientas buscadas: {query}",
+      "Searching tools…": "Buscando herramientas…",
+      "Searching tools: {query}…": "Buscando herramientas: {query}…",
+      "Couldn't search tools": "No se pudieron buscar herramientas",
       "Starting": "Iniciando",
       "Ended": "Terminado",
       "View {name}’s group activity": "Ver la actividad de grupo de {name}",
@@ -18548,7 +18576,9 @@ var init_fr = __esm({
       "X query output exceeded the maximum size limit.": "La réponse de la requête X a dépassé la taille maximale autorisée.",
       "Code mode": "Mode code",
       "Code mode: {mode}": "Mode code : {mode}",
-      "Follow the profile setting (off unless enabled).": "Suit le réglage du profil (désactivé sauf activation).",
+      "Follow the profile setting (Layered by default).": "Suit le réglage du profil (Par couches par défaut).",
+      Layered: "Par couches",
+      "Batch core tools in run_code; discover MCP on demand.": "Regroupe les outils clés dans run_code ; découvre MCP à la demande.",
       "Call each tool directly.": "Appelle chaque outil directement.",
       Hybrid: "Hybride",
       "Direct tools plus run_code; MCP tools run inside scripts.": "Outils directs plus run_code ; les outils MCP s’exécutent dans les scripts.",
@@ -18564,6 +18594,11 @@ var init_fr = __esm({
       "Script failed": "Échec du script",
       "Script finished": "Script terminé",
       "Waiting for script…": "En attente du script…",
+      "Searched tools": "Outils recherchés",
+      "Searched tools: {query}": "Outils recherchés : {query}",
+      "Searching tools…": "Recherche d’outils…",
+      "Searching tools: {query}…": "Recherche d’outils : {query}…",
+      "Couldn't search tools": "Impossible de rechercher les outils",
       "Starting": "Démarrage",
       "Ended": "Terminé",
       "View {name}’s group activity": "Voir l’activité de groupe de {name}",
@@ -23234,7 +23269,9 @@ var init_de = __esm({
       "X query output exceeded the maximum size limit.": "Die Ausgabe der X-Abfrage hat das Größenlimit überschritten.",
       "Code mode": "Code-Modus",
       "Code mode: {mode}": "Code-Modus: {mode}",
-      "Follow the profile setting (off unless enabled).": "Folgt der Profileinstellung (aus, sofern nicht aktiviert).",
+      "Follow the profile setting (Layered by default).": "Folgt der Profileinstellung (standardmäßig Gestuft).",
+      Layered: "Gestuft",
+      "Batch core tools in run_code; discover MCP on demand.": "Kerntools gebündelt in run_code; MCP bei Bedarf ermitteln.",
       "Call each tool directly.": "Ruft jedes Tool direkt auf.",
       Hybrid: "Hybrid",
       "Direct tools plus run_code; MCP tools run inside scripts.": "Direkte Tools plus run_code; MCP-Tools laufen in Skripten.",
@@ -23250,6 +23287,11 @@ var init_de = __esm({
       "Script failed": "Skript fehlgeschlagen",
       "Script finished": "Skript abgeschlossen",
       "Waiting for script…": "Warte auf Skript…",
+      "Searched tools": "Tools durchsucht",
+      "Searched tools: {query}": "Tools durchsucht: {query}",
+      "Searching tools…": "Durchsuche Tools…",
+      "Searching tools: {query}…": "Durchsuche Tools: {query}…",
+      "Couldn't search tools": "Tools konnten nicht durchsucht werden",
       "Starting": "Wird gestartet",
       "Ended": "Beendet",
       "View {name}’s group activity": "Gruppenaktivität von {name} ansehen",
@@ -71909,13 +71951,14 @@ var AGENT_PRESET_CSS = `
 var import_react47 = require("react");
 var import_react_dom9 = require("react-dom");
 init_i18n();
-var VALID_MODES = /* @__PURE__ */ new Set(["off", "hybrid", "script", "code-only"]);
+var VALID_MODES = /* @__PURE__ */ new Set(["off", "layered", "hybrid", "script", "code-only"]);
 var CODE_MODE_OPTIONS = Object.freeze([
-  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (off unless enabled)." }),
-  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." }),
+  Object.freeze({ id: null, label: "Default", desc: "Follow the profile setting (Layered by default)." }),
+  Object.freeze({ id: "layered", label: "Layered", desc: "Batch core tools in run_code; discover MCP on demand." }),
   Object.freeze({ id: "hybrid", label: "Hybrid", desc: "Direct tools plus run_code; MCP tools run inside scripts." }),
   Object.freeze({ id: "script", label: "Script", desc: "Orchestrate tools via run_code; interactive tools stay direct." }),
-  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." })
+  Object.freeze({ id: "code-only", label: "Code only", desc: "Run all visible tools inside run_code." }),
+  Object.freeze({ id: "off", label: "Off", desc: "Call each tool directly." })
 ]);
 var normalizeCodeMode = (value) => VALID_MODES.has(value) ? value : null;
 var optionOf = (value) => {
@@ -79410,7 +79453,7 @@ function peekEarlierPage(sessionId) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
@@ -80348,6 +80391,11 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
         const { text: arg } = toolArgs(call2);
         const res = contentText(call2.content);
         switch (tool) {
+          case "tool_search": {
+            const q2 = arg("query");
+            preview = q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools");
+            break;
+          }
           case "wait_for_script":
             preview = arg("action") === "kill" ? t("Stopped script") : arg("action") === "status" ? t("Checked script status") : t("Script finished");
             break;
@@ -83672,6 +83720,11 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
   const { text: arg, value: argValue } = toolArgs(call2);
   const self = roster.byId[sessionId];
   switch (tool) {
+    case "tool_search": {
+      const q2 = arg("query");
+      const label = done ? call2.isError ? t("Couldn't search tools") : q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools") : q2 ? t("Searching tools: {query}…", { query: q2 }) : t("Searching tools…");
+      return (0, import_react67.createElement)("div", { className: "bt-event" }, label);
+    }
     case "wait_for_script": {
       const action = arg("action");
       if (action === "kill") {

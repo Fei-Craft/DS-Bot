@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
 import { resolveRef } from './schema-helpers.js'
+import {
+  CONTROL_PLANE_TOOLS,
+  HOT_DATA_PLANE_TOOLS,
+  classifyToolTier,
+} from './catalog-lock.js'
+import { renderNamespaceIndex } from './discovery.js'
+
+export { CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, classifyToolTier }
 
 export const TOP_LEVEL_ONLY_TOOLS = new Set([
   // Interactive / cards
@@ -77,6 +85,9 @@ export const ADAPTED_RETURN_TYPES = {
   pwsh: '{ exitCode: number | null; output: string; stderr?: string; signal?: string | null; timedOut?: boolean; jobId?: string; cwd?: string }',
   web_fetch: '{ url: string; statusCode: number; content: string; truncated: boolean }',
   web_search: '{ content?: string; sources: Array<{ url: string; title?: string; snippet?: string }>; truncated: boolean }',
+  task_list: 'Array<{ taskId: string; status: string; title?: string; summary?: string }>',
+  task_read: '{ taskId: string; status: string; output?: string; result?: unknown }',
+  task_stop: '{ ok: boolean; taskId: string; status?: string }',
 }
 
 const MAIL_DATA_TOOLS = new Set(['mail_read', 'mail_search', 'mail_list'])
@@ -113,6 +124,7 @@ export function isProgramTool(tool, mode = 'script') {
   if (!name || name === 'run_code' || name === 'wait_for_script') return false
   if (mode === 'off') return false
   if (mode === 'code-only') return true
+  if (mode === 'layered') return !CONTROL_PLANE_TOOLS.has(name)
   if (TOP_LEVEL_ONLY_TOOLS.has(name)) return false
   if (DEFAULT_PROGRAM_TOOLS.has(name)) return true
   if (name.startsWith('mcp__')) return true
@@ -135,6 +147,7 @@ export function isDirectTool(tool, mode = 'script', options = {}) {
   if (mode === 'off') return true
   if (name === 'run_code' || name === 'wait_for_script') return true
   if (mode === 'code-only') return false
+  if (mode === 'layered') return CONTROL_PLANE_TOOLS.has(name)
   if (mode === 'script') return TOP_LEVEL_ONLY_TOOLS.has(name)
   if (mode === 'hybrid') {
     const foldMcp = options.foldMcpInHybrid ?? true
@@ -544,6 +557,17 @@ function renderTreeNodes(nodeMap, { indent, mode, foldMcpInHybrid, includeFinger
 }
 
 function buildGuidance(mode) {
+  if (mode === 'layered') {
+    return [
+      'Call control-plane tools (`ask_user`, `show_view`, `message_bot`, `post_to_group`, `task_start`, `tool_search`) directly.',
+      'Orchestrate core file, search, shell, web, memory, polling tools, and unlocked long-tail tools inside `run_code` (batch independent read-only calls with `Promise.all([...])`).',
+      '- Use `store(key, value, desc?)` / `load(key)` / `storeKeys()` for cross-turn state without dumping large intermediate data into chat context.',
+      '- Use `ALL_TOOLS`, `searchTools(query)`, and `describeTool(name)` for in-script tool introspection; both `tools.mcp.<server>.<tool>(args)` and `tools["mcp__<server>__<tool>"](args)` work.',
+      '- Pass multiline text, files, or patches without JSON escaping via `// @input: <name> <<\'TAG\'` heredoc blocks and read them from `inputs.<name>`.',
+      '- Emit output with `text(str)` / `image(img)` or stream progress with `notify(str)`. Output is budgeted to 64 KiB (overflow is saved to a log file pointer), so filter and summarize in code instead of dumping raw payloads.',
+      '- For long-running scripts, add a leading `// @script: {"startInBackground": true}` directive and collect results later with `wait_for_script`.',
+    ].join('\n')
+  }
   const modeNote = mode === 'hybrid'
     ? 'Use native tools directly for a single simple call; use run_code for multi-step work, batching, filtering, and all folded MCP tools.'
     : 'Call programmatic tools through run_code instead of issuing repeated turn-by-turn calls.'
@@ -556,25 +580,64 @@ function buildGuidance(mode) {
   ].join('\n')
 }
 
-export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true, foldMcpInHybrid = true } = {}) {
+export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true, foldMcpInHybrid = true, storeSummary = '' } = {}) {
   if (mode === 'off') return ''
   const list = Array.isArray(tools) ? tools : []
-  const bindings = buildBindings(list, mode)
   const toolMap = new Map(list.map(tool => [toolNameOf(tool), tool]))
 
   const parts = []
   if (includeGuidance) parts.push(buildGuidance(mode))
 
-  if (bindings.length > 0) {
-    const tree = buildBindingTree(bindings, toolMap)
-    const bodyLines = renderTreeNodes(tree, {
-      indent: '  ',
-      mode,
-      foldMcpInHybrid,
-      includeFingerprint: false,
-      forceParamDocs: false,
-    })
-    parts.push(`\`\`\`ts\ndeclare const tools: {\n${bodyLines.join('\n')}\n};\n\`\`\``)
+  if (mode === 'layered') {
+    const hotDataTools = []
+    const longTailTools = []
+    for (const tool of list) {
+      const tier = classifyToolTier(tool)
+      if (tier === 'hot-data') hotDataTools.push(tool)
+      else if (tier === 'long-tail') longTailTools.push(tool)
+    }
+
+    const hotBindings = buildBindings(hotDataTools, 'layered')
+    if (hotBindings.length > 0) {
+      const tree = buildBindingTree(hotBindings, toolMap)
+      const bodyLines = renderTreeNodes(tree, {
+        indent: '  ',
+        mode,
+        foldMcpInHybrid,
+        includeFingerprint: false,
+        forceParamDocs: false,
+      })
+      parts.push(`\`\`\`ts\ndeclare const tools: {\n${bodyLines.join('\n')}\n};\n\`\`\``)
+    }
+
+    if (longTailTools.length > 0) {
+      const indexText = renderNamespaceIndex(longTailTools, { mode: 'layered' })
+      if (indexText) {
+        parts.push(
+          [
+            'Additional long-tail tools (discover via top-level `tool_search({ query, unlock: true })` or in-script `searchTools(query)` / `describeTool(name)` / `ALL_TOOLS`; invoke via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`):',
+            indexText,
+          ].join('\n'),
+        )
+      }
+    }
+  } else {
+    const bindings = buildBindings(list, mode)
+    if (bindings.length > 0) {
+      const tree = buildBindingTree(bindings, toolMap)
+      const bodyLines = renderTreeNodes(tree, {
+        indent: '  ',
+        mode,
+        foldMcpInHybrid,
+        includeFingerprint: false,
+        forceParamDocs: false,
+      })
+      parts.push(`\`\`\`ts\ndeclare const tools: {\n${bodyLines.join('\n')}\n};\n\`\`\``)
+    }
+  }
+
+  if (typeof storeSummary === 'string' && storeSummary.trim().length > 0) {
+    parts.push(storeSummary.trim())
   }
 
   return parts.join('\n\n')

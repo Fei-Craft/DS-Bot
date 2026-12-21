@@ -1,0 +1,200 @@
+import { createHash } from 'node:crypto'
+
+export const CONTROL_PLANE_TOOLS = new Set([
+  'ask_user',
+  'ask_user_question',
+  'show_view',
+  'request_secret',
+  'request_connector',
+  'browser_handoff',
+  'computer_handoff',
+  'group_relay',
+  'mail_send',
+  'message_bot',
+  'post_to_group',
+  'create_bot',
+  'update_bot',
+  'stop_bot',
+  'create_group',
+  'update_group',
+  'delete_group',
+  'delete_section',
+  'group_goal',
+  'group_task',
+  'group_todo',
+  'task_start',
+  'task_send',
+  'use_pack',
+  'drop_pack',
+  'tool_search',
+  'skill',
+  'run_code',
+  'wait_for_script',
+])
+
+export const HOT_DATA_PLANE_TOOLS = new Set([
+  'read',
+  'read_image',
+  'write',
+  'edit',
+  'apply_patch',
+  'glob',
+  'grep',
+  'working_directory',
+  'bash',
+  'pwsh',
+  'web_fetch',
+  'web_search',
+  'read_own_chat',
+  'read_group_chat',
+  'bot_recall',
+  'bot_remember',
+  'bot_forget',
+  'recall',
+  'remember',
+  'forget',
+  'list_bots',
+  'task_list',
+  'task_read',
+  'task_stop',
+  'job_status',
+  'job_output',
+  'job_wait',
+  'job_stop',
+  'wait_for_job',
+])
+
+function toolNameOf(tool) {
+  return typeof tool === 'string' ? tool : (typeof tool?.name === 'string' ? tool.name : '')
+}
+
+function cmpCodeUnit(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function classifyToolTier(tool) {
+  const name = toolNameOf(tool)
+  if (CONTROL_PLANE_TOOLS.has(name)) return 'control'
+  if (HOT_DATA_PLANE_TOOLS.has(name)) return 'hot-data'
+  return 'long-tail'
+}
+
+export function buildSoftDirectCallNudge(toolName, dotPath) {
+  return `[code-mode] "${toolName}" is available inside run_code as tools.${dotPath}(args). Next time batch it in run_code to save turns.`
+}
+
+export function computeCatalogPrefixHash({ mode = 'layered-v3', topLevelNames = [], staticSdkText = '' } = {}) {
+  const canonical = JSON.stringify({
+    mode: String(mode ?? ''),
+    topLevelNames: [...new Set(topLevelNames.map(String))].sort(cmpCodeUnit),
+    staticSdkText: String(staticSdkText ?? ''),
+  })
+  return createHash('sha256').update(canonical, 'utf8').digest('hex')
+}
+
+function freezeSnapshot(entry) {
+  return Object.freeze({
+    mode: entry.mode,
+    topLevelNames: entry.topLevelNames,
+    staticSdkText: entry.staticSdkText,
+    prefixHash: entry.prefixHash,
+  })
+}
+
+export class SessionCatalogLock {
+  constructor({ onInvalidate } = {}) {
+    this._locks = new Map()
+    this._unlocked = new Map()
+    this._invalidations = new Map()
+    this._onInvalidate = typeof onInvalidate === 'function' ? onInvalidate : null
+  }
+
+  lockOrGet(sessionId, computeFn) {
+    const key = String(sessionId ?? '')
+    const existing = this._locks.get(key)
+    if (existing) return freezeSnapshot(existing)
+
+    const computed = typeof computeFn === 'function' ? computeFn() : (computeFn ?? {})
+    const mode = String(computed.mode ?? 'layered-v3')
+    const topLevelNames = Object.freeze([...new Set((computed.topLevelNames ?? []).map(String))].sort(cmpCodeUnit))
+    const staticSdkText = String(computed.staticSdkText ?? '')
+    const prefixHash = computed.prefixHash
+      ? String(computed.prefixHash)
+      : computeCatalogPrefixHash({ mode, topLevelNames, staticSdkText })
+
+    const entry = {
+      mode,
+      topLevelNames,
+      staticSdkText,
+      prefixHash,
+      lockedAt: Date.now(),
+    }
+    this._locks.set(key, entry)
+    if (!this._unlocked.has(key)) this._unlocked.set(key, new Set())
+    return freezeSnapshot(entry)
+  }
+
+  get(sessionId) {
+    const entry = this._locks.get(String(sessionId ?? ''))
+    return entry ? freezeSnapshot(entry) : null
+  }
+
+  isLocked(sessionId) {
+    return this._locks.has(String(sessionId ?? ''))
+  }
+
+  unlockTools(sessionId, toolNames) {
+    const key = String(sessionId ?? '')
+    let set = this._unlocked.get(key)
+    if (!set) {
+      set = new Set()
+      this._unlocked.set(key, set)
+    }
+    const list = typeof toolNames === 'string'
+      ? [toolNames]
+      : (toolNames && typeof toolNames[Symbol.iterator] === 'function' ? [...toolNames] : [])
+    const added = []
+    for (const raw of list) {
+      const name = toolNameOf(raw)
+      if (!name || set.has(name)) continue
+      set.add(name)
+      added.push(name)
+    }
+    added.sort(cmpCodeUnit)
+    return added
+  }
+
+  unlockedTools(sessionId) {
+    const set = this._unlocked.get(String(sessionId ?? ''))
+    if (!set || set.size === 0) return []
+    return [...set].sort(cmpCodeUnit)
+  }
+
+  hasPendingChange(sessionId, nextMode) {
+    const entry = this._locks.get(String(sessionId ?? ''))
+    if (!entry) return false
+    return entry.mode !== String(nextMode ?? '')
+  }
+
+  invalidateOnBoundary(sessionId, reason = 'boundary') {
+    const key = String(sessionId ?? '')
+    const existed = this._locks.delete(key)
+    this._unlocked.delete(key)
+    if (existed) {
+      const note = { reason: String(reason ?? 'boundary'), at: Date.now() }
+      this._invalidations.set(key, note)
+      if (this._onInvalidate) this._onInvalidate(key, note.reason)
+    }
+    return existed
+  }
+
+  lastInvalidation(sessionId) {
+    return this._invalidations.get(String(sessionId ?? '')) ?? null
+  }
+
+  clear() {
+    this._locks.clear()
+    this._unlocked.clear()
+    this._invalidations.clear()
+  }
+}

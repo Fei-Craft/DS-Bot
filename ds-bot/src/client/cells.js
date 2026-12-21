@@ -2029,6 +2029,13 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
   const { text: arg, value: argValue } = toolArgs(call)
   const self = roster.byId[sessionId]
   switch (tool) {
+    case 'tool_search': {
+      const q = arg('query')
+      const label = done
+        ? (call.isError ? t("Couldn't search tools") : (q ? t('Searched tools: {query}', { query: q }) : t('Searched tools')))
+        : (q ? t('Searching tools: {query}…', { query: q }) : t('Searching tools…'))
+      return h('div', { className: 'bt-event' }, label)
+    }
     case 'wait_for_script': {
       const action = arg('action')
       if (action === 'kill') {

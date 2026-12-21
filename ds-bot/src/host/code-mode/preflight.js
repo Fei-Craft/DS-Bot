@@ -1,5 +1,6 @@
 import * as acorn from 'acorn'
 import { TOP_LEVEL_ONLY_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
+import { stripTypeScriptSyntax } from './ts-strip.js'
 import {
   CLOSING_LINE,
   classifyJsValue,
@@ -20,15 +21,25 @@ const ACORN_LOC_SUFFIX_RE = /\s*\(\d+:\d+\)\s*$/
 function normalizeBindings(bindings) {
   const map = new Map()
   if (!bindings) return map
+  const register = (key, value) => {
+    map.set(key, value)
+    if (
+      typeof value?.toolName === 'string' &&
+      value.toolName.startsWith('mcp__') &&
+      !map.has(value.toolName)
+    ) {
+      map.set(value.toolName, value)
+    }
+  }
   if (bindings instanceof Map) {
     for (const [key, value] of bindings.entries()) {
-      map.set(value?.dotPath ?? key, value)
+      register(value?.dotPath ?? key, value)
     }
     return map
   }
   for (const binding of bindings) {
     if (binding && typeof binding.dotPath === 'string') {
-      map.set(binding.dotPath, binding)
+      register(binding.dotPath, binding)
     }
   }
   return map
@@ -183,9 +194,11 @@ export function preflightScript({
     return { line, column, message, lineText }
   }
 
+  const { code: jsCode } = stripTypeScriptSyntax(source)
+
   let ast
   try {
-    ast = acorn.parse(source, {
+    ast = acorn.parse(jsCode, {
       ecmaVersion: 'latest',
       sourceType: 'script',
       allowAwaitOutsideFunction: true,

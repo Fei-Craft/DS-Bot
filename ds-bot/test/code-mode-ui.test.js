@@ -85,12 +85,13 @@ function textOf(node) {
 const bot = { id: 'coder', name: 'Coder', role: 'Engineer', instructions: '' }
 const roster = { bots: [bot], byId: { coder: bot }, mainBotIds: [], mainBotId: null, rooms: [], roomsById: {}, exchangeTurns: {}, models: [], memory: false }
 
-test('CODE_MODE_OPTIONS lists Default, Off, Hybrid, Script, and Code only with descriptions', () => {
-  assert.deepEqual(Array.from(CODE_MODE_OPTIONS, option => option.id), [null, 'off', 'hybrid', 'script', 'code-only'])
-  assert.deepEqual(Array.from(CODE_MODE_OPTIONS, option => option.label), ['Default', 'Off', 'Hybrid', 'Script', 'Code only'])
-  assert.equal(codeModeHint(undefined), 'Follow the profile setting (off unless enabled).')
-  assert.equal(codeModeHint(null), 'Follow the profile setting (off unless enabled).')
-  assert.equal(codeModeHint('unknown'), 'Follow the profile setting (off unless enabled).')
+test('CODE_MODE_OPTIONS lists Default, Layered, Hybrid, Script, Code only, and Off with descriptions', () => {
+  assert.deepEqual(Array.from(CODE_MODE_OPTIONS, option => option.id), [null, 'layered', 'hybrid', 'script', 'code-only', 'off'])
+  assert.deepEqual(Array.from(CODE_MODE_OPTIONS, option => option.label), ['Default', 'Layered', 'Hybrid', 'Script', 'Code only', 'Off'])
+  assert.equal(codeModeHint(undefined), 'Follow the profile setting (Layered by default).')
+  assert.equal(codeModeHint(null), 'Follow the profile setting (Layered by default).')
+  assert.equal(codeModeHint('unknown'), 'Follow the profile setting (Layered by default).')
+  assert.equal(codeModeHint('layered'), 'Batch core tools in run_code; discover MCP on demand.')
   assert.equal(codeModeHint('off'), 'Call each tool directly.')
   assert.equal(codeModeHint('hybrid'), 'Direct tools plus run_code; MCP tools run inside scripts.')
   assert.equal(codeModeHint('script'), 'Orchestrate tools via run_code; interactive tools stay direct.')
@@ -113,14 +114,15 @@ test('CodeModeMenu renders the active option, opens into document.body, and call
     assert.match(String(portals[0].node.props.className), /bt-preset-menu/)
 
     const items = walk(portals[0].node).filter(node => node.props?.role === 'menuitemradio')
-    assert.equal(items.length, 5)
-    assert.deepEqual(items.map(item => item.props['aria-checked']), [false, false, true, false, false])
+    assert.equal(items.length, 6)
+    assert.deepEqual(items.map(item => item.props['aria-checked']), [false, false, true, false, false, false])
 
     // Re-picking the active option is a no-op; picking another option or Default emits the normalized value.
     items[2].props.onClick()
     items[3].props.onClick()
+    items[1].props.onClick()
     items[0].props.onClick()
-    assert.deepEqual(picked, ['script', null])
+    assert.deepEqual(picked, ['script', 'layered', null])
 
     // Unknown or missing values normalize to Default.
     portals.length = 0

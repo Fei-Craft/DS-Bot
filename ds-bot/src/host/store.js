@@ -720,7 +720,7 @@ export function install(rt) {
         }
         if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
       }
-      if (bot.codeMode !== undefined && !['off', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
+      if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
         delete bot.codeMode
         migrated = true
       }

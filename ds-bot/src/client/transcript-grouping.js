@@ -77,6 +77,11 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
         const { text: arg } = toolArgs(call)
         const res = contentText(call.content)
         switch (tool) {
+          case 'tool_search': {
+            const q = arg('query')
+            preview = q ? t('Searched tools: {query}', { query: q }) : t('Searched tools')
+            break
+          }
           case 'wait_for_script':
             preview = arg('action') === 'kill' ? t('Stopped script') : arg('action') === 'status' ? t('Checked script status') : t('Script finished')
             break

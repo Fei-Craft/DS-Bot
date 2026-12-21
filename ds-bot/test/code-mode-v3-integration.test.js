@@ -1,0 +1,270 @@
+// End-to-end integration tests for Code Mode v3 (Layered Concurrent Fusion):
+//   - 3-tier tool surface (control plane top-level, hot data + polling in static SDK, long-tail on-demand)
+//   - Prefix-cache lock across late-arriving MCP tools + reset on compaction boundary
+//   - Top-level `tool_search` unlocking long-tail MCP signatures without mutating prefix
+//   - In-sandbox `ALL_TOOLS`, `searchTools()`, `describeTool()`
+//   - Transactional cross-turn `store(key, value, desc)` / `load(key)` / `storeKeys()` with rollback on failure
+//   - TypeScript syntax stripping + markdown fence unwrapping + flat `tools["mcp__server__tool"]` alias
+//   - 4-stage structured output funnel preserving valid JSON & last item of Promise.all
+//   - Soft direct-call fallback with nudge in layered mode without mutating top-level schemas
+//   - Default-ON layered activation via cordis.patch.yml
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { createScope } from '@deepseek-ai/dsh-scope'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as codeMode from '../code-mode.js'
+
+async function bootLayered(t, config = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-v3-'))
+  const logDir = join(dir, 'logs')
+  const root = new Context()
+  t.after(async () => {
+    await root.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(root)
+  await provideWorkingDirectoryFixture(root, { cwd: dir })
+
+  const events = []
+  const session = {
+    id: 'sess-layered-1',
+    header: { cwd: dir },
+    events,
+    append(type, data) {
+      const ev = { seq: events.length, type, data }
+      events.push(ev)
+      return ev
+    },
+  }
+  const agent = { id: session.id, session }
+  let executor
+  const fiber = root.plugin({
+    name: 'test-code-mode-v3',
+    inject: codeMode.inject,
+    apply(child) {
+      const agentScope = createScope(child, agent)
+      agent.ctx = agentScope.ctx
+      executor = codeMode.apply(agentScope.ctx, {
+        mode: 'layered',
+        foregroundWaitMs: 30_000,
+        ...config,
+      }, { logDir })
+    },
+  })
+  await fiber
+  t.after(async () => {
+    executor?.disposeSync?.()
+    await fiber.dispose()
+  })
+
+  const register = def => root.tools.register(defineTool(def))
+  const runCall = async (name, args, callId = `call-${Math.random().toString(36).slice(2, 8)}`) => {
+    const res = await executor.execute({
+      agent,
+      log: { turn: 1, step: 1 },
+      calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args ?? {}) }],
+      signal: new AbortController().signal,
+    })
+    const entry = res?.results?.[0]?.result ?? res?.results?.[0]
+    return {
+      ...entry,
+      additionalContexts: entry?.additionalContexts ?? res?.additionalContexts ?? [],
+    }
+  }
+
+  return { root, agent, session, executor, register, runCall }
+}
+
+test('cordis.patch.yml enables Code Mode v3 layered mode by default', () => {
+  const patchText = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  assert.match(patchText, /codeMode:\s*\n\s+enabled:\s*true\s*\n\s+mode:\s*layered/)
+})
+
+test('layered mode splits 3 tiers, locks prefix across late MCP registration, and unlocks via tool_search', async (t) => {
+  const { root, agent, executor, register, runCall } = await bootLayered(t)
+
+  register({
+    name: 'read',
+    description: 'Read a file.',
+    parameters: { path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args) { return `contents:${args.path}` },
+  })
+  register({
+    name: 'task_read',
+    description: 'Read status of a background task.',
+    parameters: { id: { type: 'string', required: true } },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+    async execute(args) { return { id: args.id, status: 'completed', output: 'all green' } },
+  })
+  register({
+    name: 'message_bot',
+    description: 'Message a teammate Bot.',
+    parameters: { bot: { type: 'string', required: true }, message: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args) { return `sent to ${args.bot}` },
+  })
+  register({
+    name: 'mcp__github__list_issues',
+    description: 'List GitHub repository issues.',
+    parameters: { repo: { type: 'string', required: true } },
+    output: { schema: { type: 'array', items: { type: 'object', additionalProperties: true } }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+    async execute(args) { return [{ number: 42, title: `Bug in ${args.repo}`, state: 'open' }] },
+  })
+
+  const defsBefore = root.tools.definitions(agent)
+  const descBefore = executor.describe(defsBefore)
+  const topNamesBefore = descBefore.schemas.map(s => s.name).sort()
+  assert.deepEqual(topNamesBefore, ['message_bot', 'run_code', 'tool_search', 'wait_for_script'])
+
+  const sdkBefore = executor.sections[0].text(defsBefore)
+  assert.match(sdkBefore, /\bread\(/, 'hot data tool in static SDK')
+  assert.match(sdkBefore, /\btask_read\(/, 'background polling tool sunk into static SDK')
+  assert.doesNotMatch(sdkBefore, /list_issues\(input/, 'long-tail MCP schema NOT dumped into static SDK')
+  assert.match(sdkBefore, /mcp\.github/, 'compact namespace index present')
+
+  // Late-arriving MCP server must NOT mutate locked top-level schemas or static SDK prefix.
+  register({
+    name: 'mcp__sentry__list_errors',
+    description: 'List unresolved Sentry error groups.',
+    parameters: { project: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  })
+
+  const defsAfter = root.tools.definitions(agent)
+  const descAfter = executor.describe(defsAfter)
+  const sdkAfter = executor.sections[0].text(defsAfter)
+  assert.equal(descAfter, descBefore, 'top-level schemas stay locked on late MCP arrival')
+  assert.equal(sdkAfter, sdkBefore, 'static SDK prefix stays byte-for-byte identical on late MCP arrival')
+
+  // Top-level tool_search unlocks late-arriving Sentry MCP & GitHub MCP without changing prefix!
+  const searchRes = await runCall('tool_search', { query: 'sentry', unlock: true })
+  assert.equal(searchRes.isError, false)
+  const searchText = searchRes.content.map(b => b.text).join('\n')
+  assert.match(searchText, /mcp\.sentry\.list_errors/)
+  assert.match(searchText, /list_errors\(/)
+  assert.equal(executor.sections[0].text(defsAfter), sdkBefore, 'tool_search does NOT bust cached prefix')
+
+  // Boundary invalidation (e.g. compaction) releases lock so new namespace appears cleanly.
+  executor.invalidatePrefixLock('compaction')
+  const sdkRebuilt = executor.sections[0].text(defsAfter)
+  assert.match(sdkRebuilt, /mcp\.sentry/)
+})
+
+test('run_code executes fenced TypeScript, flat MCP calls, task_read polling, ALL_TOOLS, and transactional store/load with rollback', async (t) => {
+  const { register, runCall } = await bootLayered(t)
+
+  register({
+    name: 'task_read',
+    description: 'Read background task status.',
+    parameters: { id: { type: 'string', required: true } },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+    async execute(args) { return { id: args.id, status: 'done', result: 'ok-42' } },
+  })
+  register({
+    name: 'mcp__github__list_issues',
+    description: 'List GitHub issues.',
+    parameters: { repo: { type: 'string', required: true } },
+    output: { schema: { type: 'array', items: { type: 'object', additionalProperties: true } }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+    async execute(args) {
+      return [
+        { number: 101, title: `First bug in ${args.repo}` },
+        { number: 102, title: `Second bug in ${args.repo}` },
+      ]
+    },
+  })
+
+  // Turn 1: Fenced TypeScript + flat MCP bracket call + task_read polling + store() + ALL_TOOLS
+  const turn1 = await runCall('run_code', {
+    code: [
+      '```ts',
+      'interface Summary { count: number; taskResult: string; hasGithub: boolean }',
+      'const issues = await tools["mcp__github__list_issues"]({ repo: "Fei-Craft/DS-Bot" }) as Array<{ number: number; title: string }>;',
+      'const task = await tools.task_read({ id: "t-42" });',
+      'store("open_issues", issues, "Triaged GitHub issues");',
+      'const found = searchTools("github");',
+      'const summary: Summary = {',
+      '  count: issues.length,',
+      '  taskResult: String(task.result),',
+      '  hasGithub: found.matches.some((m) => m.name === "mcp__github__list_issues") && ALL_TOOLS.length >= 2,',
+      '};',
+      'return summary;',
+      '```',
+    ].join('\n'),
+  })
+  assert.equal(turn1.isError, false, turn1.content.map(b => b.text).join('\n'))
+  const turn1Text = turn1.content.map(b => b.text).join('\n')
+  assert.match(turn1Text, /"count":2/)
+  assert.match(turn1Text, /"taskResult":"ok-42"/)
+  assert.match(turn1Text, /"hasGithub":true/)
+
+  // Turn 2 (failing script): attempts to overwrite store("open_issues") then throws -> MUST roll back!
+  const turn2Fail = await runCall('run_code', {
+    code: [
+      'store("open_issues", [{ number: 999, title: "corrupt" }], "bad write");',
+      'throw new Error("boom mid-script");',
+    ].join('\n'),
+  })
+  assert.equal(turn2Fail.isError, true)
+
+  // Turn 3: load("open_issues") still sees Turn 1 committed data, plus describeTool() works inside sandbox
+  const turn3 = await runCall('run_code', {
+    code: [
+      'const saved = load("open_issues");',
+      'const keys = storeKeys();',
+      'const doc = describeTool("mcp.github.list_issues");',
+      'return { savedCount: saved.length, firstNumber: saved[0].number, keyCount: keys.length, hasDoc: doc.includes("list_issues") };',
+    ].join('\n'),
+  })
+  assert.equal(turn3.isError, false, turn3.content.map(b => b.text).join('\n'))
+  const turn3Text = turn3.content.map(b => b.text).join('\n')
+  assert.match(turn3Text, /"savedCount":2/)
+  assert.match(turn3Text, /"firstNumber":101/)
+  assert.match(turn3Text, /"keyCount":1/)
+  assert.match(turn3Text, /"hasDoc":true/)
+})
+
+test('layered mode soft-executes habitual direct calls with nudge and compacts huge Promise.all JSON structurally', async (t) => {
+  const { register, runCall } = await bootLayered(t, { sharedTextBudget: 4096 })
+
+  register({
+    name: 'read',
+    description: 'Read a file.',
+    parameters: { path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args) { return `file:${args.path}` },
+  })
+
+  // Habitual direct top-level call to `read` succeeds and appends a concise nudge back to run_code.
+  const directRes = await runCall('read', { path: 'README.md' })
+  assert.equal(directRes.isError, false)
+  assert.match(directRes.content.map(b => b.text).join('\n'), /file:README\.md/)
+  assert.ok(Array.isArray(directRes.additionalContexts) && directRes.additionalContexts.length >= 1)
+  const nudgeText = directRes.additionalContexts.flatMap(m => m.content ?? []).map(b => b.text).join('\n')
+  assert.match(nudgeText, /tools\.read\(args\)/)
+
+  // Large structured output exceeding 4 KiB is compacted via 4-stage funnel keeping first & last items + valid JSON!
+  const bigRes = await runCall('run_code', {
+    code: [
+      'const items = Array.from({ length: 16 }, (_, i) => ({',
+      '  id: `ITEM-${100 + i}`,',
+      '  url: `https://example.com/item/${100 + i}`,',
+      '  body: "payload-" + "x".repeat(800),',
+      '}));',
+      'return items;',
+    ].join('\n'),
+  })
+  assert.equal(bigRes.isError, false)
+  const firstBlock = bigRes.content[0]?.text ?? ''
+  assert.match(firstBlock, /ITEM-100/, 'first Promise.all item preserved')
+  assert.match(firstBlock, /ITEM-115/, 'last Promise.all item preserved')
+  assert.match(firstBlock, /https:\/\/example\.com\/item\/115/, 'short URL preserved')
+  assert.match(firstBlock, /structured output compacted/, 'disk log pointer included')
+})

@@ -4,6 +4,7 @@ import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { ScriptRunManager } from './code-mode/manager.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
+import { ScriptSessionStore } from './code-mode/session-store.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
 import { serviceOf } from './services.js'
@@ -13,7 +14,7 @@ import { isHiddenPeerTurnFor } from './steer.js'
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
 const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
 
-const ACTIVE_MODES = new Set(['hybrid', 'script', 'code-only'])
+const ACTIVE_MODES = new Set(['layered', 'hybrid', 'script', 'code-only'])
 
 export function deliverCodeModeNotice(agent, text, warn) {
   if (!agent || agent.ctx?.fiber?.disposed === true) return false
@@ -77,6 +78,7 @@ function collectPtcDispatchEvents(session) {
 export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config = {}, defaultEnabled = true }) {
   const scopes = new Map()
   const managers = new Map()
+  const sessionStores = new Map()
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
@@ -196,6 +198,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }
 
   const disposeSessionManager = id => {
+    const store = sessionStores.get(id)
+    if (store !== undefined) {
+      sessionStores.delete(id)
+      try { store.clear() } catch {}
+    }
     const manager = managers.get(id)
     if (manager === undefined) return
     managers.delete(id)
@@ -238,6 +245,15 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const onNotify = ({ sessionId, toolCallId, message }) => {
     deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`)
+  }
+
+  const getSessionStore = id => {
+    let store = sessionStores.get(id)
+    if (store === undefined) {
+      store = new ScriptSessionStore({ redact: rt.redactSecrets })
+      sessionStores.set(id, store)
+    }
+    return store
   }
 
   const getSessionManager = id => {
@@ -311,6 +327,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         filterConnectorTools,
         workerPool: getWorkerPool(),
         manager,
+        sessionStore: getSessionStore(id),
         logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
@@ -451,8 +468,18 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const key = agent?.ctx === undefined ? undefined : scopeOf(agent.ctx)
     if (key !== undefined) clearFallback(key, false, id)
   })
+  const offCompactionEvent = typeof scopeCtx.on === 'function'
+    ? scopeCtx.on('session/event', (session, event) => {
+        if (!session?.id || !event?.type) return
+        if (event.type === 'compaction' || event.type === 'compaction/end' || event.type === 'session/compacted') {
+          scopes.get(session.id)?.executor?.invalidatePrefixLock?.('compaction')
+        }
+      })
+    : undefined
+
   scopeCtx.effect(() => async () => {
     offSaved()
+    offCompactionEvent?.()
     offReleased?.()
     offUnarchiving?.()
     fallbackKeys.clear()

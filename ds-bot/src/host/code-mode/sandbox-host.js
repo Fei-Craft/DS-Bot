@@ -342,6 +342,10 @@ export class ScriptWorkerPool {
     inputs,
     bindings,
     limits,
+    catalog,
+    toolDocs,
+    storeSnapshot,
+    storeLimits,
     signal,
     scriptOrigin = 'script.js',
     onToolCall,
@@ -590,7 +594,13 @@ export class ScriptWorkerPool {
               status: 'completed',
               inFlightCount: inFlight.size,
             }
-            if (frame.hasReturn) out.returnValue = frame.returnValue
+            if (frame.payload && typeof frame.payload === 'object') {
+              if (frame.hasReturn || frame.payload.hasReturn) out.returnValue = frame.payload.returnValue
+              out.storeOps = Array.isArray(frame.payload.storeOps) ? frame.payload.storeOps : []
+            } else {
+              if (frame.hasReturn) out.returnValue = frame.returnValue
+              out.storeOps = Array.isArray(frame.storeOps) ? frame.storeOps : []
+            }
             if (frame.settled) out.settled = frame.settled
             finish(out, true)
             return
@@ -600,6 +610,7 @@ export class ScriptWorkerPool {
             const out = {
               status: 'exited',
               inFlightCount: inFlight.size,
+              storeOps: Array.isArray(frame.storeOps) ? frame.storeOps : [],
             }
             if (frame.settled) out.settled = frame.settled
             finish(out, false)
@@ -650,9 +661,14 @@ export class ScriptWorkerPool {
           }
         }
 
-        let liftedInputs
+        const hasStoreSnapshot = storeSnapshot !== undefined && storeSnapshot !== null && typeof storeSnapshot === 'object'
+        let liftedPayload
         try {
-          liftedInputs = liftStringSlots(inputs ?? {})
+          liftedPayload = liftStringSlots(
+            hasStoreSnapshot
+              ? { inputs: inputs ?? {}, storeSnapshot }
+              : (inputs ?? {}),
+          )
         } catch (err) {
           finish({
             status: 'failed',
@@ -662,7 +678,7 @@ export class ScriptWorkerPool {
           return
         }
 
-        const inputBytes = measureLiftedBytes(liftedInputs)
+        const inputBytes = measureLiftedBytes(liftedPayload)
         const heldElsewhere = this._heldElsewhere(worker)
         const projected = heldElsewhere + worker.heldBytes + inputBytes
         if (projected > this._maxGlobalHeldBytes) {
@@ -685,12 +701,20 @@ export class ScriptWorkerPool {
           limits: limits && typeof limits === 'object' ? limits : {},
           scriptOrigin,
           heldElsewhere,
-          slotTarget: 'inputs',
-          inputs: liftedInputs.skeleton,
         }
-        if (liftedInputs.slots.length > 0) evalHeader.slots = liftedInputs.slots
+        if (Array.isArray(catalog)) evalHeader.catalog = catalog
+        if (toolDocs && typeof toolDocs === 'object') evalHeader.toolDocs = toolDocs
+        if (storeLimits && typeof storeLimits === 'object') evalHeader.storeLimits = storeLimits
+        if (hasStoreSnapshot) {
+          evalHeader.slotTarget = 'payload'
+          evalHeader.payload = liftedPayload.skeleton
+        } else {
+          evalHeader.slotTarget = 'inputs'
+          evalHeader.inputs = liftedPayload.skeleton
+        }
+        if (liftedPayload.slots.length > 0) evalHeader.slots = liftedPayload.slots
 
-        if (!worker.send(evalHeader, liftedInputs.buffers)) {
+        if (!worker.send(evalHeader, liftedPayload.buffers)) {
           finish({
             status: 'failed',
             error: { origin: 'runtime', message: 'Failed to write eval frame to sandbox worker' },
@@ -717,6 +741,8 @@ export class ScriptWorkerPool {
     code,
     inputs,
     bindings,
+    catalog,
+    toolDocs,
     timeoutMs = DEFAULT_DRY_RUN_TIMEOUT_MS,
     signal,
     scriptOrigin = 'script.js',
@@ -924,6 +950,8 @@ export class ScriptWorkerPool {
           slotTarget: 'inputs',
           inputs: liftedInputs.skeleton,
         }
+        if (Array.isArray(catalog)) dryHeader.catalog = catalog
+        if (toolDocs && typeof toolDocs === 'object') dryHeader.toolDocs = toolDocs
         if (liftedInputs.slots.length > 0) dryHeader.slots = liftedInputs.slots
 
         if (!worker.send(dryHeader, liftedInputs.buffers)) {

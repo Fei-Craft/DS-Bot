@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { compactStructuredValue } from './structured-truncate.js'
+
 export const DEFAULT_SHARED_TEXT_BUDGET = 65536
 export const DEFAULT_TOOL_ECHO_BUDGET = 32768
 export const ECHO_MIN_BYTES = 1024
@@ -314,9 +316,24 @@ export class ScriptOutputLedger {
       this.writeLogSection(`text ${textOrdinal}`, fullOriginal)
       this.modelOutputCut = true
       const pointer = `## text ${textOrdinal} in ${this.logPath ?? 'log'}`
-      rendered = remaining > 0
-        ? cutHeadTailUtf8(rendered, remaining, pointer)
-        : `[... ${renderedBytes} bytes cut from the middle of ${renderedBytes} bytes; full output: ${pointer}]`
+      if (render !== 'execute' && value !== null && typeof value === 'object' && remaining >= 256) {
+        const suffix = `\n[structured output compacted; full output: ${pointer}]`
+        const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+        const target = this.applyEchoCheckDeep(value)
+        const compactBudget = Math.max(128, remaining - suffixBytes)
+        const compacted = compactStructuredValue(target, compactBudget)
+        const compactedText = this.redact(compacted.text)
+        const withSuffix = `${compactedText}${suffix}`
+        if (Buffer.byteLength(withSuffix, 'utf8') <= remaining) {
+          rendered = withSuffix
+        } else {
+          rendered = cutHeadTailUtf8(compactedText, remaining, pointer)
+        }
+      } else {
+        rendered = remaining > 0
+          ? cutHeadTailUtf8(rendered, remaining, pointer)
+          : `[... ${renderedBytes} bytes cut from the middle of ${renderedBytes} bytes; full output: ${pointer}]`
+      }
       renderedBytes = Buffer.byteLength(rendered, 'utf8')
     }
 

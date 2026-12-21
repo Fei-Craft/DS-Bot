@@ -1,12 +1,23 @@
+import { unwrapCodeFences } from './ts-strip.js'
+
 export const MAX_SCRIPT_TEXT_BYTES = 1024 * 1024
 
 const IDENT_RE = /^[A-Za-z_$][\w$]*$/
 const SCRIPT_DIRECTIVE_DETECT_RE = /^[ \t]*\/\/\s*@script\b/
 const SCRIPT_DIRECTIVE_PARSE_RE = /^[ \t]*\/\/\s*@script:\s*(.+)$/
+const OPTIONS_DIRECTIVE_DETECT_RE = /^[ \t]*\/\/\s*@options\b/
+const OPTIONS_DIRECTIVE_PARSE_RE = /^[ \t]*\/\/\s*@options:\s*(.+)$/
 const INPUT_DIRECTIVE_DETECT_RE = /^[ \t]*\/\/\s*@input\b/
 const INPUT_DIRECTIVE_PARSE_RE = /^[ \t]*\/\/\s*@input:\s*([^\s]+)\s+<<'([^'\n]+)'[ \t]*$/
 
 const ALLOWED_CONTROL_KEYS = new Set(['startInBackground'])
+const ALLOWED_OPTION_KEYS = new Set([
+  'startInBackground',
+  'timeout_ms',
+  'timeoutMs',
+  'max_output_tokens',
+  'maxOutputTokens',
+])
 const FORBIDDEN_INPUT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 export class ScriptCallError extends Error {
@@ -55,6 +66,45 @@ function parseControlDirective(lineText, lineNumber) {
   return control
 }
 
+function parseOptionsDirective(lineText, lineNumber) {
+  const match = OPTIONS_DIRECTIVE_PARSE_RE.exec(lineText)
+  if (!match) {
+    throw new ScriptCallError('Malformed @options directive; expected "// @options: <json>"', lineNumber)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(match[1])
+  } catch (error) {
+    throw new ScriptCallError(`Invalid JSON in @options directive: ${error.message}`, lineNumber)
+  }
+  if (!isPlainObject(parsed)) {
+    throw new ScriptCallError('@options directive must be a plain JSON object', lineNumber)
+  }
+  const options = {}
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!ALLOWED_OPTION_KEYS.has(key)) {
+      throw new ScriptCallError(`Unknown @options option "${key}"`, lineNumber)
+    }
+    if (key === 'startInBackground') {
+      if (value !== true) {
+        throw new ScriptCallError('@options option "startInBackground" must be true', lineNumber)
+      }
+      options.startInBackground = true
+    } else if (key === 'timeout_ms' || key === 'timeoutMs') {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+        throw new ScriptCallError(`@options option "${key}" must be a positive finite number`, lineNumber)
+      }
+      options[key] = value
+    } else if (key === 'max_output_tokens' || key === 'maxOutputTokens') {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        throw new ScriptCallError(`@options option "${key}" must be a positive integer`, lineNumber)
+      }
+      options[key] = value
+    }
+  }
+  return options
+}
+
 function parseInputOpener(lineText, lineNumber) {
   const match = INPUT_DIRECTIVE_PARSE_RE.exec(lineText)
   if (!match) {
@@ -99,10 +149,13 @@ export function parseScriptCall(rawCode, explicitInputs) {
   }
 
   const normalized = rawCode.replace(/\r\n/g, '\n')
-  const rawLines = normalized.split('\n')
+  const { code: unwrapped } = unwrapCodeFences(normalized)
+  const rawLines = unwrapped.split('\n')
 
   let control = {}
+  let options = {}
   let seenScriptDirective = false
+  let seenOptionsDirective = false
   const inputs = {}
   const tags = new Set()
   const interleavedInputs = []
@@ -121,6 +174,18 @@ export function parseScriptCall(rawCode, explicitInputs) {
       }
       control = parseControlDirective(lineText, index + 1)
       seenScriptDirective = true
+      index++
+      continue
+    }
+    if (OPTIONS_DIRECTIVE_DETECT_RE.test(lineText)) {
+      if (seenOptionsDirective) {
+        throw new ScriptCallError('Duplicate @options directive; at most one is allowed per script', index + 1)
+      }
+      options = parseOptionsDirective(lineText, index + 1)
+      if (options.startInBackground === true) {
+        control.startInBackground = true
+      }
+      seenOptionsDirective = true
       index++
       continue
     }
@@ -153,6 +218,9 @@ export function parseScriptCall(rawCode, explicitInputs) {
     const rawLineNumber = lineOffset + bodyIdx + 1
     if (SCRIPT_DIRECTIVE_DETECT_RE.test(lineText)) {
       throw new ScriptCallError('@script directive must appear before program code', rawLineNumber)
+    }
+    if (OPTIONS_DIRECTIVE_DETECT_RE.test(lineText)) {
+      throw new ScriptCallError('@options directive must appear before program code', rawLineNumber)
     }
     if (INPUT_DIRECTIVE_DETECT_RE.test(lineText)) {
       const opener = parseInputOpener(lineText, rawLineNumber)
@@ -223,6 +291,11 @@ export function parseScriptCall(rawCode, explicitInputs) {
     code,
     inputs,
     control,
+    options,
+    directives: {
+      script: seenScriptDirective ? { ...control } : null,
+      options: seenOptionsDirective ? { ...options } : null,
+    },
     lineOffset,
     interleavedInputs,
     statementAt,

@@ -168,6 +168,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   }
 
   const rootNode = { children: Object.create(null), toolName: null, path: null }
+  const flatAliases = Object.create(null)
   const bindings = Array.isArray(config.bindings) ? config.bindings : []
   for (let i = 0; i < bindings.length; i++) {
     const entry = bindings[i]
@@ -180,8 +181,12 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       }
       cur = cur.children[seg]
     }
-    cur.toolName = String(entry.toolName)
+    const toolName = String(entry.toolName)
+    cur.toolName = toolName
     cur.path = entry.path.map(String)
+    if (toolName.startsWith('mcp__') && toolName !== cur.path.join('.') && !Object.hasOwn(flatAliases, toolName)) {
+      flatAliases[toolName] = { toolName, path: [toolName] }
+    }
   }
 
   function makeToolFn(toolName, path) {
@@ -193,7 +198,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     return Object.freeze(fn)
   }
 
-  function buildNamespace(node, prefix) {
+  function buildNamespace(node, prefix, isRoot) {
     const target = Object.create(null)
     const keys = Object.keys(node.children)
     for (let i = 0; i < keys.length; i++) {
@@ -203,7 +208,22 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       if (child.toolName !== null && childKeys.length === 0) {
         target[k] = makeToolFn(child.toolName, child.path)
       } else {
-        target[k] = buildNamespace(child, prefix + '.' + k)
+        target[k] = buildNamespace(child, prefix + '.' + k, false)
+      }
+    }
+    if (isRoot) {
+      const aliasKeys = Object.keys(flatAliases)
+      for (let i = 0; i < aliasKeys.length; i++) {
+        const ak = aliasKeys[i]
+        if (!Object.hasOwn(target, ak)) {
+          const alias = flatAliases[ak]
+          Object.defineProperty(target, ak, {
+            value: makeToolFn(alias.toolName, alias.path),
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
       }
     }
     Object.freeze(target)
@@ -221,7 +241,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     })
   }
 
-  const toolsProxy = buildNamespace(rootNode, 'tools')
+  const toolsProxy = buildNamespace(rootNode, 'tools', true)
 
   const inputTarget = Object.create(null)
   if (config.inputs && typeof config.inputs === 'object') {
@@ -335,6 +355,332 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
+  function cmpCodeUnit(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0
+  }
+
+  function tokenizeSearch(text) {
+    return String(text ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+  }
+
+  function deepFreeze(value) {
+    if (value === null || typeof value !== 'object') return value
+    if (Object.isFrozen(value)) return value
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) deepFreeze(value[keys[i]])
+    return Object.freeze(value)
+  }
+
+  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
+  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
+    name: String(item && item.name !== undefined ? item.name : ''),
+    path: String(item && item.path !== undefined ? item.path : ''),
+    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
+    description: String(item && item.description !== undefined ? item.description : ''),
+  })))
+
+  const toolDocsExact = Object.create(null)
+  const toolDocsLower = Object.create(null)
+  if (config.toolDocs && typeof config.toolDocs === 'object') {
+    const docKeys = Object.keys(config.toolDocs)
+    for (let i = 0; i < docKeys.length; i++) {
+      const k = docKeys[i]
+      const v = config.toolDocs[k]
+      if (typeof v !== 'string') continue
+      toolDocsExact[k] = v
+      const lower = k.toLowerCase()
+      if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
+    }
+  }
+
+  function matchesNamespace(entryNs, filter) {
+    if (!filter) return true
+    const ns = String(filter).trim()
+    if (!ns) return true
+    return entryNs === ns || entryNs.startsWith(ns + '.')
+  }
+
+  function leafOfPath(dotPath) {
+    const idx = dotPath.lastIndexOf('.')
+    return idx >= 0 ? dotPath.slice(idx + 1) : dotPath
+  }
+
+  function scoreEntry(entry, rawQuery, queryTokens) {
+    const nameLower = entry.name.toLowerCase()
+    const pathLower = entry.path.toLowerCase()
+    const leafLower = leafOfPath(pathLower)
+    const nsLower = entry.namespace.toLowerCase()
+    const descLower = entry.description.toLowerCase()
+
+    let score = 0
+    if (nameLower === rawQuery || pathLower === rawQuery) score += 1000
+    else if (leafLower === rawQuery) score += 600
+    else if (nsLower === rawQuery) score += 400
+    else if (nameLower.startsWith(rawQuery) || pathLower.startsWith(rawQuery) || leafLower.startsWith(rawQuery)) score += 300
+    else if (nsLower.startsWith(rawQuery)) score += 200
+    else if (nameLower.includes(rawQuery) || pathLower.includes(rawQuery)) score += 150
+    else if (descLower.includes(rawQuery)) score += 80
+
+    if (queryTokens.length > 0) {
+      const idTokens = new Set(tokenizeSearch(entry.name).concat(tokenizeSearch(entry.path)))
+      const nsTokens = new Set(tokenizeSearch(entry.namespace))
+      const descTokens = new Set(tokenizeSearch(entry.description))
+      const idList = Array.from(idTokens)
+      const descList = Array.from(descTokens)
+
+      let matched = 0
+      for (let i = 0; i < queryTokens.length; i++) {
+        const tok = queryTokens[i]
+        let ts = 0
+        if (idTokens.has(tok)) ts = Math.max(ts, 100)
+        else if (idList.some(t => t.startsWith(tok))) ts = Math.max(ts, 70)
+        else if (nameLower.includes(tok) || pathLower.includes(tok)) ts = Math.max(ts, 40)
+
+        if (nsTokens.has(tok)) ts = Math.max(ts, 60)
+        else if (nsLower.startsWith(tok)) ts = Math.max(ts, 35)
+
+        if (descTokens.has(tok)) ts = Math.max(ts, 25)
+        else if (descList.some(t => t.startsWith(tok))) ts = Math.max(ts, 20)
+        else if (descLower.includes(tok)) ts = Math.max(ts, 10)
+
+        if (ts > 0) {
+          matched++
+          score += ts
+        }
+      }
+      if (matched === queryTokens.length) score += 120
+    }
+
+    return score
+  }
+
+  function searchTools(query, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {}
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.max(0, Math.floor(options.limit))
+      : 12
+    const nsFilter = options.namespace
+    const filtered = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      if (matchesNamespace(ALL_TOOLS[i].namespace, nsFilter)) filtered.push(ALL_TOOLS[i])
+    }
+    const rawQuery = String(query ?? '').trim().toLowerCase()
+    if (!rawQuery) {
+      filtered.sort((a, b) => cmpCodeUnit(a.path, b.path))
+      return {
+        matches: filtered.slice(0, limit).map(e => ({
+          name: e.name,
+          path: e.path,
+          namespace: e.namespace,
+          description: e.description,
+        })),
+        total: filtered.length,
+      }
+    }
+    const queryTokens = tokenizeSearch(rawQuery)
+    const scored = []
+    for (let i = 0; i < filtered.length; i++) {
+      const score = scoreEntry(filtered[i], rawQuery, queryTokens)
+      if (score > 0) scored.push({ entry: filtered[i], score })
+    }
+    scored.sort((a, b) => (b.score - a.score) || cmpCodeUnit(a.entry.path, b.entry.path))
+    return {
+      matches: scored.slice(0, limit).map(s => ({
+        name: s.entry.name,
+        path: s.entry.path,
+        namespace: s.entry.namespace,
+        description: s.entry.description,
+      })),
+      total: scored.length,
+    }
+  }
+
+  function collectClosest(missing) {
+    const seen = new Set()
+    const out = []
+    for (let i = 0; i < missing.length; i++) {
+      const res = searchTools(missing[i], { limit: 3 })
+      for (let j = 0; j < res.matches.length; j++) {
+        const label = res.matches[j].path || res.matches[j].name
+        if (label && !seen.has(label)) {
+          seen.add(label)
+          out.push(label)
+        }
+      }
+    }
+    return out.slice(0, 6)
+  }
+
+  function describeTool(namesOrPaths) {
+    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
+    const selectors = []
+    for (let i = 0; i < rawList.length; i++) {
+      const sel = String(rawList[i] ?? '').trim()
+      if (sel) selectors.push(sel)
+    }
+    if (selectors.length === 0) return ''
+
+    const docs = []
+    const seenDocs = new Set()
+    const missing = []
+    for (let i = 0; i < selectors.length; i++) {
+      const sel = selectors[i]
+      let doc
+      if (Object.hasOwn(toolDocsExact, sel)) {
+        doc = toolDocsExact[sel]
+      } else {
+        const lower = sel.toLowerCase()
+        if (Object.hasOwn(toolDocsLower, lower)) doc = toolDocsLower[lower]
+      }
+      if (typeof doc === 'string' && doc.length > 0) {
+        if (!seenDocs.has(doc)) {
+          seenDocs.add(doc)
+          docs.push(doc)
+        }
+      } else {
+        missing.push(sel)
+      }
+    }
+
+    if (docs.length === 0) {
+      const suggestions = collectClosest(missing)
+      const base = 'No tool documentation found for: ' + missing.join(', ') + '.'
+      return suggestions.length > 0
+        ? base + ' Closest matches: ' + suggestions.join(', ') + '.'
+        : base
+    }
+    if (missing.length === 0) return docs.join('\\n\\n')
+    const suggestions = collectClosest(missing)
+    const hint = suggestions.length > 0 ? ' Closest matches: ' + suggestions.join(', ') + '.' : ''
+    return docs.join('\\n\\n') + '\\nNot found: ' + missing.join(', ') + '.' + hint
+  }
+
+  const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const rawStoreLimits = config.storeLimits && typeof config.storeLimits === 'object' ? config.storeLimits : {}
+  const maxEntryBytes = Number.isFinite(rawStoreLimits.maxEntryBytes) && rawStoreLimits.maxEntryBytes >= 0
+    ? Math.floor(rawStoreLimits.maxEntryBytes)
+    : 8 * 1024 * 1024
+  const maxTotalBytes = Number.isFinite(rawStoreLimits.maxTotalBytes) && rawStoreLimits.maxTotalBytes >= 0
+    ? Math.floor(rawStoreLimits.maxTotalBytes)
+    : 16 * 1024 * 1024
+  const maxKeys = Number.isFinite(rawStoreLimits.maxKeys) && rawStoreLimits.maxKeys >= 0
+    ? Math.floor(rawStoreLimits.maxKeys)
+    : 256
+
+  function utf8ByteLength(str) {
+    let bytes = 0
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i)
+      if (c < 0x80) bytes += 1
+      else if (c < 0x800) bytes += 2
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i += 1
+        } else {
+          bytes += 3
+        }
+      } else {
+        bytes += 3
+      }
+    }
+    return bytes
+  }
+
+  const storeMap = new Map()
+  let storeTotalBytes = 0
+  const storeOps = []
+
+  if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
+    const snapKeys = Object.keys(config.storeSnapshot)
+    for (let i = 0; i < snapKeys.length; i++) {
+      const k = snapKeys[i]
+      if (!k || FORBIDDEN_STORE_KEYS.has(k)) continue
+      const entry = config.storeSnapshot[k]
+      if (!entry || typeof entry !== 'object') continue
+      let json
+      try {
+        json = JSON.stringify(entry.value)
+      } catch {
+        continue
+      }
+      if (json === undefined) continue
+      const bytes = typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) && entry.bytes >= 0
+        ? Math.floor(entry.bytes)
+        : utf8ByteLength(json)
+      const desc = typeof entry.desc === 'string' ? entry.desc.slice(0, 160) : ''
+      storeMap.set(k, { json, bytes, desc })
+      storeTotalBytes += bytes
+    }
+  }
+
+  function validateStoreKey(key) {
+    if (typeof key !== 'string' || key.length === 0) {
+      throw new TypeError('Store key must be a non-empty string')
+    }
+    if (FORBIDDEN_STORE_KEYS.has(key)) {
+      throw new TypeError('Forbidden store key "' + key + '"')
+    }
+  }
+
+  function load(key) {
+    validateStoreKey(key)
+    const entry = storeMap.get(key)
+    return entry ? JSON.parse(entry.json) : undefined
+  }
+
+  function store(key, value, desc) {
+    validateStoreKey(key)
+    if (value === undefined) {
+      const prev = storeMap.get(key)
+      if (prev) {
+        storeTotalBytes -= prev.bytes
+        storeMap.delete(key)
+      }
+      storeOps.push({ op: 'delete', key })
+      return
+    }
+    let json
+    try {
+      json = JSON.stringify(value)
+    } catch (err) {
+      throw new TypeError('Store value is not JSON-serializable: ' + err.message)
+    }
+    if (json === undefined) {
+      throw new TypeError('Store value is not JSON-serializable')
+    }
+    const bytes = utf8ByteLength(json)
+    if (bytes > maxEntryBytes) {
+      throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (' + bytes + ' > ' + maxEntryBytes + ')')
+    }
+    const prev = storeMap.get(key)
+    const nextTotal = storeTotalBytes - (prev ? prev.bytes : 0) + bytes
+    const nextKeyCount = prev ? storeMap.size : storeMap.size + 1
+    if (nextKeyCount > maxKeys) {
+      throw new RangeError('Store exceeds maxKeys (' + nextKeyCount + ' > ' + maxKeys + ')')
+    }
+    if (nextTotal > maxTotalBytes) {
+      throw new RangeError('Store exceeds maxTotalBytes (' + nextTotal + ' > ' + maxTotalBytes + ')')
+    }
+    const safeDesc = typeof desc === 'string' ? desc.slice(0, 160) : ''
+    storeMap.set(key, { json, bytes, desc: safeDesc })
+    storeTotalBytes = nextTotal
+    storeOps.push({ op: 'set', key, value: JSON.parse(json), desc: safeDesc })
+  }
+
+  function storeKeys() {
+    const out = []
+    storeMap.forEach((entry, key) => {
+      out.push({ key, bytes: entry.bytes, desc: entry.desc })
+    })
+    out.sort((a, b) => cmpCodeUnit(a.key, b.key))
+    return out
+  }
+
   const globals = {
     tools: toolsProxy,
     inputs: inputsProxy,
@@ -348,6 +694,12 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     clearTimeout,
     clearInterval,
     require,
+    ALL_TOOLS,
+    searchTools,
+    describeTool,
+    store,
+    load,
+    storeKeys,
   }
 
   for (const name of Object.keys(globals)) {
@@ -368,6 +720,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     isError(v) { return v instanceof Error },
     isNull(v) { return v === null },
     isSame(a, b) { return Object.is(a, b) },
+    getStoreOps() { return storeOps },
   }
 })`
 
@@ -650,6 +1003,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   }
 
   const rootNode = { children: Object.create(null), toolName: null, path: null }
+  const flatAliases = Object.create(null)
   const bindings = Array.isArray(config.bindings) ? config.bindings : []
   for (let i = 0; i < bindings.length; i++) {
     const entry = bindings[i]
@@ -662,8 +1016,12 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       }
       cur = cur.children[seg]
     }
-    cur.toolName = String(entry.toolName)
+    const toolName = String(entry.toolName)
+    cur.toolName = toolName
     cur.path = entry.path.map(String)
+    if (toolName.startsWith('mcp__') && toolName !== cur.path.join('.') && !Object.hasOwn(flatAliases, toolName)) {
+      flatAliases[toolName] = { toolName, path: [toolName] }
+    }
   }
 
   function makeDryToolFn(toolName, path) {
@@ -683,7 +1041,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     })
   }
 
-  function buildDryNamespace(node, path) {
+  function buildDryNamespace(node, path, isRoot) {
     const target = function __dryNs() {}
     const keys = Object.keys(node.children)
     for (let i = 0; i < keys.length; i++) {
@@ -694,7 +1052,22 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       if (child.toolName !== null && childKeys.length === 0) {
         target[k] = makeDryToolFn(child.toolName, child.path)
       } else {
-        target[k] = buildDryNamespace(child, childPath)
+        target[k] = buildDryNamespace(child, childPath, false)
+      }
+    }
+    if (isRoot) {
+      const aliasKeys = Object.keys(flatAliases)
+      for (let i = 0; i < aliasKeys.length; i++) {
+        const ak = aliasKeys[i]
+        if (!Object.hasOwn(target, ak)) {
+          const alias = flatAliases[ak]
+          Object.defineProperty(target, ak, {
+            value: makeDryToolFn(alias.toolName, alias.path),
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
       }
     }
     return new Proxy(target, {
@@ -721,7 +1094,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     })
   }
 
-  const toolsProxy = buildDryNamespace(rootNode, [])
+  const toolsProxy = buildDryNamespace(rootNode, [], true)
 
   const inputTarget = Object.create(null)
   if (config.inputs && typeof config.inputs === 'object') {
@@ -758,6 +1131,69 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
+  function deepFreeze(value) {
+    if (value === null || typeof value !== 'object') return value
+    if (Object.isFrozen(value)) return value
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) deepFreeze(value[keys[i]])
+    return Object.freeze(value)
+  }
+
+  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
+  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
+    name: String(item && item.name !== undefined ? item.name : ''),
+    path: String(item && item.path !== undefined ? item.path : ''),
+    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
+    description: String(item && item.description !== undefined ? item.description : ''),
+  })))
+
+  const dryToolDocs = Object.create(null)
+  const dryToolDocsLower = Object.create(null)
+  if (config.toolDocs && typeof config.toolDocs === 'object') {
+    const docKeys = Object.keys(config.toolDocs)
+    for (let i = 0; i < docKeys.length; i++) {
+      const k = docKeys[i]
+      const v = config.toolDocs[k]
+      if (typeof v !== 'string') continue
+      dryToolDocs[k] = v
+      const lower = k.toLowerCase()
+      if (!Object.hasOwn(dryToolDocsLower, lower)) dryToolDocsLower[lower] = v
+    }
+  }
+
+  function drySearchTools(query, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {}
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.max(0, Math.floor(options.limit))
+      : 12
+    const ns = options.namespace ? String(options.namespace).trim() : ''
+    const q = String(query ?? '').trim().toLowerCase()
+    const out = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const e = ALL_TOOLS[i]
+      if (ns && e.namespace !== ns && !e.namespace.startsWith(ns + '.')) continue
+      if (!q || e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q) || e.namespace.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)) {
+        out.push({ name: e.name, path: e.path, namespace: e.namespace, description: e.description })
+      }
+    }
+    return { matches: out.slice(0, limit), total: out.length }
+  }
+
+  function dryDescribeTool(namesOrPaths) {
+    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
+    const docs = []
+    for (let i = 0; i < rawList.length; i++) {
+      const sel = String(rawList[i] ?? '').trim()
+      if (!sel) continue
+      if (Object.hasOwn(dryToolDocs, sel)) docs.push(dryToolDocs[sel])
+      else if (Object.hasOwn(dryToolDocsLower, sel.toLowerCase())) docs.push(dryToolDocsLower[sel.toLowerCase()])
+    }
+    return docs.join('\\n\\n')
+  }
+
+  function dryLoad() { return makeTainted() }
+  function dryStoreKeys() { return [] }
+
   const consoleProxy = Object.freeze({
     log: noop,
     info: noop,
@@ -779,6 +1215,12 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     clearTimeout: noop,
     clearInterval: noop,
     require,
+    ALL_TOOLS,
+    searchTools: drySearchTools,
+    describeTool: dryDescribeTool,
+    store: noop,
+    load: dryLoad,
+    storeKeys: dryStoreKeys,
   }
 
   for (const name of Object.keys(globals)) {
@@ -990,6 +1432,7 @@ function runEvaluation(quickjs, frame, onDone) {
       helpers.isError.dispose()
       helpers.isNull.dispose()
       helpers.isSame.dispose()
+      helpers.getStoreOps?.dispose()
       helpers = null
     }
 
@@ -1238,6 +1681,28 @@ function runEvaluation(quickjs, frame, onDone) {
     }
   }
 
+  function readStoreOps() {
+    if (!helpers || !helpers.getStoreOps) return []
+    let opsRes
+    try {
+      opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
+    } catch {
+      return []
+    }
+    if (opsRes.error) {
+      opsRes.error.dispose()
+      return []
+    }
+    try {
+      const parsed = fromGuestHandle(opsRes.value)
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    } finally {
+      opsRes.value.dispose()
+    }
+  }
+
   function checkMainPromise() {
     if (ended || !mainPromiseHandle) return
     if (exited) {
@@ -1278,7 +1743,23 @@ function runEvaluation(quickjs, frame, onDone) {
     }
     valH.dispose()
 
-    if (returnValue !== undefined) {
+    const storeOps = readStoreOps()
+    if (storeOps.length > 0) {
+      const { skeleton, slots, buffers } = liftStringSlots({
+        hasReturn: returnValue !== undefined,
+        returnValue,
+        storeOps,
+      })
+      const header = {
+        type: 'done',
+        hasReturn: returnValue !== undefined,
+        slotTarget: 'payload',
+        payload: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header, buffers)
+    } else if (returnValue !== undefined) {
       const { skeleton, slots, buffers } = liftStringSlots(returnValue)
       const header = {
         type: 'done',
@@ -1489,11 +1970,24 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const emitExitFn = ctx.newFunction('emitExit', () => {
     if (ended || exited) return ctx.undefined
+    const storeOps = readStoreOps()
     exited = true
     clearAllTimers()
-    const header = { type: 'exit' }
-    if (lastSettled) header.settled = lastSettled
-    writeFrame(header)
+    if (storeOps.length > 0) {
+      const { skeleton, slots, buffers } = liftStringSlots(storeOps)
+      const header = {
+        type: 'exit',
+        slotTarget: 'storeOps',
+        storeOps: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header, buffers)
+    } else {
+      const header = { type: 'exit' }
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header)
+    }
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitExit', emitExitFn)
@@ -1552,12 +2046,23 @@ function runEvaluation(quickjs, frame, onDone) {
   ctx.setProp(bridgeObj, 'clearTimer', clearTimerFn)
   clearTimerFn.dispose()
 
+  const frameInputs = frame.payload && typeof frame.payload === 'object'
+    ? frame.payload.inputs
+    : frame.inputs
+  const frameStoreSnapshot = frame.payload && typeof frame.payload === 'object'
+    ? frame.payload.storeSnapshot
+    : frame.storeSnapshot
+
   let configHandle
   try {
     const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
-      inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
+      inputs: frameInputs && typeof frameInputs === 'object' ? frameInputs : {},
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+      storeSnapshot: frameStoreSnapshot && typeof frameStoreSnapshot === 'object' ? frameStoreSnapshot : null,
+      storeLimits: frame.storeLimits && typeof frame.storeLimits === 'object' ? frame.storeLimits : null,
       maxTimerDelayMs: MAX_TIMER_DELAY_MS,
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
@@ -1629,6 +2134,7 @@ function runEvaluation(quickjs, frame, onDone) {
     isError: ctx.getProp(helperObj, 'isError'),
     isNull: ctx.getProp(helperObj, 'isNull'),
     isSame: ctx.getProp(helperObj, 'isSame'),
+    getStoreOps: ctx.getProp(helperObj, 'getStoreOps'),
   }
   helperObj.dispose()
 
@@ -1962,6 +2468,8 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
       inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
       taintSentinelJson: JSON.stringify(TAINT_SENTINEL),
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
