@@ -44,7 +44,7 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, c
   // What the dialog last had to show, kept for the exit animation after the controller
   // has already dropped `pick` or `error`.
   const held = useRef(null)
-  const mode = confirming ? 'confirm' : pick !== null ? 'pick' : error !== null ? 'error' : null
+  const mode = confirming ? 'confirm' : pick !== null ? 'pick' : snapshot?.loadingSources ? 'loading' : error !== null ? 'error' : null
   if (mode !== null) held.current = { mode, pick, error, permission: snapshot?.permission, macOS: snapshot?.macOS }
   const [shown, leaving] = useLinger(mode, EXIT_MS)
   const view = shown === null ? null : held.current
@@ -73,6 +73,20 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, c
 
   if (view === null) return null
   const macPermissionBlocked = view.macOS && (view.permission === 'denied' || view.permission === 'restricted')
+
+  if (view.mode === 'loading') {
+    return h(Dialog, {
+      open: true,
+      leaving,
+      portal: true,
+      focusTrap: true,
+      size: 'sm',
+      label: t('Screen sharing'),
+      title: t('Choose what to share'),
+      onClose: () => controller.cancelPick(),
+      footer: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => controller.cancelPick() }, t('Cancel')),
+    }, h('div', { className: 'dsb-screen-share-dialog-body', role: 'status' }, t('Loading…')))
+  }
 
   const disclosure = [
     h('p', { key: 'privacy', className: 'dsb-screen-share-privacy' },
@@ -113,7 +127,7 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, c
       onClose: () => controller.clearError(),
       footer: [
         h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => controller.clearError() }, t('Close')),
-        h('button', { key: 'retry', type: 'button', className: 'bt-send bt-soft-sm', onClick: () => { controller.clearError(); controller.begin() } }, t('Try again')),
+        h('button', { key: 'retry', type: 'button', className: 'bt-send bt-soft-sm', disabled: snapshot?.nativeRequestPending, onClick: () => controller.begin() }, t('Try again')),
       ],
     },
     h('div', { className: 'dsb-screen-share-dialog-body' },

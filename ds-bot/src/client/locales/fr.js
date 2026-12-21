@@ -29,6 +29,8 @@ export const FR = {
   "Screen sharing frame is not ready. Pause screen sharing to send your message.": "L'image du partage d'écran n'est pas encore prête. Mettez le partage d'écran en pause pour envoyer votre message.",
   "Could not capture the screen. Pause screen sharing to send your message.": "Impossible de capturer l'écran. Mettez le partage d'écran en pause pour envoyer votre message.",
   "Screen share too large. Pause sharing.": "L'image du partage d'écran est trop volumineuse. Mettez le partage d'écran en pause pour envoyer votre message.",
+  "Message not sent because the draft changed. Send it again.": "Le message n’a pas été envoyé car le brouillon a changé. Renvoyez-le.",
+  "Message not sent because screen sharing changed. Send it again.": "Le message n’a pas été envoyé car le partage d’écran a changé. Renvoyez-le.",
   'Now {value}': 'Actuellement {value}',
   'What would you like to change?': 'Que voulez-vous changer ?',
   'Apply': 'Appliquer',

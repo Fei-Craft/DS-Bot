@@ -68,7 +68,7 @@ import { createChunkLoader, createLazyGate } from './retryable-lazy.js'
 const ScreenShareDialog = createLazyGate(
   createChunkLoader(() => import('./screen-share.js'), /screen-share/),
   'ScreenSharePickerDialog',
-  ({ snapshot }) => Boolean(snapshot?.pick || snapshot?.error || snapshot?.confirming),
+  ({ snapshot }) => Boolean(snapshot?.pick || snapshot?.error || snapshot?.confirming || snapshot?.loadingSources),
 )
 
 
@@ -2395,8 +2395,15 @@ export const Composer = memo(function Composer({
           if (!frame.hasScreenShareFile(items)) {
             const shot = await frame.captureScreenShareFrame({ video: screenShare.getVideo?.() ?? null, limits: attachmentLimitsOf(rosterRef.current), existingItems: items })
             const now = screenShare.getSnapshot()
-            if (!mountedRef.current || chatKeyRef.current !== originChatKey || sessionIdRef.current !== originSessionId
-              || draftEditSeqRef.current !== seq || now.generation !== gen || now.phase !== 'live') return
+            if (!mountedRef.current || chatKeyRef.current !== originChatKey || sessionIdRef.current !== originSessionId) return
+            if (draftEditSeqRef.current !== seq) {
+              setError(t('Message not sent because the draft changed. Send it again.'))
+              return
+            }
+            if (now.generation !== gen || now.phase !== 'live') {
+              setError(t('Message not sent because screen sharing changed. Send it again.'))
+              return
+            }
             const built = buildAttachmentEntries([shot.file])
             if (built.next.length === 0 || built.overImageCount || built.overImageBytes || built.oversizedBytes || built.overBudgetBytes) {
               setError(built.overImageCount ? t('Too many images (max {count})', { count: built.overImageCount })

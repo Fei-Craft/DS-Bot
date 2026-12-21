@@ -123,3 +123,13 @@ test('screen share file marks are in-memory WeakSet and not based on names', () 
   assert.equal(hasScreenShareFile([{ file }]), true)
   assert.equal(hasScreenShareFile([{ file: new FakeFile(['x'], 'screen-share-1.jpg', { type: 'image/jpeg' }) }]), false)
 })
+
+test('tight budgets reach smaller resolutions without repeating the quality ladder', async () => {
+  const doc = makeDocument([...Array(10).fill(200), 100])
+  const video = { readyState: 2, videoWidth: 1920, videoHeight: 1080 }
+  const shot = await captureScreenShareFrame({ video, limits: { ...baseLimits(), maxImageBytes: 150 }, document: doc, File: FakeFile })
+  assert.ok(shot.width < 1920 * 0.64)
+  assert.equal(shot.size, 100)
+  assert.equal(doc.blobCalls[7].quality, doc.blobCalls[6].quality)
+  assert.ok(doc.drawCalls.slice(1).every(([source]) => source === doc.canvases[0]))
+})

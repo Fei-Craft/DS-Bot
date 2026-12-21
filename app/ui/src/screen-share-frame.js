@@ -117,7 +117,6 @@ export async function captureScreenShareFrame({
     if (!outCtx) break
     outCtx.drawImage(frame, 0, 0, width, height)
     canvas = out
-    quality = initialQuality
   }
   throw new ScreenShareFrameError('budget', t('Screen share too large. Pause sharing.'))
 }

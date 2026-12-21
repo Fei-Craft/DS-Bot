@@ -32,6 +32,8 @@ const idleSnapshot = (supported, macOS) => Object.freeze({
   generation: 0,
   pick: null,
   confirming: false,
+  loadingSources: false,
+  nativeRequestPending: false,
   permission: null,
   error: null,
   supported,
@@ -159,15 +161,15 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     clearPickTimer()
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     if (cancelled) {
-      if (switching) publish({ pick: null })
-      else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: null })
+      if (switching) publish({ pick: null, loadingSources: false })
+      else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, loadingSources: false, error: null })
       return
     }
     const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError'
     const failure = denied ? (mode === 'browser' ? 'browser-permission' : 'permission') : 'failed'
     if (denied) void refreshPermission()
-    if (switching) publish({ pick: null, error: failure })
-    else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: failure })
+    if (switching) publish({ pick: null, loadingSources: false, error: failure })
+    else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, loadingSources: false, error: failure })
   }
 
   const begin = ({ chatId = context.chatId, sessionId = context.sessionId } = {}) => {
@@ -217,8 +219,21 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       return true
     }
     if (mode === 'electron') electronRequest = gen
+    if (mode === 'electron') {
+      pickTimer = setTimeout(() => {
+        if (pending?.gen !== gen) return
+        cancelRequest(pending.requestId)
+        failPick(gen)
+      }, timeoutMs)
+      publish({ loadingSources: true, nativeRequestPending: true })
+    }
+    const finishNativeRequest = () => {
+      if (electronRequest !== gen) return
+      electronRequest = null
+      if (!disposed) publish({ nativeRequestPending: false })
+    }
     Promise.resolve(request).then((next) => {
-      if (electronRequest === gen) electronRequest = null
+      finishNativeRequest()
       if (disposed || generation !== gen || pending?.gen !== gen || pending.cancelled === true) {
         if (pending?.gen === gen) {
           pending = null
@@ -233,7 +248,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       clearPickTimer()
       adoptStream(next, gen, sourceName, sourceKind)
     }, (error) => {
-      if (electronRequest === gen) electronRequest = null
+      finishNativeRequest()
       if (pending?.gen === gen && pending.requestId !== null) cancelRequest(pending.requestId)
       failPick(gen, error)
     })
@@ -255,10 +270,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       return
     }
     const sources = Array.isArray(payload.sources) ? payload.sources : []
-    publish({ pick: { requestId: payload.requestId, sources } })
+    publish({ loadingSources: false, pick: { requestId: payload.requestId, sources } })
     void refreshPermission()
-    clearPickTimer()
-    pickTimer = setTimeout(() => { void cancelPick() }, timeoutMs)
   }
 
   const choose = async (requestId, sourceId) => {
@@ -280,7 +293,6 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       failPick(request.gen)
       return false
     }
-    clearPickTimer()
     publish({ pick: null })
     return true
   }
@@ -292,18 +304,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       publish({ confirming: false })
       return true
     }
-    const pick = snapshot.pick
-    if (pick === null) return false
-    clearPickTimer()
-    cancelRequest(pick.requestId)
-    if (snapshot.phase === SCREEN_SHARE_PHASES.PICKING) {
-      pending = null
-      generation += 1
-      publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: null, generation })
-    } else {
-      if (pending !== null) pending.cancelled = true
-      publish({ pick: null })
-    }
+    if (pending?.requestId == null || (!snapshot.loadingSources && snapshot.pick === null)) return false
+    cancelRequest(pending.requestId)
+    pending.cancelled = true
+    failPick(pending.gen)
     return true
   }
 
@@ -343,6 +347,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       generation,
       pick: null,
       confirming: false,
+      loadingSources: false,
       error: null,
     })
     return true

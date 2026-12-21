@@ -269,6 +269,7 @@ test('a stale capture after a draft edit cancels the submit and keeps the new dr
   assert.equal(sent.length, 0)
   tree = inst.render()
   assert.match(String(all(tree, n => n.type === 'textarea')[0].props.value), /edited while capturing/)
+  assert.match(textOf(tree), /Message not sent because the draft changed/)
 })
 
 test('a capture lock blocks a double submit until the first capture resolves', async () => {
@@ -286,6 +287,24 @@ test('a capture lock blocks a double submit until the first capture resolves', a
   resolveShot({ file: makeShot() })
   await settle()
   assert.equal(sent.length, 1)
+})
+
+test('a stopped share during capture reports the unsent message and keeps the draft', async () => {
+  const { ss, screenShare } = makeState()
+  let resolveShot
+  ss.next = () => new Promise(resolve => { resolveShot = resolve })
+  const sent = []
+  const inst = mount(Composer, makeProps(ss, screenShare, async (...args) => sent.push(args)))
+  typeText(inst.render(), 'keep my message')
+  clickSend(inst.render())
+  await tick()
+  ss.snapshot = { ...ss.snapshot, phase: 'idle', generation: 2 }
+  resolveShot({ file: makeShot() })
+  await settle()
+  assert.equal(sent.length, 0)
+  const tree = inst.render()
+  assert.equal(all(tree, n => n.type === 'textarea')[0].props.value, 'keep my message')
+  assert.match(textOf(tree), /Message not sent because screen sharing changed/)
 })
 
 test('pausing, submitting again and resuming during capture sends the draft only once', async () => {
@@ -345,6 +364,11 @@ test('the same Inbox and New Chat state that makes the conversation inert reache
   assert.match(app, /h\(Chat, \{[^}]*screenShareState,\s+conversationCovered,/)
   assert.match(source('../ui/src/chat.js'), /h\(ComposerArea, \{[^}]*screenShareState,\s+conversationCovered,/)
   assert.match(source('../ui/src/composer-area.js'), /h\(Composer, \{[^}]*screenShareState,\s+conversationCovered,/)
+})
+
+test('App clears its screen share reference before disposing the old controller', () => {
+  const src = readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
+  assert.match(src, /const controller = screenShareRef\.current\s+screenShareRef\.current = null\s+controller\?\.dispose\(\)/)
 })
 
 test('paused screen share does not capture and a capture failure blocks the send with an inline message', async () => {
@@ -431,6 +455,16 @@ test('only confirmed macOS denial shows System Settings guidance on Electron fai
     assert.match(dialog.props.title, blocked ? /permission is blocked/ : /failed/)
     assert.equal(textOf(tree).includes('System Settings'), blocked)
   }
+})
+
+test('the Electron loading dialog offers cancel before any sources arrive', () => {
+  let cancelled = 0
+  const controller = { cancelPick: () => { cancelled += 1 } }
+  const tree = mount(ScreenSharePickerDialog, { controller, snapshot: { loadingSources: true } }).render()
+  assert.match(textOf(tree), /Loading/)
+  const dialog = all(tree, n => n.type === 'screen-share-dialog')[0]
+  dialog.props.footer.props.onClick()
+  assert.equal(cancelled, 1)
 })
 
 test('the composer keeps the Bot picker and its model warning after a part rollover', () => {

@@ -29,6 +29,8 @@ export const ES = {
   "Screen sharing frame is not ready. Pause screen sharing to send your message.": "La pantalla compartida aún no está lista. Pausa la pantalla compartida para enviar tu mensaje.",
   "Could not capture the screen. Pause screen sharing to send your message.": "No se pudo capturar la pantalla. Pausa la pantalla compartida para enviar tu mensaje.",
   "Screen share too large. Pause sharing.": "La imagen de la pantalla compartida es demasiado grande. Pausa la pantalla compartida para enviar tu mensaje.",
+  "Message not sent because the draft changed. Send it again.": "El mensaje no se envió porque cambió el borrador. Vuelve a enviarlo.",
+  "Message not sent because screen sharing changed. Send it again.": "El mensaje no se envió porque cambió la pantalla compartida. Vuelve a enviarlo.",
   'Now {value}': 'Ahora {value}',
   'What would you like to change?': '¿Qué quieres cambiar?',
   'Apply': 'Aplicar',

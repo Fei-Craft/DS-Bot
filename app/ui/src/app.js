@@ -386,7 +386,12 @@ export function App({ initialTeam } = {}) {
       sync()
       c.subscribe(sync)
     }, () => {})
-    return () => { alive = false; screenShareRef.current?.dispose() }
+    return () => {
+      alive = false
+      const controller = screenShareRef.current
+      screenShareRef.current = null
+      controller?.dispose()
+    }
   }, [])
   const screenShare = screenShareRef.current
   const sidebarPref = hooks.useLayout(state => state.pref)

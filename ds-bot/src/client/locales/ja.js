@@ -29,6 +29,8 @@ export const JA = {
   "Screen sharing frame is not ready. Pause screen sharing to send your message.": "画面共有のフレームがまだ準備できていません。画面共有を一時停止してからメッセージを送信してください。",
   "Could not capture the screen. Pause screen sharing to send your message.": "画面をキャプチャできませんでした。画面共有を一時停止してからメッセージを送信してください。",
   "Screen share too large. Pause sharing.": "画面共有の画像が大きすぎます。画面共有を一時停止してからメッセージを送信してください。",
+  "Message not sent because the draft changed. Send it again.": "下書きが変更されたため、メッセージは送信されませんでした。もう一度送信してください。",
+  "Message not sent because screen sharing changed. Send it again.": "画面共有の状態が変わったため、メッセージは送信されませんでした。もう一度送信してください。",
   'Now {value}': '現在：{value}',
   'What would you like to change?': '何を変更しますか？',
   'Apply': '適用',

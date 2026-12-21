@@ -29,6 +29,8 @@ export const KO = {
   "Screen sharing frame is not ready. Pause screen sharing to send your message.": "화면 공유 화면이 아직 준비되지 않았습니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
   "Could not capture the screen. Pause screen sharing to send your message.": "화면을 캡처하지 못했습니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
   "Screen share too large. Pause sharing.": "화면 공유 이미지가 너무 큽니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
+  "Message not sent because the draft changed. Send it again.": "초안이 변경되어 메시지를 보내지 않았습니다. 다시 보내 주세요.",
+  "Message not sent because screen sharing changed. Send it again.": "화면 공유 상태가 변경되어 메시지를 보내지 않았습니다. 다시 보내 주세요.",
   'Now {value}': '현재 {value}',
   'What would you like to change?': '무엇을 바꿀까요?',
   'Apply': '적용',

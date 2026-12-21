@@ -105,8 +105,6 @@ export function createScreenShare({
       settle(record, {})
       return
     }
-    record.timer = setTimeout(() => { settle(record, {}) }, timeoutMs)
-    record.timer.unref?.()
   }
 
   const onDisplayMediaRequest = (request, callback) => {
@@ -118,6 +116,8 @@ export function createScreenShare({
     const record = { id: prepared, callback, sources: new Map(), settled: false, timer: undefined }
     prepared = null
     pending.set(record.id, record)
+    record.timer = setTimeout(() => { settle(record, {}) }, timeoutMs)
+    record.timer.unref?.()
     void Promise.resolve()
       .then(() => desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { ...THUMBNAIL_SIZE } }))
       .then((sources) => { if (!record.settled) sendPick(record, sources) })

@@ -153,18 +153,16 @@ test('empty or missing native thumbnails leave the source selectable without an 
   assert.deepEqual(h.callbacks, [{ video: empty }])
 })
 
-test('the picker timeout starts only after the source list is sent', async () => {
+test('the picker timeout settles even while the source list is still loading', async () => {
   let releaseSources
   const pending = new Promise(resolve => { releaseSources = resolve })
   const h = harness({ sources: () => pending, timeoutMs: 80 })
   h.dispatch()
-  await sleep(140)
-  assert.equal(h.callbacks.length, 0, 'enumeration time must not expire the picker before it opens')
+  await waitFor(() => h.callbacks.length === 1, 'the picker timeout during enumeration')
+  assert.deepEqual(h.callbacks, [{}])
   releaseSources([source('screen:0:0', 'Screen')])
   await flush()
-  assert.equal(h.sent.length, 1)
-  assert.equal(h.callbacks.length, 0)
-  await waitFor(() => h.callbacks.length === 1, 'the picker timeout after send')
+  assert.equal(h.sent.length, 0)
   assert.deepEqual(h.callbacks, [{}])
 })
 

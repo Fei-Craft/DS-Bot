@@ -29,6 +29,8 @@ export const DE = {
   "Screen sharing frame is not ready. Pause screen sharing to send your message.": "Der Bildschirmfreigabe-Rahmen ist noch nicht bereit. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
   "Could not capture the screen. Pause screen sharing to send your message.": "Der Bildschirm konnte nicht aufgenommen werden. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
   "Screen share too large. Pause sharing.": "Das Bildschirmfreigabe-Bild ist zu groß. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
+  "Message not sent because the draft changed. Send it again.": "Die Nachricht wurde nicht gesendet, weil der Entwurf geändert wurde. Sende sie erneut.",
+  "Message not sent because screen sharing changed. Send it again.": "Die Nachricht wurde nicht gesendet, weil sich die Bildschirmfreigabe geändert hat. Sende sie erneut.",
   'Now {value}': 'Jetzt {value}',
   'What would you like to change?': 'Was möchtest du ändern?',
   'Apply': 'Anwenden',
