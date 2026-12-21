@@ -35,17 +35,17 @@ export function normalizeEventPayload(rawPayload, { maxBytes = MAX_EVENT_PAYLOAD
   if (rawPayload === undefined) {
     return { hasPayload: false, payload: undefined, serialized: '', truncated: false, originalBytes: 0 }
   }
-  const serialized = typeof rawPayload === 'string'
-    ? rawPayload
-    : JSON.stringify(rawPayload)
-  if (typeof serialized !== 'string') {
+  const jsonSerialized = JSON.stringify(rawPayload)
+  if (typeof jsonSerialized !== 'string') {
     return { hasPayload: false, payload: undefined, serialized: '', truncated: false, originalBytes: 0 }
   }
-  const originalBytes = Buffer.byteLength(serialized, 'utf8')
+  const bodySource = typeof rawPayload === 'string' ? rawPayload : jsonSerialized
+  const boundedBody = sliceUtf8(bodySource, maxBytes)
+  const originalBytes = Buffer.byteLength(jsonSerialized, 'utf8')
   if (originalBytes <= maxBytes) {
-    return { hasPayload: true, payload: rawPayload, serialized, truncated: false, originalBytes }
+    return { hasPayload: true, payload: rawPayload, serialized: boundedBody, truncated: false, originalBytes }
   }
-  const preview = sliceUtf8(serialized, Math.min(maxBytes, MAX_TRUNCATED_PAYLOAD_PREVIEW_BYTES))
+  const preview = sliceUtf8(bodySource, Math.min(maxBytes, MAX_TRUNCATED_PAYLOAD_PREVIEW_BYTES))
   return {
     hasPayload: true,
     payload: {
@@ -54,7 +54,7 @@ export function normalizeEventPayload(rawPayload, { maxBytes = MAX_EVENT_PAYLOAD
       maxBytes,
       preview,
     },
-    serialized: sliceUtf8(serialized, maxBytes),
+    serialized: boundedBody,
     truncated: true,
     originalBytes,
   }

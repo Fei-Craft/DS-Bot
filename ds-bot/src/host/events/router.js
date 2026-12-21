@@ -45,7 +45,7 @@ export const DEFAULT_MAX_COALESCE_GLOBAL = 256
 export const DEFAULT_MAX_DEFERRED_PER_WATCH = 100
 export const DEFAULT_MAX_DEFERRED_GLOBAL = 1_000
 const PENDING_DELIVERIES_MAX = 2_000
-const DEAD_LETTERS_MAX = 200
+const DEAD_LETTERS_LIST_MAX = 1_000
 const CONTEXT_QUEUE_MAX_PER_TARGET = 50
 const CONTEXT_QUEUE_TOTAL_MAX = 500
 const NOTIFY_ALERTS_MAX = 40
@@ -1081,6 +1081,15 @@ export function createEventRouter(rt, eventLedger, {
     return keys
   }
 
+  function upsertDeadLetterEntry(dlqEntry) {
+    if (typeof dlqEntry?.deliveryKey === 'string' && dlqEntry.deliveryKey !== '') {
+      const existing = deadLetters.find(item => item?.deliveryKey === dlqEntry.deliveryKey)
+      if (existing) return { entry: existing, inserted: false }
+    }
+    deadLetters.unshift(dlqEntry)
+    return { entry: dlqEntry, inserted: true }
+  }
+
   function coalesceFoldedCandidates(entry) {
     const out = []
     for (const prevItem of entry?.folded ?? []) {
@@ -1089,6 +1098,9 @@ export function createEventRouter(rt, eventLedger, {
         eventId: prevItem.eventId,
         deliveryKey: prevItem.deliveryKey,
         privateBotId: prevItem.privateBotId ?? undefined,
+        ...(Object.prototype.hasOwnProperty.call(prevItem, 'eventPrivateBotId')
+          ? { eventPrivateBotId: prevItem.eventPrivateBotId }
+          : {}),
         fallbackSummary: entry?.latestEvent?.summary ?? '',
       })
     }
@@ -1104,6 +1116,7 @@ export function createEventRouter(rt, eventLedger, {
         eventId: entry.latestEvent.id,
         deliveryKey: entry.deliveryKey,
         privateBotId: entry.privateBotId ?? undefined,
+        eventPrivateBotId: entry.latestEvent.privateBotId ?? null,
       })
     }
     return out
@@ -1129,10 +1142,21 @@ export function createEventRouter(rt, eventLedger, {
       if (dKey && seenKeys.has(dKey)) continue
       if (dKey) seenKeys.add(dKey)
 
-      const ev = cand.event ?? eventLedger.readEvent(evId, {
-        privateBotId: cand.privateBotId ?? undefined,
-        includeShared: cand.privateBotId == null,
-      })
+      const hasExplicitShard = Object.prototype.hasOwnProperty.call(cand, 'eventPrivateBotId')
+      let ev = cand.event
+      if (!ev) {
+        const shardBotId = hasExplicitShard ? (cand.eventPrivateBotId ?? undefined) : (cand.privateBotId ?? undefined)
+        ev = eventLedger.readEvent(evId, {
+          privateBotId: shardBotId,
+          includeShared: shardBotId == null,
+        })
+        if (!ev && !hasExplicitShard && cand.privateBotId != null) {
+          ev = eventLedger.readEvent(evId, { includeShared: true })
+        }
+      }
+      const eventShardBotId = ev
+        ? (ev.privateBotId ?? null)
+        : (hasExplicitShard ? (cand.eventPrivateBotId ?? null) : null)
       const decisionPrivateBotId = cand.privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
       const recoveryAccess = ev ? createRecoveryAccessChecker(ev) : undefined
       if (typeof recoveryAccess === 'function' && !recoveryAccess(watch.target)) {
@@ -1165,6 +1189,7 @@ export function createEventRouter(rt, eventLedger, {
 
       const dlqEntry = {
         id: newDlqId(),
+        deliveryKey: dKey,
         eventId: evId,
         watchId: watch.id,
         watchKind: watch.kind,
@@ -1175,26 +1200,34 @@ export function createEventRouter(rt, eventLedger, {
         target: watch.target,
         mode: watch.mode,
         privateBotId: decisionPrivateBotId ?? null,
+        eventPrivateBotId: eventShardBotId,
         summary: String(ev?.summary ?? cand.fallbackSummary ?? ''),
         reason: detail,
         pauseReason,
         time: nowMs,
       }
-      deadLetters.unshift(dlqEntry)
-      dlqDirty = true
-      decisionPromises.push(eventLedger.recordDecision({
+      const upserted = upsertDeadLetterEntry(dlqEntry)
+      if (upserted.inserted) dlqDirty = true
+      if (upserted.inserted || !eventLedger.hasTerminalDecision?.(dKey, {
         eventId: evId,
-        deliveryKey: dKey,
         watchId: watch.id,
-        subId: watch.id,
-        outcome,
-        reason: detail,
-        target: watch.target,
-      }, { privateBotId: decisionPrivateBotId, nowMs }))
+        targetKey: tKey,
+        privateBotId: decisionPrivateBotId,
+        nowMs,
+      })) {
+        decisionPromises.push(eventLedger.recordDecision({
+          eventId: evId,
+          deliveryKey: dKey,
+          watchId: watch.id,
+          subId: watch.id,
+          outcome,
+          reason: detail,
+          target: watch.target,
+        }, { privateBotId: decisionPrivateBotId, nowMs }))
+      }
     }
 
     if (dlqDirty) {
-      if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
       saveDlq(token)
     }
     return Promise.all(decisionPromises).then(() => seenKeys.size)
@@ -1487,10 +1520,11 @@ export function createEventRouter(rt, eventLedger, {
     }
   }
 
-  function listDeadLetters({ limit = 50 } = {}) {
+  function listDeadLetters({ limit = 50, offset = 0 } = {}) {
     reloadIfReadOnly()
-    const cap = Math.max(1, Math.min(DEAD_LETTERS_MAX, Number(limit) || 50))
-    return deadLetters.slice(0, cap)
+    const start = Math.max(0, Math.floor(Number(offset) || 0))
+    const cap = Math.max(1, Math.min(DEAD_LETTERS_LIST_MAX, Number(limit) || 50))
+    return deadLetters.slice(start, start + cap)
   }
 
   // --- Silent context queue (`mode: 'context'` -> injected on `agent/pre-step`) ---
@@ -1640,12 +1674,14 @@ export function createEventRouter(rt, eventLedger, {
     return { entry, deduplicated: false, overflow: false }
   }
 
-  function recordDeadLetter(event, watch, { privateBotId, reason, pauseReason, nowMs = Date.now(), token: explicitToken } = {}) {
+  function recordDeadLetter(event, watch, { privateBotId, deliveryKey, reason, pauseReason, nowMs = Date.now(), token: explicitToken } = {}) {
     const token = captureToken(explicitToken)
     const targetPrivate = isTargetPrivate(watch?.target)
     const decisionPrivateBotId = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
+    const dKey = deliveryKey || deliveryKeyOf(event.id, watch.id, targetKey(watch.target))
     const dlqEntry = {
       id: newDlqId(),
+      deliveryKey: dKey,
       eventId: event.id,
       watchId: watch.id,
       watchKind: watch.kind,
@@ -1656,15 +1692,15 @@ export function createEventRouter(rt, eventLedger, {
       target: watch.target,
       mode: watch.mode,
       privateBotId: decisionPrivateBotId ?? null,
+      eventPrivateBotId: event?.privateBotId ?? null,
       summary: event.summary,
       reason: String(reason ?? pauseReason ?? 'paused').slice(0, 300),
       ...(pauseReason ? { pauseReason } : {}),
       time: nowMs,
     }
-    deadLetters.unshift(dlqEntry)
-    if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
-    saveDlq(token)
-    return dlqEntry
+    const upserted = upsertDeadLetterEntry(dlqEntry)
+    if (upserted.inserted) saveDlq(token)
+    return upserted.entry
   }
 
   // Phase 1 of two-phase context injection (before `await next()` in `agent/pre-step`):
@@ -2534,6 +2570,7 @@ export function createEventRouter(rt, eventLedger, {
           }
           const dlqEntry = {
             id: newDlqId(),
+            deliveryKey: dKey,
             eventId: event.id,
             watchId: liveWatch.id,
             watchKind: liveWatch.kind,
@@ -2544,14 +2581,13 @@ export function createEventRouter(rt, eventLedger, {
             target: liveWatch.target,
             mode: liveWatch.mode,
             privateBotId: decisionPrivateBotId ?? null,
+            eventPrivateBotId: event?.privateBotId ?? null,
             summary: event.summary,
             reason: detail,
             pauseReason: 'rate_limit',
             time: nowMs,
           }
-          deadLetters.unshift(dlqEntry)
-          if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
-          saveDlq(activeToken)
+          if (upsertDeadLetterEntry(dlqEntry).inserted) saveDlq(activeToken)
           await eventLedger.recordDecision({
             eventId: event.id,
             deliveryKey: dKey,
@@ -2635,6 +2671,7 @@ export function createEventRouter(rt, eventLedger, {
             await flushCircuitBreakDecisions(liveWatch.id)
             recordDeadLetter(event, liveWatch, {
               privateBotId: decisionPrivateBotId,
+              deliveryKey: dKey,
               reason: detail,
               pauseReason: 'context_queue_full',
               nowMs,
@@ -2698,6 +2735,7 @@ export function createEventRouter(rt, eventLedger, {
         const reason = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
         const dlqEntry = {
           id: newDlqId(),
+          deliveryKey: dKey,
           eventId: event.id,
           watchId: liveWatch.id,
           watchKind: liveWatch.kind,
@@ -2708,13 +2746,12 @@ export function createEventRouter(rt, eventLedger, {
           target: liveWatch.target,
           mode: liveWatch.mode,
           privateBotId: decisionPrivateBotId ?? null,
+          eventPrivateBotId: event?.privateBotId ?? null,
           summary: event.summary,
           reason,
           time: nowMs,
         }
-        deadLetters.unshift(dlqEntry)
-        if (deadLetters.length > DEAD_LETTERS_MAX) deadLetters.length = DEAD_LETTERS_MAX
-        saveDlq(activeToken)
+        if (upsertDeadLetterEntry(dlqEntry).inserted) saveDlq(activeToken)
         await eventLedger.recordDecision({
           eventId: event.id,
           deliveryKey: dKey,
@@ -2974,6 +3011,7 @@ export function createEventRouter(rt, eventLedger, {
           eventId: entry.latestEvent.id,
           deliveryKey: entry.deliveryKey,
           privateBotId: entry.privateBotId ?? null,
+          eventPrivateBotId: entry.latestEvent.privateBotId ?? null,
         })
       }
       current.count = (current.count ?? 1) + (entry.count ?? 1)
@@ -3276,6 +3314,7 @@ export function createEventRouter(rt, eventLedger, {
             eventId: prevEvent.id,
             deliveryKey: prevDeliveryKey,
             privateBotId: prevPrivateBotId ?? null,
+            eventPrivateBotId: prevEvent.privateBotId ?? null,
           })
         }
         existing.latestEvent = event
@@ -4224,10 +4263,17 @@ export function createEventRouter(rt, eventLedger, {
     if (inFlightDeadLetterReplays.has(dlqId)) {
       return { outcome: 'in_flight', skipped: true }
     }
-    const event = eventLedger.readEvent(entry.eventId, {
-      privateBotId: entry.privateBotId ?? undefined,
-      includeShared: entry.privateBotId == null,
+    const hasExplicitEventShard = Object.prototype.hasOwnProperty.call(entry, 'eventPrivateBotId')
+    const eventShardBotId = hasExplicitEventShard
+      ? (entry.eventPrivateBotId ?? undefined)
+      : (entry.privateBotId ?? undefined)
+    let event = eventLedger.readEvent(entry.eventId, {
+      privateBotId: eventShardBotId,
+      includeShared: eventShardBotId == null,
     })
+    if (!event && !hasExplicitEventShard && entry.privateBotId != null) {
+      event = eventLedger.readEvent(entry.eventId, { includeShared: true })
+    }
     if (!event) throw invalid('Original event no longer exists in ledger')
     inFlightDeadLetterReplays.add(dlqId)
     try {

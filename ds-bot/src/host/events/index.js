@@ -1051,7 +1051,7 @@ export function install(rt) {
       readOnly: true,
       handler: ({ body, remote }) => {
         requireLocal(remote)
-        const items = router.listDeadLetters({ limit: body?.limit })
+        const items = router.listDeadLetters({ limit: body?.limit, offset: body?.offset })
         return { items }
       },
     },

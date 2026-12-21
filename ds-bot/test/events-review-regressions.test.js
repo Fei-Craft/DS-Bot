@@ -5153,3 +5153,153 @@ test('R12-P2-2: replayDeadLetter preserves original Watch hourHits rate window i
   assert.equal(live3.decisions[0].outcome, 'paused_rate_limit')
   assert.equal(h.rt.events.router.getWatch(w2.id).pauseReason, 'rate_limit')
 })
+
+// =============================================================================
+// R12-Hardening: Devin Review edge cases —
+//   1) Large quiet-hours backlog (>200) never evicts other Watches' DLQ entries
+//   2) Untargeted shared-ledger webhook matched by a private Bot Watch replays from DLQ
+//   3) Crash between saveDlq and removePending never creates duplicate DLQ entries on recovery
+//   4) Escaped string payload whose raw size < 200KB but JSON size > 200KB is truncated
+// =============================================================================
+test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replays private-Bot shared events, dedups restart DLQ by deliveryKey, and caps JSON-escaped strings', async (t) => {
+  // 1) JSON-escaped string > 200KB (raw 195KB, JSON 208KB) MUST be capped
+  {
+    const h = createHost(t)
+    await h.rt.load()
+    const principal = { keyId: 'k-esc', name: 'Esc', canAccessBot: () => true, canAccessRoom: () => true }
+    const escapedStr = 'build finished\n'.repeat(13_000)
+    assert.ok(Buffer.byteLength(escapedStr, 'utf8') < 200_000)
+    assert.ok(Buffer.byteLength(JSON.stringify(escapedStr), 'utf8') > 200_000)
+    const res = await h.rt.eventsIngest({
+      sourceId: 'ci-esc',
+      eventType: 'build.log',
+      payload: escapedStr,
+    }, { keyId: principal.keyId, tokenName: principal.name, principal })
+    assert.equal(res.event.payload?.truncated, true)
+    assert.ok(res.event.payload.originalBytes > 200_000)
+    assert.ok(Buffer.byteLength(JSON.stringify(res.event.payload), 'utf8') <= 200_000)
+    assert.ok(Buffer.byteLength(res.event.body, 'utf8') <= 200_000)
+  }
+
+  // 2) Untargeted shared-ledger event matched by a private Bot's quiet-hours Watch replays cleanly from DLQ
+  {
+    const h = createHost(t)
+    await h.rt.load()
+    const createdTok = await h.rt.apiEndpoint('api-token-create', {
+      name: 'PrivHook',
+      scopes: ['event:ingest'],
+      targetScope: 'selected',
+      privateBotIds: ['priv1'],
+      confirmPrivate: true,
+    })
+    const principal = h.rt.apiPrincipalByKeyId(createdTok.meta.keyId)
+    assert.ok(principal, 'live principal with explicit priv1 access must resolve')
+    const privWatch = (await h.call('events-watch-save', {
+      watch: {
+        name: 'Private quiet watch',
+        kind: 'push',
+        mode: 'wake',
+        target: { kind: 'bot', botId: 'priv1' },
+        config: {
+          match: { sourceId: 'shared-to-priv' },
+          fastPath: {
+            maxPerHour: 1,
+            coalesceMs: 0,
+            quietHours: { start: '01:00', end: '02:00', tz: 'UTC', action: 'defer' },
+          },
+        },
+      },
+    })).value.watch
+    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
+    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'shared-to-priv', name: 'PrivHook' },
+      eventType: 'hook',
+      entityKey: 'sp-1',
+      title: 'Shared 1',
+      summary: 'Shared 1',
+      body: 'Shared 1',
+    }, { principal, nowMs: inQuiet })
+    const r2 = await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'shared-to-priv', name: 'PrivHook' },
+      eventType: 'hook',
+      entityKey: 'sp-2',
+      title: 'Shared 2',
+      summary: 'Shared 2',
+      body: 'Shared 2',
+    }, { principal, nowMs: inQuiet + 1000 })
+    await h.rt.events.router.drainDeferred(outsideQuiet)
+    const dlqEntry = h.rt.events.router.listDeadLetters().find(d => d.eventId === r2.event.id && d.watchId === privWatch.id)
+    assert.ok(dlqEntry, 'buffered shared event matched by private Bot Watch must be in DLQ')
+    assert.equal(dlqEntry.privateBotId, 'priv1')
+    assert.equal(dlqEntry.eventPrivateBotId, null)
+    const replay = await h.rt.events.router.replayDeadLetter(dlqEntry.id)
+    assert.equal(replay.outcome, 'delivered')
+  }
+
+  // 3) Large >200 quiet-hours backlog pause preserves ALL overflow + preexisting other Watch DLQ
+  {
+    const h = createHost(t, { eventsConfig: { maxDeferredPerWatch: 250, maxDeferredGlobal: 500 } })
+    await h.rt.load()
+    const otherWatch = (await h.call('events-watch-save', {
+      watch: {
+        name: 'Other watch',
+        kind: 'push',
+        mode: 'wake',
+        target: { kind: 'bot', botId: 'b2' },
+        config: { match: { sourceId: 'other-src' }, fastPath: { maxPerHour: 1, coalesceMs: 0 } },
+      },
+    })).value.watch
+    const otherEv = await h.rt.events.ledger.recordEvent({
+      source: { kind: 'api', id: 'other-src', name: 'Other' },
+      eventType: 'alert',
+      title: 'Preexisting DLQ',
+      summary: 'Preexisting DLQ',
+      body: 'Preexisting DLQ',
+    })
+    const preexistingDlq = h.rt.events.router.recordDeadLetter(otherEv, otherWatch, { reason: 'prior error' })
+
+    const bigWatch = (await h.call('events-watch-save', {
+      watch: {
+        name: 'Big quiet watch',
+        kind: 'push',
+        mode: 'wake',
+        target: { kind: 'bot', botId: 'b1' },
+        config: {
+          match: { sourceId: 'big-quiet' },
+          fastPath: {
+            maxPerHour: 1,
+            coalesceMs: 0,
+            quietHours: { start: '01:00', end: '02:00', tz: 'UTC', action: 'defer' },
+          },
+        },
+      },
+    })).value.watch
+    const inQuiet = Date.UTC(2026, 11, 21, 1, 30, 0)
+    const outsideQuiet = Date.UTC(2026, 11, 21, 2, 30, 0)
+    for (let i = 0; i < 215; i += 1) {
+      await h.rt.events.acceptEvent({
+        source: { kind: 'api', id: 'big-quiet', name: 'BigQuiet' },
+        eventType: 'item',
+        entityKey: `bq-${i}`,
+        title: `BQ ${i}`,
+        summary: `BQ ${i}`,
+        body: `BQ ${i}`,
+      }, { nowMs: inQuiet + i })
+    }
+    await h.rt.events.router.drainDeferred(outsideQuiet)
+    assert.equal(h.rt.events.router.getWatch(bigWatch.id).pauseReason, 'rate_limit')
+
+    const allDlq = h.rt.events.router.listDeadLetters({ limit: 500 })
+    assert.equal(allDlq.length, 215, '1 preexisting + 214 overflow entries must ALL remain durably in DLQ')
+    assert.ok(allDlq.some(d => d.id === preexistingDlq.id), 'preexisting DLQ entry from another Watch must never be evicted')
+    const page2 = h.rt.events.router.listDeadLetters({ limit: 50, offset: 200 })
+    assert.equal(page2.length, 15, 'offset pagination must reach entries beyond index 200')
+    assert.ok(page2.some(d => d.id === preexistingDlq.id))
+
+    // 4) Duplicate DLQ upsert by deliveryKey (simulates crash between saveDlq and removePending)
+    const dup = h.rt.events.router.recordDeadLetter(otherEv, otherWatch, { reason: 'duplicate after crash' })
+    assert.equal(dup.id, preexistingDlq.id, 'upserting same deliveryKey must reuse existing DLQ entry')
+    assert.equal(h.rt.events.router.listDeadLetters({ limit: 500 }).length, 215)
+  }
+})
