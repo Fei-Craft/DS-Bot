@@ -5,7 +5,7 @@ import { FONT_SIZE, LINE_HEIGHT, readAppearance } from '../shared/appearance.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
-import { WORK_STYLE_CHOICES, defaultWorkStyleOf } from '../shared/work-style.js'
+import { WORK_STYLE_CHOICES, defaultWorkStyleOf, workStyleLabel } from '../shared/work-style.js'
 import { runningEnterMode } from './enter-key.js'
 import { t } from './i18n.js'
 import { ROOM_MODES, shownMode } from './room-modes.js'
@@ -179,7 +179,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     own('work-style', 'Work style', {
       kind: 'choice',
       value: bot.workStyle ?? 'default',
-      options: [['default', t('Follow team default')], ...WORK_STYLE_CHOICES.map(([id, label]) => [id, t(label)])],
+      options: [['default', t('Default ({style})', { style: t(workStyleLabel(defaultWorkStyleOf(prefs))) })], ...WORK_STYLE_CHOICES.map(([id, label]) => [id, t(label)])],
       part: workStyle => ({ workStyle: workStyle === 'default' ? null : workStyle }),
       batch: profile,
     })

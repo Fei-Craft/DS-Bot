@@ -864,7 +864,7 @@ export function install(rt) {
     const nextDefaultWorkStyle = defaultWorkStyleOf(state.prefs)
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
-    if (prevDefaultWorkStyle !== nextDefaultWorkStyle) {
+    if (prevDefaultWorkStyle !== nextDefaultWorkStyle && defaultWorkStyleOf(state.prefs) === nextDefaultWorkStyle) {
       const text = `Your work style is now "${workStyleLabel(nextDefaultWorkStyle)}".`
       for (const bot of Object.values(state.bots)) {
         if (isWorkStyle(bot.workStyle) || bot.kickoff !== undefined) continue

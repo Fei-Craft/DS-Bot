@@ -61,6 +61,11 @@ const react = {
     if (!(i in slots)) slots[i] = { current }
     return slots[i]
   },
+  useId: () => {
+    const i = idx++
+    if (!(i in slots)) slots[i] = `:r${i}:`
+    return slots[i]
+  },
 }
 const dom = new JSDOM('<!doctype html><body></body>')
 const module = { exports: {} }
@@ -127,12 +132,12 @@ test('Runs on switch sits below Working folder and right above Model / Local age
   render({ models: MODELS })
   const order = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(order, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Agent preset'])
+  assert.deepEqual(order, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Agent preset', 'Work style'])
 
   button('Local agent').props.onClick()
   const localOrder = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(localOrder, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent'])
+  assert.deepEqual(localOrder, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent', 'Work style'])
 })
 
 test('a name another Bot has blocks Create on both sides', () => {

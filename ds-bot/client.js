@@ -110144,7 +110144,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     own("work-style", "Work style", {
       kind: "choice",
       value: bot.workStyle ?? "default",
-      options: [["default", t("Follow team default")], ...WORK_STYLE_CHOICES.map(([id, label]) => [id, t(label)])],
+      options: [["default", t("Default ({style})", { style: t(workStyleLabel(defaultWorkStyleOf(prefs))) })], ...WORK_STYLE_CHOICES.map(([id, label]) => [id, t(label)])],
       part: (workStyle) => ({ workStyle: workStyle === "default" ? null : workStyle }),
       batch: profile
     });

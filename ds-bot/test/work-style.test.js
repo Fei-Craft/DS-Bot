@@ -592,7 +592,7 @@ test('settings-intent exposes team default-work-style and per-Bot work-style con
   assert.ok(botSpec, 'bot:chief:work-style survives cleanSpecs')
   assert.deepEqual(botSpec.options.map(([id]) => id), ['default', 'confirm', 'action'])
   assert.deepEqual(acceptValue(botSpec, 'default'), { value: 'default' })
-  assert.equal(valueText(catalog.controls.get('bot:chief:work-style'), 'default'), 'Follow team default')
+  assert.equal(valueText(catalog.controls.get('bot:chief:work-style'), 'default'), 'Default (Align first)')
 
   const res = await saveChanges([
     { control: catalog.controls.get('default-work-style'), value: 'action' },
