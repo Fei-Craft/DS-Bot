@@ -8,10 +8,11 @@ import { matchCallApprovals } from '../../../ds-bot/src/client/approval-match.js
 import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { elapsedLabel } from '../../../ds-bot/src/client/text.js'
+import { isMcpToolCall } from '../../../ds-bot/src/client/transcript-compaction.js'
 import { DeepViewCode, DeepViewRow, clipLongText } from '../../../ds-bot/src/client/ui/deep-view.js'
 import { clipAnsiSpans, hasAnsiSequence, parseAnsiSpans, renderAnsiSpans } from './ansi.js'
 import { CardErrorBoundary } from './error-boundary.js'
-import { McpToolWait, isMcpToolCall, phaseOf } from './mcp-tool-wait.js'
+import { McpToolWait, phaseOf } from './mcp-tool-wait.js'
 import { SlotOutlet, TOOL_VIEW_SLOT, slots as defaultSlots } from './slots.js'
 
 export { clipLongText }

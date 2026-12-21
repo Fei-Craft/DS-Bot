@@ -1,9 +1,9 @@
 // Notice for an MCP tool call that is slow or was cut off without a confirmed outcome.
-// Kept apart from tool-card.js because Bot chats filter rows with these helpers
-// synchronously, while tool-card.js loads lazily on the desktop.
+// Bot chats render this directly, while Classic tool cards load lazily.
 import { createElement as h, useEffect, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { elapsedLabel, toolName as nameOfTool } from '../../../ds-bot/src/client/text.js'
+import { isInterruptedMcpCall } from '../../../ds-bot/src/client/transcript-compaction.js'
 
 const MCP_WAIT_MS = 120_000
 
@@ -31,11 +31,6 @@ export function phaseOf(block, fallback) {
   if (block?.phase === 'preparing' || block?.phase === 'start' || block?.phase === 'result') return block.phase
   return fallback ?? 'start'
 }
-
-export const isMcpToolCall = block => nameOfTool(block)?.startsWith('mcp__') === true
-
-export const isInterruptedMcpCall = block => isMcpToolCall(block) && phaseOf(block) === 'result'
-  && ['interrupted', 'ABORTED', 'TOOL_OUTCOME_UNKNOWN'].includes(block.error?.code)
 
 const NO_WORK = select => select({ approvals: [] })
 

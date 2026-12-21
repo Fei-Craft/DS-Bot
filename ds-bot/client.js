@@ -79431,6 +79431,8 @@ var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "(
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
 var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
+var isMcpToolCall = (block) => toolName(block)?.startsWith("mcp__") === true;
+var isInterruptedMcpCall = (block) => isDone(block) && isMcpToolCall(block) && ["interrupted", "ABORTED", "TOOL_OUTCOME_UNKNOWN"].includes(block.error?.code);
 var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
 var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
 var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
@@ -79465,7 +79467,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
   let vis = 0;
   for (const c of walkCalls(block)) {
     const n = toolName(c);
-    if (CARD_TOOLS.has(n) || isCua(n)) return false;
+    if (CARD_TOOLS.has(n) || isCua(n) || isInterruptedMcpCall(c)) return false;
     if (!EVENT_TOOLS.has(n)) {
       if (!isDone(c)) return false;
       continue;
@@ -79496,7 +79498,7 @@ function isInvisible(r, classic, showThinking) {
   if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
   if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
     const n = toolName(c);
-    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
+    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n) || isInterruptedMcpCall(c);
   })) return r.block?.kind === "tool-result";
   return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
 }

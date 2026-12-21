@@ -16,6 +16,9 @@ const GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) 
 const REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i
 export const isCua = n => n === 'cua' || n === 'cua_run_code' || n?.startsWith('cua_driver_native__') === true
 const isDone = c => c?.kind === 'tool-result' || c?.phase === 'result'
+export const isMcpToolCall = block => toolName(block)?.startsWith('mcp__') === true
+export const isInterruptedMcpCall = block => isDone(block) && isMcpToolCall(block)
+  && ['interrupted', 'ABORTED', 'TOOL_OUTCOME_UNKNOWN'].includes(block.error?.code)
 const hasGap = (a, b, g) => Number.isFinite(a) && Number.isFinite(b) && (b - a) >= g
 const unseenAt = (v, ts) => typeof v?.seen === 'number' && Number.isFinite(ts) && ts > v.seen && ts <= v.entered
 const rowTime = r => (Number.isFinite(r?.time) ? r.time : r?.reply?.time)
@@ -58,7 +61,8 @@ function isEventOnlyTool(block, roster, sid, turn) {
   let vis = 0
   for (const c of walkCalls(block)) {
     const n = toolName(c)
-    if (CARD_TOOLS.has(n) || isCua(n)) return false
+    // A mixed run_code can carry an unknown MCP outcome alongside a quiet Bot event.
+    if (CARD_TOOLS.has(n) || isCua(n) || isInterruptedMcpCall(c)) return false
     if (!EVENT_TOOLS.has(n)) { if (!isDone(c)) return false; continue }
     if (!isDone(c) || c.isError === true) return false
     const { text: arg } = toolArgs(c)
@@ -82,7 +86,7 @@ const isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === 'object' &
 function isInvisible(r, classic, showThinking) {
   if (!r || r.kind === 'turn-tail') return true
   if (!classic && (r.kind === 'compaction' || r.kind === 'context')) return true
-  if (!classic && r.kind === 'tool' && !walkCalls(r.block).some(c => { const n = toolName(c); return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n) })) return r.block?.kind === 'tool-result'
+  if (!classic && r.kind === 'tool' && !walkCalls(r.block).some(c => { const n = toolName(c); return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n) || isInterruptedMcpCall(c) })) return r.block?.kind === 'tool-result'
   return r.kind === 'assistant' && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ''))
 }
 

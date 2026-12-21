@@ -24,6 +24,7 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
+import { isInterruptedMcpCall, isMcpToolCall, walkCalls } from '../../../ds-bot/src/client/transcript-compaction.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
@@ -58,7 +59,7 @@ function useUiLanguage() {
 }
 import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache } from './image-cache.js'
 import { GenericToolCard, ToolCallCard } from './tool-card.js'
-import { McpToolWait, isInterruptedMcpCall, isMcpToolCall } from './mcp-tool-wait.js'
+import { McpToolWait } from './mcp-tool-wait.js'
 
 export { TurnProcessBar, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
@@ -1318,26 +1319,11 @@ const AssistantRow = memo(function AssistantRow({
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
 const SETTLED_ONLY_BOT_TOOLS = new Set('create_bot update_bot create_group update_group delete_group post_to_group ask_user_question read_group_chat bot_remember remember bot_forget forget'.split(' '))
 
-// Include nested PTC calls and calls coalesced into a computer-use row.
-const walkCallTree = (root) => {
-  if (!root || typeof root !== 'object') return []
-  const out = []
-  const seen = new Set()
-  const stack = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || typeof cur !== 'object' || seen.has(cur.callId ?? cur)) continue
-    seen.add(cur.callId ?? cur)
-    out.push(cur)
-    if (Array.isArray(cur.subCalls)) for (let i = cur.subCalls.length - 1; i >= 0; i -= 1) stack.push(cur.subCalls[i])
-  }
-  return out
-}
 // 0 = silent, 1 = computer-use calls only, 2 = includes another visible tool or notice.
 function classifyToolTree(block) {
   if (!block || typeof isBotTool !== 'function') return 0
   let kind = 0
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
     if (isInterruptedMcpCall(cur)) return 2
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
@@ -1411,7 +1397,7 @@ function isSettledToolVisible(cur, name, ctx) {
 function hasBotToolInTree(block, visibleOnly = false, ctx = null) {
   if (!visibleOnly) return classifyToolTree(block) > 0
   if (!block || typeof isBotTool !== 'function') return false
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
     if (isInterruptedMcpCall(cur)) return true
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
@@ -1487,7 +1473,7 @@ const SessionToolRow = memo(function SessionToolRow({
       useBrowserPages,
       useComputer,
       actions,
-    }), walkCallTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, {
+    }), walkCalls(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, {
       key: block.callId, block, sessionId, botId: bot?.id, turn: block.turn ?? row.turn, useWork,
     })))
   }
