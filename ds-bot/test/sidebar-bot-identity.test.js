@@ -127,6 +127,16 @@ test('a CLI Main Bot without a role announces its engine in the tile but not in 
   assert.equal(botRow(bot, { mainBotId: 'coder', pref: 'rail' }).props['aria-label'], 'Coder, Main Bot')
 })
 
+test('a custom CLI Main Bot tile announces the configured engine name instead of the route ID', () => {
+  const bot = {
+    id: 'coder', name: 'Coder', createdAt: 1, role: 'Reviewer',
+    engine: 'local-acp-agent-abc123', engineName: 'Build Reviewer',
+  }
+  const root = botRow(bot, { mainBotId: 'coder' })
+  const [tile] = walk(root, node => classes(node).includes('bt-tile'))
+  assert.equal(tile.props['aria-label'], 'Coder, Build Reviewer, Reviewer, Main Bot')
+})
+
 test('a Main Bot that runs on no CLI keeps its tile as it was', () => {
   const root = botRow({ id: 'writer', name: 'Writer', createdAt: 1, role: 'Research' }, { mainBotId: 'writer' })
   assert.deepEqual(badgesOf(root), [])

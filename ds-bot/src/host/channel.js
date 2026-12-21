@@ -573,13 +573,17 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
+      const ref = bot.model ?? bot.appliedModel
+      const engine = rt.localAgentBadge?.(ref)
+      const engineName = engine === undefined ? undefined : rt.engineNameOf?.(ref)
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(kickoff ? { waiting: true } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
-        ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
+        ...(engine !== undefined ? { engine } : {}),
+        ...(engineName !== undefined ? { engineName } : {}),
         ...botTailOf(bot.id),
       }
     }),

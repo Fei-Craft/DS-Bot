@@ -83901,7 +83901,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const engineName = tile && wide && bot.engine ? bot.engine.split("@")[0].replace(/^local-(?:acp-)?/, "").split("-").map((word) => word === "cli" ? "CLI" : word.charAt(0).toUpperCase() + word.slice(1)).join(" ") : "";
+  const engineName = tile && wide && bot.engine ? bot.engineName ?? bot.engine.split("@")[0].replace(/^local-(?:acp-)?/, "").split("-").map((word) => word === "cli" ? "CLI" : word.charAt(0).toUpperCase() + word.slice(1)).join(" ") : "";
   const label = [bot.name, engineName, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react71.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react71.createElement)(

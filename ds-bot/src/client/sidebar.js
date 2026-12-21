@@ -187,7 +187,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   }
   const pinned = bot.pinned === true && !tile
   const engineName = tile && wide && bot.engine
-    ? bot.engine.split('@')[0].replace(/^local-(?:acp-)?/, '').split('-').map(word => word === 'cli' ? 'CLI' : word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+    ? (bot.engineName ?? bot.engine.split('@')[0].replace(/^local-(?:acp-)?/, '').split('-').map(word => word === 'cli' ? 'CLI' : word.charAt(0).toUpperCase() + word.slice(1)).join(' '))
     : ''
   const label = [bot.name, engineName, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   if (tile && wide) {
