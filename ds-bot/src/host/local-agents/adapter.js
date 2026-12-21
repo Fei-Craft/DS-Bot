@@ -251,6 +251,8 @@ const FAILOVER_ORIGIN_EPOCH = Symbol('failover origin epoch')
 const FAILOVER_ORIGIN_GATED = Symbol('failover origin gated')
 const QUOTA_REPORTED = Symbol('quota reported')
 const MODEL_MISMATCH_RETRIED = Symbol('model mismatch retried')
+const STREAM_START_INDEX = Symbol('stream start index')
+const STREAM_PRIOR_USAGE = Symbol('stream prior usage')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
@@ -2321,7 +2323,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     let markedHandedInAttempt = false
     let attemptDispatchedToCli = false
     let attemptQueuedEntry
-    let queuedRouteSwitchRetry = false
+    let queuedRouteSwitchRetry
     let yieldedFromDrain = false
     const consumedPending = new Map()
     const deferredInterruptPending = []
@@ -2699,7 +2701,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               : undefined
           }
         },
-        onModelSwitchRetry: () => { queuedRouteSwitchRetry = true },
+        onModelSwitchRetry: (handoff) => { queuedRouteSwitchRetry = handoff },
       })) {
         yieldedFromDrain = true
         yield chunk
@@ -2897,12 +2899,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       releaseClaim()
     }
-    if (queuedRouteSwitchRetry && !options.signal?.aborted) {
+    if (queuedRouteSwitchRetry !== undefined && !options.signal?.aborted) {
       yield* this.stream({
         ...options,
         [FAILOVER_ROUTE]: undefined,
         [MODEL_MISMATCH_RETRIED]: true,
-        ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+        [STREAM_START_INDEX]: queuedRouteSwitchRetry.nextIndex,
+        ...(queuedRouteSwitchRetry.usage === undefined ? {} : { [STREAM_PRIOR_USAGE]: queuedRouteSwitchRetry.usage }),
+        ...(!yieldedFromDrain && consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
       })
     }
   }
@@ -3438,7 +3442,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // Consume the CLI's events until the turn ends or a bridged call suspends it.
   async *drain(live, options, { onReplaceLive, onModelSwitchRetry } = {}) {
-    let index = 0
+    let index = options[STREAM_START_INDEX] ?? 0
     let textBuf = ''
     let textIndex = -1
     let thinkBuf = ''
@@ -3446,7 +3450,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // DSH keeps the last usage chunk of a request, and a CLI may report each of its
     // model calls (Codex) or queue prompts in one drain (ACP): carry both the running
     // billed token sum and the accumulated internal call count.
-    let usage
+    let usage = options[STREAM_PRIOR_USAGE]
     const addUsage = (more) => {
       usage = mergeUsage(usage, more)
       return { type: 'usage', usage }
@@ -3877,7 +3881,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               this.stashQueuedContext(live.sessionId, queuedItems, live)
               this.stashCarriedState(live)
               await this.closeLive(live, { idle: true }).catch(() => {})
-              onModelSwitchRetry()
+              onModelSwitchRetry({ nextIndex: index, usage })
               return
             }
           }

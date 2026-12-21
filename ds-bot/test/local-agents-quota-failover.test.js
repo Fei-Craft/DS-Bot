@@ -2138,7 +2138,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
             return
           }
           session.push({ type: 'text', text: `default-saw-orchid` })
-          session.push({ type: 'done' })
+          session.push({ type: 'done', usage: { inputTokens: 30, outputTokens: 15 } })
         })
         return eng
       },
@@ -2169,7 +2169,7 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       const busyLive = adapter.live.get('queued-default-sess')
       busyLive.state = 'running'
       activeOldSession.push({ type: 'text', text: 'still working' })
-      activeOldSession.push({ type: 'done' })
+      activeOldSession.push({ type: 'done', usage: { inputTokens: 100, outputTokens: 20 } })
 
       const t2 = await collectStream(adapter.stream({
         sessionId: 'queued-default-sess',
@@ -2181,6 +2181,13 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         ],
       }))
       assert.match(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), /default-saw-orchid/)
+      const startIndices = t2.filter(c => c.type === 'block-start').map(c => c.index)
+      const endIndices = t2.filter(c => c.type === 'block-end').map(c => c.index)
+      assert.deepEqual(startIndices, [0, 1], 'replacement stream must continue sequential block indices without colliding on index 0')
+      assert.deepEqual(endIndices, [0, 1])
+      const finalUsage = t2.filter(c => c.type === 'usage').at(-1)?.usage
+      assert.equal(finalUsage?.inputTokens, 130, 'merged usage must retain earlier drain tokens across model-switch handoff')
+      assert.equal(finalUsage?.outputTokens, 35)
       const defaultPrompt = promptsByModel.find(p => p.model === 'default')
       assert.ok(defaultPrompt, 'fresh default CLI must be prompted')
       assert.match(defaultPrompt.text, /Orchid/, 'fresh default CLI must replay earlier history, not only the queued delta')
