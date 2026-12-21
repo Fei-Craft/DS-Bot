@@ -59,18 +59,7 @@ const BUILTIN_DSH_SEED_PACKAGES = new Set([
 ])
 // DSH 0.3 browser bundles live in `lib/` next to `client.js`, `client.*.js` chunks,
 // and `assets/` (KaTeX fonts). The file route serves that directory under the package name.
-const CLIENT_SEED_PACKAGES = [...BUILTIN_DSH_SEED_PACKAGES]
 const engineRequire = createRequire(import.meta.url)
-
-function clientSeedLibDir(name) {
-  try {
-    const root = dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)))
-    const lib = join(root, 'lib')
-    return existsSync(lib) ? lib : root
-  } catch {
-    return null
-  }
-}
 
 /**
  * Resolve the static `lib/` directory of a built-in DSH client runtime seed package
@@ -83,7 +72,7 @@ export function resolveBuiltinSeedLibDir(pkgName, resolvePkg = (spec) => engineR
   try {
     const pkgJson = resolvePkg(`${pkgName}/package.json`)
     const libDir = join(dirname(pkgJson), 'lib')
-    return existsSync(libDir) ? libDir : null
+    return statSync(libDir, { throwIfNoEntry: false })?.isDirectory() ? libDir : null
   } catch {
     return null
   }
@@ -525,6 +514,7 @@ export async function discoverUiPlugins({
   plugins: profilePlugins = [],
   profileDir = null,
   resolveBundleDir = null,
+  resolveSeedPackage,
 } = {}) {
   const plugins = []
   const roots = new Map()
@@ -875,9 +865,9 @@ export async function discoverUiPlugins({
     }
   }
 
-  for (const name of CLIENT_SEED_PACKAGES) {
+  for (const name of BUILTIN_DSH_SEED_PACKAGES) {
     if (roots.has(name)) continue
-    const rootDir = clientSeedLibDir(name)
+    const rootDir = resolveBuiltinSeedLibDir(name, resolveSeedPackage)
     if (!rootDir) continue
     roots.set(name, { rootDir, expectedHash: null, gated: false })
   }

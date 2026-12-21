@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { test } from 'node:test'
 import { createUiPluginsResource, discoverUiPlugins } from '../engine/ui-plugins.js'
 
 const PRIMITIVES = '@deepseek-ai/dsh-client-ui-primitives'
+
+test('discovery skips built-in seeds without a lib directory', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-ui-seed-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const manifest = join(root, 'package.json')
+  writeFileSync(manifest, JSON.stringify({ name: PRIMITIVES }))
+  const discover = () => discoverUiPlugins({ resolveSeedPackage: () => manifest })
+
+  assert.equal((await discover()).roots.has(PRIMITIVES), false)
+  writeFileSync(join(root, 'lib'), '')
+  assert.equal((await discover()).roots.has(PRIMITIVES), false)
+})
 
 test('built-in DSH client seeds are served from package lib/ for chunks and fonts', async () => {
   let installed = true

@@ -118,7 +118,7 @@ see `docker/.env.example` for its full list. The main variables are:
 | `DS_BOT_CLOUD_AUTH_MODE` | Set to `device` in the image so DS Bot Cloud Account uses device-code sign-in instead of loopback callbacks |
 | `DSH_TELEMETRY_DISABLED` | `1` turns off dsh's anonymous telemetry |
 
-Build arguments (`--build-arg` / Compose `args:`): `DSH_VERSION` (defaults to verified `0.2.2-rc.5`; other versions are untested) and `NPM_REGISTRY` (optional npm registry mirror for image builds). Extra `dsh` CLI flags can be appended to the container command.
+Build arguments (`--build-arg` / Compose `args:`): `DSH_VERSION` (defaults to verified `0.3.0-rc.2`; other versions are untested) and `NPM_REGISTRY` (optional npm registry mirror for image builds). Extra `dsh` CLI flags can be appended to the container command.
 
 ## Custom model endpoint
 
