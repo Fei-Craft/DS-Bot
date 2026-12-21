@@ -5,7 +5,7 @@ import { AdminStar, BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { AvatarEditor, Card, Row, InlineText, SwitchRow } from './bot-settings.js'
 import { Segmented, useLinger } from './motion.js'
 import { WorkingFolders } from './folder-menu.js'
-import { PermissionPicker } from './permission-picker.js'
+import { PermissionPicker, presetDanger, presetName } from './permission-picker.js'
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ApprovalSettings } from './approval-settings.js'
@@ -18,17 +18,34 @@ export function roomSubtitle(room, roster) {
 }
 
 // One preset for every member in the group, or each member's own. Turning it on starts
-// from DSH's default preset.
+// from DSH's default preset. A missing field (undefined) is not yet known, so the card
+// stays away until the catalog arrives; a saved shared preset keeps its switch and name
+// even when the catalog cannot be read.
 function GroupPermission({ room, catalog, update, disabled = false }) {
-  if (!catalog?.options?.length) {
-    return h(Card, { title: t('Permissions') },
-      h('div', { className: 'bt-note' }, t('Permission presets are unavailable in this profile.')))
-  }
+  const options = catalog?.options ?? []
   const shared = room.permission !== undefined
+  const note = catalog === undefined ? null : h('div', { className: 'bt-note' }, t('Permission presets are unavailable in this profile.'))
+  const saved = shared
+    ? h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-gs-perm bt-veil' },
+        h('div', { className: 'bt-kv' }, h('span', { className: presetDanger(room.permission) ? 'bt-perm-danger' : undefined }, presetName(room.permission, catalog))))
+    : null
+  if (options.length === 0) {
+    if (!shared) {
+      if (catalog === undefined) return null
+      return h(Card, { title: t('Permissions') }, note)
+    }
+    return h(Card, { title: t('Permissions') },
+      h(SwitchRow, {
+        label: t('Same for every member'), hint: t("Replaces each member's own permissions in this group."), on: true, disabled,
+        onChange: on => update({ permission: on ? catalog?.defaultPreset ?? options[0]?.value ?? null : null }),
+      }),
+      saved,
+      note)
+  }
   return h(Card, { title: t('Permissions') },
     h(SwitchRow, {
       label: t('Same for every member'), hint: t("Replaces each member's own permissions in this group."), on: shared, disabled,
-      onChange: on => update({ permission: on ? catalog.defaultPreset ?? catalog.options[0].value : null }),
+      onChange: on => update({ permission: on ? catalog.defaultPreset ?? options[0].value : null }),
     }),
     shared ? h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-gs-perm bt-veil' },
       h(PermissionPicker, { catalog, saved: room.permission, wide: true, disabled, onPick: permission => update({ permission }) })) : null)

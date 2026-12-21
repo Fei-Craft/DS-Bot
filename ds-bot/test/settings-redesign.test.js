@@ -497,14 +497,15 @@ test('group settings keep the Permissions card and say why when no presets are o
       id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
     ))
     const { GroupSettingsForm } = mod.exports
-    const render = roster => harness.render(harness.React.createElement(GroupSettingsForm, {
-      room: { ...baseRoster.rooms[0], admin: 'chief', mode: 'admin' }, roster, actions: {}, run: value => value,
+    const render = (roster, room = { ...baseRoster.rooms[0], admin: 'chief', mode: 'admin' }) => harness.render(harness.React.createElement(GroupSettingsForm, {
+      room, roster, actions: {}, run: value => value,
     }))
     const note = 'Permission presets are unavailable in this profile.'
     try {
+      // The field is absent before the state carries it: no card and no claim about presets.
       const without = render(baseRoster)
-      assert.match(textOf(without), /Permissions/)
-      assert.ok(textOf(without).includes(note))
+      assert.equal(textOf(without).includes(note), false)
+      assert.equal(textOf(without).includes('Permissions'), false)
       for (const missing of [null, { defaultPreset: 'workspace-write', options: [] }]) {
         const shaped = render({ ...baseRoster, permissions: missing })
         assert.match(textOf(shaped), /Permissions/)
@@ -513,6 +514,19 @@ test('group settings keep the Permissions card and say why when no presets are o
       const withPresets = render({ ...baseRoster, permissions: { defaultPreset: 'workspace-write', options: [{ value: 'workspace-write', name: 'Workspace' }] } })
       assert.match(textOf(withPresets), /Permissions/)
       assert.equal(textOf(withPresets).includes(note), false)
+
+      // A saved shared preset keeps its switch and name when the catalog is missing.
+      const sharedRoom = { ...baseRoster.rooms[0], admin: 'chief', mode: 'admin', permission: 'workspace-write' }
+      for (const [permissions, noteShown] of [[undefined, false], [null, true]]) {
+        const shared = render({ ...baseRoster, permissions }, sharedRoom)
+        const text = textOf(shared)
+        assert.match(text, /Permissions/)
+        assert.match(text, /Same for every member/)
+        assert.match(text, /Workspace/)
+        assert.equal(text.includes(note), noteShown, `note for ${JSON.stringify(permissions)}`)
+        const sw = findAll(shared, n => n.props?.role === 'switch')[0]
+        assert.equal(sw?.props?.['aria-checked'], true, 'the shared switch stays on')
+      }
     } finally {
       harness.unmount()
     }

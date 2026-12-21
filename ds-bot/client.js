@@ -92140,14 +92140,33 @@ function roomSubtitle(room2, roster) {
   return [t("{count} members", { count: room2.members.length }), admin ? t("Admin {name}", { name: admin.name }) : t("No admin")].join(" · ");
 }
 function GroupPermission({ room: room2, catalog, update, disabled = false }) {
-  if (!catalog?.options?.length) {
+  const options = catalog?.options ?? [];
+  const shared2 = room2.permission !== void 0;
+  const note = catalog === void 0 ? null : (0, import_react86.createElement)("div", { className: "bt-note" }, t("Permission presets are unavailable in this profile."));
+  const saved = shared2 ? (0, import_react86.createElement)(
+    "div",
+    { className: "bt-set-row bt-bs-row bt-bs-stack bt-gs-perm bt-veil" },
+    (0, import_react86.createElement)("div", { className: "bt-kv" }, (0, import_react86.createElement)("span", { className: presetDanger(room2.permission) ? "bt-perm-danger" : void 0 }, presetName(room2.permission, catalog)))
+  ) : null;
+  if (options.length === 0) {
+    if (!shared2) {
+      if (catalog === void 0) return null;
+      return (0, import_react86.createElement)(SettingCard, { title: t("Permissions") }, note);
+    }
     return (0, import_react86.createElement)(
       SettingCard,
       { title: t("Permissions") },
-      (0, import_react86.createElement)("div", { className: "bt-note" }, t("Permission presets are unavailable in this profile."))
+      (0, import_react86.createElement)(SwitchRow, {
+        label: t("Same for every member"),
+        hint: t("Replaces each member's own permissions in this group."),
+        on: true,
+        disabled,
+        onChange: (on2) => update({ permission: on2 ? catalog?.defaultPreset ?? options[0]?.value ?? null : null })
+      }),
+      saved,
+      note
     );
   }
-  const shared2 = room2.permission !== void 0;
   return (0, import_react86.createElement)(
     SettingCard,
     { title: t("Permissions") },
@@ -92156,7 +92175,7 @@ function GroupPermission({ room: room2, catalog, update, disabled = false }) {
       hint: t("Replaces each member's own permissions in this group."),
       on: shared2,
       disabled,
-      onChange: (on2) => update({ permission: on2 ? catalog.defaultPreset ?? catalog.options[0].value : null })
+      onChange: (on2) => update({ permission: on2 ? catalog.defaultPreset ?? options[0].value : null })
     }),
     shared2 ? (0, import_react86.createElement)(
       "div",
@@ -122113,20 +122132,24 @@ var shortUrl = (url) => String(url ?? "").replace(/^https?:\/\//i, "").replace(/
 var EMPTY_TABS = { ids: [], active: null };
 function PermissionRow({ bot, roster, actions, run: run2 }) {
   const catalog = roster.permissions;
-  if (!catalog?.options?.length) {
+  const options = catalog?.options ?? [];
+  if (options.length > 0) {
     return (0, import_react141.createElement)(
       "div",
       { className: "bt-drawer-permission" },
       (0, import_react141.createElement)("div", { className: "bt-section-title" }, t("Permissions")),
-      (0, import_react141.createElement)("div", { className: "bt-note" }, t("Permission presets are unavailable in this profile."))
+      // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
+      (0, import_react141.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
     );
   }
+  const saved = bot.permission;
+  if (catalog === void 0 && saved === void 0) return null;
   return (0, import_react141.createElement)(
     "div",
     { className: "bt-drawer-permission" },
     (0, import_react141.createElement)("div", { className: "bt-section-title" }, t("Permissions")),
-    // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    (0, import_react141.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
+    saved === void 0 ? null : (0, import_react141.createElement)("div", { className: "bt-kv" }, (0, import_react141.createElement)("span", { className: presetDanger(saved) ? "bt-perm-danger" : void 0 }, presetName(saved, catalog))),
+    catalog === void 0 ? null : (0, import_react141.createElement)("div", { className: "bt-note" }, t("Permission presets are unavailable in this profile."))
   );
 }
 function RunStats({ bot, part, running, actions }) {

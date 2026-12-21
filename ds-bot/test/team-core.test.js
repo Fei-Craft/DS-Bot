@@ -185,6 +185,10 @@ test('a permission catalog that arrives after the first poll replaces the start-
   // The reverse transition counts too: a service that goes away must be visible.
   const back = diffLiveRosterFields({ permissions: null }, { permissions: catalog })
   assert.deepEqual(back, { permissions: null })
+  // A payload that has not carried the field yet leaves the roster alone instead of
+  // forcing the fallback null onto it (undefined means "not arrived", not "no service").
+  assert.deepEqual(diffLiveRosterFields({}, { permissions: catalog }), {})
+  assert.deepEqual(diffLiveRosterFields({ permissions: undefined }, {}), {})
 })
 
 test('team-core pull propagates cloudAuth sign-in and sign-out across unchanged-revision live pulls', async () => {

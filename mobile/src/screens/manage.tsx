@@ -237,6 +237,12 @@ export function BotDetails({ route, navigation }: any) {
   }, [bot?.id])
   if (bot === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
   const permissions = team?.permissions
+  const permissionOptions = permissions?.options
+  const hasPermissionOptions = Boolean(permissionOptions && permissionOptions.length > 0)
+  const savedPermission = bot.permission
+  // A missing field is not yet known: say nothing until it arrives, while a saved
+  // preset still shows its name and a confirmed missing service explains itself.
+  const showPermissions = hasPermissionOptions || Boolean(savedPermission) || permissions !== undefined
   // The desktop's details pane (details-drawer.js): who it is, then model,
   // permission, folder, instructions, memory, usage and scheduled tasks. Its gear
   // opens the Bot settings.
@@ -271,11 +277,16 @@ export function BotDetails({ route, navigation }: any) {
         {error ? <Text style={[typeScale.small, { color: p.danger, marginTop: 10 }]}>{error}</Text> : null}
         <DetailTitle text={t('Model')} />
         <ModelMenu bot={bot} inlineEffort onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
-        {team !== null ? (
+        {team !== null && showPermissions ? (
           <>
             <DetailTitle text={t('Permissions')} />
-            {permissions?.options && permissions.options.length > 0
-              ? <PermissionPicker options={permissions.options} saved={bot.permission ?? permissions.defaultPreset} disabled={Boolean(team?.readOnly)} onPick={permission => { if (!readOnlyNow.current) pickPreset(permission, () => { if (!readOnlyNow.current) void run('update-bot', { id: bot.id, permission }) }) }} />
+            {hasPermissionOptions
+              ? <PermissionPicker options={permissionOptions!} saved={savedPermission ?? permissions?.defaultPreset} disabled={Boolean(team?.readOnly)} onPick={permission => { if (!readOnlyNow.current) pickPreset(permission, () => { if (!readOnlyNow.current) void run('update-bot', { id: bot.id, permission }) }) }} />
+              : savedPermission
+                ? <Text style={[typeScale.small, { color: savedPermission === 'danger-full-access' ? p.danger : p.ink }]}>{presetLabel(savedPermission, permissionOptions)}</Text>
+                : null}
+            {hasPermissionOptions || permissions === undefined
+              ? null
               : <Text style={[typeScale.small, { color: p.ink3 }]}>{t('Permission presets are unavailable in this profile.')}</Text>}
           </>
         ) : null}
@@ -756,11 +767,19 @@ export function GroupSettings({ route, navigation }: any) {
                 const next = defaultPreset ?? permissionOptions?.[0]?.value
                 if (next !== undefined) setPermission(next)
               }} />
-            {sharedPermission && hasPermissionOptions ? (
-              <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
-                <PermissionPicker options={permissionOptions!} saved={room.permission} disabled={readOnly}
-                  onPick={setPermission} />
-              </View>
+            {sharedPermission ? (
+              hasPermissionOptions ? (
+                <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
+                  <PermissionPicker options={permissionOptions!} saved={room.permission} disabled={readOnly}
+                    onPick={setPermission} />
+                </View>
+              ) : (
+                <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
+                  <Text style={[typeScale.small, { color: room.permission === 'danger-full-access' ? p.danger : p.ink }]}>
+                    {presetLabel(room.permission ?? '', permissionOptions)}
+                  </Text>
+                </View>
+              )
             ) : null}
           </Section>
         ) : null}

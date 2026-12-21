@@ -31,18 +31,24 @@ const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/
 const EMPTY_TABS = { ids: [], active: null }
 
 // The Bot's permission preset, from the presets DeepSeek Harness offers. A profile that
-// offers none says so here, so the section never vanishes without a trace.
+// offers none says so here, so the section never vanishes without a trace. A missing
+// field (undefined) means the state has not carried it yet, so nothing is claimed; a
+// saved preset still shows its name when the catalog cannot.
 function PermissionRow({ bot, roster, actions, run }) {
   const catalog = roster.permissions
-  if (!catalog?.options?.length) {
+  const options = catalog?.options ?? []
+  if (options.length > 0) {
     return h('div', { className: 'bt-drawer-permission' },
       h('div', { className: 'bt-section-title' }, t('Permissions')),
-      h('div', { className: 'bt-note' }, t('Permission presets are unavailable in this profile.')))
+      // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
+      h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
   }
+  const saved = bot.permission
+  if (catalog === undefined && saved === undefined) return null
   return h('div', { className: 'bt-drawer-permission' },
     h('div', { className: 'bt-section-title' }, t('Permissions')),
-    // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
+    saved === undefined ? null : h('div', { className: 'bt-kv' }, h('span', { className: presetDanger(saved) ? 'bt-perm-danger' : undefined }, presetName(saved, catalog))),
+    catalog === undefined ? null : h('div', { className: 'bt-note' }, t('Permission presets are unavailable in this profile.')))
 }
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
