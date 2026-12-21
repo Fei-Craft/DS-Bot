@@ -200,6 +200,46 @@ test('a cold failure retries immediately and concurrent manual refreshes share o
   assert.equal(calls.length, 3, 'concurrent manual refreshes merge')
 })
 
+test('a manual refresh waits for a legacy catalog probe, then starts its own independent probe', async (t) => {
+  const legacy = deferred()
+  const { adapter, calls } = makeAdapter(t, {
+    usedModels: () => ['saved-only'],
+    engines: { [ROUTE_A]: ({ refresh }) => refresh ? [{ id: 'fresh' }] : legacy.promise },
+  })
+  const passive = adapter.probeModels(ROUTE_A)
+  await until(() => calls.length === 1)
+  const manual = adapter.readModels(ROUTE_A, { refresh: true })
+  assert.deepEqual(calls.map(call => call.options.refresh), [false])
+  legacy.resolve([{ id: 'legacy' }])
+  assert.deepEqual((await manual).map(model => model.id), ['default', 'fresh'])
+  await passive
+  assert.deepEqual(calls.map(call => call.options.refresh), [false, true])
+})
+
+test('live model notices do not cancel an independent refresh', async (t) => {
+  for (const route of [ROUTE_A, 'local-opencode']) {
+    const probe = deferred()
+    const { adapter, calls, updates } = makeAdapter(t, {
+      engines: { [route]: async ({ publishModels }) => {
+        const models = await probe.promise
+        publishModels?.(models)
+        return models
+      } },
+    })
+    adapter.observe({ route, cwd: '/first' }, { type: 'models', models: [{ id: 'old' }] })
+    const refresh = adapter.readModels(route, { refresh: true })
+    await until(() => calls.length === 1)
+    adapter.observe({ route, cwd: '/second' }, { type: 'models', models: [{ id: 'live' }], liveModel: 'live' })
+    probe.resolve([{ id: 'fresh' }])
+    assert.deepEqual((await refresh).map(model => model.id), ['default', 'fresh'])
+    assert.equal(updates.at(-1).models.at(-1).id, 'fresh')
+    if (route === 'local-opencode') {
+      assert.equal(adapter.modelCatalogCwds.get(route), '/first')
+      assert.equal((await adapter.modelsInWorkspace(route, 'live', '/second'))[0].id, 'live')
+    }
+  }
+})
+
 test('a route gate or dispose blocks probing and publishing; a late old probe never wins', async (t) => {
   let reply = [{ id: 'm-old', name: 'Old' }]
   const { adapter, calls } = makeAdapter(t, {
@@ -391,6 +431,62 @@ test('local-agent-models validates refresh strictly and reports manual failures'
   await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
 })
 
+test('the endpoint sequences a CLI upgrade before manual and stale background probes', async (t) => {
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  const route = 'local-devin-cli'
+  ENGINES[route] = { ...saved[route], command: process.execPath, commands: [process.execPath] }
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+  const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+  let now = 1_000_000
+  let version = '1.0.0'
+  let versionResult
+  let versionCalls = 0
+  const modelCalls = []
+  t.mock.method(LocalAgentAdapter.prototype, 'nowMs', () => now)
+  t.mock.method(AcpEngine.prototype, 'listModels', async () => {
+    modelCalls.push(version)
+    return [{ id: version }]
+  })
+  installLocalAgents(rt, {
+    findExecutable: () => process.execPath,
+    refreshSearchDirs: async () => {},
+    probeSignIn: async () => true,
+    probeVersion: async () => {
+      versionCalls += 1
+      return versionResult === undefined ? { version } : versionResult.promise
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents')
+  const read = async refresh => (await rt.localAgentsEndpoint('local-agent-models', { route, refresh })).map(model => model.id)
+  assert.deepEqual(await read(false), ['default', '1.0.0'])
+  assert.deepEqual(await read(false), ['default', '1.0.0'])
+  assert.equal(versionCalls, 1, 'a fresh passive read does not check the version')
+  for (const [refresh, next] of [[true, '2.0.0'], [false, '3.0.0']]) {
+    const prev = version
+    const baseline = versionCalls
+    now += MODEL_CACHE_TTL_MS + 1
+    version = next
+    versionResult = deferred()
+    const pending = read(refresh)
+    if (!refresh) assert.deepEqual(await pending, ['default', prev])
+    await until(() => versionCalls === baseline + 1)
+    assert.equal(modelCalls.at(-1), prev, 'the new model probe has not started before the version check')
+    versionResult.resolve({ version })
+    if (refresh) assert.deepEqual(await pending, ['default', next])
+    else await until(async () => (await llm.listModels(route)).some(model => model.id === next))
+  }
+  assert.deepEqual(modelCalls, ['1.0.0', '2.0.0', '3.0.0'])
+})
+
 test('local-agent-models returns only choices from the requested OpenCode folder without replacing the route catalog', async (t) => {
   await refreshSearchDirs()
   const saved = { ...ENGINES }
@@ -440,7 +536,66 @@ test('local-agent-models returns only choices from the requested OpenCode folder
   assert.equal(await rt.resolveModel(ref, scope), ref)
   assert.equal(await rt.resolveEffort(ref, 'medium', scope), 'medium')
   assert.equal(await rt.resolveModel(`${route}/other-folder`, { cwd: '/work/other' }), `${route}/other-folder`)
-  assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true], ['/work/team', false]])
+  assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true]])
+})
+
+test('workspace-only OpenCode snapshots are invalidated by both single-route and settings expiry', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/workspace'
+  let model = 'first'
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [route]: async ({ publishWorkspaceModels }) => {
+      publishWorkspaceModels(new Map([[model, []]]))
+      return [{ id: model }]
+    } },
+  })
+  const choices = async () => (await adapter.selectableModelsInWorkspace(route, cwd)).map(entry => entry.id)
+  assert.deepEqual(await choices(), ['default', 'first'])
+  assert.equal(adapter.modelCache.has(route), false)
+  adapter.expireModelCache(route)
+  assert.equal(adapter.workspaceModelProbes.get(route).size, 0)
+  assert.equal(calls.length, 1, 'invalidation does not start the CLI')
+  model = 'second'
+  assert.deepEqual(await choices(), ['default', 'second'])
+  adapter.expireModelCaches()
+  assert.equal(adapter.workspaceModelProbes.get(route).size, 0)
+  assert.equal(calls.length, 2)
+  model = 'third'
+  assert.deepEqual(await choices(), ['default', 'third'])
+})
+
+test('a passive OpenCode picker reopen preserves the last good choices when the CLI is unavailable', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/workspace'
+  let failed = false
+  const { adapter, calls, clock } = makeAdapter(t, {
+    engines: { [route]: async ({ publishWorkspaceModels }) => {
+      if (failed) throw new Error('temporarily unavailable')
+      publishWorkspaceModels(new Map([['available', []]]))
+      return [{ id: 'available' }]
+    } },
+  })
+  const choices = await adapter.selectableModelsInWorkspace(route, cwd)
+  failed = true
+  const release = adapter.gateRoute(route)
+  assert.deepEqual(await adapter.selectableModelsInWorkspace(route, cwd), choices)
+  release()
+  assert.deepEqual(await adapter.selectableModelsInWorkspace(route, cwd), choices)
+  assert.equal(calls.length, 1, 'warm passive reads do not spawn another CLI')
+  await assert.rejects(adapter.selectableModelsInWorkspace(route, cwd, { refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+  assert.deepEqual(await adapter.selectableModelsInWorkspace(route, cwd), choices)
+  assert.equal(calls.length, 2)
+  clock.now += MODEL_CACHE_TTL_MS
+  assert.deepEqual(await adapter.selectableModelsInWorkspace(route, cwd), choices)
+  await assert.rejects(adapter.selectableModelsInWorkspace(route, cwd, { refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+  assert.equal(calls.length, 3, 'manual refresh joins the independent background request')
+  assert.deepEqual(await adapter.selectableModelsInWorkspace(route, cwd), choices)
+  assert.equal(calls.length, 3, 'failed background updates observe the retry cooldown')
+  failed = false
+  clock.now += MODEL_CACHE_FAILURE_RETRY_MS
+  assert.deepEqual(await adapter.selectableModelsInWorkspace(route, cwd), choices)
+  await adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  assert.equal(calls.length, 4, 'the stale workspace list gets another probe after the cooldown')
 })
 
 test('an unavailable local route reports forced-refresh failures without changing passive reads', async (t) => {

@@ -1075,12 +1075,15 @@ export function install(rt, {
           const cwd = await rt.cleanWorkDir(body.workDir) ?? rt.teamFolder?.() ?? tmpdir()
           return adapter.selectableModelsInWorkspace(route, cwd, { refresh: body.refresh === true })
         }
+        const refresh = body?.refresh === true
         if (adapter.isModelCacheStale(route) === true) {
           const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
           const entry = found.get(baseRoute)
-          if (entry !== undefined) void probeEntryVersion(entry, { revalidate: true }).catch(() => {})
+          if (entry !== undefined) {
+            return adapter.readModels(route, { refresh, beforeRefresh: () => probeEntryVersion(entry, { revalidate: true }) })
+          }
         }
-        return await adapter.readModels(route, { refresh: body?.refresh === true })
+        return adapter.readModels(route, { refresh })
       }
       case 'local-agent-quota': {
         const route = typeof body?.route === 'string' ? body.route : ''

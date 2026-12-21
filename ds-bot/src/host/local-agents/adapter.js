@@ -478,8 +478,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     const scoped = this.specOf(route)?.modelScopedThoughtLevels
     const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
     if (scoped && cwd !== undefined) this.modelCatalogCwds.set(route, cwd)
-    // An OpenCode session only knows its own levels; its update cannot replace a catalog probe.
-    if (epoch === undefined && !(scoped && sameWorkspace && this.probes.has(route))) {
+    const probe = this.probes.get(route)
+    // Live notices can update the cache but cannot cancel an independent refresh.
+    // A same-workspace OpenCode notice also cannot replace a targeted probe.
+    if (epoch === undefined && !(probe?.epoch === current && (probe.refresh || (scoped && sameWorkspace)))) {
       this.bumpModelEpoch(route)
       this.probes.delete(route)
     }
@@ -523,7 +525,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (this.engines.get(route)?.hasProbedThoughtOptions(workspace, wanted)) return this.listModels(route)
       }
       if (entry === undefined || entry.epoch !== epoch) {
-        entry = { epoch, target, promise: undefined, ok: false }
+        entry = { epoch, target, refresh: false, promise: undefined, ok: false }
         entry.promise = this.askModels(route, epoch, workspace, target, { outcome: entry }).finally(() => {
           if (this.probes.get(route) === entry) this.probes.delete(route)
         })
@@ -550,14 +552,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return { ok: false, blocked: true }
       const epoch = this.modelEpochOf(route)
       let entry = this.probes.get(route)
-      // Let a targeted (OpenCode) probe finish first, then start the catalog pass.
-      if (entry !== undefined && entry.epoch === epoch && entry.target !== undefined) {
+      // Only another independent refresh can answer a refresh request.
+      if (entry !== undefined && entry.epoch === epoch && !entry.refresh) {
         await entry.promise.catch(() => {})
         continue
       }
       if (entry === undefined || entry.epoch !== epoch) {
         const workspace = this.modelCatalogCwds.get(route)
-        const created = { epoch, target: undefined, promise: undefined, ok: false }
+        const created = { epoch, target: undefined, refresh: true, promise: undefined, ok: false }
         created.promise = this.askModels(route, epoch, workspace, undefined, { outcome: created, refresh: true }).finally(() => {
           if (this.probes.get(route) === created) this.probes.delete(route)
         })
@@ -586,7 +588,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Marks a cached list stale without clearing it: the next menu read hands
   // back the last good list and re-probes that one CLI.
   expireModelCache(route) {
-    if (!this.modelCache.has(route) && ![...this.activeProbes].some(probe => probe.route === route)) return
+    if (!this.modelCache.has(route) && !this.workspaceModelProbes.has(route) && ![...this.activeProbes].some(probe => probe.route === route)) return
     this.bumpModelEpoch(route)
     this.engines.get(route)?.invalidateListed?.()
     this.invalidateWorkspaceModelProbes(route)
@@ -612,14 +614,14 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   expireModelCaches() {
-    for (const route of new Set([...this.modelCache.keys(), ...[...this.activeProbes].map(probe => probe.route)])) this.expireModelCache(route)
+    for (const route of new Set([...this.modelCache.keys(), ...this.workspaceModelProbes.keys(), ...[...this.activeProbes].map(probe => probe.route)])) this.expireModelCache(route)
   }
 
   // What a model menu reads. A cold cache waits for its probe; a fresh warm
   // list returns without starting anything; a stale warm list returns the last
   // good list at once and re-probes in the background. `refresh: true` waits
   // for a fresh probe and surfaces a failure while keeping the old list.
-  async readModels(route, { refresh = false } = {}) {
+  async readModels(route, { refresh = false, beforeRefresh } = {}) {
     const spec = this.specOf(route)
     if (spec === undefined) {
       if (refresh) throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
@@ -638,6 +640,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const hasCache = (this.modelCache.get(route)?.length ?? 0) > 0
     if (refresh) {
+      if (beforeRefresh !== undefined) await beforeRefresh()
       const result = await this.refreshModels(route)
       if (!result.ok) {
         if (result.blocked) throw new LlmError('The local agent is not available right now; try again once it settles.', 'LOCAL_AGENT_BUSY')
@@ -654,7 +657,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     const fresh = typeof meta?.at === 'number' && now - meta.at < MODEL_CACHE_TTL_MS
     const cooling = typeof meta?.failedAt === 'number' && now - meta.failedAt < MODEL_CACHE_FAILURE_RETRY_MS
     if (fresh || cooling) return this.listModels(route)
-    void this.refreshModels(route).catch(() => {})
+    const revalidate = async () => {
+      if (beforeRefresh !== undefined) await beforeRefresh()
+      await this.refreshModels(route)
+    }
+    void revalidate().catch(() => {})
     return this.listModels(route)
   }
 
@@ -665,6 +672,31 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   async selectableModelsInWorkspace(route, cwd, { refresh = false } = {}) {
+    const listingKey = `${cwd}\u0000`
+    const cached = this.workspaceModelProbes.get(route)?.get(listingKey)
+    if (!refresh && cached !== undefined) {
+      const now = this.nowMs()
+      if (now - cached.at >= MODEL_CACHE_TTL_MS
+        && (cached.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS)) {
+        void this.selectableModelsInWorkspace(route, cwd, { refresh: true }).catch(() => {})
+      }
+      return cached.choices
+    }
+    if (cached?.pending !== undefined) return cached.pending
+    const pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh)
+    if (cached === undefined) return pending
+    cached.pending = pending
+    try {
+      return await pending
+    } catch (error) {
+      cached.failedAt = this.nowMs()
+      throw error
+    } finally {
+      delete cached.pending
+    }
+  }
+
+  async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh) {
     const epoch = this.modelEpochOf(route)
     let inspected
     const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
@@ -684,7 +716,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const listing = Promise.resolve(choices)
       // This folder's list supersedes route-wide evidence, but an uninspected
       // model still needs its own probe before its thinking levels are known.
-      probes.set(`${cwd}\u0000`, listing)
+      probes.set(listingKey, { at: this.nowMs(), choices })
       for (const model of available) {
         if (inspected?.has(model.id) || model.reasoning !== undefined) probes.set(`${cwd}\u0000${model.id}`, listing)
       }
@@ -733,8 +765,15 @@ export class LocalAgentAdapter extends LlmAdapter {
     const catalogProbe = target === undefined && publishWorkspaceModels === undefined
     this.activeProbes.add(token)
     try {
-      const publishModels = models => this.recordDiscoveredModels(route, models, { epoch })
       const scoped = this.specOf(route)?.modelScopedThoughtLevels
+      const publishModels = (models) => {
+        const accepted = this.recordDiscoveredModels(route, models, { epoch })
+        if (accepted && scoped && refresh && catalogProbe) {
+          if (workspace === undefined) this.modelCatalogCwds.delete(route)
+          else this.modelCatalogCwds.set(route, workspace)
+        }
+        return accepted
+      }
       const models = await engine.listModels({ cwd, mcp: undefined, workspace, target, refresh, publishModels: scoped ? publishModels : undefined, publishWorkspaceModels })
       if (!scoped) publishModels(models)
       const valid = this.modelEpochOf(route) === epoch
